@@ -124,14 +124,7 @@ func decodePromptText(s string) string {
 }
 
 func decodeUTF16(s string, bigEndian bool) string {
-	n := len(s) / 2
-	if n == 0 {
-		if len(s)%2 == 1 {
-			return "\ufffd"
-		}
-		return ""
-	}
-	u := make([]uint16, 0, n)
+	u := make([]uint16, 0, len(s)/2)
 	for i := 0; i+1 < len(s); i += 2 {
 		if bigEndian {
 			u = append(u, uint16(s[i])<<8|uint16(s[i+1]))
@@ -433,8 +426,8 @@ func signalsFromBody(body string) []string {
 			// that dot, which no later composition removes, while the
 			// composed spelling folds to plain "i" -- so a signal declared
 			// in one form never matched a file named in the other.
-			kind = fuzzy.NFC(strings.ToLower(fuzzy.NFC(strings.TrimSpace(kind))))
-			value = fuzzy.NFC(strings.ToLower(fuzzy.NFC(strings.TrimSpace(value))))
+			kind = fuzzy.FoldKey(strings.TrimSpace(kind))
+			value = fuzzy.FoldKey(strings.TrimSpace(value))
 			switch {
 			case !ok, !signalKinds[kind], value == "":
 			case utf8.RuneCountInString(value) > signalValMax:

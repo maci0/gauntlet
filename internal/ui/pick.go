@@ -308,12 +308,7 @@ func (p *picker) rows() []row {
 		}) {
 		return p.rowsCache
 	}
-	capHint := len(p.cfg.Groups)
-	if capHint <= (math.MaxInt-1)/4 {
-		capHint = capHint*4 + 1
-	} else {
-		capHint = math.MaxInt
-	}
+	capHint := min(len(p.cfg.Groups), (math.MaxInt-1)/4)*4 + 1
 	out := make([]row, 0, capHint)
 	out = append(out, row{kind: rowSuggest})
 	for i, g := range p.cfg.Groups {
@@ -414,10 +409,9 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// nothing on screen and read as a dead key. Under a shell that
 		// asked for still the toggle cannot turn motion back on, so the
 		// line says the screen stays still rather than promising motion.
+		p.boundMsg = "motion on (m toggles it)"
 		if toggleMotionStill() {
 			p.boundMsg = "motion still (m toggles it)"
-		} else {
-			p.boundMsg = "motion on (m toggles it)"
 		}
 	case "enter":
 		if p.blocked() != "" {
@@ -461,14 +455,16 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// must say whose it is instead of looking dead, the way the
 			// web jobs stepper names the same owner on its status line.
 			p.boundMsg = "concurrency is off with stacked PRs: turn those off to change it"
-		} else if key == "+" || key == "=" {
+		} else {
 			// The same ceiling every other key gives this row: past the
 			// machine's cpus the meter is full and the extra lane has
 			// nothing to run on, so + stops where the pane's own toggle
 			// stops.
-			p.stepConcurrency(+1)
-		} else {
-			p.stepConcurrency(-1)
+			step := -1
+			if key == "+" || key == "=" {
+				step = +1
+			}
+			p.stepConcurrency(step)
 		}
 	}
 	// A key that is neither of the two the arm waits for takes it back, so an
@@ -718,10 +714,11 @@ func (p *picker) arrow(d int) {
 // sidePane is the pane d steps to: one forward for the right key, one back for
 // the left, wrapping at either end.
 func (p *picker) sidePane(d int) pane {
+	step := paneCount - 1
 	if d > 0 {
-		return (p.focus + 1) % paneCount
+		step = 1
 	}
-	return (p.focus + paneCount - 1) % paneCount
+	return (p.focus + step) % paneCount
 }
 
 // expand opens or closes the group the cursor is in. Closing from a member
@@ -1104,31 +1101,23 @@ func (p *picker) optByFlag(flag string) *option {
 	return nil
 }
 
-// stacked reports whether the composed run is an unmerged PR stack.
-func (p *picker) stacked() bool {
-	o := p.optByFlag("--stacked-prs")
+func (p *picker) optOn(flag string) bool {
+	o := p.optByFlag(flag)
 	return o != nil && o.on
 }
+
+// stacked reports whether the composed run is an unmerged PR stack.
+func (p *picker) stacked() bool { return p.optOn("--stacked-prs") }
 
 // optionInert reports a run-pane row that cannot apply in the current mode:
 // stack mode owns commits, pushes, merge targets, and the job count, so those
 // rows are drawn and keyed as inert rather than composed into a command the
 // parser would refuse.
 func (p *picker) optionInert(o *option) bool {
-	if o.flag == "--stacked-prs" {
-		return false
-	}
 	if !p.stacked() {
 		return false
 	}
-	if o.kind == optCount {
-		return true
-	}
-	switch o.flag {
-	case "--commit", "--push", "--merge-into":
-		return true
-	}
-	return false
+	return o.kind == optCount || o.flag == "--commit" || o.flag == "--push" || o.flag == "--merge-into"
 }
 
 // inertState reports whether an option is currently inactive, with its inline
@@ -1150,18 +1139,11 @@ func (p *picker) inertState(o *option) (note, reason string, inert bool) {
 // committing reports whether the composed run produces commits at all, which
 // is what a merge target needs to mean anything.
 func (p *picker) committing() bool {
-	if p.stacked() {
-		return false
-	}
-	c := p.optByFlag("--commit")
-	return p.pushing() || (c != nil && c.on)
+	return !p.stacked() && (p.pushing() || p.optOn("--commit"))
 }
 
 // pushing reports whether the composed run ends in a git push.
-func (p *picker) pushing() bool {
-	o := p.optByFlag("--push")
-	return o != nil && o.on
-}
+func (p *picker) pushing() bool { return p.optOn("--push") }
 
 // suggestAgent is the explicit label chosen for the suggest step, or "" to
 // leave the CLI's default in effect.

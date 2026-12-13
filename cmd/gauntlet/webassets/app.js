@@ -157,9 +157,6 @@
   function fmtCount(n) {
     return countFormat ? countFormat.format(n) : String(n);
   }
-  function fmtTokens(n) {
-    return fmtCount(n);
-  }
 
   // Plural category from the browser's rules, beside the count above:
   // a binary n === 1 pick calls every non-1 count one form, but Russian,
@@ -191,6 +188,23 @@
       el.textContent = text;
     }
     return el;
+  }
+  function mkBtn(className, text) {
+    var btn = mkEl("button", className, text);
+    btn.type = "button";
+    return btn;
+  }
+  function mkCheck(ariaLabel, checked, className) {
+    var el = mkEl("input", className);
+    el.type = "checkbox";
+    el.checked = checked;
+    el.setAttribute("aria-label", ariaLabel);
+    return el;
+  }
+  function tdWith(child) {
+    var td = document.createElement("td");
+    td.appendChild(child);
+    return td;
   }
   function setPressed(el, on) {
     el.setAttribute("aria-pressed", on ? "true" : "false");
@@ -482,23 +496,14 @@
         seedValue = seedText;
       }
     }
-    var selectedAgents = [];
-    for (var i = 0; i < agentRowsState.length; i++) {
-      var row = agentRowsState[i];
-      if (row.includeEl.checked) {
-        selectedAgents.push({
-          tool: row.tool,
-          model: row.modelEl.value.trim(),
-          effort: row.effortEl.value.trim(),
-        });
-      }
-    }
-    var selectedReviews = [];
-    for (var j = 0; j < reviewEntries.length; j++) {
-      if (reviewEntries[j].toggleEl.checked) {
-        selectedReviews.push(reviewEntries[j].review.name);
-      }
-    }
+    var selectedAgents = agentRowsState
+      .filter((row) => row.includeEl.checked)
+      .map((row) => ({
+        tool: row.tool,
+        model: row.modelEl.value.trim(),
+        effort: row.effortEl.value.trim(),
+      }));
+    var selectedReviews = reviewEntries.filter((e) => e.toggleEl.checked).map((e) => e.review.name);
     return {
       dir: dirInputEl.value.trim(),
       promptDir: promptDirEl.value.trim(),
@@ -618,7 +623,7 @@
         }
         argvPreviewEl.textContent = "gauntlet ";
         argvPreviewEl.title = argvPreviewEl.textContent;
-        serverBlocked = err?.message ? err.message : "Command preview failed.";
+        serverBlocked = err?.message || "Command preview failed.";
         renderBlocked();
       },
     );
@@ -627,25 +632,18 @@
   function loadMeta() {
     return apiGet("/api/v1/meta").then(
       (data) => {
-        if (data?.version) {
-          metaVersionEl.textContent = String(data.version);
-        } else {
-          metaVersionEl.textContent = "n/a";
-        }
-        if (data?.protocol_version) {
-          protocolVersionEl.textContent = `protocol ${String(data.protocol_version)}`;
-          protocolVersionEl.hidden = false;
-        } else {
-          protocolVersionEl.textContent = "";
-          protocolVersionEl.hidden = true;
-        }
+        metaVersionEl.textContent = data?.version ? String(data.version) : "n/a";
+        protocolVersionEl.textContent = data?.protocol_version
+          ? `protocol ${String(data.protocol_version)}`
+          : "";
+        protocolVersionEl.hidden = !data?.protocol_version;
         if (data?.dir && !dirInputEl.value.trim()) {
           dirInputEl.value = String(data.dir);
         }
       },
       (err) => {
         metaVersionEl.textContent = "n/a";
-        showError(`Could not load server info: ${err?.message ? err.message : "request failed"}`);
+        showError(`Could not load server info: ${err?.message || "request failed"}`);
       },
     );
   }
@@ -746,10 +744,7 @@
         continue;
       }
       seen[value] = true;
-      var opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = pairs[i][1];
-      el.appendChild(opt);
+      el.appendChild(new Option(pairs[i][1], value));
     }
     el.value = preserved && seen[preserved] ? preserved : "";
   }
@@ -777,9 +772,7 @@
     repopulateSelect(
       targetBranchEl,
       branchPairs(
-        currentBranch
-          ? `Current checkout (${currentBranch})`
-          : "Current checkout (detached HEAD)",
+        currentBranch ? `Current checkout (${currentBranch})` : "Current checkout (detached HEAD)",
         cfg.branches,
       ),
     );
@@ -826,10 +819,7 @@
     // The warnings are the reason a review may be missing or overridden, so
     // they are shown as text: a title tooltip is hover-only, and the CLI
     // prints the same lines to stderr.
-    configWarningsEl.textContent = "";
-    for (var w = 0; w < warnings.length; w++) {
-      configWarningsEl.appendChild(mkEl("li", "", warnings[w]));
-    }
+    configWarningsEl.replaceChildren(...warnings.map((w) => mkEl("li", "", w)));
     configWarningsEl.hidden = warnings.length === 0;
 
     buildSuggestOptions(cfg);
@@ -987,10 +977,6 @@
   // reported, at once, so a polling tick never shows a number the run
   // never had. The meter bar likewise takes its share directly; both were
   // rolls and springs settling onto a reading that was already known.
-  function countTo(el, target, fmt) {
-    el.textContent = fmt(target);
-  }
-
   function setMeter(ok, bad) {
     // Math.max/min propagate NaN: a NaN share (0/0) would set width "NaN%",
     // which the browser drops, leaving the previous frame's bar standing.
@@ -1068,13 +1054,8 @@
       var prior = previous[tool] || null;
 
       var tr = document.createElement("tr");
-      var includeTd = document.createElement("td");
-      var includeEl = document.createElement("input");
-      includeEl.type = "checkbox";
-      includeEl.checked = prior ? prior.include : true;
-      includeEl.setAttribute("aria-label", `Include agent ${shown}`);
-      includeTd.appendChild(includeEl);
-      tr.appendChild(includeTd);
+      var includeEl = mkCheck(`Include agent ${shown}`, prior ? prior.include : true);
+      tr.appendChild(tdWith(includeEl));
 
       var nameTd = document.createElement("td");
       nameTd.appendChild(agentMark(tool).el);
@@ -1098,13 +1079,8 @@
       tr.appendChild(nameTd);
 
       var modelEl = agentInput("Model", shown, prior ? prior.model : "");
-      var modelTd = document.createElement("td");
-      modelTd.appendChild(modelEl);
-      tr.appendChild(modelTd);
       var effortEl = agentInput("Effort", shown, prior ? prior.effort : "");
-      var effortTd = document.createElement("td");
-      effortTd.appendChild(effortEl);
-      tr.appendChild(effortTd);
+      tr.append(tdWith(modelEl), tdWith(effortEl));
 
       agentRowsEl.appendChild(tr);
       agentRowsState.push({
@@ -1128,19 +1104,10 @@
   // review's folded haystack (name, summary, goal, sets, keywords,
   // phrases, layman line). Token order and extra words do not matter.
   function semanticMatch(entry, tokens, joined) {
-    if (entry.phraseFolds) {
-      for (var i = 0; i < entry.phraseFolds.length; i++) {
-        if (entry.phraseFolds[i].indexOf(joined) !== -1) {
-          return true;
-        }
-      }
-    }
-    for (var t = 0; t < tokens.length; t++) {
-      if (entry.searchFold.indexOf(tokens[t]) === -1) {
-        return false;
-      }
-    }
-    return true;
+    return (
+      !!entry.phraseFolds?.some((p) => p.includes(joined)) ||
+      tokens.every((t) => entry.searchFold.includes(t))
+    );
   }
 
   // The list is flat: one row per review, however many sets name it. A set
@@ -1150,33 +1117,19 @@
   var setChipButtons = [];
 
   function selectedReviewCount() {
-    var on = 0;
-    for (var i = 0; i < reviewEntries.length; i++) {
-      if (reviewEntries[i].toggleEl.checked) {
-        on++;
-      }
-    }
-    return on;
+    return reviewEntries.filter((e) => e.toggleEl.checked).length;
   }
 
   function refreshReviews() {
     var on = selectedReviewCount();
     var total = reviewEntries.length;
-    var shown = 0;
-    for (var i = 0; i < total; i++) {
-      if (!reviewEntries[i].rowEl.hidden) {
-        shown++;
-      }
-    }
+    var shown = reviewEntries.filter((e) => !e.rowEl.hidden).length;
     setText(
       $("reviewCount"),
       !total
         ? ""
         : (shown === total ? "" : `Showing ${fmtCount(shown)} of ${fmtCount(total)}. `) +
-            fmtCount(on) +
-            " of " +
-            fmtCount(total) +
-            " selected.",
+            `${fmtCount(on)} of ${fmtCount(total)} selected.`,
     );
     railReviewsEl.textContent = total ? `${fmtCount(on)}/${fmtCount(total)}` : "";
     railReviewsEl.parentElement.setAttribute(
@@ -1243,17 +1196,7 @@
     document.body.classList.toggle("has-detail", open);
   }
 
-  function clearSelection() {
-    selectedEntry = null;
-    for (var i = 0; i < reviewEntries.length; i++) {
-      reviewEntries[i].rowEl.classList.remove("selected");
-      reviewEntries[i].rowEl.removeAttribute("aria-current");
-      reviewEntries[i].nameEl.removeAttribute("aria-current");
-    }
-    syncDetail();
-  }
-
-  function selectReview(entry) {
+  function markSelectedRow(entry) {
     selectedEntry = entry;
     for (var i = 0; i < reviewEntries.length; i++) {
       var isSelected = reviewEntries[i] === entry;
@@ -1270,6 +1213,15 @@
         reviewEntries[i].nameEl.removeAttribute("aria-current");
       }
     }
+  }
+
+  function clearSelection() {
+    markSelectedRow(null);
+    syncDetail();
+  }
+
+  function selectReview(entry) {
+    markSelectedRow(entry);
     var review = entry.review || {};
     detailNameEl.textContent = review.name ? String(review.name) : "n/a";
     detailLaymanEl.textContent = review.layman ? String(review.layman) : "";
@@ -1287,8 +1239,7 @@
   }
 
   function setChip(name, label, count) {
-    var btn = mkEl("button", "", label);
-    btn.type = "button";
+    var btn = mkBtn("", label);
     // The visible count is visual context; name the total so a screen
     // reader hears "Acme, 12 reviews" through the pressed state (4.1.2).
     btn.setAttribute("aria-label", `${label}, ${fmtCount(count)} reviews`);
@@ -1364,20 +1315,16 @@
       var reviewName = String(review.name);
 
       var rowEl = document.createElement("li");
-      var toggleEl = document.createElement("input");
-      toggleEl.type = "checkbox";
-      toggleEl.setAttribute("aria-label", `Include review ${reviewName}`);
-      toggleEl.checked =
+      var toggleEl = mkCheck(
+        `Include review ${reviewName}`,
         hasLoadedReviews && Object.hasOwn(previousSelection, reviewName)
           ? previousSelection[reviewName]
-          : true;
-      rowEl.appendChild(toggleEl);
+          : true,
+      );
 
       // The name is a real button: it is the keyboard's way into the detail.
-      var nameBtn = mkEl("button", "r-name", reviewName);
-      nameBtn.type = "button";
+      var nameBtn = mkBtn("r-name", reviewName);
       nameBtn.title = reviewName;
-      rowEl.appendChild(nameBtn);
 
       // The summary is a real button, not a span with a click handler:
       // the row's click area already opened the detail for a pointer, but
@@ -1398,7 +1345,7 @@
         "aria-label",
         `Show details for ${reviewName}: ${summaryEl.textContent}`,
       );
-      rowEl.appendChild(summaryEl);
+      rowEl.append(toggleEl, nameBtn, summaryEl);
 
       var haystack = [
         entry.groups.join(" "),
@@ -1452,12 +1399,7 @@
   function summaryParts() {
     var on = selectedReviewCount();
     var total = reviewEntries.length;
-    var included = 0;
-    for (var i = 0; i < agentRowsState.length; i++) {
-      if (agentRowsState[i].includeEl.checked) {
-        included++;
-      }
-    }
+    var included = agentRowsState.filter((r) => r.includeEl.checked).length;
     var jobs = clampJobs(parseIntOr(jobsEl.value, 1));
     var loops = parseIntOr(maxLoopsEl.value, 0);
     return {
@@ -1554,10 +1496,7 @@
     confirmRow("Agents", `${sentenceCase(s.agents)}, ${s.pace}.`);
     confirmRow("Changes", s.changes);
     confirmRow("Command", argvPreviewEl.textContent || "");
-    confirmWarnEl.textContent = "";
-    for (var i = 0; i < warnings.length; i++) {
-      confirmWarnEl.appendChild(mkEl("li", "", warnings[i]));
-    }
+    confirmWarnEl.replaceChildren(...warnings.map((w) => mkEl("li", "", w)));
     confirmGoEl.textContent = s.unsafe.length ? "Start with safeguards off" : "Start run";
     confirmGoEl.classList.toggle("unsafe", s.unsafe.length > 0);
     openDialog(confirmDialogEl, launchBtnEl);
@@ -1641,16 +1580,18 @@
   function copyText(text, done) {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(
-        () => {
-          done(true);
-        },
-        () => {
-          done(fallbackCopy(text));
-        },
+        () => done(true),
+        () => done(fallbackCopy(text)),
       );
     } else {
       done(fallbackCopy(text));
     }
+  }
+
+  function copyToStatus(text, statusEl, okMsg, failMsg) {
+    copyText(text, (ok) => {
+      statusEl.textContent = ok ? okMsg : failMsg;
+    });
   }
 
   function copyPrompt() {
@@ -1658,11 +1599,12 @@
     if (!text) {
       return;
     }
-    copyText(text, (ok) => {
-      promptStatusEl.textContent = ok
-        ? "Prompt copied."
-        : "Copy failed - select the prompt text and copy it manually.";
-    });
+    copyToStatus(
+      text,
+      promptStatusEl,
+      "Prompt copied.",
+      "Copy failed - select the prompt text and copy it manually.",
+    );
   }
 
   function previewSuggestions() {
@@ -1685,13 +1627,9 @@
             var name = suggestion.name ? String(suggestion.name) : "n/a";
             pendingSuggestions.push(name);
             var li = document.createElement("li");
-            var includeEl = mkEl("input", "suggestion-include");
-            includeEl.type = "checkbox";
-            includeEl.checked = true;
-            includeEl.setAttribute("aria-label", `Include ${name}`);
+            var includeEl = mkCheck(`Include ${name}`, true, "suggestion-include");
             pendingSuggestionChecks.push({ name: name, el: includeEl });
-            li.appendChild(includeEl);
-            li.appendChild(mkEl("span", "suggestion-name", name));
+            li.append(includeEl, mkEl("span", "suggestion-name", name));
             if (suggestion.reason) {
               li.appendChild(mkEl("span", "suggestion-reason", String(suggestion.reason)));
             }
@@ -1699,10 +1637,7 @@
               mkEl(
                 "span",
                 "suggestion-weight",
-                "weight " +
-                  (suggestion.weight === null || suggestion.weight === undefined
-                    ? "n/a"
-                    : fmtCount(suggestion.weight)),
+                "weight " + (suggestion.weight == null ? "n/a" : fmtCount(suggestion.weight)),
               ),
             );
             suggestListEl.appendChild(li);
@@ -1722,9 +1657,7 @@
           suggestStatusEl.textContent = `Could not preview suggestions: ${err?.message || "request failed"}`;
         },
       )
-      .then(() => {
-        updateSuggestPreviewState();
-      });
+      .then(updateSuggestPreviewState);
   }
 
   function applySuggestions() {
@@ -1745,12 +1678,7 @@
     // checked reviews and everything else is cleared. A suggestion the list
     // does not hold cannot be checked, and if none of them is in the list
     // the selection is left alone: clearing it would run the default set.
-    var matched = 0;
-    for (var m = 0; m < reviewEntries.length; m++) {
-      if (wanted[reviewEntries[m].review.name]) {
-        matched++;
-      }
-    }
+    var matched = reviewEntries.filter((e) => wanted[e.review.name]).length;
     if (!matched) {
       suggestStatusEl.textContent =
         "None of the ticked suggestions is in the review list; the selection is unchanged.";
@@ -1762,8 +1690,7 @@
     refreshReviews();
     scheduleArgvPreview();
     suggestStatusEl.textContent =
-      "Selected " +
-      matched +
+      `Selected ${matched}` +
       (pluralCategory(matched) === "one" ? " suggested review" : " suggested reviews") +
       " and cleared the rest.";
   }
@@ -2046,16 +1973,7 @@
     }
     var L = ensureLive();
     if (ev.ev === "web_meta") {
-      if (ev.run_id) {
-        L.runId = ev.run_id;
-      }
-      if (typeof ev.paused === "boolean") {
-        L.paused = ev.paused;
-      }
-      if (typeof ev.running === "boolean") {
-        L.running = ev.running;
-      }
-      renderLive();
+      applyLiveMeta(ev);
       return;
     }
     if (ev.ev === "web_done") {
@@ -2207,12 +2125,7 @@
 
   function laneDisplay(lane) {
     var label = lane.agent || "agent";
-    var same = 0;
-    for (var i = 0; i < live.laneOrd.length; i++) {
-      if (live.lanes[live.laneOrd[i]].agent === lane.agent) {
-        same++;
-      }
-    }
+    var same = live.laneOrd.filter((k) => live.lanes[k].agent === lane.agent).length;
     if (same > 1 && lane.dir) {
       var base = lane.dir.split("/").filter(Boolean).pop();
       if (base) {
@@ -2281,7 +2194,7 @@
       setText(ui.cells[3], fmtCount(lane.done));
       setText(ui.cells[4], fmtCount(lane.failed));
       ui.cells[4].classList.toggle("bad", lane.failed > 0);
-      setText(ui.cells[5], fmtTokens(lane.tokens + lane.liveTokens));
+      setText(ui.cells[5], fmtCount(lane.tokens + lane.liveTokens));
       setText(ui.cells[6], lane.rate > 0 ? fmtCount(lane.rate) : "n/a");
       ui.tr.classList.toggle("idle", !lane.review);
     }
@@ -2316,8 +2229,7 @@
 
   function buildLiveTabs() {
     for (var i = 0; i < LIVE_TABS.length; i++) {
-      var btn = mkEl("button", "", LIVE_TABS[i][1]);
-      btn.type = "button";
+      var btn = mkBtn("", LIVE_TABS[i][1]);
       var n = mkEl("span", "n");
       n.setAttribute("aria-hidden", "true");
       btn.appendChild(n);
@@ -2357,7 +2269,7 @@
     }
     var tally = { all: 0, running: 0, failed: 0, ok: 0 };
     var shown = 0;
-    var wanted = new Set();
+    var wantedNodes = new Set();
     for (var r = 0; r < live.reviewOrd.length; r++) {
       var name = live.reviewOrd[r];
       var rev = live.reviews[name];
@@ -2369,7 +2281,6 @@
       if (live.tab !== "all" && live.tab !== bucket) {
         continue;
       }
-      wanted.add(name);
       var row = liveReviewRows.get(name);
       if (!row) {
         var li = document.createElement("li");
@@ -2381,6 +2292,7 @@
         row = { li: li, st: st, nm: nm, by: by };
         liveReviewRows.set(name, row);
       }
+      wantedNodes.add(row.li);
       row.li.setAttribute("data-s", rev.status || "");
       row.li.className = bucket === "failed" ? "bad" : "";
       setText(
@@ -2400,10 +2312,6 @@
     // Rows the tab now hides leave the DOM here; their nodes stay
     // cached above for the tab that shows them again. Dropping the
     // hidden rows keeps the visible list exactly the shown set.
-    var wantedNodes = new Set();
-    for (var wName of wanted) {
-      wantedNodes.add(liveReviewRows.get(wName).li);
-    }
     for (var child of Array.from(liveReviewListEl.children)) {
       if (!wantedNodes.has(child)) {
         child.remove();
@@ -2574,11 +2482,11 @@
       );
       setMeter((100 * (t.done - t.failed)) / t.of, (100 * t.failed) / t.of);
     }
-    countTo(statDoneEl, t.done, fmtCount);
-    countTo(statFailEl, t.failed, fmtCount);
+    statDoneEl.textContent = fmtCount(t.done);
+    statFailEl.textContent = fmtCount(t.failed);
     statFailEl.classList.toggle("bad", t.failed > 0);
-    countTo(statRunEl, t.running, fmtCount);
-    countTo(statTokEl, t.tokens, fmtTokens);
+    statRunEl.textContent = fmtCount(t.running);
+    statTokEl.textContent = fmtCount(t.tokens);
     var left = t.of - t.done - t.running;
     liveWaitingEl.textContent = L.running && left > 0 ? `${fmtCount(left)} not started yet.` : "";
     // The tab says how the run is going while the reader is elsewhere.
@@ -2711,10 +2619,7 @@
           rows.length !== row.options.length ||
           rows.some((item, i) => item.ID !== row.options[i].value)
         ) {
-          row.replaceChildren();
-          rows.forEach((item) => {
-            row.add(new Option(item.Summary, item.ID));
-          });
+          row.replaceChildren(...rows.map((item) => new Option(item.Summary, item.ID)));
           row.value = menu.Selected;
         } else {
           rows.forEach((item, i) => {
@@ -2728,10 +2633,7 @@
           (section === "Workers" ? "No isolated workers. Choose jobs to change concurrency." : "");
         $("controlHistory").textContent = (data.history || []).join("\n") || "No changes yet.";
         if (changed) {
-          action.replaceChildren();
-          actions.forEach((item) => {
-            action.add(new Option(item.Label, item.Action));
-          });
+          action.replaceChildren(...actions.map((item) => new Option(item.Label, item.Action)));
           editAction();
         }
         apply.disabled = data.finished || !actions.length;
@@ -2744,17 +2646,13 @@
       });
   }
 
-  panel.addEventListener("toggle", () => {
-    refreshControls(true);
-  });
+  panel.addEventListener("toggle", () => refreshControls(true));
   $("controlTabs")
     .querySelectorAll("button")
     .forEach((button) => {
       button.addEventListener("click", () => {
-        $("controlTabs")
-          .querySelector('[aria-pressed="true"]')
-          .setAttribute("aria-pressed", "false");
-        button.setAttribute("aria-pressed", "true");
+        setPressed($("controlTabs").querySelector('[aria-pressed="true"]'), false);
+        setPressed(button, true);
         section = button.textContent;
         $("controlSetsLabel").hidden = section !== "Reviews";
         row.replaceChildren();
@@ -2765,9 +2663,7 @@
     row.replaceChildren();
     refreshControls(true);
   });
-  row.addEventListener("change", () => {
-    refreshControls(true);
-  });
+  row.addEventListener("change", () => refreshControls(true));
   action.addEventListener("change", editAction);
   // Editing the target or value after the ask changes what the second
   // click would send, so it takes the ask back the way changing the
@@ -2887,13 +2783,14 @@
     if (typeof d.paused === "boolean") {
       L.paused = d.paused;
     }
-    if (d.runId) {
-      L.runId = d.runId;
+    var runId = d.runId || d.run_id;
+    if (runId) {
+      L.runId = runId;
     }
     if (d.argv?.length) {
       L.argv = d.argv;
     }
-    if (d.lastCode !== null && d.lastCode !== undefined) {
+    if (d.lastCode != null) {
       L.lastCode = d.lastCode;
     }
     renderLive();
@@ -2929,18 +2826,10 @@
     // an SSE subscriber for each connection. The connection itself stays up
     // between runs (web_done does not close it), so only a new launch resets.
     if (live) {
-      if (live.es) {
-        live.es.close();
-      }
-      if (live.pollTimer) {
-        clearInterval(live.pollTimer);
-      }
-      if (live.tickTimer) {
-        clearInterval(live.tickTimer);
-      }
-      if (live.renderTimer) {
-        clearTimeout(live.renderTimer);
-      }
+      live.es?.close();
+      clearInterval(live.pollTimer);
+      clearInterval(live.tickTimer);
+      clearTimeout(live.renderTimer);
     }
     resetLiveUi();
     $("clearWorker").hidden = true;
@@ -3012,7 +2901,11 @@
     // One key per Start click: a retry of this POST after a lost response
     // replays the server's acceptance instead of starting the run twice.
     // A fresh click (launchBusy cleared) mints a new key.
-    apiPost("/api/v1/runs", { state: collectState() }, { "Idempotency-Key": newIdempotencyKey("launch") })
+    apiPost(
+      "/api/v1/runs",
+      { state: collectState() },
+      { "Idempotency-Key": newIdempotencyKey("launch") },
+    )
       .then(
         (data) => {
           resetLiveForLaunch(data?.argv || []);
@@ -3069,13 +2962,11 @@
 
   function sectionFromHash() {
     var name = String(location.hash || "").replace(/^#/, "");
-    var panels = document.querySelectorAll("[data-panel]");
-    for (var i = 0; i < panels.length; i++) {
-      if (panels[i].getAttribute("data-panel") === name) {
-        return name;
-      }
-    }
-    return "reviews";
+    return Array.from(document.querySelectorAll("[data-panel]")).some(
+      (p) => p.getAttribute("data-panel") === name,
+    )
+      ? name
+      : "reviews";
   }
 
   function renderSection(name, focusHeading) {
@@ -3130,13 +3021,11 @@
     }
   });
 
-  window.addEventListener("hashchange", () => {
-    renderSection(sectionFromHash());
-  });
+  window.addEventListener("hashchange", () => renderSection(sectionFromHash()));
 
   // Any state change refreshes the argv preview, debounced. The filter box
   // is view-local and the directory applies on Reload, so neither schedules.
-  document.addEventListener("input", (ev) => {
+  function onFieldEvent(ev, isChange) {
     if (ev.target === reviewFilterEl) {
       applyFilter();
       return;
@@ -3144,22 +3033,16 @@
     if (ev.target === dirInputEl) {
       return;
     }
+    if (isChange) {
+      if (ev.target === jobsEl) {
+        jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1)));
+      }
+      syncSwitches();
+    }
     scheduleArgvPreview();
-  });
-  document.addEventListener("change", (ev) => {
-    if (ev.target === reviewFilterEl) {
-      applyFilter();
-      return;
-    }
-    if (ev.target === dirInputEl) {
-      return;
-    }
-    if (ev.target === jobsEl) {
-      jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1)));
-    }
-    syncSwitches();
-    scheduleArgvPreview();
-  });
+  }
+  document.addEventListener("input", (ev) => onFieldEvent(ev, false));
+  document.addEventListener("change", (ev) => onFieldEvent(ev, true));
 
   $("dirForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -3168,14 +3051,12 @@
   $("errorDismiss").addEventListener("click", hideError);
 
   document.querySelectorAll("[data-section]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      switchSection(btn.getAttribute("data-section"), true);
-    });
+    btn.addEventListener("click", () => switchSection(btn.getAttribute("data-section"), true));
   });
   document.querySelectorAll("[data-mode-btn]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      switchSection(btn.getAttribute("data-mode-btn") === "run" ? "live" : lastConfigSection, true);
-    });
+    btn.addEventListener("click", () =>
+      switchSection(btn.getAttribute("data-mode-btn") === "run" ? "live" : lastConfigSection, true),
+    );
   });
 
   // A row's own checkbox, and the copy of it in the detail column.
@@ -3216,19 +3097,16 @@
     if (!text) {
       return;
     }
-    copyText(text, (ok) => {
-      branchCmdStatusEl.textContent = ok
-        ? "Copied."
-        : "Copy failed — select the commands and copy them manually.";
-    });
+    copyToStatus(
+      text,
+      branchCmdStatusEl,
+      "Copied.",
+      "Copy failed — select the commands and copy them manually.",
+    );
   });
 
-  $("reviewsAllOn").addEventListener("click", () => {
-    setAllReviews(true);
-  });
-  $("reviewsAllOff").addEventListener("click", () => {
-    setAllReviews(false);
-  });
+  $("reviewsAllOn").addEventListener("click", () => setAllReviews(true));
+  $("reviewsAllOff").addEventListener("click", () => setAllReviews(false));
 
   suggestAgentEl.addEventListener("change", () => {
     updateSuggestPreviewState();
@@ -3265,12 +3143,8 @@
     }
     scheduleArgvPreview();
   }
-  $("jobsDec").addEventListener("click", () => {
-    stepJobs(-1);
-  });
-  $("jobsInc").addEventListener("click", () => {
-    stepJobs(1);
-  });
+  $("jobsDec").addEventListener("click", () => stepJobs(-1));
+  $("jobsInc").addEventListener("click", () => stepJobs(1));
   reviewsClearFilterEl.addEventListener("click", () => {
     reviewFilterEl.value = "";
     activeSet = "";
@@ -3318,19 +3192,11 @@
     renderLive();
     liveControl("stop");
   });
-  liveBackBtnEl.addEventListener("click", () => {
-    switchSection(lastConfigSection, true);
-  });
-  liveRerunBtnEl.addEventListener("click", () => {
-    // Same gates and confirmation as Start run: relaunching is launching.
-    askOrLaunch();
-  });
-  liveFeedAllBtnEl.addEventListener("click", () => {
-    setLiveFeedFilter("all");
-  });
-  liveFeedErrBtnEl.addEventListener("click", () => {
-    setLiveFeedFilter("err");
-  });
+  liveBackBtnEl.addEventListener("click", () => switchSection(lastConfigSection, true));
+  // Same gates and confirmation as Start run: relaunching is launching.
+  liveRerunBtnEl.addEventListener("click", askOrLaunch);
+  liveFeedAllBtnEl.addEventListener("click", () => setLiveFeedFilter("all"));
+  liveFeedErrBtnEl.addEventListener("click", () => setLiveFeedFilter("err"));
   liveFeedPauseBtnEl.addEventListener("click", () => {
     if (!live) {
       return;
@@ -3341,12 +3207,7 @@
     // arrived while they read (WCAG 4.1.3). The unpaused label stays
     // short: it is the state the button is in most of the run.
     if (live.feedPaused) {
-      var waiting = 0;
-      for (var i = 0; i < live.feed.length; i++) {
-        if (liveFeedMatches(live.feed[i])) {
-          waiting++;
-        }
-      }
+      var waiting = live.feed.filter(liveFeedMatches).length;
       liveFeedPauseBtnEl.textContent = `Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`;
     } else {
       liveFeedPauseBtnEl.textContent = "Pause feed";
@@ -3378,23 +3239,20 @@
       ret.focus();
     }
   }
-  resultCloseEl.addEventListener("click", () => {
-    closeDialog(resultPanelEl);
-  });
-  confirmCancelEl.addEventListener("click", () => {
-    closeDialog(confirmDialogEl);
-  });
+  resultCloseEl.addEventListener("click", () => closeDialog(resultPanelEl));
+  confirmCancelEl.addEventListener("click", () => closeDialog(confirmDialogEl));
   confirmGoEl.addEventListener("click", () => {
     closeDialog(confirmDialogEl);
     launchRun();
   });
-  $("argvCopy").addEventListener("click", () => {
-    copyText(argvPreviewEl.textContent || "", (ok) => {
-      footerStatusEl.textContent = ok
-        ? "Command copied."
-        : "Copy failed: select the command and copy it manually.";
-    });
-  });
+  $("argvCopy").addEventListener("click", () =>
+    copyToStatus(
+      argvPreviewEl.textContent || "",
+      footerStatusEl,
+      "Command copied.",
+      "Copy failed: select the command and copy it manually.",
+    ),
+  );
   buildLiveTabs();
   syncSwitches();
   // logos.js is async: when it lands after agent marks were drawn with

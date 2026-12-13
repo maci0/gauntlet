@@ -201,41 +201,33 @@ func init() {
 		return
 	}
 	runtime.LockOSThread()
-	var roots []string
-	var err error
-	if !sandboxLaunchExpected() {
-		err = errors.New("invalid sandbox launch")
-	} else if len(os.Args) < 5 {
-		err = fmt.Errorf("invalid sandbox launch")
-	} else {
-		var raw []byte
-		raw, err = base64.RawStdEncoding.DecodeString(os.Args[2])
-		if err == nil {
-			err = json.Unmarshal(raw, &roots)
-		}
-		if err == nil && !filepath.IsAbs(os.Args[3]) {
-			err = fmt.Errorf("invalid sandbox launch")
-		}
-		if err == nil {
-			for _, root := range roots {
-				if !filepath.IsAbs(root) {
-					err = fmt.Errorf("invalid sandbox launch")
-					break
-				}
-			}
-		}
-		if err == nil {
-			err = enforceSandbox(roots)
-		}
-		if err == nil {
-			err = syscall.Exec(os.Args[3], os.Args[4:], os.Environ())
-		}
-	}
+	err := runSandboxExec()
 	if err == nil {
 		err = errors.New("invalid sandbox launch")
 	}
 	fmt.Fprintf(os.Stderr, "sandbox: agent not started: %s\n", runx.FirstLine(err.Error()))
 	os.Exit(125)
+}
+
+func runSandboxExec() error {
+	if !sandboxLaunchExpected() || len(os.Args) < 5 {
+		return errors.New("invalid sandbox launch")
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(os.Args[2])
+	if err != nil {
+		return err
+	}
+	var roots []string
+	if err := json.Unmarshal(raw, &roots); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(os.Args[3]) || slices.ContainsFunc(roots, func(r string) bool { return !filepath.IsAbs(r) }) {
+		return errors.New("invalid sandbox launch")
+	}
+	if err := enforceSandbox(roots); err != nil {
+		return err
+	}
+	return syscall.Exec(os.Args[3], os.Args[4:], os.Environ())
 }
 
 // SandboxSupport reports whether this host can confine an agent's filesystem

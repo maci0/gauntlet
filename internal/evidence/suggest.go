@@ -2071,12 +2071,17 @@ func openPeek(root *os.Root, rel string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		f.Close()
-		if err != nil {
-			return nil, err
+	ok := false
+	defer func() {
+		if !ok {
+			f.Close()
 		}
+	}()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
 		return nil, os.ErrInvalid
 	}
 	// Clearing O_NONBLOCK is load-bearing, not tidiness: if it fails, the
@@ -2085,20 +2090,18 @@ func openPeek(root *os.Root, rel string) (*os.File, error) {
 	// f.Fd()'s own SetBlocking() syscall before SetNonblock.
 	raw, err := f.SyscallConn()
 	if err != nil {
-		f.Close()
 		return nil, err
 	}
 	var setErr error
 	if err := raw.Control(func(fd uintptr) {
 		setErr = syscall.SetNonblock(int(fd), false)
 	}); err != nil {
-		f.Close()
 		return nil, err
 	}
 	if setErr != nil {
-		f.Close()
 		return nil, setErr
 	}
+	ok = true
 	return f, nil
 }
 

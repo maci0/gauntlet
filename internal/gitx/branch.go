@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -108,13 +109,9 @@ func (r *Repo) Branches(ctx context.Context) ([]string, error) {
 		}
 		return nil, err
 	}
-	var names []string
-	for _, name := range all {
-		if !strings.HasPrefix(name, LaneBranchPrefix) && !strings.HasPrefix(name, StackBranchPrefix) {
-			names = append(names, name)
-		}
-	}
-	return names, nil
+	return slices.DeleteFunc(all, func(name string) bool {
+		return strings.HasPrefix(name, LaneBranchPrefix) || strings.HasPrefix(name, StackBranchPrefix)
+	}), nil
 }
 
 // localRefNames lists the short names of the local branches matching the given
@@ -955,19 +952,23 @@ func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message st
 	return mr
 }
 
+func (r *Repo) updateRef(ctx context.Context, action, ref string, args ...string) error {
+	if out, err := r.run(ctx, gitNormal, append([]string{"update-ref", "--no-deref"}, args...)...); err != nil {
+		return withDetail(fmt.Errorf("%s %s: %w", action, ref, err), out)
+	}
+	return nil
+}
+
 // advanceJobsTarget records tip on the side ref. The expected old value is
 // the squash base when that ref already existed, and the all-zero id when
 // this commit creates it.
 func (r *Repo) advanceJobsTarget(ctx context.Context, branch, baseRef, base, tip string) error {
+	ref := JobsTargetRef(branch)
 	old := ""
-	if baseRef == JobsTargetRef(branch) {
+	if baseRef == ref {
 		old = base
 	}
-	out, err := r.run(ctx, gitNormal, "update-ref", "--no-deref", JobsTargetRef(branch), tip, old)
-	if err != nil {
-		return withDetail(fmt.Errorf("cannot record %s: %w", JobsTargetRef(branch), err), out)
-	}
-	return nil
+	return r.updateRef(ctx, "cannot record", ref, ref, tip, old)
 }
 
 // AttachJobsTarget points the local branch at the parked tip once this
@@ -1018,11 +1019,8 @@ func (r *Repo) attachJobsTarget(ctx context.Context, branch, tip, knownBase stri
 	if ffErr != nil {
 		return ffErr
 	}
-	out, err := r.run(context.WithoutCancel(ctx), gitNormal, "update-ref", "--no-deref", "-d", JobsTargetRef(branch), tip)
-	if err != nil {
-		return withDetail(fmt.Errorf("cannot clear %s: %w", JobsTargetRef(branch), err), out)
-	}
-	return nil
+	sideRef := JobsTargetRef(branch)
+	return r.updateRef(context.WithoutCancel(ctx), "cannot clear", sideRef, "-d", sideRef, tip)
 }
 
 var errRefMoved = errors.New("ref moved")
@@ -1058,11 +1056,7 @@ func (r *Repo) fastForwardRef(ctx context.Context, ref, tip string) error {
 	if _, err := r.run(ctx, gitQuick, "merge-base", "--is-ancestor", "--", old, tip); err != nil {
 		return fmt.Errorf("%s has commits the landing does not contain", ref)
 	}
-	out, err := r.run(ctx, gitNormal, "update-ref", "--no-deref", ref, tip, old)
-	if err != nil {
-		return withDetail(fmt.Errorf("cannot advance %s: %w", ref, err), out)
-	}
-	return nil
+	return r.updateRef(ctx, "cannot advance", ref, ref, tip, old)
 }
 
 // BranchUpstream returns the remote name and its full destination ref.
@@ -1079,17 +1073,9 @@ func (r *Repo) BranchUpstream(ctx context.Context, branch string) (remote, ref s
 			return
 		}
 		f0, rest, ok0 := bytes.Cut(line, []byte("\t"))
-		if !ok0 || string(f0) != target {
-			return
-		}
 		f1, f2, ok1 := bytes.Cut(rest, []byte("\t"))
-		if !ok1 || bytes.IndexByte(f2, '\t') >= 0 {
-			return
-		}
-		if len(f1) == 0 || string(f1) == "." {
-			return
-		}
-		if string(f2) == "" || !bytes.HasPrefix(f2, []byte("refs/heads/")) {
+		if !ok0 || !ok1 || string(f0) != target || bytes.IndexByte(f2, '\t') >= 0 ||
+			len(f1) == 0 || string(f1) == "." || !bytes.HasPrefix(f2, []byte("refs/heads/")) {
 			return
 		}
 		remoteName, upstreamRef = string(f1), string(f2)

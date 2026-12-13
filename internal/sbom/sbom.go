@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -161,10 +162,7 @@ func Merge(perBinary [][]Module) ([]Module, error) {
 			seen[m.Path] = m
 		}
 	}
-	out := make([]Module, 0, len(seen))
-	for _, m := range seen {
-		out = append(out, m)
-	}
+	out := slices.Collect(maps.Values(seen))
 	slices.SortFunc(out, func(a, b Module) int { return strings.Compare(a.Path, b.Path) })
 	return out, nil
 }

@@ -86,26 +86,23 @@ func decodeWebState(w http.ResponseWriter, r *http.Request) (webState, bool) {
 		return webState{}, false
 	}
 	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(body, &probe); err != nil {
-		writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid state: %v", err))
-		return webState{}, false
-	}
-	if _, wrapped := probe["state"]; wrapped {
-		var cw struct {
-			State webState `json:"state"`
-		}
-		if err := decodeWebStrict(body, &cw); err != nil {
-			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid state: %v", err))
-			return webState{}, false
-		}
-		return cw.State, true
-	}
+	err := json.Unmarshal(body, &probe)
 	var st webState
-	if err := decodeWebStrict(body, &st); err != nil {
+	if err == nil {
+		if _, wrapped := probe["state"]; wrapped {
+			var cw struct {
+				State webState `json:"state"`
+			}
+			err = decodeWebStrict(body, &cw)
+			st = cw.State
+		} else {
+			err = decodeWebStrict(body, &st)
+		}
+	}
+	if err != nil {
 		writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid state: %v", err))
 		// A refused decode leaves st half-filled (a bad seed pointer, a
-		// +Inf usageLimit): hand back the zero state the wrapper branch
-		// returns, so no caller can act on a partial decode by mistake.
+		// +Inf usageLimit): hand back the zero state so no caller can act on a partial decode by mistake.
 		return webState{}, false
 	}
 	return st, true
@@ -279,13 +276,7 @@ func (s *webServer) handleWebSuggestPreview(w http.ResponseWriter, r *http.Reque
 			writeWebError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		filtered := pool[:0]
-		for _, n := range pool {
-			if !excluded[n] {
-				filtered = append(filtered, n)
-			}
-		}
-		pool = filtered
+		pool = filterExcluded(pool, excluded)
 	}
 	// The file-signal suggester, previewed for free: same call the runner
 	// makes at launch (internal/runner/suggest.go), pool minus excludes.
@@ -363,20 +354,10 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	agents := opts.agents
-	if len(agents) == 0 {
-		agents = agent.Installed()
-	}
-	if opts.needsAgents() {
-		if len(agents) == 0 {
-			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("No auto-detectable agents found in PATH. Install one of: %s, "+
-				"or name an agent explicitly with --agents.", strings.Join(agent.Valid, ", ")))
-			return
-		}
-		if missing := missingAgentTool(agents, opts.bin); missing != "" {
-			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("Required tool not found in PATH: %s", missing))
-			return
-		}
+	agents, _, errMsg := resolveRunAgents(opts)
+	if errMsg != "" {
+		writeWebError(w, http.StatusBadRequest, errMsg)
+		return
 	}
 	// An agent suggester is launched by planReviews and resolves its
 	// definition from the registry, so this one path configures agents —
@@ -531,9 +512,7 @@ func (s *webServer) replayLocked(w http.ResponseWriter, l *webIdempotencyLedger,
 // bytes are the exact envelope the first attempt returned, so a replay is
 // indistinguishable from the lost original.
 func writeWebLaunchResponse(w http.ResponseWriter, status int, body []byte) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	writeWebJSONHeaders(w)
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

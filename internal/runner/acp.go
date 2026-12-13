@@ -461,6 +461,10 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 		stage = n
 		stageKey = strconv.Itoa(n)
 	}
+	sendStage := func(n int, method string, params any) error {
+		setStage(n)
+		return request(stage, method, params)
+	}
 	session := ""
 	sessionMethod := "session/new"
 	sessionParams := map[string]any{"cwd": dir, "mcpServers": []any{}}
@@ -622,8 +626,7 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			}
 			if stage == 2 && msg.Error.Code == -32000 && authMethod != "" && !triedAuthentication {
 				triedAuthentication = true
-				setStage(7)
-				if err := request(stage, "authenticate", map[string]string{"methodId": authMethod}); err != nil {
+				if err := sendStage(7, "authenticate", map[string]string{"methodId": authMethod}); err != nil {
 					return err
 				}
 				continue
@@ -644,15 +647,13 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 				return fmt.Errorf("%w: %s", errACPAuthenticationRequired, acpErrorText(message))
 			}
 			if stage == 6 && msg.Error.Code == -32601 && legacyModeAdvertised {
-				setStage(8)
-				if err := request(stage, "session/set_mode", map[string]string{"sessionId": session, "modeId": mode}); err != nil {
+				if err := sendStage(8, "session/set_mode", map[string]string{"sessionId": session, "modeId": mode}); err != nil {
 					return err
 				}
 				continue
 			}
 			if stage == 3 && msg.Error.Code == -32601 && legacyModelAdvertised {
-				setStage(9)
-				if err := request(stage, "session/set_model", map[string]string{"sessionId": session, "modelId": model}); err != nil {
+				if err := sendStage(9, "session/set_model", map[string]string{"sessionId": session, "modelId": model}); err != nil {
 					return err
 				}
 				continue
@@ -722,7 +723,6 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			if requireResume && !canResume && !result.Capabilities.LoadSession {
 				return errACPResumeUnsupported
 			}
-			setStage(2)
 			if resume != "" {
 				if canResume {
 					sessionMethod = "session/resume"
@@ -733,12 +733,11 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 				}
 				sessionParams["sessionId"] = resume
 			}
-			if err := request(stage, sessionMethod, sessionParams); err != nil {
+			if err := sendStage(2, sessionMethod, sessionParams); err != nil {
 				return err
 			}
 		case 7:
-			setStage(2)
-			if err := request(stage, sessionMethod, sessionParams); err != nil {
+			if err := sendStage(2, sessionMethod, sessionParams); err != nil {
 				return err
 			}
 		case 2:
@@ -768,18 +767,16 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			if session == "" {
 				return errors.New("ACP session has no id")
 			}
-			for _, available := range result.Modes.Available {
-				if available.ID == mode && mode != "" {
-					legacyModeAdvertised = true
-					break
-				}
-			}
-			for _, available := range result.Models.Available {
-				if available.ID == model && model != "" {
-					legacyModelAdvertised = true
-					break
-				}
-			}
+			legacyModeAdvertised = mode != "" && slices.ContainsFunc(result.Modes.Available, func(a struct {
+				ID string `json:"id"`
+			}) bool {
+				return a.ID == mode
+			})
+			legacyModelAdvertised = model != "" && slices.ContainsFunc(result.Models.Available, func(a struct {
+				ID string `json:"modelId"`
+			}) bool {
+				return a.ID == model
+			})
 			if sessionID != nil {
 				sessionID(session)
 			}

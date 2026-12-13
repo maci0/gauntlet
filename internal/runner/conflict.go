@@ -279,10 +279,7 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	}
 	defer r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
 	spec := lease.spec
-	timeout := conflictTimeout
-	if live := r.liveLimits().timeout; live > 0 {
-		timeout = min(live, conflictTimeout)
-	}
+	timeout := capTimeout(r.liveLimits().timeout, conflictTimeout)
 	// Build the prompt once: ConflictPrompt re-runs ConflictNamed (a
 	// Sanitize per path) and re-joins the rule text, and the launch below
 	// needs the same string BuildCmd just embedded.

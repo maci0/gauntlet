@@ -74,25 +74,19 @@ func escapeMarkers(body string) string {
 // re-forming a marker is delivered rewritten rather than never delivered.
 const markerEscapePasses = 8
 
-var (
-	reportStartRe = regexp.MustCompile(`^(For each finding include:|Output format:)\s*$`)
-	importantRe   = regexp.MustCompile(`^Important:\s*$`)
-)
+// hasHeadingLine reports whether line is prefix followed only by ASCII
+// whitespace (matching ^<prefix>\s*$ without compiling a regexp).
+func hasHeadingLine(line, prefix string) bool {
+	rest, ok := strings.CutPrefix(line, prefix)
+	return ok && strings.Trim(rest, " \t\n\f\r") == ""
+}
 
-// isReportStart and isImportantLine gate the anchored regexes above on
-// their literal prefixes: a line not carrying one can never match, and
-// most prompt lines carry neither, so the regex engine sees only the
-// handful of lines that could match.
 func isReportStart(line string) bool {
-	return (strings.HasPrefix(line, "For each finding include:") ||
-		strings.HasPrefix(line, "Output format:")) && reportStartRe.MatchString(line)
+	return hasHeadingLine(line, "For each finding include:") || hasHeadingLine(line, "Output format:")
 }
 
 func isImportantLine(line string) bool {
-	if !strings.HasPrefix(line, "Important:") {
-		return false
-	}
-	return importantRe.MatchString(line)
+	return hasHeadingLine(line, "Important:")
 }
 
 // suggestSpaceRune reports whether r is whitespace the suggestion protocol

@@ -706,15 +706,12 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		if !e.Start.IsZero() {
 			started = startCell(e.Start, loc)
 		}
-		cols[0].cells = append(cols[0].cells, e.RunID)
-		cols[1].cells = append(cols[1].cells, started)
-		cols[2].cells = append(cols[2].cells, dur)
-		cols[3].cells = append(cols[3].cells, strconv.Itoa(e.Loops))
-		cols[4].cells = append(cols[4].cells, strconv.Itoa(e.OK))
-		cols[5].cells = append(cols[5].cells, strconv.Itoa(bad))
-		cols[6].cells = append(cols[6].cells, tokens)
-		cols[7].cells = append(cols[7].cells, lines)
-		cols[8].cells = append(cols[8].cells, strings.Join(dirs, ","))
+		for i, v := range [...]string{
+			e.RunID, started, dur, strconv.Itoa(e.Loops), strconv.Itoa(e.OK),
+			strconv.Itoa(bad), tokens, lines, strings.Join(dirs, ","),
+		} {
+			cols[i].cells = append(cols[i].cells, v)
+		}
 	}
 	for i := range cols {
 		cols[i].measure()
@@ -780,13 +777,10 @@ func startCell(t time.Time, loc *time.Location) string {
 		mag = uint(-(offset + 1)) + 1
 	}
 	oh, om := mag/3600, (mag%3600)/60
-	if oh > 99 {
-		return lt.Format("2006-01-02 15:04:05-0700")
-	}
 	// Fixed width: the year takes four digits in the layout, so a year
 	// outside [0,10000) would print more (or a sign); fall back to Format
 	// so those spellings stay byte for byte.
-	if y < 0 || y >= 10000 {
+	if oh > 99 || y < 0 || y >= 10000 {
 		return lt.Format("2006-01-02 15:04:05-0700")
 	}
 	moi := int(mo)

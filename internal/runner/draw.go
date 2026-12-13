@@ -13,7 +13,10 @@
 
 package runner
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // mix64 is the splitmix64 finalizer. FNV alone leaves structured inputs
 // correlated in low bits; this spreads them across the word so drawIndex's
@@ -31,6 +34,16 @@ func mix64(x uint64) uint64 {
 // terminates.
 func drawIndex(seed uint64, key string, n int) int {
 	return int(drawIndex64(seed, key, int64(n)))
+}
+
+// shuffleSeeded applies a keyed Fisher-Yates shuffle in place using keyPrefix + index.
+func shuffleSeeded[T any](items []T, seed uint64, keyPrefix string) {
+	keyBuf := make([]byte, 0, len(keyPrefix)+20)
+	for i := len(items) - 1; i > 0; i-- {
+		key := string(strconv.AppendInt(append(keyBuf[:0], keyPrefix...), int64(i), 10))
+		j := drawIndex(seed, key, i+1)
+		items[i], items[j] = items[j], items[i]
+	}
 }
 
 // drawIndex64 is drawIndex over int64, so callers with durations or 64-bit

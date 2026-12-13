@@ -187,9 +187,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 	releaseHold := func(path string) {
 		if h, ok := holds[path]; ok {
 			delete(holds, path)
-			if err := h.close(); err != nil {
-				note(err)
-			}
+			note(h.close())
 		}
 	}
 	defer func() {
@@ -224,6 +222,17 @@ func pruneLocked(keep int) (PruneResult, error) {
 			releaseHold(stray.path)
 		}
 	}
+	filterMovable := func(isBusy func(namedJournal) bool) {
+		kept := movable[:0]
+		for _, j := range movable {
+			if !isBusy(j) {
+				kept = append(kept, j)
+			} else {
+				releaseRun(j)
+			}
+		}
+		movable = kept
+	}
 	// A run is movable only when every copy of it is idle: a still-open
 	// stray would be unlinked below while its writer appends to the
 	// unlinked inode, losing the tail of that run's stream with no error
@@ -231,9 +240,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// strays, and its index row all stay, the same answer the listed-copy
 	// probe already gives for the copy it names.
 	if len(movable) > 0 && len(straysByID) > 0 {
-		kept := movable[:0]
-		for _, j := range movable {
-			busy := false
+		filterMovable(func(j namedJournal) bool {
 			for _, stray := range straysByID[j.id] {
 				if stray.path == j.path {
 					continue
@@ -241,25 +248,18 @@ func pruneLocked(keep int) (PruneResult, error) {
 				h, err := probeJournal(stray.path)
 				if err != nil {
 					note(fmt.Errorf("cannot tell whether %s is in use: %w", j.id, err))
-					busy = true
-					break
+					return true
 				}
 				if !h.idle {
-					busy = true
-					break
+					return true
 				}
 				// Held through the unlink below, like the listed copy:
 				// a stray probed idle and released here could be
 				// reopened by its writer before prune unlinks it.
 				holds[stray.path] = h
 			}
-			if !busy {
-				kept = append(kept, j)
-			} else {
-				releaseRun(j)
-			}
-		}
-		movable = kept
+			return false
+		})
 	}
 	// Re-ask the in-process question at move time: flock cannot report
 	// this process's own writers on every platform (macOS converts the
@@ -268,24 +268,17 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// still keep its whole run. The holds for a run this drops are
 	// released with the rest.
 	if len(movable) > 0 {
-		kept := movable[:0]
-		for _, j := range movable {
-			busy := holdsStream(j.path)
-			if !busy {
-				for _, stray := range straysByID[j.id] {
-					if holdsStream(stray.path) {
-						busy = true
-						break
-					}
+		filterMovable(func(j namedJournal) bool {
+			if holdsStream(j.path) {
+				return true
+			}
+			for _, stray := range straysByID[j.id] {
+				if holdsStream(stray.path) {
+					return true
 				}
 			}
-			if !busy {
-				kept = append(kept, j)
-			} else {
-				releaseRun(j)
-			}
-		}
-		movable = kept
+			return false
+		})
 	}
 
 	// The index rows are read now, before anything moves, and rewritten
@@ -377,42 +370,21 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// rows is oldest-first (readAllIndex), so the last row for an id is
 	// the Close row readers prefer; pre-mark every id's last position
 	// and drop each earlier twin as the walk reaches it.
-	lastPos := make(map[string]int, len(rows))
-	for i, s := range rows {
-		if s.RunID != "" {
-			lastPos[s.RunID] = i
-		}
-	}
+	lastPos := lastRunPos(rows)
 	for pos, s := range rows {
-		// A row with no run id cannot be matched to a journal and no
-		// listing shows it (Recent dedupes them past the exit, and
-		// summariesFor only emits rows for wanted journals), so a
-		// rewrite that kept it would copy garbage forward forever:
-		// every prune that rewrites is a place it can go.
-		if s.RunID == "" {
-			changed = true
-			continue
-		}
-		if _, moved := movedIDs[s.RunID]; moved {
-			changed = true
-			continue
-		}
-		if _, ok := present[s.RunID]; !ok {
-			changed = true
-			continue
-		}
-		// One run, one row: a duplicate left by a torn append or a
-		// hand edit must not be copied forward by every prune.
-		if lastPos[s.RunID] != pos {
+		// Drop rows with no run id (cannot be matched to a journal and no
+		// listing shows them), runs that moved, rows naming no journal still
+		// under runs/, and earlier duplicate rows (one run, one row).
+		_, moved := movedIDs[s.RunID]
+		_, ok := present[s.RunID]
+		if s.RunID == "" || moved || !ok || lastPos[s.RunID] != pos {
 			changed = true
 			continue
 		}
 		kept = append(kept, s)
 	}
 	if changed {
-		if err := writeIndex(kept); err != nil {
-			note(err)
-		}
+		note(writeIndex(kept))
 	}
 	// Moving the journals is what empties a shard, and os.Remove on a
 	// directory succeeds only when nothing is left in it, so a shard a
@@ -428,9 +400,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// rest: an evicted journal is the one run no rename put aside.
 	evicted, err := trimQuarantine(keep)
 	res.Evicted = evicted
-	if err != nil {
-		note(err)
-	}
+	note(err)
 	if len(errs) > 0 {
 		// The runs that did move are gone from runs/ whatever else failed,
 		// so the count is what moved and the error is what did not.

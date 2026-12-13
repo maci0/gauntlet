@@ -64,14 +64,8 @@ func (t *Telemetry) serveMetricsHostFenced(w http.ResponseWriter, r *http.Reques
 // two empties compare equal under ConstantTimeCompare, which would turn
 // a tokenless scrape into authorization on a tokenless endpoint.
 func promTokenAuthorized(r *http.Request, token string) bool {
-	if token == "" {
-		return false
-	}
 	after, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || after == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(after), []byte(token)) == 1
+	return token != "" && ok && after != "" && subtle.ConstantTimeCompare([]byte(after), []byte(token)) == 1
 }
 
 // loopbackAuthority reports whether authority names listenAddr (host:port):
@@ -89,10 +83,7 @@ func loopbackAuthority(authority, listenAddr string) bool {
 		}
 		host, port = strings.Trim(authority, "[]"), "80"
 	}
-	if port != listenPort {
-		return false
-	}
-	return strings.EqualFold(host, "localhost") || loopback(host)
+	return port == listenPort && loopback(host)
 }
 
 // serveMetrics writes the instruments in the text exposition format, under
@@ -154,19 +145,18 @@ func (t *Telemetry) exposition() string {
 		}
 		return " # {" + `trace_id="` + ex.traceID + `",span_id="` + ex.spanID + `"} ` + value
 	}
-	if len(tokens) > 0 {
-		family("gauntlet_tokens_total", "counter", "Tokens agents reported; thinking is part of output.")
-		for _, p := range sortedPoints(tokens) {
-			v := strconv.FormatInt(max(tokens[p], 0), 10)
-			fmt.Fprintf(&b, "gauntlet_tokens_total{%s} %s%s\n", series(p, "gauntlet_token_type"), v, promExemplar(lastSpan[p], v))
+	writeCounter := func(name, help, label string, values map[point]int64) {
+		family(name, "counter", help)
+		for _, p := range sortedPoints(values) {
+			v := strconv.FormatInt(max(values[p], 0), 10)
+			fmt.Fprintf(&b, "%s{%s} %s%s\n", name, series(p, label), v, promExemplar(lastSpan[p], v))
 		}
 	}
+	if len(tokens) > 0 {
+		writeCounter("gauntlet_tokens_total", "Tokens agents reported; thinking is part of output.", "gauntlet_token_type", tokens)
+	}
 	if len(reviews) > 0 {
-		family("gauntlet_reviews_total", "counter", "Review attempts finished, by status.")
-		for _, p := range sortedPoints(reviews) {
-			v := strconv.FormatInt(max(reviews[p], 0), 10)
-			fmt.Fprintf(&b, "gauntlet_reviews_total{%s} %s%s\n", series(p, "gauntlet_status"), v, promExemplar(lastSpan[p], v))
-		}
+		writeCounter("gauntlet_reviews_total", "Review attempts finished, by status.", "gauntlet_status", reviews)
 		// An attempt with no measured elapsed (0) creates no duration
 		// series: a le="0" sample would drag percentiles toward zero and
 		// read as a fast review that never ran. With no timed sample at

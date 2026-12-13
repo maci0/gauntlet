@@ -114,13 +114,11 @@ func (c Custom) validate(name string) error {
 	if err := c.validateArgv(name); err != nil {
 		return err
 	}
-	if len(c.Model) > 0 {
-		if err := c.validatePinned(name, "model", modelPlaceholder, c.Model); err != nil {
-			return err
-		}
-	}
-	if len(c.Effort) > 0 {
-		if err := c.validatePinned(name, "effort", effortPlaceholder, c.Effort); err != nil {
+	for _, f := range [...]struct {
+		name, own string
+		args      []string
+	}{{"model", modelPlaceholder, c.Model}, {"effort", effortPlaceholder, c.Effort}} {
+		if err := c.validatePinned(name, f.name, f.own, f.args); err != nil {
 			return err
 		}
 	}
@@ -194,10 +192,8 @@ func (c Custom) validateArgv(name string) error {
 	if strings.TrimSpace(c.Argv[0]) == "" {
 		return fmt.Errorf("custom agent %q has no executable", name)
 	}
-	for _, p := range allPlaceholders {
-		if strings.Contains(c.Argv[0], p) {
-			return fmt.Errorf("custom agent %q: argv executable cannot contain %s", name, p)
-		}
+	if err := forbidPlaceholders(name, "argv executable", "", c.Argv[0]); err != nil {
+		return err
 	}
 	// A relative executable carrying a directory component resolves against
 	// the child's working directory at exec, so a reviewed tree naming
@@ -232,19 +228,17 @@ func (c Custom) validateArgv(name string) error {
 // to the other field, and argv may not repeat what the field already supplies:
 // the two would both pin the same thing.
 func (c Custom) validatePinned(name, field, own string, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
 	if err := noEmptyArgs(name, field, args); err != nil {
 		return err
 	}
 	if !containsPlaceholder(args, own) {
 		return fmt.Errorf("custom agent %q: %s must contain %s", name, field, own)
 	}
-	for _, p := range allPlaceholders {
-		if p == own {
-			continue
-		}
-		if containsPlaceholder(args, p) {
-			return fmt.Errorf("custom agent %q: %s cannot contain %s", name, field, p)
-		}
+	if err := forbidPlaceholders(name, field, own, args...); err != nil {
+		return err
 	}
 	if containsPlaceholder(c.Argv, own) {
 		return fmt.Errorf("custom agent %q: %s cannot be specified when argv contains %s", name, field, own)
@@ -263,18 +257,23 @@ func noEmptyArgs(name, field string, args []string) error {
 	return nil
 }
 
+// forbidPlaceholders rejects any placeholder other than skip in args.
+func forbidPlaceholders(name, field, skip string, args ...string) error {
+	for _, p := range allPlaceholders {
+		if p != skip && containsPlaceholder(args, p) {
+			return fmt.Errorf("custom agent %q: %s cannot contain %s", name, field, p)
+		}
+	}
+	return nil
+}
+
 // validateFixedArgs checks a flag field the expansion never fills, so a
 // placeholder in it would reach the CLI verbatim.
 func validateFixedArgs(name, field string, args []string) error {
 	if err := noEmptyArgs(name, field, args); err != nil {
 		return err
 	}
-	for _, p := range allPlaceholders {
-		if containsPlaceholder(args, p) {
-			return fmt.Errorf("custom agent %q: %s cannot contain %s", name, field, p)
-		}
-	}
-	return nil
+	return forbidPlaceholders(name, field, "", args...)
 }
 
 // validate checks the transcript locator: at least one root, none of them
@@ -288,19 +287,15 @@ func (u UsageSpec) validate(name string) error {
 		if strings.TrimSpace(r) == "" {
 			return fmt.Errorf("custom agent %q: usage.roots contains an empty directory path", name)
 		}
-		for _, p := range allPlaceholders {
-			if strings.Contains(r, p) {
-				return fmt.Errorf("custom agent %q: usage.roots cannot contain %s", name, p)
-			}
+		if err := forbidPlaceholders(name, "usage.roots", "", r); err != nil {
+			return err
 		}
 	}
 	if u.Suffix != "" && strings.TrimSpace(u.Suffix) == "" {
 		return fmt.Errorf("custom agent %q: usage.suffix cannot be whitespace only", name)
 	}
-	for _, p := range allPlaceholders {
-		if strings.Contains(u.Suffix, p) {
-			return fmt.Errorf("custom agent %q: usage.suffix cannot contain %s", name, p)
-		}
+	if err := forbidPlaceholders(name, "usage.suffix", "", u.Suffix); err != nil {
+		return err
 	}
 	if _, err := u.ResolvedRoots(); err != nil {
 		return fmt.Errorf("custom agent %q: %w", name, err)
@@ -576,10 +571,7 @@ func lookupCustom(name string) (string, bool) {
 func CustomNames() []string {
 	customMu.RLock()
 	defer customMu.RUnlock()
-	out := make([]string, 0, len(custom))
-	for n := range custom {
-		out = append(out, n)
-	}
+	out := slices.Collect(maps.Keys(custom))
 	for n := range optionalCustom {
 		if _, exists := lookupCustom(n); !exists {
 			out = append(out, n)
@@ -763,13 +755,13 @@ func LoadCustomFile(path string) error {
 	if err != nil {
 		return err
 	}
+	customMu.RLock()
+	prev, loaded := loadedCustomFiles[path]
+	customMu.RUnlock()
 	if data == nil {
 		// Revocation by deletion: a long-lived process that validated
 		// argv against this file must not keep running its agents after
 		// the file is gone.
-		customMu.RLock()
-		prev, loaded := loadedCustomFiles[path]
-		customMu.RUnlock()
 		if loaded {
 			for _, name := range prev.names {
 				Unregister(name)
@@ -781,9 +773,6 @@ func LoadCustomFile(path string) error {
 		return nil
 	}
 	sum := sha256.Sum256(data)
-	customMu.RLock()
-	prev, loaded := loadedCustomFiles[path]
-	customMu.RUnlock()
 	if loaded && prev.sum == sum {
 		return nil
 	}

@@ -674,42 +674,25 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 				continue
 			}
 			t.migrateUsageBase(base)
-			t.open[k] = &openReview{
-				start:     ev.Time,
-				spanID:    ev.SpanID,
-				agent:     agentLabel(ev.Agent),
-				review:    reviewName(ev.Review),
-				labelsSet: true,
-			}
-			t.mu.Lock()
-			t.inFlight = saturatingAdd64(t.inFlight, 1)
-			t.mu.Unlock()
+			t.open[k] = newOpenReview(ev.Time, ev.SpanID, ev)
+			t.adjustInFlight(1)
 		case runner.EvUsage:
 			if o := t.findOpen(base, ev); o != nil {
 				t.addTokens(o, ev)
 			}
 		case runner.EvReviewEnd:
-			k, o, found := t.takeOpen(base, ev)
-			_ = k
+			_, o, found := t.takeOpen(base, ev)
 			if !found {
 				spanID := ev.SpanID
 				if spanID == "" {
 					spanID = newID(8)
 				}
-				o = &openReview{
-					start:     ev.Time,
-					spanID:    spanID,
-					agent:     agentLabel(ev.Agent),
-					review:    reviewName(ev.Review),
-					labelsSet: true,
-				}
+				o = newOpenReview(ev.Time, spanID, ev)
 			} else {
 				if ev.SpanID != "" {
 					o.spanID = ev.SpanID
 				}
-				t.mu.Lock()
-				t.inFlight = saturatingAdd64(t.inFlight, -1)
-				t.mu.Unlock()
+				t.adjustInFlight(-1)
 			}
 			t.endReview(o, ev)
 		case runner.EvMerge, runner.EvPullRequest, runner.EvCommit:
@@ -721,31 +704,62 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 			// cancelled launch). Drop it and settle inFlight, or one
 			// orphan pins the gauge and the map entry for the life of
 			// the process, accumulating one per orphaned attempt.
-			dropped := 0
+			var dropped int64
 			for k := range t.open {
 				if k.base.loop == ev.Loop {
 					delete(t.open, k)
 					dropped++
 				}
 			}
-			if dropped > 0 {
-				t.mu.Lock()
-				t.inFlight = max(t.inFlight-int64(dropped), 0)
-				t.mu.Unlock()
-			}
+			t.dropInFlight(dropped)
 		case runner.EvRunEnd:
 			// The run is over: nothing remains in flight, whatever end
 			// events were lost on the way. Clear the registry so a
 			// reused Telemetry (web server, hot reload) starts clean.
 			dropped := int64(len(t.open))
 			clear(t.open)
-			if dropped > 0 {
-				t.mu.Lock()
-				t.inFlight = max(t.inFlight-dropped, 0)
-				t.mu.Unlock()
-			}
+			t.dropInFlight(dropped)
 		}
 	}
+}
+
+func newOpenReview(start time.Time, spanID string, ev runner.Event) *openReview {
+	return &openReview{
+		start:     start,
+		spanID:    spanID,
+		agent:     agentLabel(ev.Agent),
+		review:    reviewName(ev.Review),
+		labelsSet: true,
+	}
+}
+
+func ensureOpenLabels(o *openReview, ev runner.Event) {
+	if !o.labelsSet {
+		o.agent = agentLabel(ev.Agent)
+		o.review = reviewName(ev.Review)
+		o.labelsSet = true
+	}
+}
+
+func (t *Telemetry) adjustInFlight(delta int64) {
+	t.mu.Lock()
+	t.inFlight = saturatingAdd64(t.inFlight, delta)
+	t.mu.Unlock()
+}
+
+func (t *Telemetry) dropInFlight(dropped int64) {
+	if dropped > 0 {
+		t.mu.Lock()
+		t.inFlight = max(t.inFlight-dropped, 0)
+		t.mu.Unlock()
+	}
+}
+
+func (t *Telemetry) setLastSpanLocked(p point, ex exemplar) {
+	if t.lastSpan == nil {
+		t.lastSpan = map[point]exemplar{}
+	}
+	t.lastSpan[p] = ex
 }
 
 // migrateUsageBase drops the no-span/no-attempt usage fallback entry left
@@ -847,18 +861,11 @@ func (t *Telemetry) downstream(ev runner.Event) {
 		TraceID: t.traceID, SpanID: newID(8), ParentSpanID: t.runSpanID, TraceState: t.traceState,
 		Name: step + " " + reviewName(ev.Review), Kind: spanKindInternal,
 		Start: nanos(ev.Time), End: nanos(ev.Time), Attributes: attrs,
-	}
-	if msg := spanErrorMessage(ev.Text); msg != "" {
-		s.Status = &spanStatus{Code: statusCodeError, Message: msg}
-	} else {
-		s.Status = &spanStatus{Code: statusCodeError}
+		Status: &spanStatus{Code: statusCodeError, Message: spanErrorMessage(ev.Text)},
 	}
 	p := point{agentLabel(ev.Agent), reviewName(ev.Review), step + ":" + string(ev.Status)}
 	t.mu.Lock()
-	if t.lastSpan == nil {
-		t.lastSpan = map[point]exemplar{}
-	}
-	t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: s.SpanID, at: ev.Time}
+	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, at: ev.Time})
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
 	t.queue(s)
 	t.mu.Unlock()
@@ -916,11 +923,7 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	if ev.Tokens <= o.tokens && ev.Thinking <= o.thinking {
 		return
 	}
-	if !o.labelsSet {
-		o.agent = agentLabel(ev.Agent)
-		o.review = reviewName(ev.Review)
-		o.labelsSet = true
-	}
+	ensureOpenLabels(o, ev)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// Register the growing attempt's span under each token point it feeds:
@@ -934,10 +937,7 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(next, *cur))
 		*cur = next
 		if o.spanID != "" {
-			if t.lastSpan == nil {
-				t.lastSpan = map[point]exemplar{}
-			}
-			t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: o.spanID, value: float64(next), at: ev.Time}
+			t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: o.spanID, value: float64(next), at: ev.Time})
 		}
 	}
 	record("output", &o.tokens, ev.Tokens)
@@ -966,11 +966,7 @@ func saturatingAdd64(a, b int64) int64 {
 }
 
 func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
-	if !o.labelsSet {
-		o.agent = agentLabel(ev.Agent)
-		o.review = reviewName(ev.Review)
-		o.labelsSet = true
-	}
+	ensureOpenLabels(o, ev)
 	t.addTokens(o, ev)
 	attrs := []kv{
 		str("gen_ai.operation.name", "invoke_agent"),
@@ -1005,23 +1001,16 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 		Start: nanos(o.start), End: nanos(ev.Time), Attributes: attrs,
 	}
 	if ev.Status.Failed() {
-		st := &spanStatus{Code: statusCodeError}
-		if msg := spanErrorMessage(ev.Text); msg != "" {
-			st.Message = msg
-		}
-		s.Status = st
+		s.Status = &spanStatus{Code: statusCodeError, Message: spanErrorMessage(ev.Text)}
 	}
 	p := point{o.agent, o.review, string(ev.Status)}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.queue(s)
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
-	if t.lastSpan == nil {
-		t.lastSpan = map[point]exemplar{}
-	}
 	// Kept before the measurableElapsed guard: an untimed attempt still
 	// counts in reviews above, and its span is the pivot an operator needs.
-	t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time}
+	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time})
 	// Zero is no measurement (an unlaunched review, a folded summary with
 	// no timed sample): recording it would land a false 0s sample in the
 	// le="0" bucket and drag every percentile this series feeds toward

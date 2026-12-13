@@ -156,17 +156,6 @@ func quarantineDeferred(runID, path string, createdDstDirs, syncDstDirs, syncSrc
 	return nil
 }
 
-// removeQuarantineDuplicate unlinks a second copy of a run the quarantine
-// already holds, and syncs its directory so the removal is durable. The
-// caller holds the index lock (Prune), so no Close can append a row for a
-// journal this copy's removal would orphan mid-pass.
-func removeQuarantineDuplicate(path string) error {
-	if err := os.Remove(path); err != nil {
-		return err
-	}
-	return safefile.SyncDir(filepath.Dir(path))
-}
-
 // groupByID groups journals by run id in walk order.
 func groupByID(all []namedJournal) map[string][]namedJournal {
 	byID := make(map[string][]namedJournal, len(all))
@@ -383,14 +372,23 @@ func Restore(runID string) error {
 			return err
 		}
 		emptied := map[string]struct{}{filepath.Dir(src): {}}
+		syncDupDirs := map[string]struct{}{}
 		for _, c := range copies {
 			if c.path == src {
 				continue
 			}
-			if err := removeQuarantineDuplicate(c.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
+			if err := os.Remove(c.path); err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+				continue
 			}
-			emptied[filepath.Dir(c.path)] = struct{}{}
+			dir := filepath.Dir(c.path)
+			syncDupDirs[dir] = struct{}{}
+			emptied[dir] = struct{}{}
+		}
+		if err := syncDirs(syncDupDirs, nil); err != nil {
+			return err
 		}
 		// The move is what empties the shard it came out of, so the directory
 		// goes with it, the way the prune's own move does. Left behind, one

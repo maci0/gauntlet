@@ -695,16 +695,9 @@ func Open(runID string, now time.Time) (*Journal, error) {
 	if err := gauntlethome.MkdirAllPrivateDurable(dir); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
-	created := err == nil
+	f, created, err := openOrCreateAppend(path, os.O_WRONLY|os.O_APPEND)
 	if err != nil {
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		f, err = openNoFollow(path, os.O_WRONLY|os.O_APPEND)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	// A shared lock for the life of the handle says this stream is still being
 	// written: Prune probes the journals it is about to quarantine with an
@@ -869,13 +862,23 @@ func openNoFollow(path string, flag int) (*os.File, error) {
 	return f, nil
 }
 
-// countDroppedOneLocked counts one turned-away event, saturating at MaxInt:
-// SeedError can park the total at the ceiling from a handoff file, and one
-// more dropped event must not wrap it negative, where Close reads it as no
-// loss at all. The caller holds j.mu.
-func (j *Journal) countDroppedOneLocked() {
-	if j.dropped < math.MaxInt {
-		j.dropped++
+// openOrCreateAppend creates path exclusively for appending, or opens an
+// existing regular file with existingFlag without following symlinks.
+func openOrCreateAppend(path string, existingFlag int) (*os.File, bool, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
+	if err == nil {
+		return f, true, nil
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return nil, false, err
+	}
+	f, err = openNoFollow(path, existingFlag)
+	return f, false, err
+}
+
+func (j *Journal) recordErrLocked(err error) {
+	if err != nil && j.err == nil {
+		j.err = err
 	}
 }
 
@@ -907,14 +910,12 @@ func (j *Journal) Write(v any) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.closed {
-		if j.err == nil {
-			j.err = fs.ErrClosed
-		}
-		j.countDroppedOneLocked()
+		j.recordErrLocked(fs.ErrClosed)
+		satInc(&j.dropped)
 		return
 	}
 	if j.err != nil && !j.oversized {
-		j.countDroppedOneLocked()
+		satInc(&j.dropped)
 		return
 	}
 	j.scratch.Reset()
@@ -930,11 +931,9 @@ func (j *Journal) Write(v any) {
 		j.enc = nil
 		if !j.oversized {
 			j.oversized = true
-			if j.err == nil {
-				j.err = ErrLineTooLong
-			}
+			j.recordErrLocked(ErrLineTooLong)
 		}
-		j.countDroppedOneLocked()
+		satInc(&j.dropped)
 		return
 	}
 	if _, err := j.w.Write(j.scratch.Bytes()); err != nil {
@@ -968,14 +967,10 @@ func (j *Journal) Flush() {
 	// quiet and still look complete. The sync follows the same rule, so a
 	// flush that wrote and could not record it is the failure the run ends
 	// with rather than one a later flush paints over.
-	if err := j.w.Flush(); err != nil && j.err == nil {
-		j.err = err
-	}
+	j.recordErrLocked(j.w.Flush())
 	if at, needs := j.w.NeedsSync(j.syncedAt); needs {
 		if err := j.sync(); err != nil {
-			if j.err == nil {
-				j.err = err
-			}
+			j.recordErrLocked(err)
 		} else {
 			j.syncedAt = at
 		}

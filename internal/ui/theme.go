@@ -232,14 +232,11 @@ func (h *hueMap) slot(label string) uint8 {
 	h.order = append(h.order, label)
 	h.byName[label] = c
 	h.bySlot[label] = slot
-	var next []hueSlotPair
-	if prev := h.snap.Load(); prev != nil {
-		next = make([]hueSlotPair, len(*prev)+1)
-		copy(next, *prev)
-		next[len(*prev)] = hueSlotPair{label: label, slot: slot}
-	} else {
-		next = []hueSlotPair{{label: label, slot: slot}}
+	var prev []hueSlotPair
+	if p := h.snap.Load(); p != nil {
+		prev = *p
 	}
+	next := append(slices.Clone(prev), hueSlotPair{label: label, slot: slot})
 	h.snap.Store(&next)
 	return slot
 }
@@ -759,10 +756,7 @@ func writeStyledEntryPadded(b *strings.Builder, e *styledEntry, s string, padN i
 		}
 		return
 	}
-	if padN > 0 {
-		s += spaces(padN)
-	}
-	b.WriteString(e.st.Render(s))
+	b.WriteString(e.st.Render(s + spaces(padN)))
 }
 
 func styled(c lipgloss.TerminalColor, s string) string {
@@ -776,6 +770,34 @@ func styled(c lipgloss.TerminalColor, s string) string {
 	return e.st.Render(s)
 }
 
+type lazyAtomic[T any] struct {
+	atomic.Pointer[T]
+	mu sync.Mutex
+}
+
+func (l *lazyAtomic[T]) get(build func() *T) *T {
+	if t := l.Load(); t != nil {
+		return t
+	}
+	// Serialize builders: an unsynchronized build-and-Store raced, with the
+	// last Store winning while an earlier builder returned its own table, so
+	// two tables for one profile lived at once.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if t := l.Load(); t != nil {
+		return t
+	}
+	t := build()
+	l.Store(t)
+	return t
+}
+
+func (l *lazyAtomic[T]) reset() {
+	l.mu.Lock()
+	l.Store(nil)
+	l.mu.Unlock()
+}
+
 // The frame's own glyphs. They are constants -- a NormalBorder in the border
 // tone -- and every one of them is the same escape sequence on every frame of
 // every run, so a frame costs one copy per piece rather than a style
@@ -783,8 +805,7 @@ func styled(c lipgloss.TerminalColor, s string) string {
 // under them changes, which is what SetMonochrome does: a frame drawn in
 // color and reused under --no-color would leave a border the flag asked to be
 // rid of.
-var frameGlyphs atomic.Pointer[frameParts]
-var frameGlyphsMu sync.Mutex
+var frameGlyphs lazyAtomic[frameParts]
 
 // frameParts is one panel frame's worth of glyphs.
 type frameParts struct {
@@ -803,42 +824,32 @@ type frameParts struct {
 // Lipgloss detects the terminal's profile once and caches it, so for every run
 // but the one that changed it, this returns the same table.
 func frameTable() *frameParts {
-	if t := frameGlyphs.Load(); t != nil {
+	return frameGlyphs.get(func() *frameParts {
+		side := styled(cBorder, "\u2502")
+		t := &frameParts{
+			side:        side,
+			pad:         " ",
+			left:        side + " ",
+			right:       " " + side,
+			topStart:    styled(cBorder, "\u250c"),
+			topEnd:      styled(cBorder, "\u2510"),
+			bottomStart: styled(cBorder, "\u2514"),
+			bottomEnd:   styled(cBorder, "\u2518"),
+		}
+		// One horizontal cell is its open sequence, the glyph, and its reset; a
+		// run of them is that open sequence, the glyphs, and one reset. The
+		// rendered cell ends in the reset the style closes with, so the open
+		// sequence is everything before the last one, and a profile that renders
+		// no color at all leaves both empty -- which is why the table is built per
+		// profile rather than once at init.
+		const reset = "\x1b[0m"
+		cell := styled(cBorder, "\u2500")
+		if open, tail, ok := strings.Cut(cell, reset); ok && strings.HasSuffix(open, "\u2500") {
+			t.edgeOpen = strings.TrimSuffix(open, "\u2500")
+			t.reset = tail
+		}
 		return t
-	}
-	// Serialize builders: an unsynchronized build-and-Store raced, with the
-	// last Store winning while an earlier builder returned its own table, so
-	// two tables for one profile lived at once.
-	frameGlyphsMu.Lock()
-	defer frameGlyphsMu.Unlock()
-	if t := frameGlyphs.Load(); t != nil {
-		return t
-	}
-	side := styled(cBorder, "\u2502")
-	t := &frameParts{
-		side:        side,
-		pad:         " ",
-		left:        side + " ",
-		right:       " " + side,
-		topStart:    styled(cBorder, "\u250c"),
-		topEnd:      styled(cBorder, "\u2510"),
-		bottomStart: styled(cBorder, "\u2514"),
-		bottomEnd:   styled(cBorder, "\u2518"),
-	}
-	// One horizontal cell is its open sequence, the glyph, and its reset; a
-	// run of them is that open sequence, the glyphs, and one reset. The
-	// rendered cell ends in the reset the style closes with, so the open
-	// sequence is everything before the last one, and a profile that renders
-	// no color at all leaves both empty -- which is why the table is built per
-	// profile rather than once at init.
-	const reset = "\x1b[0m"
-	cell := styled(cBorder, "\u2500")
-	if open, tail, ok := strings.Cut(cell, reset); ok && strings.HasSuffix(open, "\u2500") {
-		t.edgeOpen = strings.TrimSuffix(open, "\u2500")
-		t.reset = tail
-	}
-	frameGlyphs.Store(t)
-	return t
+	})
 }
 
 // frameEdge is a run of n horizontal border cells between two corners. The
@@ -855,23 +866,22 @@ func frameEdge(t *frameParts, n int) string {
 	return t.edgeOpen + strings.Repeat("\u2500", n) + t.reset
 }
 
+func repeatTable(s string, n int) []string {
+	t := make([]string, n)
+	for i := range n {
+		t[i] = strings.Repeat(s, i)
+	}
+	return t
+}
+
 // edgeRuns and spaceRuns are the runs frameEdge and the padding below draw
 // again and again: a panel edge is the pane width every frame and a padding
 // gap is a handful of spaces, so both were rebuilt by strings.Repeat per
 // call. A run past the table falls back to the repeat it replaces.
-var edgeRuns = func() (t []string) {
-	for n := range 512 {
-		t = append(t, strings.Repeat("\u2500", n))
-	}
-	return t
-}()
-
-var spaceRuns = func() (t []string) {
-	for n := range 513 {
-		t = append(t, strings.Repeat(" ", n))
-	}
-	return t
-}()
+var (
+	edgeRuns  = repeatTable("\u2500", 512)
+	spaceRuns = repeatTable(" ", 513)
+)
 
 // spaces is n spaces: the table above for the short runs a frame pads and
 // spreads, the repeat past it. A negative count is no run at all, like
@@ -887,14 +897,18 @@ func spaces(n int) string {
 	return strings.Repeat(" ", n)
 }
 
+func writeSpaces(b *strings.Builder, n int) {
+	if n > 0 {
+		b.WriteString(spaces(n))
+	}
+}
+
 // writeFrameRow writes one framed row with optional trailing padding directly
 // into out without allocating an intermediate row string.
 func writeFrameRow(out *strings.Builder, t *frameParts, row string, gap int) {
 	out.WriteString(t.left)
 	out.WriteString(row)
-	if gap > 0 {
-		out.WriteString(spaces(gap))
-	}
+	writeSpaces(out, gap)
 	out.WriteString(t.right)
 }
 
@@ -958,17 +972,14 @@ func writeClippedFrameRow(out *strings.Builder, f *frameParts, ln string, innerW
 	if strings.IndexByte(ln, '\r') >= 0 {
 		ln = strings.TrimRight(ln, "\r")
 	}
-	w := cellWidthUpTo(ln, innerW)
-	if w <= innerW {
+	if w := cellWidthUpTo(ln, innerW); w <= innerW {
 		writeFrameRow(out, f, ln, innerW-w)
 		out.WriteByte('\n')
 		return
 	}
 	out.WriteString(f.left)
 	kept := writeClipNarrowW(out, ln, innerW)
-	if gap := innerW - kept; gap > 0 {
-		out.WriteString(spaces(gap))
-	}
+	out.WriteString(spaces(innerW - kept))
 	out.WriteString(f.right)
 	out.WriteByte('\n')
 }
@@ -1007,9 +1018,7 @@ func paddedLines(content string, innerW, innerH int) []string {
 		content = strings.ReplaceAll(content, "\t", strings.Repeat(" ", tabCells))
 	}
 	lines := strings.Split(content, "\n")
-	if innerH < 0 {
-		innerH = 0
-	}
+	innerH = max(innerH, 0)
 	if len(lines) > innerH {
 		lines = lines[:innerH]
 	}
@@ -1031,10 +1040,7 @@ func paddedLines(content string, innerW, innerH int) []string {
 			// is padded from that count, not a second walk over it.
 			ln, w = clipNarrowW(ln, innerW)
 		}
-		if gap := innerW - w; gap > 0 {
-			ln += spaces(gap)
-		}
-		lines[i] = ln
+		lines[i] = ln + spaces(innerW-w)
 	}
 	// One blank row value fills every missing row: spaces(innerW) reads the
 	// prebuilt table, so the fill was never an allocation, only a lookup
@@ -1064,20 +1070,15 @@ var _ = [1]struct{}{}[len(heatBands)-len(heatSteps)+1]
 
 // heatIndex is the heatSteps index of the step intensity f falls in.
 func heatIndex(f float64) int {
-	switch {
-	case !(f > heatBands[0]):
+	if !(f > heatBands[0]) {
 		return 0
-	case f < heatBands[1]:
-		return 1
-	case f < heatBands[2]:
-		return 2
-	case f < heatBands[3]:
-		return 3
-	case f < heatBands[4]:
-		return 4
-	default:
-		return len(heatSteps) - 1
 	}
+	for i := 1; i < len(heatBands); i++ {
+		if f < heatBands[i] {
+			return i
+		}
+	}
+	return len(heatSteps) - 1
 }
 
 // heatColor maps 0..1 intensity onto a cold to hot ramp. Reserved for
@@ -1101,32 +1102,22 @@ func heatColor(f float64) lipgloss.TerminalColor {
 // The table is dropped whenever the profile under it changes, which is what
 // SetMonochrome does: a table rendered in color and reused after --no-color
 // would leave a dashboard with color the operator asked to be rid of.
-var chartGlyphs atomic.Pointer[[len(heatSteps) + 1][len(brailleSuffix)]string]
-var chartGlyphsMu sync.Mutex
+var chartGlyphs lazyAtomic[[len(heatSteps) + 1][len(brailleSuffix)]string]
 
 // chartGlyphTable is the glyph table for the profile in force, built on first
 // use. Lipgloss detects the terminal's profile once and caches it, so for
 // every run but the one that changed it, this returns the same table.
 func chartGlyphTable() *[len(heatSteps) + 1][len(brailleSuffix)]string {
-	if t := chartGlyphs.Load(); t != nil {
-		return t
-	}
-	// Serialize builders, as frameTable does: two concurrent builds Store
-	// over each other and hand out two tables for one profile.
-	chartGlyphsMu.Lock()
-	defer chartGlyphsMu.Unlock()
-	if t := chartGlyphs.Load(); t != nil {
-		return t
-	}
-	var t [len(heatSteps) + 1][len(brailleSuffix)]string
-	for i, c := range heatSteps {
-		for lit, pattern := range brailleSuffix {
-			t[i][lit] = styled(c, string(rune(0x2800+pattern)))
+	return chartGlyphs.get(func() *[len(heatSteps) + 1][len(brailleSuffix)]string {
+		var t [len(heatSteps) + 1][len(brailleSuffix)]string
+		for i, c := range heatSteps {
+			for lit, pattern := range brailleSuffix {
+				t[i][lit] = styled(c, string(rune(0x2800+pattern)))
+			}
 		}
-	}
-	t[len(heatSteps)] = t[0] // the unlit baseline is the track, the ramp's cold end
-	chartGlyphs.Store(&t)
-	return &t
+		t[len(heatSteps)] = t[0] // the unlit baseline is the track, the ramp's cold end
+		return &t
+	})
 }
 
 // wordmarkGlyphs caches the rendered wordmark per color profile: it is drawn

@@ -5,6 +5,8 @@ package prompt
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -126,12 +128,8 @@ func SetNames() []string {
 
 func computeSetNames() ([]string, error) {
 	out := make([]string, 0, len(Sets)+len(DynamicSets))
-	for n := range Sets {
-		out = append(out, n)
-	}
-	for n := range DynamicSets {
-		out = append(out, n)
-	}
+	out = slices.AppendSeq(out, maps.Keys(Sets))
+	out = slices.AppendSeq(out, maps.Keys(DynamicSets))
 	fuzzy.Sort(out)
 	return out, nil
 }
@@ -216,10 +214,7 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 	setNames := SetNames()
 	candidates = append(candidates, setNames...)
 
-	names := make([]string, 0, len(unknown))
-	for n := range unknown {
-		names = append(names, n)
-	}
+	names := slices.Collect(maps.Keys(unknown))
 	fuzzy.Sort(names)
 
 	described := make([]string, 0, len(names))

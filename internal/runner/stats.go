@@ -424,7 +424,6 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	s.seeded = true
 	carried := 0
 	previous := maps.Clone(s.byReview)
-	var toKeep []Result
 	kept := make([]Result, 0, min(len(results), maxDetailResults))
 	// Oldest first, so the detail kept is the most recent work, the same end
 	// of the run the cap keeps when results arrive one at a time.
@@ -435,7 +434,7 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 		// every carried row first allocates a FileNotes copy for each row
 		// the trim then discards unseen.
 		if i >= len(results)-maxDetailResults {
-			toKeep = append(toKeep, cloneResult(r))
+			kept = append(kept, cloneResult(r))
 		}
 	}
 	for name, review := range previous {
@@ -445,10 +444,9 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	}
 	// Rows the cap never held are dropped too, and counted here rather than
 	// at the trim: the count is what a short listing reports against.
-	if dropped := len(results) - len(toKeep); dropped > 0 {
+	if dropped := len(results) - len(kept); dropped > 0 {
 		addSaturating(&s.detailDropped, dropped)
 	}
-	kept = append(kept, toKeep...)
 	merged := append(kept, s.detail()...)
 	if n := len(merged) - maxDetailResults; n > 0 {
 		merged = append([]Result(nil), merged[len(merged)-maxDetailResults:]...)
@@ -580,17 +578,21 @@ func (c *Counts) Add(o Counts) {
 	addSaturating(&c.Other, o.Other)
 }
 
+func sumSaturating(ns ...int) int {
+	total := 0
+	for _, n := range ns {
+		addSaturating(&total, n)
+	}
+	return total
+}
+
 // Total is every recorded result. It folds saturating like Counts.Add
 // holds its buckets: a tally seeded from a handoff at the ceiling in two
 // buckets wraps a plain sum negative (MaxInt+MaxInt reads -2), and a
 // negative bucket subtracts from it, so the largest run would report
 // fewer reviews than it ran. A negative bucket contributes nothing.
 func (c Counts) Total() int {
-	total := 0
-	for _, n := range [7]int{c.OK, c.Fail, c.Timeout, c.Skipped, c.Interrupted, c.Conflict, c.Other} {
-		addSaturating(&total, n)
-	}
-	return total
+	return sumSaturating(c.OK, c.Fail, c.Timeout, c.Skipped, c.Interrupted, c.Conflict, c.Other)
 }
 
 // Failures counts results that make the run exit nonzero. The named
@@ -599,11 +601,7 @@ func (c Counts) Total() int {
 // name, and Other is where tally put those, so it fails the run exactly as
 // the journal index's FAILED column counts it.
 func (c Counts) Failures() int {
-	total := 0
-	for _, n := range [4]int{c.Fail, c.Timeout, c.Conflict, c.Other} {
-		addSaturating(&total, n)
-	}
-	return total
+	return sumSaturating(c.Fail, c.Timeout, c.Conflict, c.Other)
 }
 
 // Counts tallies the recorded results. The tally is exact for every result,

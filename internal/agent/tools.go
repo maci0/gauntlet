@@ -4,6 +4,8 @@
 package agent
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -37,11 +39,7 @@ var ReviewsWithoutTools = []string{
 // the same sequence on every invocation (and a seeded replay compares
 // byte-for-byte).
 func AllReviews() []string {
-	reviews := make([]string, 0, len(ReviewTools)+len(ReviewsWithoutTools))
-	for r := range ReviewTools {
-		reviews = append(reviews, r)
-	}
-	reviews = append(reviews, ReviewsWithoutTools...)
+	reviews := append(slices.Collect(maps.Keys(ReviewTools)), ReviewsWithoutTools...)
 	fuzzy.Sort(reviews)
 	return reviews
 }

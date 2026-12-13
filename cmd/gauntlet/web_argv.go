@@ -146,52 +146,46 @@ func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) 
 	}
 
 	add := func(v ...string) { argv = append(argv, v...) }
+	addIf := func(cond bool, v ...string) {
+		if cond {
+			argv = append(argv, v...)
+		}
+	}
+	addStr := func(flag, v string) {
+		if v != "" {
+			argv = append(argv, flag, v)
+		}
+	}
+	addInt := func(flag string, v int) {
+		if v != 0 {
+			argv = append(argv, flag, strconv.Itoa(v))
+		}
+	}
+	addNonEmpty := func(flag string, vals []string) {
+		for _, v := range vals {
+			addStr(flag, v)
+		}
+	}
 
-	if st.Dir != "" {
-		add("-C", st.Dir)
-	}
-	if st.PromptDir != "" {
-		add("--prompt-dir", st.PromptDir)
-	}
+	addStr("-C", st.Dir)
+	addStr("--prompt-dir", st.PromptDir)
 	if st.SuggestOn {
 		add("--suggest")
-		if st.SuggestAgent != "" {
-			add("--suggest-agent", st.SuggestAgent)
-		}
-		if !durIs(st.SuggestTimeout, defaultTimeout) && st.SuggestTimeout != "" {
-			add("--suggest-timeout", st.SuggestTimeout)
-		}
+		addStr("--suggest-agent", st.SuggestAgent)
+		addIf(!durIs(st.SuggestTimeout, defaultTimeout) && st.SuggestTimeout != "", "--suggest-timeout", st.SuggestTimeout)
 	}
-	if r := webReviewArgs(st, ctx); r != "" {
-		add("-r", r)
-	}
-	if a := webAgentArgs(st, ctx); a != "" {
-		add("-a", a)
-	}
+	addStr("-r", webReviewArgs(st, ctx))
+	addStr("-a", webAgentArgs(st, ctx))
 
 	stacked := st.Stacked
 	committing := !stacked && (st.Push || st.Commit)
-	if jobs > 1 && !stacked {
-		add("-j", strconv.Itoa(jobs))
-	}
-	if st.Once {
-		add("--once")
-	}
-	if stacked {
-		add("--stacked-prs")
-	}
-	if st.Commit && !st.Push && !stacked {
-		add("--commit")
-	}
-	if st.Push && !stacked {
-		add("--push")
-	}
-	if st.MergeInto != "" && committing {
-		add("--merge-into", st.MergeInto)
-	}
-	if st.Yolo {
-		add("--yolo")
-	}
+	addIf(jobs > 1 && !stacked, "-j", strconv.Itoa(jobs))
+	addIf(st.Once, "--once")
+	addIf(stacked, "--stacked-prs")
+	addIf(st.Commit && !st.Push && !stacked, "--commit")
+	addIf(st.Push && !stacked, "--push")
+	addIf(st.MergeInto != "" && committing, "--merge-into", st.MergeInto)
+	addIf(st.Yolo, "--yolo")
 
 	// The launched run shares this process with the server. Hot reload
 	// re-execs the process on a binary change, which would take the server
@@ -200,91 +194,40 @@ func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) 
 	add("--hot-reload=false")
 
 	// Fields with no picker row: omit-on-default against the parser's.
-	if st.Timeout != "" && !durIs(st.Timeout, defaultTimeout) {
-		add("--timeout", st.Timeout)
-	}
-	if st.Runtime != "" && !durIs(st.Runtime, 0) {
-		add("--runtime", st.Runtime)
-	}
-	if st.TokenBudget != 0 {
-		add("--token-budget", strconv.Itoa(st.TokenBudget))
-	}
+	addIf(st.Timeout != "" && !durIs(st.Timeout, defaultTimeout), "--timeout", st.Timeout)
+	addIf(st.Runtime != "" && !durIs(st.Runtime, 0), "--runtime", st.Runtime)
+	addInt("--token-budget", st.TokenBudget)
 	if st.Retries != nil && *st.Retries != defaultRetries {
 		add("--retries", strconv.Itoa(*st.Retries))
 	}
-	if st.MaxLoops != 0 {
-		add("--max-loops", strconv.Itoa(st.MaxLoops))
-	}
+	addInt("--max-loops", st.MaxLoops)
 	if st.Seed != nil && *st.Seed != 0 {
 		add("--seed", strconv.FormatUint(uint64(*st.Seed), 10))
 	}
-	if st.JobsTarget != "" {
-		add("--jobs-target", st.JobsTarget)
-	}
-	if stacked && st.PRBase != "" {
-		add("--pr-base", st.PRBase)
-	}
-	if stacked && st.PushRemote != "" && st.PushRemote != "origin" {
-		add("--push-remote", st.PushRemote)
-	}
-	if len(st.Exclude) > 0 {
-		add("-x", strings.Join(st.Exclude, ","))
-	}
-	if st.Append != "" {
-		add("--append", st.Append)
-	}
-	if len(st.Paths) > 0 {
-		add("--paths", strings.Join(st.Paths, ","))
-	}
-	if st.MaxReviews != 0 {
-		add("--max-reviews", strconv.Itoa(st.MaxReviews))
-	}
-	addNonEmpty := func(flag string, vals []string) {
-		for _, v := range vals {
-			if v != "" {
-				add(flag, v)
-			}
-		}
-	}
+	addStr("--jobs-target", st.JobsTarget)
+	addIf(stacked && st.PRBase != "", "--pr-base", st.PRBase)
+	addIf(stacked && st.PushRemote != "" && st.PushRemote != "origin", "--push-remote", st.PushRemote)
+	addIf(len(st.Exclude) > 0, "-x", strings.Join(st.Exclude, ","))
+	addStr("--append", st.Append)
+	addIf(len(st.Paths) > 0, "--paths", strings.Join(st.Paths, ","))
+	addInt("--max-reviews", st.MaxReviews)
 	addNonEmpty("--bin", st.BinOverrides)
 	addNonEmpty("--agent-cmd", st.AgentCmds)
-	if st.ContinueSessions {
-		add("--continue-sessions")
-	}
-	if st.ResolveConflicts != nil && !*st.ResolveConflicts && !st.Yolo {
-		add("--resolve-conflicts=false")
-	}
-	if st.NoSandbox {
-		add("--no-sandbox")
-	}
+	addIf(st.ContinueSessions, "--continue-sessions")
+	addIf(st.ResolveConflicts != nil && !*st.ResolveConflicts && !st.Yolo, "--resolve-conflicts=false")
+	addIf(st.NoSandbox, "--no-sandbox")
 	addNonEmpty("--sandbox-write", st.SandboxWrite)
-	if st.Yes {
-		add("--yes")
-	}
-	if st.Semcode {
-		add("--semcode")
-	}
-	if st.UsageCmd != "" {
-		add("--usage-cmd", st.UsageCmd)
-	}
-	if st.UsageLimit != 0 {
-		add("--usage-limit", strconv.FormatFloat(st.UsageLimit, 'f', -1, 64))
-	}
+	addIf(st.Yes, "--yes")
+	addIf(st.Semcode, "--semcode")
+	addStr("--usage-cmd", st.UsageCmd)
+	addIf(st.UsageLimit != 0, "--usage-limit", strconv.FormatFloat(st.UsageLimit, 'f', -1, 64))
 	if st.KeepRuns != nil && *st.KeepRuns != defaultKeepRuns {
 		add("--keep-runs", strconv.Itoa(*st.KeepRuns))
 	}
-	if st.LogFile != "" {
-		add("--log", st.LogFile)
-	}
-	if st.Quiet {
-		add("--quiet")
-	}
-	if st.Raw {
-		add("--raw")
-	}
-	if st.Stream != nil && !*st.Stream {
-		add("--stream=false")
-	}
+	addStr("--log", st.LogFile)
+	addIf(st.Quiet, "--quiet")
+	addIf(st.Raw, "--raw")
+	addIf(st.Stream != nil && !*st.Stream, "--stream=false")
 	return argv, blocked
 }
 

@@ -103,12 +103,8 @@ func (r *Runner) insertReviewLocked(name string, first, promote bool) error {
 			return nil
 		}
 	}
-	pending := len(r.pending)
-	for _, staged := range [][]string{r.live.next, r.live.once} {
-		for _, review := range staged {
-			pending = saturatingAdd(pending, max(r.splitLocked(review), 1))
-		}
-	}
+	pending := saturatingAdd(len(r.pending), r.expandedWidthLocked(r.live.next))
+	pending = saturatingAdd(pending, r.expandedWidthLocked(r.live.once))
 	if r.roll != nil {
 		pending = saturatingAdd(pending, len(r.roll.queue))
 	}

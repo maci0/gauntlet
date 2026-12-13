@@ -133,19 +133,18 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 	if have("git") {
 		line := gitx.Version(context.Background())
 		below, known := gitx.BelowFloor(line)
-		knownPtr := &known
 		// An empty line is an unreadable probe, not an absent git: the
 		// text printer names it "no version read ... floor not
 		// checked", and omitting the object here read as a floor
 		// check that passed. Carry the unknown beside an empty
 		// version, as the unparseable line below carries it.
-		doc.Git = &doctorGit{Version: line, BelowFloor: known && below, VersionKnown: knownPtr}
+		doc.Git = &doctorGit{Version: line, BelowFloor: known && below, VersionKnown: &known}
 	}
-	if detail, ok, err := runner.SandboxSupport(); err != nil {
-		doc.Sandbox = doctorSandbox{OK: false, Detail: redactJournalEntry(err.Error())}
-	} else {
-		doc.Sandbox = doctorSandbox{OK: ok, Detail: redactJournalEntry(detail)}
+	detail, ok, err := runner.SandboxSupport()
+	if err != nil {
+		ok, detail = false, err.Error()
 	}
+	doc.Sandbox = doctorSandbox{OK: ok, Detail: redactJournalEntry(detail)}
 	doc.RecommendedMissing = missingRecommended(have)
 
 	root, _ := gauntlethome.Dir()

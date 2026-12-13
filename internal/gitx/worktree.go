@@ -426,7 +426,7 @@ func (r *Repo) AddWorktree(ctx context.Context, name, tag, base string) (*Worktr
 
 	slug := BranchSlug(name)
 	branch := LaneBranch(tag, slug)
-	return r.addBranchWorktree(ctx, r.worktreeDir(tag+"-"+slug), branch, base)
+	return r.addWorktreeCheckout(ctx, r.worktreeDir(tag+"-"+slug), branch, base)
 }
 
 // AddStackWorktree creates the one checkout a stacked-PR run advances through
@@ -440,7 +440,7 @@ func (r *Repo) AddStackWorktree(ctx context.Context, branch, tag, base string) (
 	if err := r.ValidateBranchName(ctx, branch); err != nil {
 		return nil, err
 	}
-	return r.addBranchWorktree(ctx, r.worktreeDir("stack-"+BranchSlug(tag)), branch, base)
+	return r.addWorktreeCheckout(ctx, r.worktreeDir("stack-"+BranchSlug(tag)), branch, base)
 }
 
 // AdoptStackWorktree reopens the scratch checkout a stacked run left in
@@ -662,12 +662,6 @@ const shortSHALen = 12
 // length cap panics on a short id ("abc"[:12]).
 func ShortSHA(s string) string {
 	return s[:min(shortSHALen, len(s))]
-}
-
-// addBranchWorktree creates a checkout of base on a fresh branch at dir.
-// Callers hold wtMu and have already proved the worktree root.
-func (r *Repo) addBranchWorktree(ctx context.Context, dir, branch, base string) (*Worktree, error) {
-	return r.addWorktreeCheckout(ctx, dir, branch, base)
 }
 
 // addWorktreeCheckout creates a checkout of base at dir, detached when branch
@@ -1392,16 +1386,6 @@ func (r *Repo) SweepWorktreeRoot(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// isEmptyDir reports whether dir holds nothing, and whether it could be told.
-// A root that survived because an entry was kept is not a leftover of its own.
-func isEmptyDir(dir string) (bool, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false, err
-	}
-	return len(entries) == 0, nil
-}
-
 // CleanWorktreeRoot removes the per-review checkout directory when nothing is
 // left in it, so a finished run leaves no trace in the reviewed tree.
 // os.Remove on a non-empty directory fails, which is the intended guard, so
@@ -1418,7 +1402,7 @@ func (r *Repo) CleanWorktreeRoot() error {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		if empty, lerr := isEmptyDir(root); lerr == nil && empty {
+		if entries, lerr := os.ReadDir(root); lerr == nil && len(entries) == 0 {
 			return fmt.Errorf("cannot remove the empty worktree root %s: %w", root, err)
 		}
 		return nil

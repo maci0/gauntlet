@@ -130,19 +130,19 @@ func packFlags(args, extra []string) []string {
 	}
 	// The verb test first: most git calls are not transports, and this is
 	// one string compare against the hasPackKey scan over the overlay.
+	var flag string
 	switch args[0] {
 	case "ls-remote", "fetch", "pull":
-		if !hasPackKey(extra) {
-			return nil
-		}
-		return []string{"--upload-pack=git-upload-pack"}
+		flag = "--upload-pack=git-upload-pack"
 	case "push":
-		if !hasPackKey(extra) {
-			return nil
-		}
-		return []string{"--receive-pack=git-receive-pack"}
+		flag = "--receive-pack=git-receive-pack"
+	default:
+		return nil
 	}
-	return nil
+	if !hasPackKey(extra) {
+		return nil
+	}
+	return []string{flag}
 }
 
 // hasPackKey reports whether the overlay carries a pack-program key from
@@ -694,12 +694,10 @@ func mergeGitEnv(extra []string) []string {
 	// appended, so emitting both would leave the pin standing behind
 	// it (getenv returns the first match).
 	has := func(key string) bool {
-		for _, e := range extra {
-			if k, _, _ := strings.Cut(e, "="); k == key {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(extra, func(e string) bool {
+			k, _, _ := strings.Cut(e, "=")
+			return k == key
+		})
 	}
 	pins := make([]string, 0, len(extra)+2)
 	if !has("LC_ALL") {

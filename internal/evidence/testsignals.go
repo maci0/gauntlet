@@ -161,10 +161,7 @@ func testSignals(s *signals, rel string, head []byte) []byte {
 	// its suffix from the last '.' in that tail, which is fileExt of the
 	// same tail (peek derives both from lower the same way).
 	lower := foldKey(filepath.ToSlash(rel))
-	name := lower
-	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
-		name = lower[i+1:]
-	}
+	name := pathBaseFolded(lower)
 	return testSignalsFolded(s, head, nil, name, fileExt(name), isTestFile(filepath.Base(rel)), classifyPath(rel, lower), true)
 }
 
@@ -216,22 +213,20 @@ func markTestCode(s *signals, head, maskBuf []byte, ext string, isTest bool, kin
 		}
 	}
 	code := maskNonCodeInto(maskBuf, head)
-	ret := func() []byte {
-		if keepMask {
-			return code
-		}
-		return nil
+	var out []byte
+	if keepMask {
+		out = code
 	}
 	if len(bytes.TrimSpace(code)) == 0 {
-		return ret()
+		return out
 	}
 	if isTest || kinds.testFile {
 		s.mark["test_contract"] = 1
-		return ret()
+		return out
 	}
 	s.mark["test_production"] = 1
 	if ext == ".go" && s.goTests || ext == ".rs" && s.rustTests {
 		s.mark["test_runner"] = 1
 	}
-	return ret()
+	return out
 }

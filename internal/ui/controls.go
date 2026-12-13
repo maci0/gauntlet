@@ -225,9 +225,7 @@ func (p *controlPanel) rows() []runner.ControlRow {
 func (p *controlPanel) setSnapshot(s runner.ControlSnapshot) {
 	row := p.selected()
 	if p.page == controlHistoryPage && !slices.Equal(p.snapshot.History, s.History) {
-		scroll := p.pageScroll
-		p.showPage(controlHistoryPage, s.History)
-		p.pageScroll = scroll
+		p.refreshPage(controlHistoryPage, s.History)
 	}
 	p.snapshot = s
 	p.haveSnapshot = true
@@ -487,6 +485,12 @@ func (p *controlPanel) showPage(title string, lines []string) {
 	}
 }
 
+func (p *controlPanel) refreshPage(title string, lines []string) {
+	scroll := p.pageScroll
+	p.showPage(title, lines)
+	p.pageScroll = scroll
+}
+
 func (p *controlPanel) refreshRowDetails() {
 	rows := p.tabRows()
 	i := slices.IndexFunc(rows, func(row runner.ControlRow) bool { return row.ID == p.detailRowID })
@@ -494,9 +498,7 @@ func (p *controlPanel) refreshRowDetails() {
 		p.showPage("Row details", []string{"Row no longer available"})
 		return
 	}
-	scroll := p.pageScroll
-	p.showPage("Row details", controlDetails(p.tab, rows[i]))
-	p.pageScroll = scroll
+	p.refreshPage("Row details", controlDetails(p.tab, rows[i]))
 }
 
 // controlConfirmable reports whether an action discards operator

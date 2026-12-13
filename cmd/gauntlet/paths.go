@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -131,33 +132,23 @@ func resolveDirs(opts *options) ([]string, error) {
 				realAbs = gitx.RealPath(abs)
 				_, dup = seenReal[realAbs]
 			}
-			if !dup && !hasID {
-				for _, prev := range seenInfo {
-					if os.SameFile(fi, prev) {
-						dup = true
-						break
-					}
+			if !dup {
+				check := fallback
+				if !hasID {
+					check = seenInfo
 				}
-			}
-			if !dup && hasID {
-				for _, prev := range fallback {
-					if os.SameFile(fi, prev) {
-						dup = true
-						break
-					}
-				}
+				dup = slices.ContainsFunc(check, func(prev os.FileInfo) bool { return os.SameFile(fi, prev) })
 			}
 			if dup {
 				continue // one tree twice would just block on its own lock
 			}
 			out = append(out, abs)
 			seenReal[realAbs] = struct{}{}
+			seenInfo = append(seenInfo, fi)
 			if hasID {
 				seenIDs[id] = struct{}{}
-				seenInfo = append(seenInfo, fi)
 			} else {
 				fallback = append(fallback, fi)
-				seenInfo = append(seenInfo, fi)
 			}
 		}
 		if globbed && added == 0 {

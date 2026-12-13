@@ -146,8 +146,7 @@ func findRun(runID string) (string, error) {
 	} else if ok {
 		return p, nil
 	}
-	return "", fmt.Errorf("%w %s under %s", ErrNoJournal, runID,
-		filepath.Join(Home(), "runs"))
+	return "", fmt.Errorf("%w %s under %s", ErrNoJournal, runID, runsDir())
 }
 
 // locateRun returns the path already holding runID's journal, if any.
@@ -168,7 +167,7 @@ func locateRun(runID string) (string, bool, error) {
 	if !ValidRunID(runID) {
 		return "", false, nil
 	}
-	root := filepath.Join(Home(), "runs")
+	root := runsDir()
 	probedShard := ""
 	if shard := shardFromRunID(runID); shard != "" {
 		p := filepath.Join(root, shard, runID+".jsonl")
@@ -388,11 +387,9 @@ func History(dir string) (map[string]ReviewHistory, error) {
 					return
 				}
 				key := layerKey{dir: e.Dir, review: e.Review, branch: e.Branch, loop: e.Loop}
-				if had, seen := ended[key]; seen &&
-					(had.proc != proc || !e.TS.After(had.at)) {
+				if !claimEnding(ended, key, proc, e.TS) {
 					return
 				}
-				ended[key] = claim{proc: proc, at: e.TS}
 				h := out[e.Review]
 				// Saturating increments: Runs and Changed are compared
 				// against each other below (Changed < Runs), and a wrapped

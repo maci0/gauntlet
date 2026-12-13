@@ -303,15 +303,19 @@ func (r *Repo) gitDir(ctx context.Context) (string, error) {
 		dir = filepath.Join(r.Dir, dir)
 	}
 	gitDirMu.Lock()
-	if gitDirMemo == nil {
-		gitDirMemo = map[string]string{}
-	}
-	if _, dup := gitDirMemo[key]; !dup && len(gitDirMemo) >= gitDirMemoMax {
-		clear(gitDirMemo)
-	}
-	gitDirMemo[key] = dir
+	putBoundedMap(&gitDirMemo, key, dir)
 	gitDirMu.Unlock()
 	return dir, nil
+}
+
+func putBoundedMap[V any](m *map[string]V, key string, val V) {
+	if *m == nil {
+		*m = map[string]V{}
+	}
+	if _, dup := (*m)[key]; !dup && len(*m) >= gitDirMemoMax {
+		clear(*m)
+	}
+	(*m)[key] = val
 }
 
 func (r *Repo) runIndex(ctx context.Context, index string, timeout time.Duration, args ...string) ([]byte, error) {
@@ -381,15 +385,9 @@ const sweepStaleInterval = staleSnapshotAge
 func sweepStaleSnapshotsOnce(gitDir string, now time.Time) bool {
 	sweepStaleDoneMu.Lock()
 	defer sweepStaleDoneMu.Unlock()
-	if sweepStaleDone == nil {
-		sweepStaleDone = map[string]time.Time{}
-	}
 	if last, ok := sweepStaleDone[gitDir]; ok && now.Before(last.Add(sweepStaleInterval)) {
 		return false
 	}
-	if _, dup := sweepStaleDone[gitDir]; !dup && len(sweepStaleDone) >= gitDirMemoMax {
-		clear(sweepStaleDone)
-	}
-	sweepStaleDone[gitDir] = now
+	putBoundedMap(&sweepStaleDone, gitDir, now)
 	return true
 }

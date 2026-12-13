@@ -72,6 +72,12 @@ func hasModuleVersionDelim(b []byte) bool {
 	return false
 }
 
+func markReleaseVersion(s *signals, b []byte, isTest bool) {
+	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(b) && moduleVersion.Match(b) {
+		s.mark["release"] = 1
+	}
+}
+
 // Line-scan needles for sourceImportsFolded, built once: []byte("/*") per
 // line would allocate per line over up to 2000 heads.
 var (
@@ -214,9 +220,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 			continue
 		}
 		if ext == ".py" {
-			if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(line) && moduleVersion.Match(line) {
-				s.mark["release"] = 1
-			}
+			markReleaseVersion(s, line, isTest)
 			// Gate on the substring both import forms contain: Fields
 			// allocated a slice per line over every Python head, most of
 			// which import nothing. The forms are `import x` and
@@ -242,9 +246,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	if ext == ".py" {
 		return
 	}
-	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(code) && moduleVersion.Match(code) {
-		s.mark["release"] = 1
-	}
+	markReleaseVersion(s, code, isTest)
 	// Every moduleImport alternative needs "import", "require(",
 	// "use ", or "extern crate": skip the regex scan over a head with
 	// none, as hasModuleVersionDelim gates moduleVersion above.

@@ -247,13 +247,7 @@ func (r *Reporter) tagLocked(dir string) string {
 	if v, ok := r.tags.get(dir); ok {
 		return v
 	}
-	clean := normalize.Sanitize(filepath.Base(dir))
-	var b strings.Builder
-	b.Grow(len(clean) + 3)
-	b.WriteByte('[')
-	b.WriteString(clean)
-	b.WriteString("] ")
-	v := b.String()
+	v := "[" + normalize.Sanitize(filepath.Base(dir)) + "] "
 	r.tags.put(dir, v)
 	return v
 }
@@ -298,24 +292,7 @@ func (r *Reporter) prefixLocked(review, tag string) string {
 	if v, ok := r.prefixes.get(k); ok {
 		return v
 	}
-	clean := normalize.Sanitize(review)
-	const sep = " │ "
-	n := len(tag) + len(clean) + len(sep)
-	if r.Pal.On {
-		n += len(ansiDim) + len(ansiReset)
-	}
-	var b strings.Builder
-	b.Grow(n)
-	if r.Pal.On {
-		b.WriteString(ansiDim)
-	}
-	b.WriteString(tag)
-	b.WriteString(clean)
-	b.WriteString(sep)
-	if r.Pal.On {
-		b.WriteString(ansiReset)
-	}
-	v := b.String()
+	v := r.Pal.Dim(tag + normalize.Sanitize(review) + " │ ")
 	r.prefixes.put(k, v)
 	return v
 }

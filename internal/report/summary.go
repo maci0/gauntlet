@@ -6,6 +6,7 @@ package report
 import (
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -144,10 +145,7 @@ func collectTotals(dirs []Dir) Totals {
 			merged[a.Label] = cur
 		}
 	}
-	t.byAgent = make([]runner.AgentSummary, 0, len(merged))
-	for _, a := range merged {
-		t.byAgent = append(t.byAgent, a)
-	}
+	t.byAgent = slices.Collect(maps.Values(merged))
 	// A fixed order, not a map range: the same run must summarize the same way
 	// every time, whichever order the directories finished in. The failure
 	// list is sorted stably for the reason Stats.Failures is: a review that
@@ -249,6 +247,20 @@ func tokPerSec(v float64) string {
 	}
 }
 
+func formatRate(v float64) string {
+	if txt := tokPerSec(v); txt != "" {
+		return ", ~" + txt + " tok/s"
+	}
+	return ""
+}
+
+func formatReasoning(thinking, tokens int) string {
+	if thinking <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(thinking), humanize.Share(thinking, tokens))
+}
+
 // Summary prints the end-of-run statistics block. It returns the final
 // write's error (nil for a strings.Builder destination in tests): a caller
 // handing it stdout can fail the run on a broken pipe instead of exiting 0
@@ -329,23 +341,16 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err er
 	if t.tokens > 0 {
 		rate := ""
 		if t.timedTokens > 0 && t.agentTime >= time.Second {
-			if txt := tokPerSec(float64(t.timedTokens) / t.agentTime.Seconds()); txt != "" {
-				rate = ", ~" + txt + " tok/s"
-			}
+			rate = formatRate(float64(t.timedTokens) / t.agentTime.Seconds())
 		}
-		note := ""
-		if t.reviewThinking > 0 {
-			// Only agents that disclose the split contribute here, so this is
-			// a floor on reasoning, not a measurement of every agent. The
-			// share divides the per-agent rows' thinking by those rows'
-			// tokens, the same set the rate above sums: Stats.Totals also
-			// folds empty-status publication figures in, and pairing them
-			// here printed 950 reasoning (95%) over 100 real tokens.
-			pct := humanize.Share(t.reviewThinking, t.reviewTokens)
-			note = fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(t.reviewThinking), pct)
-		}
+		// Only agents that disclose the split contribute here, so this is
+		// a floor on reasoning, not a measurement of every agent. The
+		// share divides the per-agent rows' thinking by those rows'
+		// tokens, the same set the rate above sums: Stats.Totals also
+		// folds empty-status publication figures in, and pairing them
+		// here printed 950 reasoning (95%) over 100 real tokens.
 		fmt.Fprintf(out, "%s %s reported%s%s\n", pal.Blue("Tokens:"),
-			humanize.Count(t.tokens), rate, note)
+			humanize.Count(t.tokens), rate, formatReasoning(t.reviewThinking, t.reviewTokens))
 	}
 	if t.haveLines {
 		fmt.Fprintf(out, "%s +%d -%d\n", pal.Blue("Lines changed:"), t.ins, t.del)
@@ -361,10 +366,6 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err er
 		fmt.Fprintln(out)
 		fmt.Fprintln(out, pal.Bold("Per-agent stats"))
 		for _, a := range t.byAgent {
-			rate := ""
-			if txt := tokPerSec(a.TokensPerSec()); txt != "" {
-				rate = ", ~" + txt + " tok/s"
-			}
 			var counts strings.Builder
 			for _, part := range []struct {
 				key string
@@ -382,13 +383,9 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err er
 			// The reasoning share rides the same disclosure rule as the run
 			// total above: only agents that report a split contribute, so a
 			// zero here means undisclosed rather than unthinking.
-			reasoning := ""
-			if a.Thinking > 0 {
-				reasoning = fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(a.Thinking),
-					humanize.Share(a.Thinking, a.Tokens))
-			}
 			fmt.Fprintf(out, "  %s ok=%d fail=%d timeout=%d%s%s%s\n",
-				PadCells(a.Label, 20), a.Counts.OK, a.Counts.Fail, a.Counts.Timeout, counts.String(), rate, reasoning)
+				PadCells(a.Label, 20), a.Counts.OK, a.Counts.Fail, a.Counts.Timeout,
+				counts.String(), formatRate(a.TokensPerSec()), formatReasoning(a.Thinking, a.Tokens))
 		}
 	}
 	if len(t.failures) > 0 {

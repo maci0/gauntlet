@@ -132,11 +132,7 @@ func mayCarryUsage[S ~string | ~[]byte](s S, decode func(S) (rune, int)) bool {
 			i += size
 			continue
 		}
-		folded := c
-		if 'a' <= folded && folded <= 'z' {
-			folded -= 'a' - 'A'
-		}
-		if folded == 'O' && matchOkenAt(s, i, decode) {
+		if (c == 'o' || c == 'O') && matchOkenAt(s, i, decode) {
 			return true
 		}
 		i++
@@ -182,15 +178,8 @@ func foldedRune(r rune) rune {
 		}
 		return r
 	}
-	switch r {
-	case 'o':
-		return 'O'
-	case 'k', 0x212A:
+	if r == 0x212A {
 		return 'K'
-	case 'e':
-		return 'E'
-	case 'n':
-		return 'N'
 	}
 	return r
 }

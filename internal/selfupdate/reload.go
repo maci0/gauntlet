@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -258,14 +259,9 @@ func Reexec(path, statePath string, args []string) error {
 	if path == "" {
 		return errors.New("no executable to reload")
 	}
-	env := os.Environ()
-	filtered := env[:0]
-	for _, kv := range env {
-		if strings.HasPrefix(kv, stateEnv+"=") {
-			continue
-		}
-		filtered = append(filtered, kv)
-	}
+	filtered := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, stateEnv+"=")
+	})
 	if statePath != "" {
 		filtered = append(filtered, stateEnv+"="+statePath)
 	}

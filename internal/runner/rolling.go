@@ -280,33 +280,28 @@ func saturatingAdd(a, b int) int {
 // re-acquired pendingMu itself and saturated perLoop*n by plain wrap,
 // which self-deadlocked here and could still wrap negative; its resume
 // term folded len(r.resume) unexpanded, which laneExitWidth supersedes.
+func (r *Runner) expandedWidthLocked(names []string) int {
+	w := 0
+	for _, name := range names {
+		w = saturatingAdd(w, max(r.splitLocked(name), 1))
+	}
+	return w
+}
+
 func (r *Runner) laneExitWidth() int {
 	perLoop := r.perLoopLocked()
 	width := perLoop
 	for _, n := range r.cfg.Split {
-		if n > 1 {
-			if w := saturatingMul(perLoop, n); w > width {
-				width = w
-			}
-		}
+		width = max(width, saturatingMul(perLoop, n))
 	}
 	for _, review := range r.live.reviews {
 		if review.split != nil {
 			width = max(width, saturatingMul(perLoop, *review.split))
 		}
 	}
-	for _, list := range [...][]string{r.live.next, r.live.once} {
-		for _, name := range list {
-			width = saturatingAdd(width, max(r.splitLocked(name), 1))
-		}
-	}
-	resumeWidth := 0
-	for _, name := range r.resume {
-		resumeWidth = saturatingAdd(resumeWidth, max(r.splitLocked(name), 1))
-	}
-	width = max(width, resumeWidth)
-
-	return width
+	width = saturatingAdd(width, r.expandedWidthLocked(r.live.next))
+	width = saturatingAdd(width, r.expandedWidthLocked(r.live.once))
+	return max(width, r.expandedWidthLocked(r.resume))
 }
 
 func (ro *rolling) signal() {
@@ -430,10 +425,7 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 		r.log("Stopping after consecutive unchanged loops")
 		r.RequestFinish()
 	}
-	r.loopMu.Lock()
-	r.loopCount = nextLoopNo(r.loopCount)
-	loops := r.loopCount
-	r.loopMu.Unlock()
+	loops := r.completeLoop()
 	ev := Event{Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops, Elapsed: max(r.now().Sub(ol.start), 0).Seconds()}
 	if ol.lines {
 		ev.Ins, ev.Del = new(ol.ins), new(ol.del)
@@ -505,11 +497,7 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 			return setupFailed("Cannot prepare isolated workers: %v", err)
 		}
 	}
-	defer func() {
-		if err := r.repo.CleanWorktreeRoot(); err != nil {
-			r.log("Cannot clean the worktree root: %v", err)
-		}
-	}()
+	defer r.cleanWorktreeRoot()
 	base, err := r.repo.Tip(ctx, r.jobsBase(ctx))
 	if err != nil {
 		return setupFailed("Cannot read %s: %v", r.jobsBase(ctx), err)

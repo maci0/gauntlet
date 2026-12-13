@@ -483,11 +483,7 @@ func (r *Runner) Run(ctx context.Context) {
 		r.bus.Publish(Event{Kind: EvRunEnd, Dir: r.cfg.Dir, Loop: r.Loops()})
 	}()
 	if r.cfg.StackedPRs {
-		defer func() {
-			if err := r.repo.CleanWorktreeRoot(); err != nil {
-				r.log("Cannot clean the worktree root: %v", err)
-			}
-		}()
+		defer r.cleanWorktreeRoot()
 	}
 	if r.cfg.JobsTarget != "" {
 		defer func() {
@@ -547,10 +543,7 @@ func (r *Runner) Run(ctx context.Context) {
 			return // interrupted: the loop's last review did not finish
 		}
 
-		r.loopMu.Lock()
-		r.loopCount = nextLoopNo(r.loopCount)
-		loops := r.loopCount
-		r.loopMu.Unlock()
+		loops := r.completeLoop()
 
 		ev := Event{
 			Kind: EvLoopEnd, Dir: r.cfg.Dir, Loop: loops,
@@ -684,27 +677,38 @@ func (r *Runner) unfinished() []string { return r.queueSnapshot(true) }
 func (r *Runner) queueSnapshot(includeRunning bool) []string {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
+	queue, _ := r.queueSnapshotLocked(includeRunning)
+	return queue
+}
+
+func (r *Runner) queueSnapshotLocked(includeRunning bool) (queue []string, stackSkips []int) {
 	if r.roll != nil {
 		running, queued := r.roll.oldestLocked()
 		if includeRunning {
-			return append(running, queued...)
+			return append(running, queued...), nil
 		}
-		return queued
+		return queued, nil
 	}
 	n := len(r.pending)
 	if includeRunning {
 		n += len(r.taken)
 	}
-	out := make([]string, 0, n)
+	queue = make([]string, 0, n)
+	appendItem := func(q queued) {
+		if r.cfg.StackedPRs && q.skip {
+			stackSkips = append(stackSkips, len(queue))
+		}
+		queue = append(queue, q.review)
+	}
 	if includeRunning {
 		for _, q := range r.taken {
-			out = append(out, q.review)
+			appendItem(q)
 		}
 	}
 	for _, q := range r.pending {
-		out = append(out, q.review)
+		appendItem(q)
 	}
-	return out
+	return queue, stackSkips
 }
 
 // recordTaken files one review's result once. A stack layer is recorded
@@ -780,6 +784,19 @@ func (r *Runner) Loops() int {
 	r.loopMu.Lock()
 	defer r.loopMu.Unlock()
 	return r.loopCount
+}
+
+func (r *Runner) completeLoop() int {
+	r.loopMu.Lock()
+	defer r.loopMu.Unlock()
+	r.loopCount = nextLoopNo(r.loopCount)
+	return r.loopCount
+}
+
+func (r *Runner) cleanWorktreeRoot() {
+	if err := r.repo.CleanWorktreeRoot(); err != nil {
+		r.log("Cannot clean the worktree root: %v", err)
+	}
 }
 
 // nextLoopNo is the loop about to run, or the count after one completes:
