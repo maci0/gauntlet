@@ -87,7 +87,7 @@ var directModuleSites = map[string][]string{
 	"github.com/charmbracelet/lipgloss":  {"internal/ui/"},
 	"github.com/muesli/termenv":          {"internal/ui/"},
 	"github.com/maci0/toktop":            {"cmd/gauntlet/", "internal/runner/"},
-	"github.com/rivo/uniseg":             {"cmd/gauntlet/", "internal/ui/", "internal/report/", "internal/normalize/"},
+	"github.com/rivo/uniseg":             {"cmd/gauntlet/", "internal/ui/", "internal/report/", "internal/normalize/", "internal/prompt/"},
 	"golang.org/x/text":                  {"cmd/gauntlet/", "internal/agent/", "internal/evidence/", "internal/fuzzy/", "internal/gitx/", "internal/journal/", "internal/prompt/", "internal/runner/"},
 	"golang.org/x/sys":                   {"internal/runner/"},
 	"golang.org/x/term":                  {"cmd/gauntlet/"},
