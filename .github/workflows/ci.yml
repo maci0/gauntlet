@@ -266,6 +266,11 @@ jobs:
       UV_INDEX_STRATEGY: "first-index"
       SHELLCHECK_OPTS: ""
       NODE_OPTIONS: ""
+      # UV_PYTHON empty, as the Makefile closes it for its uvx recipes: an
+      # ambient interpreter pin would run the direct uvx tools below on a
+      # different interpreter than setup-uv's pinned python-version. Empty
+      # is uv's own "no pin", so the pinned interpreter still resolves.
+      UV_PYTHON: ""
       npm_config_registry: "https://registry.npmjs.org/"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

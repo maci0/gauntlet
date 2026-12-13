@@ -323,6 +323,7 @@
   // the constructor refuses it.
   var MARK_RE = null;
   try {
+    // biome-ignore lint/complexity/useRegexLiterals: a literal with property escapes is a parse error on old engines; the constructor is the fallback below.
     MARK_RE = new RegExp("\\p{Mn}", "gu");
   } catch {
     MARK_RE = /[\u0300-\u036f]/g;
@@ -342,11 +343,7 @@
     // sign fold the same way there (Go folds by SimpleFold orbit):
     // toLowerCase leaves ſ and µ standing apart from s and μ, so a
     // name spelled with either was unfindable by its ordinary spelling.
-    return s
-      .toLowerCase()
-      .replace(/ς/g, "σ")
-      .replace(/ſ/g, "s")
-      .replace(/µ/g, "μ");
+    return s.toLowerCase().replace(/ς/g, "σ").replace(/ſ/g, "s").replace(/µ/g, "μ");
   }
 
   // Truncate by grapheme cluster, not UTF-16 code unit or code point:
@@ -2380,11 +2377,7 @@
     // the visible repaint renderSection makes on entry to Run.
     // The first build is exempt — it creates the lane.ui records
     // that repaint updates — so the skip needs an existing row.
-    if (
-      currentSection !== "live" &&
-      live.laneOrd.length > 0 &&
-      live.lanes[live.laneOrd[0]]?.ui
-    ) {
+    if (currentSection !== "live" && live.laneOrd.length > 0 && live.lanes[live.laneOrd[0]]?.ui) {
       return;
     }
     for (var i = 0; i < live.laneOrd.length; i++) {
@@ -2511,9 +2504,7 @@
       row.li.className = bucket === "failed" ? "bad" : "";
       setText(
         row.st,
-        Object.hasOwn(STATUS_TEXT, rev.status)
-          ? STATUS_TEXT[rev.status]
-          : rev.status || "n/a",
+        Object.hasOwn(STATUS_TEXT, rev.status) ? STATUS_TEXT[rev.status] : rev.status || "n/a",
       );
       setText(row.nm, name);
       var byText = (rev.agent || "") + (rev.runs > 1 ? ` ×${fmtCount(rev.runs)}` : "");
@@ -3501,6 +3492,7 @@
     dialog.close();
     var ret = dialogReturnFocus;
     dialogReturnFocus = null;
+    // biome-ignore lint/complexity/useOptionalChain: ret may be null; ?. drops the null guard.
     if (ret && ret.isConnected && !ret.disabled && ret.offsetParent !== null) {
       ret.focus();
     }
