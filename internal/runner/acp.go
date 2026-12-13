@@ -587,7 +587,13 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 						Kind string `json:"kind"`
 					} `json:"options"`
 				}
-				_ = json.Unmarshal(msg.Params, &p)
+				// A malformed permission request is denied explicitly:
+				// cancelled is that denial, and the zero session/options
+				// a failed decode leaves behind also deny, so the
+				// outcome below is the safe one on every path. Named
+				// here rather than discarded: a decode failure that
+				// granted would be the silent failure.
+				_ = json.Unmarshal(msg.Params, &p) // deny-by-default: see above
 				outcome := map[string]string{"outcome": "cancelled"}
 				if allow && session != "" && p.SessionID == session {
 					for _, option := range p.Options {

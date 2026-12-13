@@ -1035,11 +1035,19 @@ type webEnvelope struct {
 	Data any    `json:"data"`
 }
 
+func marshalWebEnvelope(code int, msg string, data any) ([]byte, error) {
+	return json.Marshal(webEnvelope{Code: code, Msg: msg, Data: data})
+}
+
 func writeWebJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	body, _ := json.Marshal(webEnvelope{Code: 0, Msg: "success", Data: data})
+	body, err := marshalWebEnvelope(0, "success", data)
+	if err != nil {
+		body, _ = marshalWebEnvelope(http.StatusInternalServerError, "response encoding failed", nil)
+		status = http.StatusInternalServerError
+	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
 	w.WriteHeader(status)
 	// HEAD carries GET's headers and no body (RFC 9110 §9.3.2); the Go
@@ -1054,7 +1062,11 @@ func writeWebError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	body, _ := json.Marshal(webEnvelope{Code: status, Msg: msg, Data: nil})
+	body, err := marshalWebEnvelope(status, msg, nil)
+	if err != nil {
+		body, _ = marshalWebEnvelope(http.StatusInternalServerError, "response encoding failed", nil)
+		status = http.StatusInternalServerError
+	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
 	w.WriteHeader(status)
 	if !webIsHead(w) {

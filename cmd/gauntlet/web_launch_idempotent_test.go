@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -94,5 +95,23 @@ func TestWebLaunchIdempotencyKeyReplaysTheLaunch(t *testing.T) {
 	status, env = launchWithKey(other, "retry-key-1")
 	if status != http.StatusConflict {
 		t.Fatalf("key reused for a different launch = %d (%s), want 409", status, env.Msg)
+	}
+}
+
+// TestWriteWebJSONUnencodableDataIsNamed pins that a response whose data
+// cannot be marshaled is answered as an explicit encoding failure, not
+// as an empty success body at the caller's status.
+func TestWriteWebJSONUnencodableDataIsNamed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeWebJSON(rec, http.StatusOK, func() {})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unencodable response = %d, want 500", rec.Code)
+	}
+	var env webTestEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unencodable response body %q: %v", rec.Body.String(), err)
+	}
+	if env.Msg != "response encoding failed" {
+		t.Fatalf("unencodable response msg = %q, want encoding failure named", env.Msg)
 	}
 }

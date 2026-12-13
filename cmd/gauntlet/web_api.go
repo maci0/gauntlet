@@ -608,9 +608,23 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		// Record under the same lock acquisition that claimed the slot,
 		// so a concurrent duplicate cannot slip between the claim and
 		// the ledger entry. The body is the exact envelope written
-		// below; a replay returns it verbatim.
-		data, _ := json.Marshal(map[string]any{"accepted": true, "argv": argv})
-		acceptedBody, _ = json.Marshal(webEnvelope{Code: 0, Msg: "success", Data: json.RawMessage(data)})
+		// below; a replay returns it verbatim. A marshal failure here
+		// must not record an empty body under a success status: the
+		// run has not started yet, so release the claim and name it.
+		data, merr := json.Marshal(map[string]any{"accepted": true, "argv": argv})
+		if merr == nil {
+			acceptedBody, merr = marshalWebEnvelope(0, "success", json.RawMessage(data))
+		}
+		if merr != nil {
+			s.running = false
+			setWebTap(nil, nil)
+			s.mu.Unlock()
+			webRun.mu.Lock()
+			webRun.running = false
+			webRun.mu.Unlock()
+			writeWebError(w, http.StatusInternalServerError, "response encoding failed")
+			return
+		}
 		acceptedBody = append(acceptedBody, '\n')
 		s.recordLaunch(key, fp, http.StatusAccepted, acceptedBody)
 	}

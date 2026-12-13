@@ -119,6 +119,9 @@ func Acquire(path string) (*Lock, error) {
 	// A predecessor that was killed leaves its file behind with its note in
 	// it. The flock is gone, so the run it describes is gone too: clear it
 	// rather than let a dead run keep answering for this directory.
+	// Best effort: a failed clear leaves a stale note, but the flock
+	// governs, not the note, and the next Note overwrites from offset 0.
+	// Refusing a lock we hold over a cosmetic clear would be worse.
 	_ = syscall.Ftruncate(fd, 0)
 	return &Lock{fd: fd, path: key}, nil
 }
@@ -150,6 +153,9 @@ func (l *Lock) Note(text string) {
 		off += n
 	}
 	// A shorter note must not leave the tail of a longer one behind it.
+	// Best effort like the write above: if it fails, the tail survives
+	// past the newline this note placed, and readNote stops at that
+	// newline, so the visible note is still this one.
 	_ = syscall.Ftruncate(l.fd, int64(len(line)))
 }
 
