@@ -164,6 +164,33 @@ func TestWebTokenExchange(t *testing.T) {
 	if status != http.StatusForbidden {
 		t.Fatalf("bad token = %d, want 403", status)
 	}
+	// The exchange mints the operator cookie, so a labelled cross-site
+	// fetch or navigation carrying the token must not mint it either:
+	// same-site (another loopback port) and cross-site are refused
+	// before any cookie is set, as api() refuses them. An unlabelled
+	// request (no Fetch-Metadata, e.g. a non-browser client following
+	// the printed URL) and a same-origin one still exchange above.
+	for _, site := range []string{"same-site", "cross-site"} {
+		req, err := http.NewRequest(http.MethodGet, base+"/?token="+token, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Sec-Fetch-Site", site)
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("cross-site (%s) token exchange = %d, want 403", site, resp.StatusCode)
+		}
+		if sc := resp.Header.Values("Set-Cookie"); len(sc) != 0 {
+			t.Fatalf("cross-site (%s) exchange set a cookie %q, want none", site, sc)
+		}
+	}
 }
 
 // The shell assets used to load without the token (the SPA pattern kimi

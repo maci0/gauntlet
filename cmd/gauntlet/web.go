@@ -632,6 +632,16 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 			writeWebError(w, http.StatusForbidden, "invalid token")
 			return
 		}
+		// The exchange mints the operator cookie, so it takes the same
+		// cross-site refusal api() applies: a page on another loopback
+		// port (same-site) or any foreign origin (cross-site) that got
+		// the printed token must not turn it into that cookie with a
+		// labelled fetch or navigation. Following the printed URL is
+		// same-origin, none, or unlabelled, and still exchanges.
+		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			writeWebError(w, http.StatusForbidden, "cross-site request refused")
+			return
+		}
 		http.SetCookie(w, &http.Cookie{
 			Name:     webCookieName,
 			Value:    s.token,

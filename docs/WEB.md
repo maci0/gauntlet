@@ -55,7 +55,10 @@ execution by design if reachable, so the defaults are the product:
 - Loopback bind only in v1. No TLS, no token rotation, no remote shutdown
   route; widening the bind is a later, separately reviewed change.
 - The printed `?token=` is exchanged once: 303 to the clean URL plus an
-  HttpOnly, `SameSite=Strict` cookie scoped to the authority (dsh pattern).
+  HttpOnly, `SameSite=Strict` cookie scoped to the authority (dsh pattern),
+  refused (403, no cookie set) when the exchange arrives labelled
+  cross-site (`Sec-Fetch-Site` other than `same-origin`/`none`), as every
+  API handler refuses one.
   API routes require the cookie or bearer token; unauthenticated API calls
   get a JSON 401. The shell assets sit behind the same fence: the only
   unauthenticated door is the exchange itself, and an unknown `/api/`
