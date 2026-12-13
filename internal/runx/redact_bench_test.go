@@ -192,16 +192,16 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 		in   string
 		want secretHints
 	}{
-		{"url", "a://b", secretHints{url: true}},
+		{"url", "a://b@c", secretHints{url: true}},
 		{"key", "xkeyx:v", secretHints{assign: true}},
 		{"sec", "xsecx:v", secretHints{assign: true}},
 		{"tok", "xtokx=v", secretHints{assign: true}},
 		{"pas", "xpasx:v", secretHints{assign: true}},
 		{"cre", "xcrex:v", secretHints{assign: true}},
 		{"api", "xapix=v", secretHints{assign: true}},
-		{"aut", "xautx:v", secretHints{flagAuth: true}},
-		{"bea", "--bea v", secretHints{flagAuth: true}},
-		{"bot", "--bot v", secretHints{flagAuth: true}},
+		{"aut", "xautx:v", secretHints{auth: true}},
+		{"bea", "--bea v", secretHints{flag: true}},
+		{"bot", "--bot v", secretHints{flag: true}},
 		{"sk-", "xsk-x", secretHints{prefix: true}},
 		{"xox", "xxoxx", secretHints{prefix: true}},
 		{"aki", "xakix", secretHints{prefix: true}},
@@ -214,8 +214,10 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 	// paying regex scans that cannot match. Each line carries
 	// exactly one gated trigram and no separator for it.
 	for _, in := range []string{
+		"a://b", "foo@bar https://example.com",
 		"xkeyx", "xsecx", "xtokx", "xpasx", "xcrex", "xapix",
 		"xautx", "xbeax", "xbotx",
+		"héllo world",
 		"the token budget is exhausted for this quarter",
 		"secret santa is coming to town this weekend ok",
 		"authorization failed while reading the remote file",
@@ -281,7 +283,7 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 	for name, in := range map[string]string{
 		"table-g": "xgitx", "table-k": "xkeyx:v", "table-p": "xpasx:v",
 		"table-t": "xtokx=v", "table-c": "xcrex:v", "table-b": "--bot v",
-		"table-a": "xautx:v", "table-colon": "a://b",
+		"table-a": "xautx:v", "table-colon": "a://b@c",
 	} {
 		if secretHintsOf(in) == (secretHints{}) {
 			b.Fatalf("isolated %s probe %q sets no hint: its first byte left the trigram table, so the switch never sees it", name, in)
@@ -289,11 +291,10 @@ func probeBenchmark(b *testing.B, miss, hit []string) {
 	}
 	// Non-ASCII trip: K (U+212A) folds to k under Go's (?i), so
 	// "TOKEN=…" matches secretAssignRe while carrying no ASCII trigram.
-	// The byte >= 0x80 shortcut must set every non-url bit outright;
-	// without it the credential stands and the timed loop never prices
-	// the passes the line needs.
-	if got := secretHintsOf("TO\u212aEN=abcd1234efgh"); !got.assign || !got.flagAuth || !got.prefix {
-		b.Fatalf("non-ASCII probe: secretHintsOf = %+v, want assign, flagAuth and prefix set", got)
+	// Foldable/invalid non-ASCII arms assign, flag, and auth (never prefix,
+	// which is case-sensitive ASCII).
+	if got := secretHintsOf("TO\u212aEN=abcd1234efgh"); !got.assign || !got.flag || !got.auth || got.prefix {
+		b.Fatalf("non-ASCII probe: secretHintsOf = %+v, want assign, flag, and auth set (prefix unset)", got)
 	}
 	// A non-ASCII byte arms the gated bits but must not stop the scan
 	// before a later scheme: returning there with url unset skipped
