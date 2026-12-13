@@ -718,7 +718,7 @@ func TestControlsReviewPriorityPreservesRunnerOrderAndSelection(t *testing.T) {
 	if got := ids(reviews); !slices.Equal(got, original) {
 		t.Fatalf("panel reordered the runner's rows: %v", got)
 	}
-	if !strings.Contains(m.View(), "> scheduled-z") {
+	if !strings.Contains(stripANSI(m.View()), "cursor:> scheduled-z") {
 		t.Fatalf("first scheduled review is not initially selected: %q", m.View())
 	}
 	controlPress(m, "/")
