@@ -306,7 +306,6 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Documentation now matches the code: the terminal picker's concurrency ceiling in `docs/CLI.md` reads as the affinity-aware, 64-capped count `availableCPUs` enforces, not the raw machine CPU count; exported APIs that carried no doc comment (`PauseGate.Paused`, `NewPauseGate`, `Runner.Control`/`Controls`, `ControlItem`/`ControlAction`/`Menu`, `Writer.Write`, `RedactHome`, `gauntlethome.Dir`, `costRate.String`) now carry one; the `ChangedSince` and `RedactHome` doc blocks that sat above a constant and a cache variable now attach to the functions they describe; and em-dash connectors and British spellings in `docs/CLI.md`, `docs/WEB.md`, and `AGENTS.md` now follow the plain-language rules the project documents.
 
 ### Added
-
 - `gauntlet runs --json` now reports `history.presets`, the number of saved
   dashboard presets in the state tree, beside `history.agents`: a restore
   that archived the journals but dropped `presets/` previously compared
@@ -317,8 +316,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `gauntlet web` writes one access line per completed request to its
   output (method, route, status, elapsed), so a refused or failed
   request before a run starts is visible without a run journal.
+- The web dashboard's live controls (`POST /api/v1/runs/current/controls`) accept an `Idempotency-Key` header: a retry with the same key and body replays the first `200` instead of applying the command twice, so additive commands (`extend`, `review-once`) no longer double-apply when a response is lost; the same key with a different body is `409`, the ledger keeps the last 128 keys, and the page mints one key per Apply click.
 
 ## 1.65.0
+
 
 ### Changed
 

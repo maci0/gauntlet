@@ -914,8 +914,11 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 		t.Error("stripped app.js still carries its source comments")
 	}
 	css := string(webFiles["app.css"].identity)
-	if !strings.Contains(css, "biome-ignore") {
-		t.Error("stripped app.css lost its biome-ignore directive")
+	// The shipped CSS carries no biome-ignore (biome.jsonc turns
+	// noImportantStyles off for it instead), so the stripper's
+	// keep-directive branch is pinned directly, not via the fixture.
+	if got := stripCSSComments([]byte("a{}/* biome-ignore x */b{}/* gone */c{}")); !strings.Contains(string(got), "biome-ignore") || strings.Contains(string(got), "gone") {
+		t.Errorf("stripCSSComments directive handling = %q, want directive kept and plain comment removed", got)
 	}
 	if strings.Contains(css, "Palette: the site tokens") {
 		t.Error("stripped app.css still carries its source comments")

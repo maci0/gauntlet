@@ -381,10 +381,10 @@
     return apiFetch(path, { method: "GET" });
   }
 
-  function apiPost(path, payload) {
+  function apiPost(path, payload, headers) {
     return apiFetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(headers || {}) },
       body: JSON.stringify(payload),
     });
   }
@@ -2728,7 +2728,18 @@
     sending = apply.disabled = true;
     controlStatus.textContent = "Applying…";
     commandBox.hidden = true;
-    apiPost(controlPath, { runId: state.runId, dir: state.dir, command: cmd })
+    // One key per Apply click, as the launch key: a retry of this POST
+    // after a lost response replays the server's first answer instead
+    // of applying an additive command (extend, review-once) twice.
+    var controlKey =
+      window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `control-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    apiPost(
+      controlPath,
+      { runId: state.runId, dir: state.dir, command: cmd },
+      { "Idempotency-Key": controlKey },
+    )
       .then((result) => {
         if (menuState !== state || sentRevision !== revision) {
           return;

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -334,7 +335,14 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 		RunID, Dir string
 		Command    runner.ControlCommand
 	}
+	key := ""
+	var fp [32]byte
 	if r.Method == http.MethodPost {
+		key = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		if len(key) > webLaunchKeyMax {
+			writeWebError(w, http.StatusBadRequest, "Idempotency-Key too long")
+			return
+		}
 		body, ok := readWebBody(w, r)
 		if !ok {
 			return
@@ -358,8 +366,25 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 			writeWebError(w, http.StatusBadRequest, "command.action is required")
 			return
 		}
+		fp = fingerprintControlBody(body)
 		webRun.editor.Lock()
 		defer webRun.editor.Unlock()
+		// A retry whose first response was lost replays that response
+		// without applying the command again: additive controls
+		// (extend, review-once) would otherwise move state a second
+		// time. Checked under the editor lock, so a concurrent
+		// duplicate cannot slip between the check and the record.
+		s.mu.Lock()
+		status, recorded, handled, conflict := s.controlReplay(key, fp)
+		s.mu.Unlock()
+		if handled {
+			if conflict {
+				writeWebError(w, http.StatusConflict, "Idempotency-Key already used for a different control")
+				return
+			}
+			writeWebLaunchResponse(w, status, recorded)
+			return
+		}
 	}
 	// section is required and must name a served tab, refused before the
 	// run-state check as the POST fields above are: Menu coerces an
@@ -403,6 +428,24 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 				writeWebError(w, http.StatusBadRequest, err.Error())
 			}
 			return
+		}
+		if key != "" {
+			data, merr := json.Marshal(map[string]string{"command": command})
+			if merr == nil {
+				var recorded []byte
+				recorded, merr = marshalWebEnvelope(0, "success", json.RawMessage(data))
+				if merr == nil {
+					recorded = append(recorded, '\n')
+					s.mu.Lock()
+					s.recordControl(key, fp, http.StatusOK, recorded)
+					s.mu.Unlock()
+					writeWebLaunchResponse(w, http.StatusOK, recorded)
+					return
+				}
+			}
+			// The command already landed; an unencodable success
+			// falls through to the plain envelope below rather than
+			// answering nothing.
 		}
 		writeWebJSON(w, http.StatusOK, map[string]string{"command": command})
 		return

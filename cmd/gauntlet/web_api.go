@@ -529,6 +529,50 @@ func writeWebLaunchResponse(w http.ResponseWriter, status int, body []byte) {
 	_, _ = w.Write(body)
 }
 
+// fingerprintControlBody hashes one control POST body (runId, dir,
+// command) so a same-key retry replays only when it is the same logical
+// operation.
+func fingerprintControlBody(body []byte) [32]byte {
+	return sha256.Sum256(body)
+}
+
+// controlReplay reports what a repeat of a controls key must answer,
+// under s.mu. handled=false when key names no recorded control.
+func (s *webServer) controlReplay(key string, fp [32]byte) (status int, body []byte, handled bool, conflict bool) {
+	if key == "" {
+		return 0, nil, false, false
+	}
+	rec, ok := s.controls[key]
+	if !ok {
+		return 0, nil, false, false
+	}
+	if rec.fingerprint != fp {
+		return http.StatusConflict, nil, true, true
+	}
+	return rec.status, rec.body, true, false
+}
+
+// recordControl stores one applied control under its key, evicting the
+// oldest entries past webLaunchLedgerMax: the retention window is
+// bounded by construction, as the launch ledger's.
+func (s *webServer) recordControl(key string, fp [32]byte, status int, body []byte) {
+	if key == "" {
+		return
+	}
+	if s.controls == nil {
+		s.controls = make(map[string]webLaunchRecord)
+	}
+	if _, dup := s.controls[key]; !dup {
+		s.controlSeq = append(s.controlSeq, key)
+	}
+	s.controls[key] = webLaunchRecord{fingerprint: fp, status: status, body: body}
+	for len(s.controlSeq) > webLaunchLedgerMax {
+		oldest := s.controlSeq[0]
+		s.controlSeq = slices.Delete(s.controlSeq, 0, 1)
+		delete(s.controls, oldest)
+	}
+}
+
 func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeWebMethodNotAllowed(w, http.MethodPost)
