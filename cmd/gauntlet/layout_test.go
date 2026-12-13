@@ -26,7 +26,7 @@ var allowedInternalImports = map[string][]string{
 	"internal/gitx":         {"internal/runx", "internal/safefile"},
 	"internal/humanize":     {},
 	"internal/journal":      {"internal/gauntlethome", "internal/humanize", "internal/safefile"},
-	"internal/normalize":    {},
+	"internal/normalize":    {"internal/fuzzy"},
 	"internal/contracttest": {},
 	"internal/prompt":       {"internal/contracttest", "internal/fuzzy", "internal/gitx", "internal/humanize", "internal/normalize", "internal/safefile"},
 	"internal/report": {
@@ -52,6 +52,9 @@ var allowedInternalImports = map[string][]string{
 // a declared package is gone, or when the map permits an edge nothing takes.
 // telemetry importing humanize is test-only: its tests pin measurableElapsed
 // against humanize.Seconds; no non-test file in internal/telemetry imports it.
+// normalize importing fuzzy is test-only: its tests ask fuzzy.IsASCII rather
+// than spelling the byte loop a third time; no non-test file in
+// internal/normalize imports it.
 // telemetry importing normalize is production: agentLabel shortens a home
 // path or an address out of the agent label before it names a series.
 // report importing agent is test-only: its tests build a result's agent spec.

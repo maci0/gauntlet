@@ -6,6 +6,8 @@ package normalize
 import (
 	"strings"
 	"testing"
+
+	"github.com/maci0/gauntlet/internal/fuzzy"
 )
 
 // TestDocumentFastPathMatchesPerLineDisplay pins Document's whole-string
@@ -99,7 +101,7 @@ func TestDisplayCleanMatchesDisplay(t *testing.T) {
 		}
 		// Completeness on ASCII, where the predicate claims its
 		// pass-through: Display-unchanged and clean must agree.
-		if isASCIIString(in) && clean != unchanged {
+		if fuzzy.IsASCII(in) && clean != unchanged {
 			t.Errorf("displayClean(%q) = %v, ASCII Display-unchanged = %v (Display=%q)", in, clean, unchanged, Display(in))
 		}
 	}
@@ -107,13 +109,4 @@ func TestDisplayCleanMatchesDisplay(t *testing.T) {
 	if !displayClean([]byte("plain")) || displayClean([]byte("with\ttab")) {
 		t.Fatalf("displayClean lost a direction on ASCII probes")
 	}
-}
-
-func isASCIIString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
 }
