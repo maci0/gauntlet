@@ -649,8 +649,10 @@ func (t *Telemetry) ChildTrace() (string, []string) {
 // it from Result), and start keys on it when present, so each attempt
 // closes under the span the agent was handed. Journal replay has no SpanID
 // (it is not journaled), so those pair on attempt, which the journal does
-// carry; usage ticks carry neither on replay nor live, and pair by falling
-// back to whichever open attempt for the base key is most recent.
+// carry; usage ticks carry both live (watchUsage stamps the attempt's own
+// pair) and attempt on replay, so they pair on the same keys, falling back
+// to whichever open attempt for the base key is most recent only when a
+// tick carries neither.
 func (t *Telemetry) Consume(events <-chan runner.Event) {
 	for ev := range events {
 		base := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}

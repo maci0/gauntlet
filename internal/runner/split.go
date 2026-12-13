@@ -45,10 +45,17 @@ const splitShardsMax = 1 << 20
 // The result depends on the listing alone. A shard is empty when there are
 // fewer units than copies.
 //
-// shortcut: a run whose top level alone holds more than splitEntriesMax*n
-// entries (hundreds of root files) cannot be named within the cap, so the
-// units past it go to no copy. Group root files under a glob entry if that
-// shows up.
+// Root files are dealt as units of their own, so a flat top level with more
+// than splitEntriesMax*n entries cannot be named within the prompt's cap
+// (pathsNoteMax) and its tail would go to no copy. Grouping the root files
+// under one glob entry (pathsNote names a glob as readily as a file) keeps
+// the cap without leaving a file unreviewed: the glob at the top level
+// ("*.EXT", one per extension present) covers exactly the root files of
+// that extension, and no other unit is a root file of that extension, so
+// the shards stay disjoint. A root file whose extension is unique to it
+// keeps its own name: a one-file glob buys nothing. Only the root level
+// groups: a directory's children already name as dir/ units under the
+// entry cap, and a glob there would match nested paths too.
 //
 // n is a copy count: the flag path only ever passes >= 2 (parseSplit), and
 // a non-split review passes 0 parts only on copies that never reach here.
@@ -140,6 +147,54 @@ func splitShards(files []string, n int) [][]string {
 		files = code
 	}
 	units := group("", files)
+	// The prompt's cap is per shard (splitEntriesMax), so the flat top level
+	// overflows only when it alone exceeds splitEntriesMax*n (the divided
+	// form, as the count check in the loop below: splitEntriesMax*n at a
+	// huge n would wrap and read the cap as already exceeded). Grouping is
+	// the finish the shortcut above named for that case: one glob unit per
+	// extension, dealt like any other unit, so a shard may carry the glob
+	// beside its neighbours and still sit under the cap.
+	if len(units)/splitEntriesMax > n || len(units)/splitEntriesMax == n && len(units)%splitEntriesMax != 0 {
+		type rootGroup struct {
+			unit  unit
+			count int
+		}
+		groups := map[string]*rootGroup{}
+		var roots []unit
+		for _, u := range units {
+			// Directories name whole. A root file with no extension
+			// (or a dotfile) keeps its name too: its glob would be a
+			// bare "*" (the whole tree, overlapping the directory
+			// units) or "*.EXT" beside a dot it would not match, and
+			// either would claim files past this unit's own.
+			if strings.Contains(u.name, "/") || strings.HasPrefix(u.name, ".") ||
+				u.name == "*" || !strings.Contains(u.name[1:], ".") {
+				roots = append(roots, u)
+				continue
+			}
+			ext := ""
+			if i := strings.LastIndexByte(u.name, '.'); i > 0 {
+				ext = u.name[i:]
+			}
+			g, ok := groups[ext]
+			if !ok {
+				g = &rootGroup{unit: unit{name: "*"}}
+				groups[ext] = g
+			}
+			g.unit.files = append(g.unit.files, u.files...)
+			g.unit.name = "*" + ext
+			g.count++
+		}
+		for _, g := range groups {
+			// A group holding one file keeps its name: a glob for it buys
+			// nothing and reads as covering a class it does not.
+			if g.count == 1 {
+				g.unit.name = g.unit.files[0]
+			}
+			roots = append(roots, g.unit)
+		}
+		units = roots
+	}
 	whole := map[string]bool{} // directories too wide to name child by child
 	for {
 		i := -1
@@ -205,7 +260,14 @@ func splitShards(files []string, n int) [][]string {
 			}
 		}
 		if best < 0 {
-			break // every shard is at the cap: see the shortcut above
+			// Every shard is at the cap. The root-file grouping above
+			// keeps a flat top level from reaching this with the files
+			// it can name as one glob per extension; what is left past
+			// here is a top level whose own units (directories kept
+			// whole, or extensions past the same cap) still exceed it,
+			// and those units go to no copy rather than naming a glob
+			// wide enough to overlap a sibling unit's files.
+			break
 		}
 		shards[best] = append(shards[best], u.name)
 		load[best] += len(u.files)

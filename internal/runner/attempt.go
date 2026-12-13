@@ -420,7 +420,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		poolCap.reading(tokens)
 	}
 
-	usage := r.watchUsage(reviewCtx, spec, dir, review, loopNo, laneIdx, start, providerReading)
+	usage := r.watchUsageAttempt(reviewCtx, spec, dir, review, loopNo, laneIdx, start, providerReading, number, spanID)
 	defer usage.halt()
 
 	acpResume := ""
@@ -635,15 +635,32 @@ type usageWatch struct {
 // watchUsage starts following spec's transcript, which only counts what it
 // writes from since onward. onProvider is called with each reading the
 // transcript itself reports, which is the provider's record rather than
-// anything the model printed: the review's token cap acts on it.
+// anything the model printed: the review's token cap acts on it. attempt
+// and spanID are this attempt's own, the same pair EvReviewStart carries
+// (attempt.go:395) and EvReviewEnd copies from Result (publishReviewEnd):
+// telemetry pairs a usage tick to its open span by SpanID and, on replay,
+// by attempt (findOpen, telemetry.go), so a tick carrying neither pairs by
+// base key alone and a retry's ticks can land on the previous attempt's
+// span while it is still the most recent open. Journal replay has no
+// SpanID (it is not journaled), so those pair on attempt, which the
+// journal does carry.
+// watchUsage is watchUsageAttempt with no attempt identity: the one caller
+// outside a launch (a test driving the watcher directly) has no attempt
+// pair to stamp, and its ticks pair by base key as they always did.
 func (r *Runner) watchUsage(ctx context.Context, spec agent.Spec, dir, review string,
 	loopNo, laneIdx int, since time.Time, onProvider func(tokens int)) *usageWatch {
+	return r.watchUsageAttempt(ctx, spec, dir, review, loopNo, laneIdx, since, onProvider, 0, "")
+}
+
+func (r *Runner) watchUsageAttempt(ctx context.Context, spec agent.Spec, dir, review string,
+	loopNo, laneIdx int, since time.Time, onProvider func(tokens int), attempt int, spanID string) *usageWatch {
 
 	w := &usageWatch{
 		publish: func(tokens, thinking int) {
 			r.bus.Publish(Event{
 				Kind: EvUsage, Dir: r.cfg.Dir, Review: review,
 				Agent: spec.Label(), Loop: loopNo, Lane: laneIdx + 1, Tokens: tokens, Thinking: thinking,
+				Attempt: attempt, SpanID: spanID,
 			})
 		},
 		reader: getOpenTranscript(spec.Tool, dir, since),
