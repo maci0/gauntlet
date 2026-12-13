@@ -2146,7 +2146,12 @@ func TestThinkGlyphFreezesUnderNoAnimation(t *testing.T) {
 	t.Setenv("GAUNTLET_NO_ANIMATION", "")
 	t.Setenv("NO_MOTION", "0")
 	t.Setenv("REDUCED_MOTION", "1")
-	if thinkGlyph(now, last) == motionStill {
+	// Not a single sample against motionStill: that held frame is one of
+	// the turning frames, so the turning glyph equals it by chance on
+	// one frame in four (now is time.Now() at test start). The frame
+	// pair below is the shape every sibling case uses: the glyph turns
+	// exactly when the two samples differ.
+	if thinkGlyph(now, last) == thinkGlyph(now.Add(thinkingFrame), last) {
 		t.Fatal("NO_MOTION=0 should outrank REDUCED_MOTION=1")
 	}
 

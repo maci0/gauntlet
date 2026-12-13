@@ -280,6 +280,49 @@ func TestPostRefusesRedirectAndKeepsHeaders(t *testing.T) {
 	}
 }
 
+// loopbackAuthority is the DNS-rebinding fence in front of /metrics:
+// accepting too much lets a rebound page scrape run metadata, refusing
+// too much breaks a legitimate same-machine scraper configured with a
+// different loopback spelling than the bind. The handler test above pins
+// only the two end points (evil.example refused, 127.0.0.1 accepted); a
+// regression that compared host strings literally would pass both while
+// refusing LOCALHOST, 127.0.0.2 and [::1], and one that dropped the port
+// check would pass both while admitting any port on a loopback host.
+// Pin the spellings the comments promise: case-insensitive localhost,
+// any 127.0.0.0/8 address, bracketed IPv6 loopback, and the no-port
+// form only when the listener is on port 80.
+func TestLoopbackAuthorityPinsItsSpellings(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		authority string
+		listen    string
+		want      bool
+	}{
+		{"loopback ip exact", "127.0.0.1:9464", "127.0.0.1:9464", true},
+		{"localhost exact", "localhost:9464", "127.0.0.1:9464", true},
+		{"localhost upper case", "LOCALHOST:9464", "127.0.0.1:9464", true},
+		{"localhost mixed case", "LocalHost:9464", "127.0.0.1:9464", true},
+		{"other loopback octet", "127.0.0.2:9464", "127.0.0.1:9464", true},
+		{"ipv6 loopback", "[::1]:9464", "127.0.0.1:9464", true},
+		{"foreign host same port", "evil.example:9464", "127.0.0.1:9464", false},
+		{"loopback wrong port", "127.0.0.1:9465", "127.0.0.1:9464", false},
+		{"localhost wrong port", "localhost:80", "127.0.0.1:9464", false},
+		{"missing port non-80 listener", "127.0.0.1", "127.0.0.1:9464", false},
+		{"missing port on port 80", "127.0.0.1", "127.0.0.1:80", true},
+		{"localhost missing port on port 80", "localhost", "127.0.0.1:80", true},
+		{"ipv6 missing port on port 80", "[::1]", "127.0.0.1:80", true},
+		{"empty authority", "", "127.0.0.1:9464", false},
+		{"unbracketed ipv6", "::1:9464", "127.0.0.1:9464", false},
+		{"malformed listen addr", "127.0.0.1:9464", "127.0.0.1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loopbackAuthority(tc.authority, tc.listen); got != tc.want {
+				t.Errorf("loopbackAuthority(%q, %q) = %v, want %v", tc.authority, tc.listen, got, tc.want)
+			}
+		})
+	}
+}
+
 // A rebinding page reaches the loopback socket with its own name as Host;
 // the scrape endpoint refuses any Host that does not name the listener.
 func TestScrapeRejectsForeignHost(t *testing.T) {

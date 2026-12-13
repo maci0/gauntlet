@@ -605,6 +605,48 @@ func TestClipKeepsGraphemesIntact(t *testing.T) {
 	}
 }
 
+// FirstClusterCap is the byte-cap sibling Clip's tests cannot cover: it
+// backs capInstruction, the only bound on a code-built --append pasted
+// into every prompt. Its contract differs from Clip's in both units
+// (bytes, not code points) and degenerate caps (max<=0 returns s whole,
+// where Clip returns ""). Replacing its walk with the rune-boundary cut
+// Clip once used kept the existing prompt tests green -- the combining-
+// acute case there is also a rune boundary -- while splitting a ZWJ
+// sequence or a flag at the cap. Pin the byte counts directly: a
+// half-flag or a bare woman emoji at the boundary is the bug.
+func TestFirstClusterCapCutsOnGraphemeBoundaryInBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		max   int
+		want  string
+	}{
+		{"zwj under cap", "ab\U0001F469\u200d\U0001F4BBxyz", 11, "ab"},
+		{"zwj still under cap", "ab\U0001F469\u200d\U0001F4BBxyz", 10, "ab"},
+		{"zwj fits exactly", "ab\U0001F469\u200d\U0001F4BBxyz", 13, "ab\U0001F469\u200d\U0001F4BB"},
+		{"zwj plus tail", "ab\U0001F469\u200d\U0001F4BBxyz", 14, "ab\U0001F469\u200d\U0001F4BBx"},
+		{"flag under cap", "ab\U0001F1F5\U0001F1F1xyz", 9, "ab"},
+		{"flag fits exactly", "ab\U0001F1F5\U0001F1F1xyz", 10, "ab\U0001F1F5\U0001F1F1"},
+		{"accent under cap", "abe\u0301xyz", 4, "ab"},
+		{"accent fits exactly", "abe\u0301xyz", 5, "abe\u0301"},
+		{"oversized first cluster", "\U0001F469\u200d\U0001F4BB", 8, ""},
+		{"zero cap is a no-op", "abc", 0, "abc"},
+		{"negative cap is a no-op", "abc", -1, "abc"},
+		{"within cap", "abc", 3, "abc"},
+		{"empty", "", 5, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FirstClusterCap(tc.input, tc.max)
+			if got != tc.want {
+				t.Fatalf("FirstClusterCap(%q, %d) = %q (%d bytes), want %q (%d bytes)", tc.input, tc.max, got, len(got), tc.want, len(tc.want))
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("FirstClusterCap(%q, %d) = %q, which is not valid UTF-8", tc.input, tc.max, got)
+			}
+		})
+	}
+}
+
 func TestTruncateKeepsUTF8Intact(t *testing.T) {
 	in := "héllo wörld"
 	got := Truncate(in, 6)

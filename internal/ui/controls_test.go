@@ -522,10 +522,15 @@ func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
 		}
 	}
 
+	// resume-at is judged future against the real wall clock (settings.go),
+	// not the runner's frozen bus clock, so its fixture must be relative
+	// to time.Now: a fixed 2026-01-01 passed while the run clock was the
+	// judge and is wall-past once real time passes it.
+	resumeAt := time.Now().Add(time.Hour).Format(time.RFC3339)
 	controlPress(m, "4")
 	for _, tc := range []struct{ id, format, value, display string }{
 		{"jobs-for", "N@duration", "3@15m", "3@15m0s"},
-		{"resume-at", "RFC3339", "2026-01-01T00:30:00Z", "2026-01-01T00:30:00Z"},
+		{"resume-at", "RFC3339", resumeAt, resumeAt},
 	} {
 		controlPress(m, "/")
 		controlPress(m, tc.id)
