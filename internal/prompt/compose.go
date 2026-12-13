@@ -315,6 +315,26 @@ func pathEntry(s string) string {
 // which has its own read cap.
 const AppendInstructionMax = 4 << 10
 
+// capInstruction bounds the operator's --append text at the composition
+// point itself. The flag parser and the web API already refuse past
+// AppendInstructionMax, but Compose is also reachable with a Config built in
+// code (runner.Config.AppendInstruction), where nothing checks: the text is
+// pasted into every review prompt, so an uncapped value is a prompt and a
+// token bill with no end on a path no flag ever saw. Truncated at the cap,
+// backed off to a rune boundary so the cut cannot land inside a multi-byte
+// encoding; the flag paths refuse outright instead, so this cuts only what
+// they never got to see.
+func capInstruction(s string) string {
+	if len(s) <= AppendInstructionMax {
+		return s
+	}
+	s = s[:AppendInstructionMax]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
 // PathsNamed is the subset of --paths entries the scope block names, in order,
 // dropping what pathEntry renders empty. What it drops, pathsNote counts in the
 // prompt, so the scope never reads narrower than the flag was without saying so.
@@ -406,7 +426,7 @@ func Compose(body string, timeout time.Duration, review string, yolo bool, tools
 	stripped = escapeMarkers(stripped)
 	if instruction != "" {
 		stripped += "\n\nAdditional instruction from the operator:\n" +
-			escapeMarkers(instruction)
+			escapeMarkers(capInstruction(instruction))
 	}
 
 	// One Builder for the whole prompt: the suffix concatenation, the
@@ -463,6 +483,12 @@ const (
 
 var resolveTokenRe = regexp.MustCompile(`(?i)RESOLVE\s*:`)
 
+// conflictFilesCloseRe is every spelling a model reads as the closing fence
+// tag: case variants and whitespace before `>` (`</FILES >`, `</files\t>`)
+// close it for the reader exactly as `</files>` does, so the literal check
+// alone named them. Mirrors catalogCloseRe's treatment of `</catalog>`.
+var conflictFilesCloseRe = regexp.MustCompile(`(?i)</files\s*/?\s*>`)
+
 // ConflictPrompt is the instruction for the step that resolves a review's
 // merge conflict. The paths are the ones git could not merge on its own; the
 // prompt names them so the agent has no reason to wander into the rest of the
@@ -503,9 +529,9 @@ func conflictPathOK(p string) bool {
 	if p != normalize.Sanitize(p) {
 		return false
 	}
-	// Fast path: the literal starts with `<`, so a path with no `<` can
-	// hold no case variant of it; skip the ToLower copy for those.
-	if strings.Contains(p, "<") && strings.Contains(strings.ToLower(p), conflictFilesEnd) {
+	// Fast path: a variant of the closing tag starts with `<`, so a path
+	// with no `<` can hold none; skip the regex for those.
+	if strings.Contains(p, "<") && conflictFilesCloseRe.MatchString(p) {
 		return false
 	}
 	return !resolveTokenRe.MatchString(p)
