@@ -282,8 +282,17 @@ func commitToken(s string) string {
 // read back out of history during a recovery pass. Sanitizing here rather than
 // at each call site means a source added later inherits the guarantee, and it
 // is idempotent for the sources that already sanitized upstream.
+//
+// Identity goes with the controls: a subject becomes a commit message, a PR
+// title, and a merge message, the copies that leave the machine. An agent
+// subject that echoed the operator's home path or address, a generated
+// subject naming a file like alice@myhost.go, or a title read back out of
+// history during a recovery pass reaches GitHub here, so home shortening and
+// address redaction happen at this one choke point, the same pass
+// cleanReportedLine applies to the persisted notes (home first, so a path is
+// shortened whole rather than leaving an account fragment).
 func clipSubject(s string) string {
-	s = norm.NFC.String(normalize.Sanitize(s))
+	s = norm.NFC.String(normalize.Sanitize(normalize.RedactEmails(normalize.RedactHome(s))))
 	if utf8.RuneCountInString(s) <= subjectMax {
 		return s
 	}
