@@ -565,6 +565,54 @@ func writePalette(b *strings.Builder, i paletteStyle, s string) {
 	b.WriteString(paletteStyleOf(i).Render(s))
 }
 
+// writePaletteBytes writes renderPalette(i, string(s)) directly into b without
+// allocating an intermediate string when s carries no control whitespace.
+func writePaletteBytes(b *strings.Builder, i paletteStyle, s []byte) {
+	if f := paletteFormat(i); f.ok && !bytesHasControlWS(s) {
+		b.WriteString(f.open)
+		b.Write(s)
+		b.WriteString(f.reset)
+		return
+	}
+	b.WriteString(paletteStyleOf(i).Render(string(s)))
+}
+
+// writePaletteParts writes renderPalette(i, a+c) directly into b without
+// allocating the concatenated string on the common single-line path.
+func writePaletteParts(b *strings.Builder, i paletteStyle, a, c string) {
+	if f := paletteFormat(i); f.ok && !strings.ContainsAny(a, "\t\n\r") && !strings.ContainsAny(c, "\t\n\r") {
+		b.WriteString(f.open)
+		b.WriteString(a)
+		b.WriteString(c)
+		b.WriteString(f.reset)
+		return
+	}
+	b.WriteString(paletteStyleOf(i).Render(a + c))
+}
+
+// writePaletteParts3 writes renderPalette(i, a+c+d) directly into b without
+// allocating the concatenated string on the common single-line path.
+func writePaletteParts3(b *strings.Builder, i paletteStyle, a, c, d string) {
+	if f := paletteFormat(i); f.ok && !strings.ContainsAny(a, "\t\n\r") && !strings.ContainsAny(c, "\t\n\r") && !strings.ContainsAny(d, "\t\n\r") {
+		b.WriteString(f.open)
+		b.WriteString(a)
+		b.WriteString(c)
+		b.WriteString(d)
+		b.WriteString(f.reset)
+		return
+	}
+	b.WriteString(paletteStyleOf(i).Render(a + c + d))
+}
+
+func bytesHasControlWS(s []byte) bool {
+	for _, c := range s {
+		if c == '\t' || c == '\n' || c == '\r' {
+			return true
+		}
+	}
+	return false
+}
+
 // styledStyles caches one entry per color: the Style built from it and the
 // plainFormat profile renders it under, resolved beside it. The dashboard
 // calls styled per grid cell, lane prefix, and feed prefix on every frame;
@@ -581,6 +629,88 @@ type styledEntry struct {
 
 var styledStyles atomic.Pointer[map[lipgloss.TerminalColor]styledEntry]
 var styledStylesMu sync.Mutex
+
+// adaptiveStyles mirrors styledStyles keyed by concrete AdaptiveColor so
+// callers holding an AdaptiveColor avoid interface boxing on every cell.
+var adaptiveStyles atomic.Pointer[map[lipgloss.AdaptiveColor]styledEntry]
+var adaptiveStylesMu sync.Mutex
+
+func adaptiveStyledEntry(c lipgloss.AdaptiveColor) styledEntry {
+	r := lipgloss.DefaultRenderer()
+	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
+	if t := adaptiveStyles.Load(); t != nil {
+		if e, ok := (*t)[c]; ok && e.prof == key.prof && e.dark == key.dark {
+			return e
+		}
+	}
+	adaptiveStylesMu.Lock()
+	t := adaptiveStyles.Load()
+	var e styledEntry
+	var ok bool
+	if t != nil {
+		e, ok = (*t)[c]
+	}
+	if !ok || e.prof != key.prof || e.dark != key.dark {
+		if !ok {
+			e.st = lipgloss.NewStyle().Foreground(c)
+		}
+		e.format = plainOf(e.st)
+		e.prof, e.dark = key.prof, key.dark
+		next := make(map[lipgloss.AdaptiveColor]styledEntry, lenMap(t)+1)
+		if t != nil {
+			maps.Copy(next, *t)
+		}
+		next[c] = e
+		adaptiveStyles.Store(&next)
+	}
+	adaptiveStylesMu.Unlock()
+	return e
+}
+
+// writeStyledAdaptive writes styled(c, s) directly into b without boxing c or
+// allocating an intermediate string on the common single-line path.
+func writeStyledAdaptive(b *strings.Builder, c lipgloss.AdaptiveColor, s string) {
+	e := adaptiveStyledEntry(c)
+	if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
+		b.WriteString(e.format.open)
+		b.WriteString(s)
+		b.WriteString(e.format.reset)
+		return
+	}
+	b.WriteString(e.st.Render(s))
+}
+
+// writeStyledAdaptiveBytes writes styled(c, string(s)) directly into b without
+// boxing c or allocating an intermediate string.
+func writeStyledAdaptiveBytes(b *strings.Builder, c lipgloss.AdaptiveColor, s []byte) {
+	e := adaptiveStyledEntry(c)
+	if e.format.ok && !bytesHasControlWS(s) {
+		b.WriteString(e.format.open)
+		b.Write(s)
+		b.WriteString(e.format.reset)
+		return
+	}
+	b.WriteString(e.st.Render(string(s)))
+}
+
+// writeStyledAdaptivePadded writes styled(c, s+spaces(padN)) directly into b
+// without allocating the padded or styled strings on the common path.
+func writeStyledAdaptivePadded(b *strings.Builder, c lipgloss.AdaptiveColor, s string, padN int) {
+	e := adaptiveStyledEntry(c)
+	if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
+		b.WriteString(e.format.open)
+		b.WriteString(s)
+		if padN > 0 {
+			b.WriteString(spaces(padN))
+		}
+		b.WriteString(e.format.reset)
+		return
+	}
+	if padN > 0 {
+		s += spaces(padN)
+	}
+	b.WriteString(e.st.Render(s))
+}
 
 func styled(c lipgloss.TerminalColor, s string) string {
 	r := lipgloss.DefaultRenderer()
@@ -634,6 +764,7 @@ var frameGlyphsMu sync.Mutex
 type frameParts struct {
 	side                   string
 	pad                    string
+	left, right            string
 	topStart, topEnd       string
 	bottomStart, bottomEnd string
 	// edgeOpen and reset wrap a run of horizontal cells in the border's color
@@ -657,9 +788,12 @@ func frameTable() *frameParts {
 	if t := frameGlyphs.Load(); t != nil {
 		return t
 	}
+	side := styled(cBorder, "\u2502")
 	t := &frameParts{
-		side:        styled(cBorder, "\u2502"),
+		side:        side,
 		pad:         " ",
+		left:        side + " ",
+		right:       " " + side,
 		topStart:    styled(cBorder, "\u250c"),
 		topEnd:      styled(cBorder, "\u2510"),
 		bottomStart: styled(cBorder, "\u2514"),
@@ -728,11 +862,20 @@ func spaces(n int) string {
 }
 
 // frameRow is one row inside a frame: a left glyph, the padding, the content,
-// the padding, a right glyph. One concatenation: the builder form allocated
-// its buffer per row on top of the joined frame string it feeds, where the
-// concat is the single copy the row owes.
+// the padding, a right glyph.
 func frameRow(t *frameParts, row string) string {
-	return t.side + t.pad + row + t.pad + t.side
+	return t.left + row + t.right
+}
+
+// writeFrameRow writes one framed row with optional trailing padding directly
+// into out without allocating an intermediate row string.
+func writeFrameRow(out *strings.Builder, t *frameParts, row string, gap int) {
+	out.WriteString(t.left)
+	out.WriteString(row)
+	if gap > 0 {
+		out.WriteString(spaces(gap))
+	}
+	out.WriteString(t.right)
 }
 
 // panel wraps content in a titled instrument frame, forcing exact inner
@@ -777,40 +920,48 @@ func panelLines(f *frameParts, content string, innerW, innerH int) []string {
 	return rows
 }
 
-// panelLinesFromRows frames pre-split rows without the Join-and-Split round
-// trip of panelLines. When exactWidth is true and innerW > 0, each row in
-// lines is guaranteed to be innerW cells wide with no \n, \r, or \t (for
-// example chartRows), so width measurement and padding are skipped.
-func panelLinesFromRows(f *frameParts, lines []string, innerW, innerH int, exactWidth bool) []string {
+// writePanelLinesFromRows writes up to min(innerH, maxRows) framed panel rows
+// directly into out, each terminated by '\n', avoiding per-row frameRow and
+// padding string allocations on the dashboard frame path.
+func writePanelLinesFromRows(out *strings.Builder, f *frameParts, lines []string, innerW, innerH int, exactWidth bool, maxRows int) int {
 	if innerH < 0 {
 		innerH = 0
 	}
+	limit := min(innerH, maxRows)
+	if limit <= 0 {
+		return 0
+	}
 	if exactWidth && innerW > 0 {
-		if len(lines) > innerH {
-			lines = lines[:innerH]
+		n := min(len(lines), limit)
+		for i := range n {
+			writeFrameRow(out, f, lines[i], 0)
+			out.WriteByte('\n')
 		}
-		for i, ln := range lines {
-			lines[i] = frameRow(f, ln)
-		}
-		if n := innerH - len(lines); n > 0 {
-			blank := frameRow(f, spaces(innerW))
-			for range n {
-				lines = append(lines, blank)
+		if rem := limit - n; rem > 0 {
+			blankPad := spaces(innerW)
+			for range rem {
+				writeFrameRow(out, f, blankPad, 0)
+				out.WriteByte('\n')
 			}
 		}
-		return lines
+		return limit
 	}
 	for _, ln := range lines {
 		if strings.IndexByte(ln, '\n') >= 0 {
-			return panelLines(f, strings.Join(lines, "\n"), innerW, innerH)
+			framed := panelLines(f, strings.Join(lines, "\n"), innerW, innerH)
+			n := min(len(framed), limit)
+			for i := range n {
+				out.WriteString(framed[i])
+				out.WriteByte('\n')
+			}
+			return n
 		}
 	}
-	if len(lines) > innerH {
-		lines = lines[:innerH]
-	}
-	for i, ln := range lines {
+	n := min(len(lines), limit)
+	for i := range n {
+		ln := lines[i]
 		if strings.IndexByte(ln, '\t') >= 0 {
-			ln = strings.ReplaceAll(ln, "\t", strings.Repeat(" ", tabCells))
+			ln = strings.ReplaceAll(ln, "\t", spaces(tabCells))
 		}
 		if strings.IndexByte(ln, '\r') >= 0 {
 			ln = strings.TrimRight(ln, "\r")
@@ -822,18 +973,17 @@ func panelLinesFromRows(f *frameParts, lines []string, innerW, innerH int, exact
 		case w > innerW:
 			ln, w = clipNarrowW(ln, innerW)
 		}
-		if gap := innerW - w; gap > 0 {
-			ln += spaces(gap)
-		}
-		lines[i] = frameRow(f, ln)
+		writeFrameRow(out, f, ln, innerW-w)
+		out.WriteByte('\n')
 	}
-	if n := innerH - len(lines); n > 0 {
-		blank := frameRow(f, spaces(innerW))
-		for range n {
-			lines = append(lines, blank)
+	if rem := limit - n; rem > 0 {
+		blankPad := spaces(innerW)
+		for range rem {
+			writeFrameRow(out, f, blankPad, 0)
+			out.WriteByte('\n')
 		}
 	}
-	return lines
+	return limit
 }
 
 // panelTitleRow is panel's title row, built straight from the title.

@@ -4,8 +4,8 @@
 package ui
 
 import (
-	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -48,42 +48,51 @@ func chart(vals []float64, w, h int) string {
 		return ""
 	}
 	if h == 1 {
-		vs := vals
-		if len(vs) > w {
-			vs = vs[len(vs)-w:]
-		}
-		peak := 0.0
-		for _, v := range vs {
-			if v > peak && !math.IsInf(v, 0) {
-				peak = v
-			}
-		}
-		if peak <= 0 {
-			peak = 1
-		}
-		off := w - len(vs)
-		glyphs := chartGlyphTable()
-		cellBytes := max(len(glyphs[0][1]), 1)
 		var row strings.Builder
-		row.Grow(w * cellBytes)
-		for cx := range w {
-			sample := 0.0
-			if cx >= off {
-				sample = cleanSample(vs[cx-off])
-			}
-			frac := clamp01(sample / peak)
-			level := frac * 4.0
-			lit := 4 - clampi(int(math.Ceil(4.0-level)), 0, 4)
-			cellStep := heatIndex(frac)
-			if lit == 0 {
-				lit = 1
-				cellStep = len(heatSteps)
-			}
-			row.WriteString(glyphs[cellStep][lit])
-		}
+		writeChart1(&row, vals, w)
 		return row.String()
 	}
 	return strings.Join(chartRows(vals, w, h), "\n")
+}
+
+// writeChart1 writes a single-row sparkline directly into b without allocating
+// an intermediate string.
+func writeChart1(b *strings.Builder, vals []float64, w int) {
+	if w <= 0 {
+		return
+	}
+	vs := vals
+	if len(vs) > w {
+		vs = vs[len(vs)-w:]
+	}
+	peak := 0.0
+	for _, v := range vs {
+		if v > peak && !math.IsInf(v, 0) {
+			peak = v
+		}
+	}
+	if peak <= 0 {
+		peak = 1
+	}
+	off := w - len(vs)
+	glyphs := chartGlyphTable()
+	cellBytes := max(len(glyphs[0][1]), 1)
+	b.Grow(w * cellBytes)
+	for cx := range w {
+		sample := 0.0
+		if cx >= off {
+			sample = cleanSample(vs[cx-off])
+		}
+		frac := clamp01(sample / peak)
+		level := frac * 4.0
+		lit := 4 - clampi(int(math.Ceil(4.0-level)), 0, 4)
+		cellStep := heatIndex(frac)
+		if lit == 0 {
+			lit = 1
+			cellStep = len(heatSteps)
+		}
+		b.WriteString(glyphs[cellStep][lit])
+	}
 }
 
 // chartRows is chart's rows before joining with newlines, so View frames
@@ -237,6 +246,27 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 	return styled(on, meterFillRun(filled)) + renderPalette(paletteTrack, meterTrackRun(w-filled))
 }
 
+// writeMeterAdaptive writes meter(frac, w, on) directly into b without boxing
+// on or allocating intermediate strings.
+func writeMeterAdaptive(b *strings.Builder, frac float64, w int, on lipgloss.AdaptiveColor) {
+	if w < 3 {
+		w = 3
+	}
+	frac = clamp01(frac)
+	filled := int(frac*float64(w) + 0.5)
+	filled = max(0, min(filled, w))
+	if filled == 0 {
+		writePalette(b, paletteTrack, meterTrackRun(w))
+		return
+	}
+	if filled == w {
+		writeStyledAdaptive(b, on, meterFillRun(w))
+		return
+	}
+	writeStyledAdaptive(b, on, meterFillRun(filled))
+	writePalette(b, paletteTrack, meterTrackRun(w-filled))
+}
+
 // meterFillRun and meterTrackRun are the two segment runs a meter draws,
 // rendered once per run length the meters use. Widths are fixed by the lane
 // tiers (3..12) and the budget meter (10), and a request past the table
@@ -277,6 +307,13 @@ var meterTrackRuns = func() (t [13]string) {
 
 // statusGlyph is the review grid's cell: one column, one meaning.
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
+	g, c := statusGlyphAdaptive(s)
+	return g, c
+}
+
+// statusGlyphAdaptive returns the glyph and concrete AdaptiveColor without
+// boxing into lipgloss.TerminalColor.
+func statusGlyphAdaptive(s runner.Status) (string, lipgloss.AdaptiveColor) {
 	switch s {
 	case statusPending:
 		// Pending is real state, not chrome: the glyph reads at text
@@ -312,6 +349,34 @@ func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	}
 }
 
+// appendRate appends fmtRate(v) to dst using strconv.AppendFloat so callers
+// formatting into a stack buffer avoid fmt.Sprintf allocations.
+func appendRate(dst []byte, v float64) []byte {
+	switch {
+	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
+		return append(dst, "n/a"...)
+	case v >= 999_950_000:
+		// Past here the k figure needs seven digits before the point
+		// (a replayed 1<<40-token report over the half-second rate
+		// window reads 2199023255.6k): scale on so the figure stays
+		// dashboard-width instead of pushing its column out.
+		dst = strconv.AppendFloat(dst, v/1e9, 'f', 1, 64)
+		return append(dst, 'G')
+	case v >= 999_950:
+		dst = strconv.AppendFloat(dst, v/1e6, 'f', 1, 64)
+		return append(dst, 'M')
+	case v >= 999.5:
+		dst = strconv.AppendFloat(dst, v/1000, 'f', 1, 64)
+		return append(dst, 'k')
+	case v >= 100:
+		return strconv.AppendFloat(dst, v, 'f', 0, 64)
+	case v < 0.05:
+		return append(dst, "<0.1"...)
+	default:
+		return strconv.AppendFloat(dst, v, 'f', 1, 64)
+	}
+}
+
 // fmtRate formats a tokens-per-second figure compactly. The .0f branch is
 // bounded below 999.5 -- not 1000 -- so a figure that rounds to 1000 there
 // prints as "1.0k" instead of a unitless "1000" beside the "1.5k" figures
@@ -323,23 +388,11 @@ func fmtRate(v float64) string {
 	switch {
 	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
 		return "n/a"
-	case v >= 999_950_000:
-		// Past here the k figure needs seven digits before the point
-		// (a replayed 1<<40-token report over the half-second rate
-		// window reads 2199023255.6k): scale on so the figure stays
-		// dashboard-width instead of pushing its column out.
-		return fmt.Sprintf("%.1fG", v/1e9)
-	case v >= 999_950:
-		return fmt.Sprintf("%.1fM", v/1e6)
-	case v >= 999.5:
-		return fmt.Sprintf("%.1fk", v/1000)
-	case v >= 100:
-		return fmt.Sprintf("%.0f", v)
 	case v < 0.05:
 		return "<0.1"
-	default:
-		return fmt.Sprintf("%.1f", v)
 	}
+	var buf [32]byte
+	return string(appendRate(buf[:0], v))
 }
 
 func clamp01(v float64) float64 {
