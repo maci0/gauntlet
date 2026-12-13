@@ -49,7 +49,7 @@ export GOPRIVATE=
 export GONOPROXY=
 export GONOSUMDB=
 export GOINSECURE=
-export GOVCS=*:off
+export GOVCS='*:off'
 export CGO_ENABLED=0
 # The baseline the shots are built from, named here as the Makefile names it:
 # both are the go defaults, so pinning them only closes the ambient `go env`
@@ -283,7 +283,7 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 	# 64,198); the dashboard gains at crf 32, so the step is per-shot
 	# rather than one setting for both.
 	avif_crf=32
-	if [ "$name" = launcher ]; then
+	if [ "$name" == launcher ]; then
 		avif_crf=35
 	fi
 	ffmpeg -y -v error -i "$root/assets/$name.png" -pix_fmt yuv444p \
@@ -310,7 +310,7 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 		# strip and colour reduction as the source, is what keeps a
 		# regenerated page from silently returning the original bytes;
 		# TestSiteScreenshotIsSizedForItsColumn holds the sizes.
-		if [ "$name" = dashboard ]; then
+		if [ "$name" == dashboard ]; then
 			for variant in 928 1856; do
 				"$im" "$root/assets/$name.png" -resize "${variant}x" -strip -colors 128 \
 					-define png:compression-level=9 "$root/site/public/$name-$variant.png"

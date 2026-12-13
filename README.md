@@ -78,9 +78,11 @@ Install the latest release binary:
 
 ```sh
 mkdir -p ~/.local/bin
-ver=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
+release=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest) || exit 1
+ver=$(printf '%s\n' "$release" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
 if [ -z "$ver" ]; then echo "install failed: could not resolve the latest release" >&2; exit 1; fi
-os=$(uname -s | tr '[:upper:]' '[:lower:]')
+os=$(uname -s) || exit 1
+os=$(printf '%s\n' "$os" | tr '[:upper:]' '[:lower:]')
 case "$os" in
 linux|darwin) ;;
 *) echo "install failed: unsupported platform: $os (linux and darwin only)" >&2; exit 1 ;;
@@ -357,7 +359,7 @@ are in [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md).
 A review run serves Prometheus metrics on loopback, with no setup:
 
 ```sh
-curl -s http://127.0.0.1:9464/metrics | grep '^gauntlet_'
+metrics=$(curl -fsS http://127.0.0.1:9464/metrics) && printf '%s\n' "$metrics" | grep '^gauntlet_'
 ```
 
 `gauntlet_tokens_total` (live, by agent, review, and output or thinking),

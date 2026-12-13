@@ -2346,6 +2346,9 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 			t.Errorf("Makefile does not export %s with := , so there is no pin to hold shots.sh to", name)
 			continue
 		}
+		if strings.Contains(pin, "*") {
+			pin = "'" + pin + "'"
+		}
 		if want := "export " + name + "=" + pin; !strings.Contains(shots, want) {
 			t.Errorf("scripts/shots.sh must set %q, the pin the Makefile closes the ambient `go env` file with", want)
 		}
