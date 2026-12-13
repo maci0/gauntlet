@@ -51,6 +51,7 @@ func SetMonochrome() {
 	styledStylesMu.Unlock()
 	adaptiveStylesMu.Lock()
 	adaptiveStyles.Store(nil)
+	adaptiveLast.Store(nil)
 	adaptiveStylesMu.Unlock()
 	wordmarkGlyphsMu.Lock()
 	wordmarkGlyphs.Store(nil)
@@ -246,10 +247,14 @@ const (
 
 // keep reports whether a line survives the current filter.
 func (f feedFilter) keep(l feedLine) bool {
+	return f.keepKind(l.kind)
+}
+
+func (f feedFilter) keepKind(k normalize.Kind) bool {
 	if f == feedAll {
 		return true
 	}
-	switch l.kind {
+	switch k {
 	case normalize.Error, normalize.Result,
 		normalize.DiffAdd, normalize.DiffDel, normalize.DiffMeta:
 		return true

@@ -829,5 +829,9 @@ func (m *model) filterFeedLane(lane int, dir string) {
 }
 
 func (m *model) keepFeedLine(line feedLine) bool {
-	return (m.feedLane == 0 || m.feedLane == line.lane && (m.feedDir == "" || m.feedDir == line.dir)) && m.filter.keep(line)
+	return m.keepFeedLinePtr(&line)
+}
+
+func (m *model) keepFeedLinePtr(line *feedLine) bool {
+	return (m.feedLane == 0 || m.feedLane == line.lane && (m.feedDir == "" || m.feedDir == line.dir)) && m.filter.keepKind(line.kind)
 }

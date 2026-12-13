@@ -340,45 +340,43 @@ func plainOf(st lipgloss.Style) plainFormat {
 // renderPlain(lipgloss.NewStyle().Bold(true).Foreground(fg), s): plainOf
 // resolves the same probe, and the fast path is open+s+reset when f.ok.
 // Dropped by SetMonochrome with the other per-profile tables.
-func renderPlainBold(fg lipgloss.TerminalColor, s string) string {
-	key := colorKey{c: fg, prof: lipgloss.DefaultRenderer().ColorProfile(),
-		dark: lipgloss.DefaultRenderer().HasDarkBackground(), bold: true}
+func plainFormatBoldFor(key colorKey) plainFormat {
 	if t := plainFormats.Load(); t != nil {
 		if f, ok := (*t)[key]; ok {
-			if f.ok && !hasTabOrNewline(s) {
-				return f.open + s + f.reset
-			}
-			// Non-plain format (f.ok false) or control text: Render, as
-			// renderPlain would, building the style only on this cold path.
-			return lipgloss.NewStyle().Bold(true).Foreground(fg).Render(s)
+			return f
 		}
 	}
 	plainFormatsMu.Lock()
 	t := plainFormats.Load()
-	var f plainFormat
-	var ok bool
 	if t != nil {
-		f, ok = (*t)[key]
-	}
-	var st lipgloss.Style
-	if !ok {
-		st = lipgloss.NewStyle().Bold(true).Foreground(fg)
-		f = plainOf(st)
-		next := make(map[colorKey]plainFormat, lenMap(t)+1)
-		if t != nil {
-			maps.Copy(next, *t)
+		if f, ok := (*t)[key]; ok {
+			plainFormatsMu.Unlock()
+			return f
 		}
-		next[key] = f
-		plainFormats.Store(&next)
 	}
+	st := lipgloss.NewStyle().Bold(true).Foreground(key.c)
+	f := plainOf(st)
+	next := make(map[colorKey]plainFormat, lenMap(t)+1)
+	if t != nil {
+		maps.Copy(next, *t)
+	}
+	next[key] = f
+	plainFormats.Store(&next)
 	plainFormatsMu.Unlock()
-	if f.ok && !hasTabOrNewline(s) {
-		return f.open + s + f.reset
+	return f
+}
+
+// writePlainBoldBytes writes renderPlainBold(fg, string(s)) directly into b
+// without allocating an intermediate string when s carries no control whitespace.
+func writePlainBoldBytes(b *strings.Builder, key profileKey, fg lipgloss.TerminalColor, s []byte) {
+	f := plainFormatBoldFor(colorKey{c: fg, prof: key.prof, dark: key.dark, bold: true})
+	if f.ok && !bytesHasControlWS(s) {
+		b.WriteString(f.open)
+		b.Write(s)
+		b.WriteString(f.reset)
+		return
 	}
-	if !ok {
-		return st.Render(s)
-	}
-	return lipgloss.NewStyle().Bold(true).Foreground(fg).Render(s)
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(fg).Render(string(s)))
 }
 
 func lenMap[K comparable, V any](p *map[K]V) int {
@@ -533,16 +531,19 @@ func hasTabOrNewline(s string) bool {
 	return false
 }
 
-func paletteFormat(i paletteStyle) plainFormat {
+func currentProfileKey() profileKey {
 	r := lipgloss.DefaultRenderer()
-	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
+	return profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
+}
+
+func paletteTableFor(key profileKey) [paletteStyleCount]plainFormat {
 	if last := paletteLast.Load(); last != nil && last.key == key {
-		return last.fs[i]
+		return last.fs
 	}
 	if t := paletteFormats.Load(); t != nil {
 		if fs, ok := (*t)[key]; ok {
 			paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
-			return fs[i]
+			return fs
 		}
 	}
 	paletteFormatsMu.Lock()
@@ -551,7 +552,7 @@ func paletteFormat(i paletteStyle) plainFormat {
 		if fs, ok := (*t)[key]; ok {
 			paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
 			paletteFormatsMu.Unlock()
-			return fs[i]
+			return fs
 		}
 	}
 	var fs [paletteStyleCount]plainFormat
@@ -566,7 +567,11 @@ func paletteFormat(i paletteStyle) plainFormat {
 	paletteFormats.Store(&next)
 	paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
 	paletteFormatsMu.Unlock()
-	return fs[i]
+	return fs
+}
+
+func paletteFormat(i paletteStyle) plainFormat {
+	return paletteTableFor(currentProfileKey())[i]
 }
 
 func renderPalette(i paletteStyle, s string) string {
@@ -588,10 +593,18 @@ func writePalette(b *strings.Builder, i paletteStyle, s string) {
 	b.WriteString(paletteStyleOf(i).Render(s))
 }
 
-// writePaletteBytes writes renderPalette(i, string(s)) directly into b without
-// allocating an intermediate string when s carries no control whitespace.
-func writePaletteBytes(b *strings.Builder, i paletteStyle, s []byte) {
-	if f := paletteFormat(i); f.ok && !bytesHasControlWS(s) {
+func writePaletteWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s string) {
+	if f := pal[i]; f.ok && !hasTabOrNewline(s) {
+		b.WriteString(f.open)
+		b.WriteString(s)
+		b.WriteString(f.reset)
+		return
+	}
+	b.WriteString(paletteStyleOf(i).Render(s))
+}
+
+func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
+	if f := pal[i]; f.ok && !bytesHasControlWS(s) {
 		b.WriteString(f.open)
 		b.Write(s)
 		b.WriteString(f.reset)
@@ -600,10 +613,8 @@ func writePaletteBytes(b *strings.Builder, i paletteStyle, s []byte) {
 	b.WriteString(paletteStyleOf(i).Render(string(s)))
 }
 
-// writePaletteParts writes renderPalette(i, a+c) directly into b without
-// allocating the concatenated string on the common single-line path.
-func writePaletteParts(b *strings.Builder, i paletteStyle, a, c string) {
-	if f := paletteFormat(i); f.ok && !hasTabOrNewline(a) && !hasTabOrNewline(c) {
+func writePalettePartsWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, a, c string) {
+	if f := pal[i]; f.ok && !hasTabOrNewline(a) && !hasTabOrNewline(c) {
 		b.WriteString(f.open)
 		b.WriteString(a)
 		b.WriteString(c)
@@ -611,20 +622,6 @@ func writePaletteParts(b *strings.Builder, i paletteStyle, a, c string) {
 		return
 	}
 	b.WriteString(paletteStyleOf(i).Render(a + c))
-}
-
-// writePaletteParts3 writes renderPalette(i, a+c+d) directly into b without
-// allocating the concatenated string on the common single-line path.
-func writePaletteParts3(b *strings.Builder, i paletteStyle, a, c, d string) {
-	if f := paletteFormat(i); f.ok && !hasTabOrNewline(a) && !hasTabOrNewline(c) && !hasTabOrNewline(d) {
-		b.WriteString(f.open)
-		b.WriteString(a)
-		b.WriteString(c)
-		b.WriteString(d)
-		b.WriteString(f.reset)
-		return
-	}
-	b.WriteString(paletteStyleOf(i).Render(a + c + d))
 }
 
 func bytesHasControlWS(s []byte) bool {
@@ -655,14 +652,27 @@ var styledStylesMu sync.Mutex
 
 // adaptiveStyles mirrors styledStyles keyed by concrete AdaptiveColor so
 // callers holding an AdaptiveColor avoid interface boxing on every cell.
+// adaptiveLast caches the active profile's immutable snapshot so hot-path
+// callers that already resolved profileKey read without re-querying
+// lipgloss.DefaultRenderer.
+type adaptiveSnapshot struct {
+	key profileKey
+	m   map[lipgloss.AdaptiveColor]styledEntry
+}
+
 var adaptiveStyles atomic.Pointer[map[lipgloss.AdaptiveColor]styledEntry]
+var adaptiveLast atomic.Pointer[adaptiveSnapshot]
 var adaptiveStylesMu sync.Mutex
 
-func adaptiveStyledEntry(c lipgloss.AdaptiveColor) styledEntry {
-	r := lipgloss.DefaultRenderer()
-	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
+func adaptiveStyledEntryFor(key profileKey, c lipgloss.AdaptiveColor) styledEntry {
+	if snap := adaptiveLast.Load(); snap != nil && snap.key == key {
+		if e, ok := snap.m[c]; ok && e.prof == key.prof && e.dark == key.dark {
+			return e
+		}
+	}
 	if t := adaptiveStyles.Load(); t != nil {
 		if e, ok := (*t)[c]; ok && e.prof == key.prof && e.dark == key.dark {
+			adaptiveLast.Store(&adaptiveSnapshot{key: key, m: *t})
 			return e
 		}
 	}
@@ -685,15 +695,15 @@ func adaptiveStyledEntry(c lipgloss.AdaptiveColor) styledEntry {
 		}
 		next[c] = e
 		adaptiveStyles.Store(&next)
+		adaptiveLast.Store(&adaptiveSnapshot{key: key, m: next})
+	} else if t != nil {
+		adaptiveLast.Store(&adaptiveSnapshot{key: key, m: *t})
 	}
 	adaptiveStylesMu.Unlock()
 	return e
 }
 
-// writeStyledAdaptive writes styled(c, s) directly into b without boxing c or
-// allocating an intermediate string on the common single-line path.
-func writeStyledAdaptive(b *strings.Builder, c lipgloss.AdaptiveColor, s string) {
-	e := adaptiveStyledEntry(c)
+func writeStyledEntry(b *strings.Builder, e styledEntry, s string) {
 	if e.format.ok && !hasTabOrNewline(s) {
 		b.WriteString(e.format.open)
 		b.WriteString(s)
@@ -703,10 +713,7 @@ func writeStyledAdaptive(b *strings.Builder, c lipgloss.AdaptiveColor, s string)
 	b.WriteString(e.st.Render(s))
 }
 
-// writeStyledAdaptiveBytes writes styled(c, string(s)) directly into b without
-// boxing c or allocating an intermediate string.
-func writeStyledAdaptiveBytes(b *strings.Builder, c lipgloss.AdaptiveColor, s []byte) {
-	e := adaptiveStyledEntry(c)
+func writeStyledEntryBytes(b *strings.Builder, e styledEntry, s []byte) {
 	if e.format.ok && !bytesHasControlWS(s) {
 		b.WriteString(e.format.open)
 		b.Write(s)
@@ -716,10 +723,7 @@ func writeStyledAdaptiveBytes(b *strings.Builder, c lipgloss.AdaptiveColor, s []
 	b.WriteString(e.st.Render(string(s)))
 }
 
-// writeStyledAdaptivePadded writes styled(c, s+spaces(padN)) directly into b
-// without allocating the padded or styled strings on the common path.
-func writeStyledAdaptivePadded(b *strings.Builder, c lipgloss.AdaptiveColor, s string, padN int) {
-	e := adaptiveStyledEntry(c)
+func writeStyledEntryPadded(b *strings.Builder, e styledEntry, s string, padN int) {
 	if e.format.ok && !hasTabOrNewline(s) {
 		b.WriteString(e.format.open)
 		b.WriteString(s)
@@ -1088,6 +1092,7 @@ func paddedLines(content string, innerW, innerH int) []string {
 // name the color it drew a cell in by index instead of asking lipgloss for a
 // value on every cell of every frame.
 var heatSteps = [...]lipgloss.TerminalColor{cTrack, cTeal, cCyan, cGreen, cYellow, cRed}
+var heatAdaptiveSteps = [...]lipgloss.AdaptiveColor{cTrack, cTeal, cCyan, cGreen, cYellow, cRed}
 
 // heatBands are the ramp's cut points: the cold end covers everything up to
 // and including the first, and each later entry opens the step above it. One
@@ -1117,6 +1122,10 @@ func heatIndex(f float64) int {
 // instrument stroke and must clear 3:1 (SC 1.4.11).
 func heatColor(f float64) lipgloss.TerminalColor {
 	return heatSteps[heatIndex(f)]
+}
+
+func heatColorAdaptive(f float64) lipgloss.AdaptiveColor {
+	return heatAdaptiveSteps[heatIndex(f)]
 }
 
 // chartGlyphs is every braille cell the chart can draw, rendered once per
