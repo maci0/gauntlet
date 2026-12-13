@@ -1092,6 +1092,20 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"`Showing ${fmtCount(shown)} of ${fmtCount(total)}. `",
 		": fmtCount(suggestion.weight))",
 		"`Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`",
+		// The live title, meter text, waiting line, lane cells, run
+		// summary, and elapsed hours are reader-facing counts too: each
+		// named below so a partial conversion cannot leave one raw.
+		"`${fmtCount(t.done)} of ${fmtCount(t.of)}`",
+		"`${fmtCount(t.done)} of ${fmtCount(t.of)} reviews finished, ${fmtCount(t.failed)} failed`",
+		"`${fmtCount(left)} not started yet.`",
+		"`Maximum ${fmtCount(currentCpus)} (CPUs).`",
+		"`all ${fmtCount(total)}`",
+		"setText(ui.cells[3], fmtCount(lane.done))",
+		"setText(ui.cells[4], fmtCount(lane.failed))",
+		"lane.rate > 0 ? fmtCount(lane.rate)",
+		"` ×${fmtCount(rev.runs)}`",
+		"` (x${fmtCount(line.repeat)})`",
+		"`${fmtCount(h)}:${p(m)}:${p(sec)}`",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: review names, counts, and sentence starts must use the browser locale", want)
@@ -1103,6 +1117,12 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"String(a.review.name) < String(b.review.name)",
 		"n.textContent = String(count)",
 		"liveTabButtons[key].n.textContent = String(tally[key])",
+		"setText(ui.cells[3], String(lane.done))",
+		"setText(ui.cells[4], String(lane.failed))",
+		"`${t.done} of ${t.of}`",
+		"`${left} not started yet.`",
+		"`Maximum ${currentCpus} (CPUs).`",
+		"`${h}:${p(m)}:${p(sec)}`",
 		"tabName.toLowerCase()",
 	} {
 		if strings.Contains(string(js), bad) {

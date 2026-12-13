@@ -539,10 +539,12 @@
     }
     parts.push(currentDirty ? "uncommitted changes in the working tree" : "working tree clean");
     if (currentCpus > 0) {
-      parts.push(`${currentCpus} CPUs`);
+      parts.push(`${fmtCount(currentCpus)} CPUs`);
     }
     if (infoWarnings) {
-      parts.push(infoWarnings + (infoWarnings === 1 ? " config warning" : " config warnings"));
+      parts.push(
+        fmtCount(infoWarnings) + (infoWarnings === 1 ? " config warning" : " config warnings"),
+      );
     }
     setText(configInfoEl, parts.join(", "));
   }
@@ -773,7 +775,7 @@
     currentCpus = cfg.cpus ? parseIntOr(cfg.cpus, 0) : 0;
     if (currentCpus > 0) {
       jobsEl.max = String(currentCpus);
-      jobsHintEl.textContent = `Maximum ${currentCpus} (CPUs).`;
+      jobsHintEl.textContent = `Maximum ${fmtCount(currentCpus)} (CPUs).`;
     } else {
       jobsEl.removeAttribute("max");
       jobsHintEl.textContent = "";
@@ -999,7 +1001,7 @@
     );
     railOptionsEl.classList.toggle("warn", off > 0);
     railOptionsEl.title = off
-      ? off + (off === 1 ? " safeguard is off" : " safeguards are off")
+      ? fmtCount(off) + (off === 1 ? " safeguard is off" : " safeguards are off")
       : "";
   }
 
@@ -1471,17 +1473,17 @@
         on === 0
           ? "No review selected, so the run uses the command's default set"
           : (suggestOnEl.checked ? "The suggester picks from " : "") +
-            (on === total ? `all ${total}` : `${on} of ${total}`) +
+            (on === total ? `all ${fmtCount(total)}` : `${fmtCount(on)} of ${fmtCount(total)}`) +
             " reviews",
       agents: included
-        ? included + (included === 1 ? " agent" : " agents")
+        ? fmtCount(included) + (included === 1 ? " agent" : " agents")
         : "auto-detected agents",
       pace:
-        (jobs > 1 ? `${jobs} at a time` : "one at a time") +
+        (jobs > 1 ? `${fmtCount(jobs)} at a time` : "one at a time") +
         (onceEl.checked
           ? ""
           : loops > 0
-            ? `, ${loops}${loops === 1 ? " pass" : " passes"}`
+            ? `, ${fmtCount(loops)}${loops === 1 ? " pass" : " passes"}`
             : ", repeating until stopped"),
       changes: stackedEl.checked
         ? "Each review that changes something opens a stacked pull request."
@@ -1864,7 +1866,7 @@
     function p(n) {
       return (n < 10 ? "0" : "") + n;
     }
-    return h > 0 ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
+    return h > 0 ? `${fmtCount(h)}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
   }
 
   function liveLaneKey(ev) {
@@ -2009,7 +2011,7 @@
       var txtText =
         (line.kind === "Error" ? "! " : "") +
         line.text +
-        (line.repeat > 1 ? ` (x${line.repeat})` : "");
+        (line.repeat > 1 ? ` (x${fmtCount(line.repeat)})` : "");
       if (txtEl.textContent !== txtText) {
         txtEl.textContent = txtText;
       }
@@ -2038,7 +2040,7 @@
         txt2.textContent =
           (line2.kind === "Error" ? "! " : "") +
           line2.text +
-          (line2.repeat > 1 ? ` (x${line2.repeat})` : "");
+          (line2.repeat > 1 ? ` (x${fmtCount(line2.repeat)})` : "");
         li2.appendChild(who2);
         li2.appendChild(txt2);
         liveFeedRows.set(j, li2);
@@ -2317,16 +2319,18 @@
     for (var i = 0; i < live.laneOrd.length; i++) {
       var lane = live.lanes[live.laneOrd[i]];
       var ui = laneRow(lane);
-      var work = lane.review ? lane.review + (lane.attempt > 1 ? ` ↻${lane.attempt}` : "") : "—";
+      var work = lane.review
+        ? lane.review + (lane.attempt > 1 ? ` ↻${fmtCount(lane.attempt)}` : "")
+        : "—";
       setText(ui.label, laneDisplay(lane));
       setText(ui.cells[1], work);
       ui.cells[1].title = work;
       setText(ui.cells[2], lane.review && lane.start ? fmtElapsed(monoNow() - lane.start) : "—");
-      setText(ui.cells[3], String(lane.done));
-      setText(ui.cells[4], String(lane.failed));
+      setText(ui.cells[3], fmtCount(lane.done));
+      setText(ui.cells[4], fmtCount(lane.failed));
       ui.cells[4].classList.toggle("bad", lane.failed > 0);
       setText(ui.cells[5], fmtTokens(lane.tokens + lane.liveTokens));
-      setText(ui.cells[6], lane.rate > 0 ? String(lane.rate) : "n/a");
+      setText(ui.cells[6], lane.rate > 0 ? fmtCount(lane.rate) : "n/a");
       ui.tr.classList.toggle("idle", !lane.review);
     }
   }
@@ -2423,7 +2427,7 @@
       nm.title = name;
       var by = document.createElement("span");
       by.className = "by";
-      by.textContent = (rev.agent || "") + (rev.runs > 1 ? ` ×${rev.runs}` : "");
+      by.textContent = (rev.agent || "") + (rev.runs > 1 ? ` ×${fmtCount(rev.runs)}` : "");
       by.title = by.textContent;
       li.appendChild(st);
       li.appendChild(nm);
@@ -2580,7 +2584,7 @@
     }
     runBadgeEl.hidden = !L.running;
 
-    var progress = t.of ? `${t.done} of ${t.of}` : String(t.done);
+    var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
     liveTitleEl.textContent =
       progress + (t.done === 1 && !t.of ? " review finished" : " reviews finished");
     liveMeterEl.hidden = !t.of;
@@ -2590,7 +2594,7 @@
       // Name/text value: bare numbers read as "5" with no unit (4.1.2).
       liveMeterEl.setAttribute(
         "aria-valuetext",
-        `${t.done} of ${t.of} reviews finished, ${t.failed} failed`,
+        `${fmtCount(t.done)} of ${fmtCount(t.of)} reviews finished, ${fmtCount(t.failed)} failed`,
       );
       setMeter((100 * (t.done - t.failed)) / t.of, (100 * t.failed) / t.of);
     }
@@ -2600,7 +2604,7 @@
     countTo(statRunEl, t.running, fmtCount);
     countTo(statTokEl, t.tokens, fmtTokens);
     var left = t.of - t.done - t.running;
-    liveWaitingEl.textContent = L.running && left > 0 ? `${left} not started yet.` : "";
+    liveWaitingEl.textContent = L.running && left > 0 ? `${fmtCount(left)} not started yet.` : "";
     // The tab says how the run is going while the reader is elsewhere.
     document.title = `${hasRun ? `${(L.running ? `(${progress}) ` : "") + state} — ` : ""}gauntlet`;
     renderLiveElapsed();

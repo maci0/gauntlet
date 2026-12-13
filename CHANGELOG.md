@@ -99,6 +99,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `--json`), and names an unreadable `agents.json` instead of counting it
   as zero, matching `gauntlet runs --json`: a restored tree that lost
   either member reads short in both halves of the drill.
+- The dashboard's live title, meter text, waiting line, lane cells, run
+  summary, and elapsed hours now group through the same browser-locale
+  `Intl.NumberFormat` as its other counts, instead of raw digits beside
+  them (`1234 of 56789` there, grouped elsewhere).
 - Durations folded into seeds and the thinking glyph no longer wrap at the
   1678-2262 `UnixNano` range: the updater's jitter seed and the dashboard's
   frame index fold seconds and the in-second remainder separately, as the
