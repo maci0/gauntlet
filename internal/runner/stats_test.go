@@ -256,12 +256,16 @@ func TestListsOrderNonASCIINamesByCollation(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("Failures() = %q, want %q", got, want)
 	}
+	// ByAgent labels are the folded name key (Spec.Label folds the tool the
+	// way ParseSpecs does), so the same order carries folded spellings:
+	// "zebra-review" files under Z by collation, "ähre-review" under Ä.
 	got = got[:0]
 	for _, a := range st.ByAgent() {
 		got = append(got, a.Label)
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("ByAgent() = %q, want %q", got, want)
+	wantLabels := []string{"ähre-review", "zebra-review", "日本語-review"}
+	if !slices.Equal(got, wantLabels) {
+		t.Errorf("ByAgent() = %q, want %q", got, wantLabels)
 	}
 }
 
