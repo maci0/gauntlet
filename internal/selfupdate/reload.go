@@ -166,12 +166,6 @@ func SaveState(dir, runID string, v any) (string, error) {
 	if err := gauntlethome.WriteFileAtomic(dir, "."+runID+".json-", path, data); err != nil {
 		return "", err
 	}
-	// The exec follows immediately, so a power cut in this window has to
-	// leave the handoff in place: LoadState treats a missing file as a
-	// corrupt one and the successor exits rather than restarting the run.
-	if err := safefile.SyncDir(dir); err != nil {
-		return "", err
-	}
 	return path, nil
 }
 

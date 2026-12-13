@@ -759,48 +759,15 @@ func (t *Telemetry) migrateUsageBase(base reviewKey) {
 	}
 }
 
-func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) *openReview {
-	if ev.SpanID != "" {
-		if o, ok := t.open[openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: true}]; ok {
-			return o
-		}
-		if ev.Attempt != 0 {
-			if o, ok := t.open[openKey{base: base, spanID: ev.SpanID, hasSpan: true}]; ok {
-				return o
-			}
-		}
-	}
-	if ev.Attempt != 0 {
-		if o, ok := t.open[openKey{base: base, attempt: ev.Attempt}]; ok {
-			return o
-		}
-		// Live usage ticks carry Attempt from the attempt; a span-keyed
-		// open has Attempt set too, so the probes above cover it.
-		// Fall through to the most recent open for the base.
-	}
-	var best *openReview
-	for k, o := range t.open {
-		if k.base != base {
-			continue
-		}
-		if best == nil || o.start.After(best.start) {
-			best = o
-		}
-	}
-	return best
-}
-
-func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
+func (t *Telemetry) lookupOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
 	if ev.SpanID != "" {
 		k := openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: true}
 		if o, ok := t.open[k]; ok {
-			delete(t.open, k)
 			return k, o, true
 		}
 		if ev.Attempt != 0 {
 			k = openKey{base: base, spanID: ev.SpanID, hasSpan: true}
 			if o, ok := t.open[k]; ok {
-				delete(t.open, k)
 				return k, o, true
 			}
 		}
@@ -808,13 +775,10 @@ func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openRev
 	if ev.Attempt != 0 {
 		k := openKey{base: base, attempt: ev.Attempt}
 		if o, ok := t.open[k]; ok {
-			delete(t.open, k)
 			return k, o, true
 		}
 	}
-	// No identity on the end (journal replay carries Attempt, live ends
-	// carry SpanID; neither covers a hand-built event in tests): fall back
-	// to the most recent open for the base, as usage does.
+	// Fall back to the most recent open for the base.
 	var bestKey openKey
 	var best *openReview
 	for k, o := range t.open {
@@ -825,11 +789,20 @@ func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openRev
 			best, bestKey = o, k
 		}
 	}
-	if best != nil {
-		delete(t.open, bestKey)
-		return bestKey, best, true
+	return bestKey, best, best != nil
+}
+
+func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) *openReview {
+	_, o, _ := t.lookupOpen(base, ev)
+	return o
+}
+
+func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
+	k, o, ok := t.lookupOpen(base, ev)
+	if ok {
+		delete(t.open, k)
 	}
-	return openKey{}, nil, false
+	return k, o, ok
 }
 
 // downstream emits one span for a post-review step the journal records but
@@ -953,28 +926,22 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	// Register the growing attempt's span under each token point it feeds:
 	// endReview registers under the status point, so a token series keyed
 	// by type would never find its exemplar in lastSpan by its own key.
-	if ev.Tokens > o.tokens {
-		p := point{o.agent, o.review, "output"}
-		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Tokens, o.tokens))
-		o.tokens = ev.Tokens
+	record := func(label string, cur *int, next int) {
+		if next <= *cur {
+			return
+		}
+		p := point{o.agent, o.review, label}
+		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(next, *cur))
+		*cur = next
 		if o.spanID != "" {
 			if t.lastSpan == nil {
 				t.lastSpan = map[point]exemplar{}
 			}
-			t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: o.spanID, value: float64(ev.Tokens), at: ev.Time}
+			t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: o.spanID, value: float64(next), at: ev.Time}
 		}
 	}
-	if ev.Thinking > o.thinking {
-		p := point{o.agent, o.review, "thinking"}
-		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Thinking, o.thinking))
-		o.thinking = ev.Thinking
-		if o.spanID != "" {
-			if t.lastSpan == nil {
-				t.lastSpan = map[point]exemplar{}
-			}
-			t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: o.spanID, value: float64(ev.Thinking), at: ev.Time}
-		}
-	}
+	record("output", &o.tokens, ev.Tokens)
+	record("thinking", &o.thinking, ev.Thinking)
 }
 
 // saturatingDelta64 is hi-lo (hi>lo) as int64, held at MaxInt64 past range:

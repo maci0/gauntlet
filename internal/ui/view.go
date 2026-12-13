@@ -716,9 +716,8 @@ func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *h
 		return 0
 	}
 	if innerW <= 0 {
-		for range limit {
-			writeFrameRow(out, f, "", 0)
-			out.WriteByte('\n')
+		if f != nil {
+			writeBlankFrameRows(out, f, 0, limit)
 		}
 		return limit
 	}
@@ -759,110 +758,68 @@ func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *h
 			cleanLabel = normalize.Sanitize(label)
 			l.label, l.labelRaw, l.labelASCII = cleanLabel, label, visibleASCII(cleanLabel)
 		}
-		if prefixW <= innerW && !hasTabOrNewline(l.review) {
-			out.WriteString(f.left)
-			rowW := m.writeLaneBody(out, l, cleanLabel, hueEntry, pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, innerW, timeoutSecs, still, durBuf[:0], doneBuf[:0])
-			if gap := innerW - rowW; gap > 0 {
-				out.WriteString(spaces(gap))
-			}
-			out.WriteString(f.right)
+		if f == nil && written > 0 {
 			out.WriteByte('\n')
+		}
+		if prefixW <= innerW && (f == nil || !hasTabOrNewline(l.review)) {
+			if f != nil {
+				out.WriteString(f.left)
+			}
+			rowW := m.writeLaneBody(out, l, cleanLabel, hueEntry, pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, innerW, timeoutSecs, still, durBuf[:0], doneBuf[:0])
+			if f != nil {
+				if gap := innerW - rowW; gap > 0 {
+					out.WriteString(spaces(gap))
+				}
+				out.WriteString(f.right)
+				out.WriteByte('\n')
+			}
 		} else {
 			scratch.Reset()
 			m.writeLaneBody(&scratch, l, cleanLabel, hueEntry, pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, max(innerW, prefixW), timeoutSecs, still, durBuf[:0], doneBuf[:0])
-			writeClippedFrameRow(out, f, scratch.String(), innerW)
+			if f != nil {
+				writeClippedFrameRow(out, f, scratch.String(), innerW)
+			} else {
+				writeClipNarrowW(out, scratch.String(), innerW)
+			}
 		}
 		written++
 	}
 	if hiddenLanes > 0 && written < limit {
 		moreBytes := append(strconv.AppendInt(append(doneBuf[:0], '+'), int64(hiddenLanes), 10), " more agents"...)
-		out.WriteString(f.left)
+		if f != nil {
+			out.WriteString(f.left)
+		} else if written > 0 {
+			out.WriteByte('\n')
+		}
 		if len(moreBytes) <= innerW {
 			writePaletteBytesPlain(out, pal, paletteFaint, moreBytes)
-			if gap := innerW - len(moreBytes); gap > 0 {
-				out.WriteString(spaces(gap))
+			if f != nil {
+				if gap := innerW - len(moreBytes); gap > 0 {
+					out.WriteString(spaces(gap))
+				}
 			}
 		} else {
 			writePaletteBytesPlain(out, pal, paletteFaint, moreBytes[:innerW])
 		}
-		out.WriteString(f.right)
-		out.WriteByte('\n')
-		written++
-	}
-	if rem := limit - written; rem > 0 {
-		blankPad := spaces(innerW)
-		for range rem {
-			writeFrameRow(out, f, blankPad, 0)
+		if f != nil {
+			out.WriteString(f.right)
 			out.WriteByte('\n')
 		}
+		written++
+	}
+	if f != nil {
+		writeBlankFrameRows(out, f, innerW, limit-written)
 	}
 	return limit
 }
 
 // renderLanes draws one row per agent: what it is doing, how long it has been
-// doing it, and its recent output rate. Columns are fixed so the eye learns
-// where each number lives.
+// doing it, and its recent output rate.
 func (m *model) renderLanes(w, h int) string {
-	if h <= 0 {
-		return ""
-	}
 	key := currentProfileKey()
 	pal := paletteTableFor(key)
-	hues := hueTableFor(key)
-	nameW, revW, meterW, elapsedW, statsW := laneColumns(w, len(m.cfg.Dirs))
-	maxLaneRows := h
-	if len(m.laneOrd) > maxLaneRows {
-		maxLaneRows = h - 1
-	}
-	hiddenLanes := max(len(m.laneOrd)-maxLaneRows, 0)
-	timeoutSecs := m.cfg.Timeout.Seconds()
-	still := motionStillNow()
-	prefixW := nameW + 1 + (revW + 1 + max(meterW, 3) + 1 + elapsedW) + 2
-	statW := w - prefixW - 2
-	statCol := min(statsW, max(statW, 0))
 	var out strings.Builder
-	out.Grow(min(len(m.laneOrd)+1, h) * (max(w, 64) + 128))
-	var durBuf [32]byte
-	var doneBuf [32]byte
-	var scratch strings.Builder
-	written := 0
-	for _, label := range m.laneOrd {
-		if written >= maxLaneRows {
-			break
-		}
-		if written > 0 {
-			out.WriteByte('\n')
-		}
-		l := m.lanes[label]
-		hueEntry := &hues.hues[m.hues.slot(label)]
-		cleanLabel := l.label
-		if l.labelRaw != label {
-			cleanLabel = normalize.Sanitize(label)
-			l.label, l.labelRaw, l.labelASCII = cleanLabel, label, visibleASCII(cleanLabel)
-		}
-		if w > 0 {
-			if prefixW <= w {
-				m.writeLaneBody(&out, l, cleanLabel, hueEntry, &pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, w, timeoutSecs, still, durBuf[:0], doneBuf[:0])
-			} else {
-				scratch.Reset()
-				m.writeLaneBody(&scratch, l, cleanLabel, hueEntry, &pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, prefixW, timeoutSecs, still, durBuf[:0], doneBuf[:0])
-				writeClipNarrowW(&out, scratch.String(), w)
-			}
-		}
-		written++
-	}
-	if hiddenLanes > 0 {
-		if written > 0 {
-			out.WriteByte('\n')
-		}
-		if w > 0 {
-			moreBytes := append(strconv.AppendInt(append(doneBuf[:0], '+'), int64(hiddenLanes), 10), " more agents"...)
-			if len(moreBytes) > w {
-				moreBytes = moreBytes[:w]
-			}
-			writePaletteBytesPlain(&out, &pal, paletteFaint, moreBytes)
-		}
-	}
+	m.writeLanesPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
 	return out.String()
 }
 
@@ -876,7 +833,8 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still 
 	var b strings.Builder
 	b.Grow(160)
 	var doneBuf [24]byte
-	hueEntry := adaptiveStyledEntryFor(key, hue)
+	st := lipgloss.NewStyle().Foreground(hue)
+	hueEntry := styledEntry{st: st, format: plainOf(st)}
 	outW, dropped := writeLaneStats(&b, m, l, &hueEntry, &pal, w, still, strconv.AppendInt(doneBuf[:0], int64(l.done), 10))
 	return b.String(), outW, dropped
 }
@@ -1320,11 +1278,8 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hu
 	if limit <= 0 {
 		return 0
 	}
-	if innerW <= 0 {
-		for range limit {
-			writeFrameRow(out, f, "", 0)
-			out.WriteByte('\n')
-		}
+	if f != nil && innerW <= 0 {
+		writeBlankFrameRows(out, f, 0, limit)
 		return limit
 	}
 	cellW := m.reviewCellWidth()
@@ -1340,7 +1295,7 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hu
 
 	var countBuf [24]byte
 	written := 0
-	if cols*cellW <= innerW {
+	if f == nil || cols*cellW <= innerW {
 		inRow := 0
 		rowW := 0
 		for _, name := range names {
@@ -1348,16 +1303,22 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hu
 				if written >= limit {
 					break
 				}
-				out.WriteString(f.left)
+				if f != nil {
+					out.WriteString(f.left)
+				} else if written > 0 {
+					out.WriteByte('\n')
+				}
 			}
 			rowW += m.writeGridCell(out, name, cellW, hues, pal, countBuf[:0])
 			inRow++
 			if inRow == cols {
-				if gap := innerW - rowW; gap > 0 {
-					out.WriteString(spaces(gap))
+				if f != nil {
+					if gap := innerW - rowW; gap > 0 {
+						out.WriteString(spaces(gap))
+					}
+					out.WriteString(f.right)
+					out.WriteByte('\n')
 				}
-				out.WriteString(f.right)
-				out.WriteByte('\n')
 				written++
 				inRow = 0
 				rowW = 0
@@ -1365,22 +1326,28 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hu
 		}
 		if hidden > 0 && (inRow > 0 || written < limit) {
 			if inRow == 0 {
-				out.WriteString(f.left)
+				if f != nil {
+					out.WriteString(f.left)
+				} else if written > 0 {
+					out.WriteByte('\n')
+				}
 			}
 			rowW += writeGridMoreCell(out, hidden, cellW, pal, countBuf[:0])
 			inRow++
 			if inRow == cols {
-				if gap := innerW - rowW; gap > 0 {
-					out.WriteString(spaces(gap))
+				if f != nil {
+					if gap := innerW - rowW; gap > 0 {
+						out.WriteString(spaces(gap))
+					}
+					out.WriteString(f.right)
+					out.WriteByte('\n')
 				}
-				out.WriteString(f.right)
-				out.WriteByte('\n')
 				written++
 				inRow = 0
 				rowW = 0
 			}
 		}
-		if inRow > 0 {
+		if inRow > 0 && f != nil {
 			if gap := innerW - rowW; gap > 0 {
 				out.WriteString(spaces(gap))
 			}
@@ -1406,59 +1373,19 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hu
 			written++
 		}
 	}
-	if rem := limit - written; rem > 0 {
-		blankPad := spaces(innerW)
-		for range rem {
-			writeFrameRow(out, f, blankPad, 0)
-			out.WriteByte('\n')
-		}
+	if f != nil {
+		writeBlankFrameRows(out, f, innerW, limit-written)
 	}
 	return limit
 }
 
 // renderGrid draws every scheduled review as one cell: glyph plus short name,
-// colored by status, so the whole set is legible at a glance. A pane too small
-// for the whole set announces how many cells it dropped: a review missing
-// without a word reads as one that was never scheduled.
+// colored by status, so the whole set is legible at a glance.
 func (m *model) renderGrid(w, h int) string {
-	if h <= 0 {
-		return ""
-	}
 	key := currentProfileKey()
 	pal := paletteTableFor(key)
-	hues := hueTableFor(key)
-	cellW := m.reviewCellWidth()
-	cols := max(w/cellW, 1)
-	names := m.sortedOrder()
-	capacity, hidden := cols*h, 0
-	if extra := len(names) - capacity; extra > 0 {
-		names = names[:capacity-1]
-		hidden = extra + 1
-	}
 	var out strings.Builder
-	pf := pal[paletteDim]
-	escPerCell := 2*(len(pf.open)+len(pf.reset)) + 4
-	out.Grow(h * (cols*(cellW+escPerCell) + 1))
-	var countBuf [24]byte
-	inRow := 0
-	rowsWritten := 0
-	for _, name := range names {
-		if inRow == 0 && rowsWritten > 0 {
-			out.WriteByte('\n')
-		}
-		m.writeGridCell(&out, name, cellW, hues, &pal, countBuf[:0])
-		inRow++
-		if inRow == cols {
-			inRow = 0
-			rowsWritten++
-		}
-	}
-	if hidden > 0 {
-		if inRow == 0 && rowsWritten > 0 {
-			out.WriteByte('\n')
-		}
-		writeGridMoreCell(&out, hidden, cellW, &pal, countBuf[:0])
-	}
+	m.writeGridPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
 	return out.String()
 }
 
@@ -1745,15 +1672,18 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hu
 		return 0
 	}
 	if innerW <= 0 {
-		for range limit {
-			writeFrameRow(out, f, "", 0)
-			out.WriteByte('\n')
+		if f != nil {
+			writeBlankFrameRows(out, f, 0, limit)
 		}
 		return limit
 	}
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
 		msg := m.emptyFeedMessage()
+		if f == nil {
+			writePaletteWith(out, pal, paletteFaint, msg)
+			return 1
+		}
 		if visibleASCII(msg) && len(msg) <= innerW {
 			out.WriteString(f.left)
 			writePaletteWith(out, pal, paletteFaint, msg)
@@ -1765,13 +1695,7 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hu
 		} else {
 			writeClippedFrameRow(out, f, renderPalette(paletteFaint, msg), innerW)
 		}
-		if rem := limit - 1; rem > 0 {
-			blankPad := spaces(innerW)
-			for range rem {
-				writeFrameRow(out, f, blankPad, 0)
-				out.WriteByte('\n')
-			}
-		}
+		writeBlankFrameRows(out, f, innerW, limit-1)
 		return limit
 	}
 
@@ -1794,20 +1718,36 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hu
 		if l.kind == normalize.Error {
 			markW = 1
 		}
-		if visibleASCII(l.text) && (l.review == "" || !hasTabOrNewline(l.review)) && prefixW+markW <= innerW {
-			out.WriteString(f.left)
-			visW := m.writeFeedLineASCII(out, l, hues, pal, innerW, prefixW, markW, repBuf[:0])
-			if gap := innerW - visW; gap > 0 {
-				out.WriteString(spaces(gap))
-			}
-			out.WriteString(f.right)
+		if f == nil && written > 0 {
 			out.WriteByte('\n')
+		}
+		if visibleASCII(l.text) && (l.review == "" || f == nil || !hasTabOrNewline(l.review)) && prefixW+markW <= innerW {
+			if f != nil {
+				out.WriteString(f.left)
+			}
+			visW := m.writeFeedLineASCII(out, l, hues, pal, innerW, prefixW, markW, repBuf[:0])
+			if f != nil {
+				if gap := innerW - visW; gap > 0 {
+					out.WriteString(spaces(gap))
+				}
+				out.WriteString(f.right)
+				out.WriteByte('\n')
+			}
 			written++
 			continue
 		}
 		scratch.Reset()
 		m.writeFeedLineFull(&scratch, l, hues, pal, repBuf[:0])
 		row := scratch.String()
+		if f == nil {
+			if cellWidthUpTo(row, innerW) <= innerW {
+				out.WriteString(row)
+			} else {
+				writeClipNarrowW(out, row, innerW)
+			}
+			written++
+			continue
+		}
 		if strings.IndexByte(row, '\n') >= 0 {
 			for part := range strings.SplitSeq(row, "\n") {
 				if written >= limit {
@@ -1821,12 +1761,8 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hu
 			written++
 		}
 	}
-	if rem := limit - written; rem > 0 {
-		blankPad := spaces(innerW)
-		for range rem {
-			writeFrameRow(out, f, blankPad, 0)
-			out.WriteByte('\n')
-		}
+	if f != nil {
+		writeBlankFrameRows(out, f, innerW, limit-written)
 	}
 	return limit
 }
@@ -1834,48 +1770,8 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hu
 func (m *model) renderFeed(w, h int) string {
 	key := currentProfileKey()
 	pal := paletteTableFor(key)
-	hues := hueTableFor(key)
-	feed := m.visibleFeed()
-	if len(feed) == 0 {
-		return renderPalette(paletteFaint, m.emptyFeedMessage())
-	}
-	end := clampi(len(feed)-m.scroll, 1, len(feed))
-	start := max(end-h, 0)
-	visible := feed[start:end]
-
 	var out strings.Builder
-	out.Grow(len(visible) * (max(w, 64) + 64))
-	var repBuf [24]byte
-	var scratch strings.Builder
-	for i := range visible {
-		if i > 0 {
-			out.WriteByte('\n')
-		}
-		l := &visible[i]
-		prefixW := 0
-		if l.review != "" {
-			prefixW = 16 + 3
-		}
-		markW := 0
-		if l.kind == normalize.Error {
-			markW = 1
-		}
-		if w > 0 && visibleASCII(l.text) && prefixW+markW <= w {
-			m.writeFeedLineASCII(&out, l, hues, &pal, w, prefixW, markW, repBuf[:0])
-			continue
-		}
-		if w <= 0 {
-			continue
-		}
-		scratch.Reset()
-		m.writeFeedLineFull(&scratch, l, hues, &pal, repBuf[:0])
-		row := scratch.String()
-		if cellWidthUpTo(row, w) <= w {
-			out.WriteString(row)
-		} else {
-			writeClipNarrowW(&out, row, w)
-		}
-	}
+	m.writeFeedPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
 	return out.String()
 }
 

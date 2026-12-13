@@ -65,41 +65,17 @@ func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, messa
 	// rule a plain conflict follows, rather than delete the only copy of what
 	// the resolver produced.
 	keepBranch := false
-	defer func() {
-		if err := wt.Remove(context.WithoutCancel(ctx)); err != nil {
-			note("Cannot remove the conflict checkout for %s: %v", review, err)
-		}
-		if keepBranch {
-			return
-		}
-		if err := r.repo.DeleteBranch(context.WithoutCancel(ctx), wt.Branch); err != nil {
-			note("Cannot delete the conflict branch for %s: %v", review, err)
-		}
-	}()
+	defer r.cleanupConflictWorktree(ctx, wt, &keepBranch, "conflict", " for "+review, note)
 
 	paths, err := wt.SquashIn(ctx, branch)
 	if err != nil {
 		note("Cannot resolve the %s conflict: %v", review, err)
 		return mr, notes
 	}
-	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note, loopNo, laneIdx) {
-		return mr, notes
-	}
-	scope, err := commitScope(ctx, wt, paths)
-	if err != nil {
-		note("Cannot verify the %s conflict resolution: %v", review, err)
-		return mr, notes
-	}
-	left, err := wt.Unresolved(ctx, scope)
-	if err != nil {
-		// The scan could not vouch for every path: neither markers nor a
-		// clean tree is proven here, so nothing is committed from this state.
-		note("Cannot verify the %s conflict resolution: %v", review, err)
-		return mr, notes
-	}
-	if len(left) > 0 {
-		note("%s still has conflict markers in %s, leaving the branch for a human",
-			review, safePathList(left, pathListLimit))
+	if err := r.resolveAndVerifyConflict(ctx, review, paths, wt, note, loopNo, laneIdx); err != nil {
+		if !errors.Is(err, errConflictUnresolved) {
+			note("%v", err)
+		}
 		return mr, notes
 	}
 	changed, err := wt.CommitAll(context.WithoutCancel(ctx), message)
@@ -164,35 +140,17 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 		return err
 	}
 	keepBranch := false
-	defer func() {
-		if err := wt.Remove(context.WithoutCancel(ctx)); err != nil {
-			note("Cannot remove the upstream merge checkout: %v", err)
-		}
-		if keepBranch {
-			return
-		}
-		if err := r.repo.DeleteBranch(context.WithoutCancel(ctx), wt.Branch); err != nil {
-			note("Cannot delete the upstream merge branch: %v", err)
-		}
-	}()
+	defer r.cleanupConflictWorktree(ctx, wt, &keepBranch, "upstream merge", "", note)
 
 	paths, err := wt.MergeIn(ctx, upstream)
 	if err != nil {
 		return err
 	}
-	if len(paths) > 0 && !r.runConflictAgent(ctx, "upstream", paths, wt, note, 0, noLane) {
-		return errors.New("the upstream conflict was not resolved")
-	}
-	scope, err := commitScope(ctx, wt, paths)
-	if err != nil {
-		return fmt.Errorf("cannot verify the upstream conflict resolution: %w", err)
-	}
-	left, err := wt.Unresolved(ctx, scope)
-	if err != nil {
-		return fmt.Errorf("cannot verify the upstream conflict resolution: %w", err)
-	}
-	if len(left) > 0 {
-		return fmt.Errorf("conflict markers remain in %s", safePathList(left, pathListLimit))
+	if err := r.resolveAndVerifyConflict(ctx, "upstream", paths, wt, note, 0, noLane); err != nil {
+		if errors.Is(err, errConflictUnresolved) {
+			return errors.New("the upstream conflict was not resolved")
+		}
+		return err
 	}
 	if err := wt.CommitMerge(context.WithoutCancel(ctx), upstreamMergeMessage); err != nil {
 		return err
@@ -209,6 +167,42 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	}
 	keepBranch = false
 	note("Merged the upstream as %s", gitx.ShortSHA(merged))
+	return nil
+}
+
+var errConflictUnresolved = errors.New("conflict unresolved")
+
+func (r *Runner) cleanupConflictWorktree(ctx context.Context, wt *gitx.Worktree, keepBranch *bool, what, suffix string, note func(string, ...any)) {
+	cleanCtx := context.WithoutCancel(ctx)
+	if err := wt.Remove(cleanCtx); err != nil {
+		note("Cannot remove the %s checkout%s: %v", what, suffix, err)
+	}
+	if *keepBranch {
+		return
+	}
+	if err := r.repo.DeleteBranch(cleanCtx, wt.Branch); err != nil {
+		note("Cannot delete the %s branch%s: %v", what, suffix, err)
+	}
+}
+
+func (r *Runner) resolveAndVerifyConflict(ctx context.Context, review string, paths []string, wt *gitx.Worktree, note func(string, ...any), loopNo, laneIdx int) error {
+	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note, loopNo, laneIdx) {
+		return errConflictUnresolved
+	}
+	scope, err := commitScope(ctx, wt, paths)
+	if err != nil {
+		return fmt.Errorf("cannot verify the %s conflict resolution: %w", review, err)
+	}
+	// The scan could not vouch for every path on error: neither markers nor a
+	// clean tree is proven here, so nothing is committed from this state.
+	left, err := wt.Unresolved(ctx, scope)
+	if err != nil {
+		return fmt.Errorf("cannot verify the %s conflict resolution: %w", review, err)
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%s still has conflict markers in %s, leaving the branch for a human",
+			review, safePathList(left, pathListLimit))
+	}
 	return nil
 }
 

@@ -198,22 +198,29 @@ var plausibleTotalValue = func() int {
 // (TokensPerSec, the report's average) for a run that did the most work.
 const maxDuration = time.Duration(math.MaxInt64)
 
+// satAdd folds a non-negative b into a, saturating at limit. A non-positive b
+// leaves a unchanged; a non-positive accumulator reads as zero and takes
+// min(b, limit).
+func satAdd[T ~int | ~int64](a, b, limit T) T {
+	if b <= 0 {
+		return a
+	}
+	if a <= 0 {
+		return min(b, limit)
+	}
+	if a > limit-b {
+		return limit
+	}
+	return a + b
+}
+
 // addElapsed saturates total+d at maxDuration. d is assumed positive; a
 // non-positive d leaves total unchanged. A negative total is no duration
 // either — it reads as zero and takes d, as report's
 // addSaturatingDuration reads the same pair — rather than staying
 // negative on the first timed result folded into a hand-seeded Stats.
 func addElapsed(total, d time.Duration) time.Duration {
-	if d <= 0 {
-		return total
-	}
-	if total <= 0 {
-		return d
-	}
-	if total > maxDuration-d {
-		return maxDuration
-	}
-	return total + d
+	return satAdd(total, d, maxDuration)
 }
 
 // addSaturating folds add into *total, ignoring a negative add and holding
@@ -225,18 +232,7 @@ func addElapsed(total, d time.Duration) time.Duration {
 // addSaturating gives the same pair, and Counts.Total already ignores a
 // negative bucket rather than subtracting it.
 func addSaturating(total *int, add int) {
-	if add <= 0 {
-		return
-	}
-	if *total <= 0 {
-		*total = add
-		return
-	}
-	if *total > math.MaxInt-add {
-		*total = math.MaxInt
-		return
-	}
-	*total += add
+	*total = satAdd(*total, add, math.MaxInt)
 }
 
 // AddSaturating is addSaturating for a caller outside this package folding
@@ -248,20 +244,7 @@ func AddSaturating(total *int, add int) { addSaturating(total, add) }
 // negative accumulator reads as zero, as addSaturating reads it, or a
 // budget check would take the wrapped sum as headroom.
 func addBounded(total *int, add int) {
-	add = boundedCount(add)
-	if add == 0 {
-		return
-	}
-	if *total <= 0 {
-		*total = add
-		return
-	}
-	bound := plausibleTotalValue
-	if *total > bound-add {
-		*total = bound
-		return
-	}
-	*total += add
+	*total = satAdd(*total, boundedCount(add), plausibleTotalValue)
 }
 
 // Add records what one review reported.

@@ -24,8 +24,8 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 	t.Cleanup(func() { r.SetColorProfile(prevProf); r.SetHasDarkBackground(prevDark) })
 
 	evict := func(key profileKey) {
-		paletteFormatsMu.Lock()
-		if m := paletteFormats.Load(); m != nil {
+		paletteFormats.mu.Lock()
+		if m := paletteFormats.p.Load(); m != nil {
 			if _, ok := (*m)[key]; ok {
 				next := make(map[profileKey][paletteStyleCount]plainFormat, len(*m)-1)
 				for k, v := range *m {
@@ -33,11 +33,11 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 						next[k] = v
 					}
 				}
-				paletteFormats.Store(&next)
+				paletteFormats.p.Store(&next)
 				paletteLast.Store(nil)
 			}
 		}
-		paletteFormatsMu.Unlock()
+		paletteFormats.mu.Unlock()
 	}
 
 	// want[i] is the format for style i under the profile/dark pair, read

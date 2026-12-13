@@ -322,7 +322,7 @@ func originFile(origin string) (string, bool) {
 // blank is appended as `-c <key>=`, which names the same scoped entry git
 // would otherwise read from .git/config.
 func isCredentialHelper(key string) bool {
-	return equalFoldASCII(key, "credential.helper") ||
+	return strings.EqualFold(key, "credential.helper") ||
 		(hasPrefixFoldASCII(key, "credential.") && hasSuffixFoldASCII(key, ".helper") && len(key) > len("credential..helper"))
 }
 
@@ -335,9 +335,9 @@ func credentialHelperKey(key string) string {
 	first := strings.IndexByte(key, '.')
 	last := strings.LastIndexByte(key, '.')
 	if first < 0 || last <= first {
-		return lowerASCII(key)
+		return strings.ToLower(key)
 	}
-	return lowerASCII(key[:first+1]) + key[first+1:last] + lowerASCII(key[last:])
+	return strings.ToLower(key[:first+1]) + key[first+1:last] + strings.ToLower(key[last:])
 }
 
 // credentialHelperKeys lists the credential-helper keys a `git config --list`
@@ -489,60 +489,12 @@ func isPackProgram(key string) bool {
 		(hasSuffixFoldASCII(key, ".uploadpack") || hasSuffixFoldASCII(key, ".receivepack"))
 }
 
-// ASCII fold helpers for config keys: git config keys are ASCII (section
-// and variable names fold A-Z only; a subsection keeps its case), so a
-// byte-wise fold matches strings.ToLower on every key git can emit, with
-// no allocation.
-func equalFoldASCII(s, t string) bool {
-	if len(s) != len(t) {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		a, b := s[i], t[i]
-		if 'A' <= a && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-		if 'A' <= b && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		if a != b {
-			return false
-		}
-	}
-	return true
-}
-
 func hasPrefixFoldASCII(s, prefix string) bool {
-	return len(s) >= len(prefix) && equalFoldASCII(s[:len(prefix)], prefix)
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 func hasSuffixFoldASCII(s, suffix string) bool {
-	return len(s) >= len(suffix) && equalFoldASCII(s[len(s)-len(suffix):], suffix)
-}
-
-// lowerASCII is strings.ToLower without the allocation on the ASCII path
-// every config key takes: a byte outside ASCII falls back to ToLower, so
-// the result matches it for every input, cased non-ASCII letters included.
-func lowerASCII(s string) string {
-	upper := -1
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return strings.ToLower(s)
-		}
-		if upper < 0 && 'A' <= s[i] && s[i] <= 'Z' {
-			upper = i
-		}
-	}
-	if upper < 0 {
-		return s
-	}
-	b := []byte(s)
-	for i := upper; i < len(b); i++ {
-		if 'A' <= b[i] && b[i] <= 'Z' {
-			b[i] += 'a' - 'A'
-		}
-	}
-	return string(b)
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
 }
 
 // isSignToggle matches the config keys that make git reach for a signing

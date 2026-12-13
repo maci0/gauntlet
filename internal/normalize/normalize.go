@@ -257,7 +257,7 @@ func clean(raw string) (string, bool) {
 			s = ansiRe.ReplaceAllString(s, "")
 			s = stripControl(s)
 		} else {
-			s = stripControlFrom(s, idx)
+			s = sanitizeFrom(s, idx, "    ")
 		}
 	}
 	// Drop the decorative left gutter, then judge what is left. Doing this
@@ -297,44 +297,7 @@ func stripControl(s string) string {
 	if idx == len(s) {
 		return s
 	}
-	return stripControlFrom(s, idx)
-}
-
-func stripControlFrom(s string, idx int) string {
-	// One rune scan starting at idx settles control and UTF-8 validity
-	// together; a clean string returns untouched.
-	clean := true
-	at := idx
-	for i := idx; i < len(s); {
-		if s[i] >= 0x20 && s[i] <= 0x7e {
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
-			clean, at = false, i
-			break
-		}
-		i += size
-	}
-	if clean {
-		return s
-	}
-	// The prefix before the first bad rune is already clean text, so
-	// the builder holds it whole instead of re-decoding it rune by rune.
-	var b strings.Builder
-	b.Grow(len(s))
-	b.WriteString(s[:at])
-	for _, r := range s[at:] {
-		switch {
-		case r == '\t':
-			b.WriteString("    ")
-		case isControl(r):
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return sanitizeFrom(s, idx, "    ")
 }
 
 // needsStripControl is isControl plus the tab, which stripControl rewrites

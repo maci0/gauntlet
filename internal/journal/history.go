@@ -8,7 +8,6 @@
 package journal
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -81,57 +80,9 @@ func eventsFile(path string, gate func([]byte) bool, visit func([]byte)) error {
 // scanJournalLines walks a journal one line at a time, handing each line
 // within journalLineMax (newline cut) to visit; visit returning false stops
 // the walk. A line past the bound is discarded up to its newline and never
-// handed over, so one oversized event cannot refuse the whole run the way
-// bufio.Scanner's token-too-long does. The buffer is bounded: gathering
-// stops once the bound is passed.
+// handed over.
 func scanJournalLines(f io.Reader, visit func([]byte) bool) error {
-	r := bufio.NewReaderSize(f, 64<<10)
-	var long []byte
-	for {
-		chunk, rerr := r.ReadSlice('\n')
-		line := chunk
-		if rerr == bufio.ErrBufferFull {
-			long = append(long[:0], chunk...)
-			over := len(long) > journalLineMax
-			for rerr == bufio.ErrBufferFull {
-				chunk, rerr = r.ReadSlice('\n')
-				if !over {
-					long = append(long, chunk...)
-					if len(long) > journalLineMax {
-						over = true
-						long = long[:0]
-					}
-				}
-			}
-			if over {
-				if rerr != nil && !errors.Is(rerr, io.EOF) {
-					return rerr
-				}
-				if errors.Is(rerr, io.EOF) {
-					return nil
-				}
-				continue
-			}
-			line = long
-		}
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			return rerr
-		}
-		if i := bytes.LastIndexByte(line, '\n'); i >= 0 {
-			line = line[:i]
-		}
-		// An empty read at EOF is the tail after a final newline, not a
-		// line: Scanner hands over no token for it, and neither does this.
-		if len(line) == 0 && errors.Is(rerr, io.EOF) {
-			return nil
-		}
-		if !visit(line) {
-			return nil
-		}
-		if errors.Is(rerr, io.EOF) {
-			return nil
-		}
-	}
+	return scanBoundedLines(f, journalLineMax, false, visit)
 }
 
 // ErrNoJournal marks a lookup miss: the run id is not in the tree. Callers

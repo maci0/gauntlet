@@ -12,8 +12,6 @@ package journal
 
 import (
 	"encoding/json"
-	"errors"
-	"io/fs"
 
 	"github.com/maci0/gauntlet/internal/safefile"
 )
@@ -164,18 +162,10 @@ func truncated(path string) bool {
 // full Summary structs, allocating Dirs/Agents/Args slices, scanning for
 // top-level keys, or clamping counts.
 func scanIndexIDs(visit func(string) bool) error {
-	f, _, err := safefile.OpenRead(indexPath())
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	defer f.Close()
 	type rowID struct {
 		RunID string `json:"run_id"`
 	}
-	return indexLines(f, func(line []byte) bool {
+	return scanIndexLines(func(line []byte) bool {
 		var r rowID
 		if err := json.Unmarshal(line, &r); err != nil || r.RunID == "" {
 			return true

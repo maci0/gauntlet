@@ -224,10 +224,7 @@ func writeChartPanelRows(out *strings.Builder, f *frameParts, vals []float64, in
 		return 0
 	}
 	if innerW <= 0 {
-		for range limit {
-			writeFrameRow(out, f, "", 0)
-			out.WriteByte('\n')
-		}
+		writeBlankFrameRows(out, f, 0, limit)
 		return limit
 	}
 	glyphs := chartGlyphTable()
@@ -505,8 +502,8 @@ var meterTrackRuns = func() (t [13]string) {
 
 // statusGlyph is the review grid's cell: one column, one meaning.
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
-	g, c := statusGlyphAdaptive(s)
-	return g, c
+	g, p := statusGlyphPalette(s)
+	return g, paletteStyles[p].GetForeground()
 }
 
 // statusGlyphPalette returns the glyph and its pre-resolved paletteStyle slot
@@ -537,44 +534,6 @@ func statusGlyphPalette(s runner.Status) (string, paletteStyle) {
 		return "␘", paletteWarn
 	default:
 		return "?", paletteWarn
-	}
-}
-
-// statusGlyphAdaptive returns the glyph and concrete AdaptiveColor without
-// boxing into lipgloss.TerminalColor.
-func statusGlyphAdaptive(s runner.Status) (string, lipgloss.AdaptiveColor) {
-	switch s {
-	case statusPending:
-		// Pending is real state, not chrome: the glyph reads at text
-		// contrast, matching its faint-but-legible name in the cell.
-		return "·", cFaint
-	case statusRunning:
-		return "▸", cCyan
-	case statusDisabled:
-		return "⊘", cDim
-	case statusPaused:
-		return "‖", cYellow
-	case statusUnscheduled:
-		return "○", cDim
-	case runner.StatusOK:
-		return "✓", cGreen
-	case runner.StatusFail:
-		return "✗", cRed
-	case runner.StatusTimeout:
-		return "⧖", cYellow
-	case runner.StatusConflict:
-		return "⑂", cPeach
-	case runner.StatusSkipped:
-		return "–", cDim
-	case runner.StatusInterrupted:
-		return "␘", cYellow
-	default:
-		// An unrecognized status (a reload handoff from a newer binary) or an
-		// empty one is not pending: it counts in the tally's `other`, and a
-		// pending glyph here would read as not-yet-run. Yellow, like
-		// interrupted: this build cannot affirm the outcome, so the run
-		// failed on it.
-		return "?", cYellow
 	}
 }
 

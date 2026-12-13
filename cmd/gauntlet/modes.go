@@ -28,26 +28,36 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
+// resolveReview looks up name (or name+"-review") in set. When absent, ok is
+// false and hint holds a fuzzy " (did you mean ...?)" suffix if one is close.
+func resolveReview(set prompt.Set, name string) (rev prompt.Review, hint string, ok bool) {
+	if rev, ok = set.Get(name); ok {
+		return rev, "", true
+	}
+	if rev, ok = set.Get(name + "-review"); ok {
+		return rev, "", true
+	}
+	names := set.Names()
+	candidates := make([]string, 0, len(names)*2)
+	candidates = append(candidates, names...)
+	for _, n := range names {
+		if stem, cut := strings.CutSuffix(n, "-review"); cut {
+			candidates = append(candidates, stem)
+		}
+	}
+	if c := fuzzy.ClosestWithin(name, candidates, typoDistance(name)); c != "" {
+		hint = fmt.Sprintf(" (did you mean %q?)", c)
+	}
+	return prompt.Review{}, hint, false
+}
+
 // cmdShowPrompt prints the prompt as composed for an agent, through
 // normalize.Document (see the display comment in the body).
 func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
-	rev, ok := set.Get(opts.showPrompt)
+	rev, hint, ok := resolveReview(set, opts.showPrompt)
 	if !ok {
-		if rev, ok = set.Get(opts.showPrompt + "-review"); !ok {
-			names := set.Names()
-			candidates := append([]string{}, names...)
-			for _, n := range names {
-				if stem, ok := strings.CutSuffix(n, "-review"); ok {
-					candidates = append(candidates, stem)
-				}
-			}
-			hint := ""
-			if c := fuzzy.ClosestWithin(opts.showPrompt, candidates, typoDistance(opts.showPrompt)); c != "" {
-				hint = fmt.Sprintf(" (did you mean %q?)", c)
-			}
-			return failExit("usage", fmt.Sprintf("Unknown review: %s%s (Reviews: %s)",
-				opts.showPrompt, hint, strings.Join(names, ", ")))
-		}
+		return failExit("usage", fmt.Sprintf("Unknown review: %s%s (Reviews: %s)",
+			opts.showPrompt, hint, strings.Join(set.Names(), ", ")))
 	}
 	name := rev.Name
 	body, err := rev.Body()

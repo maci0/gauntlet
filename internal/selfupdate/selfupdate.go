@@ -58,23 +58,24 @@ const (
 	assetRetryMax  = 8 * time.Second
 )
 
-// githubPart is one side of owner/repo: letters, digits, and . _ -, and not
-// a "." / ".." path segment that would climb out of /repos/.
-func githubPart(s string) bool {
-	if s == "" || s == "." || s == ".." || len(s) > 100 {
+// validGitHubIdent reports whether s is a non-empty GitHub owner, repo, or
+// release tag: ASCII letters, digits, and . _ -, not "." or "..", and within
+// maxLen when maxLen > 0.
+func validGitHubIdent(s string, maxLen int) bool {
+	if s == "" || s == "." || s == ".." || (maxLen > 0 && len(s) > maxLen) {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		switch {
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9',
-			c == '.', c == '_', c == '-':
-		default:
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-') {
 			return false
 		}
 	}
 	return true
 }
+
+func githubPart(s string) bool { return validGitHubIdent(s, 100) }
 
 // ParseRepo accepts a GitHub owner/repo path, the form --update-repo takes.
 // Empty means DefaultRepo. A URL, a path with extra segments, or a name
@@ -251,7 +252,7 @@ func checkViaRedirect(ctx context.Context, repo string) (*Release, error) {
 		return nil, fmt.Errorf("%s answered %s without a release redirect", latest, resp.Status)
 	}
 	tag, ok := strings.CutPrefix(loc.EscapedPath(), "/"+repo+"/releases/tag/")
-	if loc.Scheme != "https" || loc.Host != "github.com" || !ok || !validTag(tag) {
+	if loc.Scheme != "https" || loc.Host != "github.com" || !ok || !validGitHubIdent(tag, 0) {
 		return nil, fmt.Errorf("%s redirected to %q, not a release tag of %s", latest, loc.Redacted(), repo)
 	}
 	base := "https://github.com/" + repo + "/releases/download/" + tag + "/"
@@ -260,20 +261,6 @@ func checkViaRedirect(ctx context.Context, repo string) (*Release, error) {
 		rel.Assets = append(rel.Assets, Asset{Name: name, URL: base + name})
 	}
 	return rel, nil
-}
-
-// validTag accepts a tag made of the characters release tags here use, so
-// one read off a redirect cannot add path segments to the URLs built from it.
-func validTag(tag string) bool {
-	if tag == "" || tag == "." || tag == ".." {
-		return false
-	}
-	for _, r := range tag {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
-			return false
-		}
-	}
-	return true
 }
 
 // NewerThan reports whether the release is a different version from current.
@@ -448,48 +435,22 @@ func keepPrevious(self string) error {
 		return fmt.Errorf("cannot read %s: %w", self, err)
 	}
 	defer in.Close()
-	// The sweep in NewTempFile covers this prefix, so a copy interrupted by a
-	// kill or a power cut is removed by a later update once it is older than
-	// the retention window, rather than accumulating.
-	tmp, err := gauntlethome.NewTempFile(filepath.Dir(self), ".gauntlet-update-", nil)
-	if err != nil {
-		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		tmp.Close()
-		os.Remove(tmpName) // no-op once the rename succeeded
-	}()
+	dir := filepath.Dir(self)
 	h := sha256.New()
 	// Buffer the copy, as fileSum does: an unbuffered MultiWriter copy reads
 	// through the hash in small fragments; a 128 KiB buffer runs at page size.
-	if _, err := io.CopyBuffer(io.MultiWriter(tmp, h), in, make([]byte, 128<<10)); err != nil {
+	if err := gauntlethome.WriteStreamAtomic(dir, ".gauntlet-update-", prev, fi.Mode().Perm(), func(w io.Writer) error {
+		_, err := io.CopyBuffer(io.MultiWriter(w, h), in, make([]byte, 128<<10))
+		return err
+	}); err != nil {
 		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
-	}
-	if err := os.Chmod(tmpName, fi.Mode().Perm()); err != nil {
-		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
-	}
-	if err := os.Rename(tmpName, prev); err != nil {
-		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
-	}
-	// The copy is only a rollback path once its name is in the directory: a
-	// power cut between the rename and that record leaves a file the next
-	// boot cannot find.
-	if err := safefile.SyncDir(filepath.Dir(self)); err != nil {
-		return fmt.Errorf("cannot record %s: %w", prev, err)
 	}
 	// The digest is what makes the copy verifiable at rollback time, so it
 	// is written through the same atomic path and recorded the same way;
 	// a copy whose digest could not be recorded is still kept, but
 	// VerifyPrevious refuses it, which is the safe direction.
 	digest := hex.EncodeToString(h.Sum(nil))
-	if err := gauntlethome.WriteStreamAtomic(filepath.Dir(self), "."+filepath.Base(self)+PreviousDigestSuffix+"-", self+PreviousDigestSuffix, 0o644, func(w io.Writer) error {
+	if err := gauntlethome.WriteStreamAtomic(dir, "."+filepath.Base(self)+PreviousDigestSuffix+"-", self+PreviousDigestSuffix, 0o644, func(w io.Writer) error {
 		_, err := io.WriteString(w, digest+"\n")
 		return err
 	}); err != nil {
@@ -799,60 +760,58 @@ func drainBody(resp *http.Response, limit int64) {
 	}
 }
 
-func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
+func readAssetBounded(ctx context.Context, url string, limit int64, read func(io.Reader) (int64, error)) error {
 	// limit+1 below is the oversize probe; a bound at the int64 ceiling
 	// would wrap it negative, read nothing, and report the empty body as
-	// the asset. No caller passes one today (the checksums listing asks
-	// for 1 MiB); refuse the shape rather than trust the next caller.
+	// the asset.
 	if limit < 0 || limit == math.MaxInt64 {
-		return nil, fmt.Errorf("%s: invalid byte limit %d", url, limit)
+		return fmt.Errorf("%s: invalid byte limit %d", url, limit)
 	}
 	resp, err := getAsset(ctx, url)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	n, err := read(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", url, err)
+		return err
 	}
-	if int64(len(data)) > limit {
+	if n > limit {
 		// No drain before refusing: the limit already proved the asset
-		// oversize, and reading the rest (up to maxAssetBytes more) before
-		// closing would spend the refusal on the bytes it refuses. The
-		// deferred Close discards the remainder without reading it.
-		return nil, fmt.Errorf("%s exceeds %d bytes", url, limit)
+		// oversize; the deferred Close discards the remainder unread.
+		return fmt.Errorf("%s exceeds %d bytes", url, limit)
 	}
 	drainBody(resp, limit)
-	return data, nil
+	return nil
+}
+
+func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
+	var data []byte
+	err := readAssetBounded(ctx, url, limit, func(r io.Reader) (int64, error) {
+		var rerr error
+		data, rerr = io.ReadAll(r)
+		if rerr != nil {
+			return 0, fmt.Errorf("reading %s: %w", url, rerr)
+		}
+		return int64(len(data)), nil
+	})
+	return data, err
 }
 
 // download streams url into w and returns the hex SHA-256 of what was written.
 func download(ctx context.Context, url string, w io.Writer) (string, error) {
-	resp, err := getAsset(ctx, url)
+	h := sha256.New()
+	err := readAssetBounded(ctx, url, maxAssetBytes, func(r io.Reader) (int64, error) {
+		// Buffered, as fileSum and keepPrevious are: 128 KiB runs at page size.
+		n, cerr := io.CopyBuffer(io.MultiWriter(w, h), r, make([]byte, 128<<10))
+		if cerr != nil {
+			return n, fmt.Errorf("downloading %s after %d bytes: %w", url, n, cerr)
+		}
+		return n, nil
+	})
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	h := sha256.New()
-	// Buffered, as fileSum and keepPrevious are: an unbuffered Copy to the
-	// MultiWriter reads in 32 KiB fragments and splits every write between
-	// the file and the hash; 128 KiB runs at page size.
-	n, err := io.CopyBuffer(io.MultiWriter(w, h), io.LimitReader(resp.Body, maxAssetBytes+1), make([]byte, 128<<10))
-	if err != nil {
-		// A body that ends early or a connection that drops mid-transfer
-		// leaves w holding a partial asset. The caller discards it, and the
-		// error has to say which asset and how far it got: a bare read error
-		// reads the same whether the checksum listing or the binary died.
-		return "", fmt.Errorf("downloading %s after %d bytes: %w", url, n, err)
-	}
-	if n > maxAssetBytes {
-		// Same refusal as fetch: n already proves the asset oversize, so
-		// draining the rest before erroring only spends time and bandwidth
-		// on bytes being rejected; the deferred Close discards them unread.
-		return "", fmt.Errorf("%s exceeds %d bytes", url, int64(maxAssetBytes))
-	}
-	drainBody(resp, maxAssetBytes+1)
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 

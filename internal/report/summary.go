@@ -123,7 +123,7 @@ func collectTotals(dirs []Dir) Totals {
 			cur.Counts.Add(a.Counts)
 			cur.Tokens = addSaturating(cur.Tokens, a.Tokens)
 			cur.Thinking = addSaturating(cur.Thinking, a.Thinking)
-			cur.Elapsed = addSaturatingDuration(cur.Elapsed, a.Elapsed)
+			cur.Elapsed = addSaturating(cur.Elapsed, a.Elapsed)
 			cur.TimedTokens = addSaturating(cur.TimedTokens, a.TimedTokens)
 			// HasTimed must survive the merge: a directory whose timed
 			// results reported no tokens has TimedTokens 0 but did time
@@ -137,7 +137,7 @@ func collectTotals(dirs []Dir) Totals {
 			// (and an Agent time average) for work no review ran —
 			// units the per-agent rows, summed over the same
 			// directory set, never carry. Saturate like the merge.
-			t.agentTime = addSaturatingDuration(t.agentTime, a.Elapsed)
+			t.agentTime = addSaturating(t.agentTime, a.Elapsed)
 			t.timedTokens = addSaturating(t.timedTokens, a.TimedTokens)
 			t.reviewThinking = addSaturating(t.reviewThinking, a.Thinking)
 			t.reviewTokens = addSaturating(t.reviewTokens, a.Tokens)
@@ -186,11 +186,11 @@ func collectTotals(dirs []Dir) Totals {
 	return t
 }
 
-// addSaturating folds b into a, holding the sum at the largest int rather
-// than letting it wrap into a negative a budget or a rate would read as
-// headroom. A negative addend is not a count and changes nothing, the
+// addSaturating folds b into a, holding the sum at the largest value of T
+// rather than letting it wrap into a negative a budget or a rate would read
+// as headroom. A negative addend is not a count and changes nothing, the
 // reading runner's bounded totals give a figure.
-func addSaturating(a, b int) int {
+func addSaturating[T ~int | ~int64](a, b T) T {
 	if b <= 0 {
 		return a
 	}
@@ -201,10 +201,13 @@ func addSaturating(a, b int) int {
 	if a <= 0 {
 		return b
 	}
-	if a > int(^uint(0)>>1)-b {
-		return int(^uint(0) >> 1)
+	if sum := a + b; sum >= a {
+		return sum
 	}
-	return a + b
+	if m := T(int64(math.MaxInt64)); m > 0 {
+		return m
+	}
+	return T(math.MaxInt32)
 }
 
 // failedCount sums the buckets the Failed line names, saturating like
@@ -218,21 +221,6 @@ func addSaturating(a, b int) int {
 // Merge conflicts + Unrecognized outcomes sums to the total run.
 func failedCount(c runner.Counts) int {
 	return addSaturating(addSaturating(0, c.Fail), c.Timeout)
-}
-
-// addSaturatingDuration is addSaturating for a summed wall time: agent
-// elapsed figures are durations, and their total is bounded the same way.
-func addSaturatingDuration(a, b time.Duration) time.Duration {
-	if b <= 0 {
-		return a
-	}
-	if a <= 0 {
-		return b
-	}
-	if a > time.Duration(math.MaxInt64)-b {
-		return time.Duration(math.MaxInt64)
-	}
-	return a + b
 }
 
 // tokPerSec formats a rate for the summary lines. Empty for no rate (zero,

@@ -139,13 +139,7 @@ func (r *Runner) settingCostRate(key, value string) error {
 // count folds read it), or MaxInt64-a overflows negative and the sum
 // saturates a hand-seeded ledger to the largest possible spend.
 func addCost(a, b int64) int64 {
-	if b < 0 {
-		return a
-	}
-	if a < 0 {
-		return b
-	}
-	return a + min(b, math.MaxInt64-a)
+	return satAdd(a, b, math.MaxInt64)
 }
 
 func (q costRate) estimate(input, output, count int64) int64 {

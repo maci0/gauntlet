@@ -17,7 +17,6 @@ import (
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/evidence"
-	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/report"
@@ -228,21 +227,8 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	rev, ok := set.Get(name)
+	rev, hint, ok := resolveReview(set, name)
 	if !ok {
-		rev, ok = set.Get(name + "-review")
-	}
-	if !ok {
-		candidates := append([]string{}, set.Names()...)
-		for _, n := range set.Names() {
-			if stem, cut := strings.CutSuffix(n, "-review"); cut {
-				candidates = append(candidates, stem)
-			}
-		}
-		hint := ""
-		if c := fuzzy.ClosestWithin(name, candidates, typoDistance(name)); c != "" {
-			hint = fmt.Sprintf(" (did you mean %q?)", c)
-		}
 		writeWebError(w, http.StatusNotFound, fmt.Sprintf("unknown review: %s%s", name, hint))
 		return
 	}
@@ -481,16 +467,19 @@ func fingerprintArgv(argv []string) [32]byte {
 	return fp
 }
 
-// launchReplay reports what a repeat of key must answer, under s.mu. It
-// returns handled=false when key is empty (no dedup requested) or names
-// no recorded launch. A matching fingerprint replays the recorded
-// response; a mismatched one is a 409, the same refusal a keyed retry of
-// a different operation gets everywhere.
-func (s *webServer) launchReplay(key string, fp [32]byte) (status int, body []byte, handled bool, conflict bool) {
+// webIdempotencyLedger deduplicates POSTs by Idempotency-Key, evicting the
+// oldest entries past webLaunchLedgerMax so retention is bounded by
+// construction. Caller holds s.mu.
+type webIdempotencyLedger struct {
+	records map[string]webLaunchRecord
+	seq     []string
+}
+
+func (l *webIdempotencyLedger) replay(key string, fp [32]byte) (status int, body []byte, handled bool, conflict bool) {
 	if key == "" {
 		return 0, nil, false, false
 	}
-	rec, ok := s.launches[key]
+	rec, ok := l.records[key]
 	if !ok {
 		return 0, nil, false, false
 	}
@@ -500,25 +489,53 @@ func (s *webServer) launchReplay(key string, fp [32]byte) (status int, body []by
 	return rec.status, rec.body, true, false
 }
 
-// recordLaunch stores one accepted launch under its key, evicting the
-// oldest entries past webLaunchLedgerMax. Caller holds s.mu and has
-// already claimed the single-flight slot.
-func (s *webServer) recordLaunch(key string, fp [32]byte, status int, body []byte) {
+func (l *webIdempotencyLedger) record(key string, fp [32]byte, status int, body []byte) {
 	if key == "" {
 		return
 	}
-	if s.launches == nil {
-		s.launches = make(map[string]webLaunchRecord)
+	if l.records == nil {
+		l.records = make(map[string]webLaunchRecord)
 	}
-	if _, dup := s.launches[key]; !dup {
-		s.launchSeq = append(s.launchSeq, key)
+	if _, dup := l.records[key]; !dup {
+		l.seq = append(l.seq, key)
 	}
-	s.launches[key] = webLaunchRecord{fingerprint: fp, status: status, body: body}
-	for len(s.launchSeq) > webLaunchLedgerMax {
-		oldest := s.launchSeq[0]
-		s.launchSeq = slices.Delete(s.launchSeq, 0, 1)
-		delete(s.launches, oldest)
+	l.records[key] = webLaunchRecord{fingerprint: fp, status: status, body: body}
+	for len(l.seq) > webLaunchLedgerMax {
+		oldest := l.seq[0]
+		l.seq = slices.Delete(l.seq, 0, 1)
+		delete(l.records, oldest)
 	}
+}
+
+func webIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, bool) {
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(key) > webLaunchKeyMax {
+		writeWebError(w, http.StatusBadRequest, "Idempotency-Key too long")
+		return "", false
+	}
+	return key, true
+}
+
+func writeWebReplay(w http.ResponseWriter, status int, body []byte, conflict bool, conflictMsg string) {
+	if conflict {
+		writeWebError(w, http.StatusConflict, conflictMsg)
+		return
+	}
+	writeWebLaunchResponse(w, status, body)
+}
+
+func (s *webServer) replayLocked(w http.ResponseWriter, l *webIdempotencyLedger, key string, fp [32]byte, conflictMsg string) bool {
+	if key == "" {
+		return false
+	}
+	s.mu.Lock()
+	status, body, handled, conflict := l.replay(key, fp)
+	s.mu.Unlock()
+	if !handled {
+		return false
+	}
+	writeWebReplay(w, status, body, conflict, conflictMsg)
+	return true
 }
 
 // writeWebLaunchResponse writes a recorded launch response verbatim: the
@@ -539,88 +556,13 @@ func fingerprintControlBody(body []byte) [32]byte {
 	return sha256.Sum256(body)
 }
 
-// controlReplay reports what a repeat of a controls key must answer,
-// under s.mu. handled=false when key names no recorded control.
-func (s *webServer) controlReplay(key string, fp [32]byte) (status int, body []byte, handled bool, conflict bool) {
-	if key == "" {
-		return 0, nil, false, false
-	}
-	rec, ok := s.controls[key]
-	if !ok {
-		return 0, nil, false, false
-	}
-	if rec.fingerprint != fp {
-		return http.StatusConflict, nil, true, true
-	}
-	return rec.status, rec.body, true, false
-}
-
-// recordControl stores one applied control under its key, evicting the
-// oldest entries past webLaunchLedgerMax: the retention window is
-// bounded by construction, as the launch ledger's.
-func (s *webServer) recordControl(key string, fp [32]byte, status int, body []byte) {
-	if key == "" {
-		return
-	}
-	if s.controls == nil {
-		s.controls = make(map[string]webLaunchRecord)
-	}
-	if _, dup := s.controls[key]; !dup {
-		s.controlSeq = append(s.controlSeq, key)
-	}
-	s.controls[key] = webLaunchRecord{fingerprint: fp, status: status, body: body}
-	for len(s.controlSeq) > webLaunchLedgerMax {
-		oldest := s.controlSeq[0]
-		s.controlSeq = slices.Delete(s.controlSeq, 0, 1)
-		delete(s.controls, oldest)
-	}
-}
-
-// toolbarReplay reports what a repeat of a toolbar key must answer,
-// under s.mu. handled=false when key names no recorded control.
-func (s *webServer) toolbarReplay(key string, fp [32]byte) (status int, body []byte, handled bool, conflict bool) {
-	if key == "" {
-		return 0, nil, false, false
-	}
-	rec, ok := s.toolbar[key]
-	if !ok {
-		return 0, nil, false, false
-	}
-	if rec.fingerprint != fp {
-		return http.StatusConflict, nil, true, true
-	}
-	return rec.status, rec.body, true, false
-}
-
-// recordToolbar stores one applied toolbar control under its key,
-// evicting the oldest entries past webLaunchLedgerMax: the retention
-// window is bounded by construction, as the other ledgers'.
-func (s *webServer) recordToolbar(key string, fp [32]byte, status int, body []byte) {
-	if key == "" {
-		return
-	}
-	if s.toolbar == nil {
-		s.toolbar = make(map[string]webLaunchRecord)
-	}
-	if _, dup := s.toolbar[key]; !dup {
-		s.toolbarSeq = append(s.toolbarSeq, key)
-	}
-	s.toolbar[key] = webLaunchRecord{fingerprint: fp, status: status, body: body}
-	for len(s.toolbarSeq) > webLaunchLedgerMax {
-		oldest := s.toolbarSeq[0]
-		s.toolbarSeq = slices.Delete(s.toolbarSeq, 0, 1)
-		delete(s.toolbar, oldest)
-	}
-}
-
 func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeWebMethodNotAllowed(w, http.MethodPost)
 		return
 	}
-	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if len(key) > webLaunchKeyMax {
-		writeWebError(w, http.StatusBadRequest, "Idempotency-Key too long")
+	key, ok := webIdempotencyKey(w, r)
+	if !ok {
 		return
 	}
 	st, ok := decodeWebState(w, r)
@@ -654,13 +596,9 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	// operation, and a second execution would start the reviews again.
 	// Checking before the single-flight refusal keeps an in-progress
 	// retry distinguishable from a genuinely new launch.
-	if status, body, handled, conflict := s.launchReplay(key, fp); handled {
+	if status, body, handled, conflict := s.launches.replay(key, fp); handled {
 		s.mu.Unlock()
-		if conflict {
-			writeWebError(w, http.StatusConflict, "Idempotency-Key already used for a different launch")
-			return
-		}
-		writeWebLaunchResponse(w, status, body)
+		writeWebReplay(w, status, body, conflict, "Idempotency-Key already used for a different launch")
 		return
 	}
 	if s.running {
@@ -710,7 +648,7 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		acceptedBody = append(acceptedBody, '\n')
-		s.recordLaunch(key, fp, http.StatusAccepted, acceptedBody)
+		s.launches.record(key, fp, http.StatusAccepted, acceptedBody)
 	}
 	s.mu.Unlock()
 

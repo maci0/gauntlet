@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -507,15 +508,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		})
 	}
 	observe := func(line string) {
-		if o.Usage == nil {
-			return
-		}
-		// Fold-free probe: MayCarryUsage folds the whole line (a copy
-		// plus allocation) per agent line. The token regexes are (?i)
-		// over ASCII "oken", matching the same lines with no copy; the
-		// only loss is a non-ASCII fold to those letters (Kelvin sign
-		// to k), a display-only live-rate miss the final parse recovers.
-		if !containsFoldASCII(line, "oken") {
+		if o.Usage == nil || !agent.MayCarryUsage(line) {
 			return
 		}
 		report(agent.ParseUsage([]byte(line)))
@@ -556,11 +549,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		if o.Tool == "opencode" && u.Thinking >= 0 && u.Output < 0 && u.Total < 0 {
 			u.Output = u.Thinking
 		} else if o.Tool == "opencode" && u.Thinking > 0 && u.Output >= 0 {
-			if u.Output > int(^uint(0)>>1)-u.Thinking {
-				u.Output = int(^uint(0) >> 1)
-			} else {
-				u.Output += u.Thinking
-			}
+			u.Output = satAdd(u.Output, u.Thinking, math.MaxInt)
 		}
 		if !u.Known() {
 			return
@@ -587,17 +576,11 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			if o.Sink == nil {
 				return
 			}
-			usageMu.Lock()
-			if !emitting.Load() {
-				usageMu.Unlock()
-				return
-			}
-			callbacks.Add(1)
-			usageMu.Unlock()
-			sinkMu.Lock()
-			o.Sink(l)
-			sinkMu.Unlock()
-			callbacks.Done()
+			deliver(func() {
+				sinkMu.Lock()
+				defer sinkMu.Unlock()
+				o.Sink(l)
+			})
 		}
 		// A stream may deliver its text as fragments, so each stream keeps the
 		// decoder that joins them into lines for its own stream.
@@ -832,42 +815,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 	res.ACPSession = acpSessionID
 	return res
-}
-
-// containsFoldASCII reports whether needle (lowercase ASCII) occurs in
-// s under ASCII case folding, without allocating. A non-ASCII byte never
-// matches an ASCII needle letter. The scan gates on needle's first byte
-// (either case) before comparing the rest, so a line with no 'o' costs one
-// comparison per byte instead of a folded compare per position; the
-// benchmark in attribution_test.go pins the saving.
-func containsFoldASCII(s, needle string) bool {
-	if len(needle) == 0 {
-		return true
-	}
-	first, upperFirst := needle[0], needle[0]
-	if 'a' <= upperFirst && upperFirst <= 'z' {
-		upperFirst -= 'a' - 'A'
-	}
-	for i := 0; i+len(needle) <= len(s); i++ {
-		if c := s[i]; c != first && c != upperFirst {
-			continue
-		}
-		ok := true
-		for j := 1; j < len(needle); j++ {
-			c := s[i+j]
-			if 'A' <= c && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			if c != needle[j] {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return true
-		}
-	}
-	return false
 }
 
 // pick maps "absent" (zero) onto the -1 that agent.Usage uses for unknown.

@@ -153,40 +153,26 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	// tail is streamed in bounded chunks (below), so an oversize file whose
 	// entries already sit past the cap is not misread as missing them on
 	// every run and appended to again each time.
-	var text string
-	var readErr error
-	var oversize map[string]bool
+	var present map[string]bool
+	var needNewline, created bool
+	wanted := wantedEntries()
 	if f, fi, err := safefile.OpenRead(path); err == nil {
-		if fi.Size() <= maxExcludeBytes {
-			body, readErr := io.ReadAll(io.LimitReader(f, maxExcludeBytes))
-			if cerr := f.Close(); readErr == nil {
-				readErr = cerr
-			}
-			if readErr != nil {
-				return fmt.Errorf("cannot read git exclude file %s: %w", path, readErr)
-			}
-			text = string(body)
-		} else {
-			present, serr := excludedInTail(f, wantedEntries())
-			if cerr := f.Close(); serr == nil {
-				serr = cerr
-			}
-			if serr != nil {
-				return fmt.Errorf("cannot read git exclude file %s: %w", path, serr)
-			}
-			oversize = present
+		present, needNewline, err = excludedInTail(f, wanted)
+		if fi.Size() > maxExcludeBytes {
+			needNewline = true
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("cannot read git exclude file %s: %w", path, err)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("cannot read git exclude file %s: %w", path, err)
 	} else {
-		readErr = err
+		created = true
 	}
 	var missing []string
-	wanted := wantedEntries()
-	present := excludedEntries(text, wanted...)
-	for entry := range oversize {
-		present[entry] = true
-	}
 	for _, entry := range wanted {
 		if !present[entry] {
 			missing = append(missing, entry)
@@ -197,22 +183,13 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	}
 	// Whether this call created the exclude decides the directory sync
 	// below: a file an earlier run left already has its entry recorded,
-	// and only the create pays it. text is empty both when the file was
-	// absent and when it existed empty, so the proof is the read above
-	// having found nothing, not the length.
-	created := errors.Is(readErr, fs.ErrNotExist)
+	// and only the create pays it.
 	f, _, err := safefile.Append(path, 0o644)
 	if err != nil {
 		return err
 	}
 	prefix := ""
-	if oversize != nil {
-		// The tail scan streams and does not retain the file's last
-		// byte; appending straight after a final line without its
-		// newline would weld the header onto that line, where git reads
-		// neither. The newline is cheap and always safe.
-		prefix = "\n"
-	} else if len(text) > 0 && !strings.HasSuffix(text, "\n") {
+	if needNewline {
 		prefix = "\n"
 	}
 	_, writeErr := fmt.Fprintf(f, "%s# gauntlet's own scratch: per-review worktrees and the run lock\n%s\n",
@@ -287,11 +264,13 @@ func wantedEntries() []string {
 
 // excludedInTail reports which of wanted appear as whole lines anywhere in
 // f, streaming so an oversize exclude costs bounded memory rather than a
-// whole-file read. A line is assembled only until it can no longer be a
-// wanted entry: past the longest wanted length plus comment/space room a
-// line is skipped to its newline unread. Caller holds the exclude lock, so
-// the file cannot change mid-scan.
-func excludedInTail(f io.Reader, wanted []string) (map[string]bool, error) {
+// whole-file read. It also reports whether a non-empty stream ended without
+// a trailing newline (valid whenever not all wanted entries were found). A
+// line is assembled only until it can no longer be a wanted entry: past the
+// longest wanted length plus comment/space room a line is skipped to its
+// newline unread. Caller holds the exclude lock, so the file cannot change
+// mid-scan.
+func excludedInTail(f io.Reader, wanted []string) (map[string]bool, bool, error) {
 	present := make(map[string]bool, len(wanted))
 	maxLine := 0
 	for _, w := range wanted {
@@ -305,6 +284,8 @@ func excludedInTail(f io.Reader, wanted []string) (map[string]bool, error) {
 	buf := make([]byte, 32<<10)
 	var line []byte
 	skipping := false
+	var anyByte bool
+	var lastByte byte
 	feed := func(chunk []byte) {
 		for len(chunk) > 0 {
 			if skipping {
@@ -344,13 +325,15 @@ func excludedInTail(f io.Reader, wanted []string) (map[string]bool, error) {
 	for len(present) < len(wanted) {
 		n, err := f.Read(buf)
 		if n > 0 {
+			anyByte = true
+			lastByte = buf[n-1]
 			feed(buf[:n])
 		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if !skipping && len(line) > 0 && len(line) <= maxLine {
@@ -358,12 +341,11 @@ func excludedInTail(f io.Reader, wanted []string) (map[string]bool, error) {
 			present[entry] = true
 		}
 	}
-	return present, nil
+	return present, anyByte && lastByte != '\n', nil
 }
 
-// excludeLineEntry folds one raw line to the entry git applies, the same
-// trim excludedEntries does: trailing CR, trailing comment, surrounding
-// space.
+// excludeLineEntry folds one raw line to the entry git applies: trailing CR,
+// trailing comment, surrounding space.
 func excludeLineEntry(line []byte) string {
 	s := string(line)
 	s = strings.TrimRight(s, "\r")
@@ -371,39 +353,6 @@ func excludeLineEntry(line []byte) string {
 		s = s[:i]
 	}
 	return strings.TrimSpace(s)
-}
-
-// excludedEntries reports which of wanted an exclude file already applies.
-//
-// git reads one pattern per line, so membership is a line that equals the
-// entry. A substring search over the whole file is not the same question: a
-// commented-out entry, a trailing comment on another pattern, or a longer
-// pattern that happens to contain the entry all read as "already there", and
-// the entry is then never written. Nothing appends it later either, since every
-// later run makes the same wrong answer, so the scratch directory stays
-// untracked for the life of the clone. Only wanted is collected: an exclude
-// file of up to maxExcludeBytes otherwise mints a map entry and a trimmed
-// copy per line on every run, to answer two questions.
-func excludedEntries(text string, wanted ...string) map[string]bool {
-	entries := make(map[string]bool, len(wanted))
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if i := strings.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
-		}
-		entry := strings.TrimSpace(line)
-		if entry == "" {
-			continue
-		}
-		if len(wanted) == 0 {
-			entries[entry] = true
-			continue
-		}
-		if slices.Contains(wanted, entry) {
-			entries[entry] = true
-		}
-	}
-	return entries
 }
 
 // realDir reports whether path is an existing real directory. Lstat never
@@ -1249,15 +1198,10 @@ func isBranchNotFound(err error) bool {
 // is how a run leaves a pile of review branches behind with nothing to show
 // for it.
 func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error {
-	if r == nil || !Available() {
-		return nil
-	}
-	pruneErr := r.PruneWorktrees(ctx)
-	names, err := r.listBranchesMatching(ctx, pattern)
+	names, pruneErr, err := r.prepareBranchSweep(ctx, pattern)
 	if err != nil {
-		return errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
+		return err
 	}
-
 	if len(names) == 0 {
 		return pruneErr
 	}
@@ -1279,19 +1223,7 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 	// the walk this was before.
 	pending := names
 	if still, lErr := r.listBranchesMatching(ctx, pattern); lErr == nil {
-		// A set, not a scan: a sweep names one branch per lane and a
-		// cancelled run's leftovers, and slices.Contains per name is
-		// O(len(names)*len(still)) over the same two lists.
-		alive := make(map[string]bool, len(still))
-		for _, name := range still {
-			alive[name] = true
-		}
-		pending = nil
-		for _, name := range names {
-			if alive[name] {
-				pending = append(pending, name)
-			}
-		}
+		pending = survivingBranches(names, still)
 	}
 	var failed []error
 	for _, name := range pending {
@@ -1326,13 +1258,9 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 // survive every sweep the run makes of it. `branch --list` treats the
 // pattern as a path glob and matches through the separator.
 func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string) (int, error) {
-	if r == nil || !Available() {
-		return 0, nil
-	}
-	pruneErr := r.PruneWorktrees(ctx)
-	names, err := r.listBranchesMatching(ctx, pattern)
+	names, pruneErr, err := r.prepareBranchSweep(ctx, pattern)
 	if err != nil {
-		return 0, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
+		return 0, err
 	}
 	if len(names) == 0 {
 		return 0, pruneErr
@@ -1352,17 +1280,35 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	// lane branch) makes len(left) exceed len(names), and a bare
 	// subtraction would report a negative deletion count. Count only
 	// names this sweep actually removed.
-	stillThere := make(map[string]bool, len(left))
-	for _, name := range left {
-		stillThere[name] = true
+	return len(names) - len(survivingBranches(names, left)), pruneErr
+}
+
+func (r *Repo) prepareBranchSweep(ctx context.Context, pattern string) (names []string, pruneErr, err error) {
+	if r == nil || !Available() {
+		return nil, nil, nil
 	}
-	deleted := 0
-	for _, name := range names {
-		if !stillThere[name] {
-			deleted++
+	pruneErr = r.PruneWorktrees(ctx)
+	names, err = r.listBranchesMatching(ctx, pattern)
+	if err != nil {
+		return nil, pruneErr, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
+	}
+	return names, pruneErr, nil
+}
+
+// survivingBranches returns the names from before that are still present in
+// after, using a set to avoid O(len(before)*len(after)) scans.
+func survivingBranches(before, after []string) []string {
+	alive := make(map[string]bool, len(after))
+	for _, name := range after {
+		alive[name] = true
+	}
+	var kept []string
+	for _, name := range before {
+		if alive[name] {
+			kept = append(kept, name)
 		}
 	}
-	return deleted, pruneErr
+	return kept
 }
 
 // listBranchesMatching is `branch --list` over the pattern, one name per
@@ -1453,17 +1399,8 @@ func (r *Repo) SweepWorktreeRoot(ctx context.Context) error {
 	// parent is still wanted for everything else a run keeps there, so only
 	// a root that is empty and still there is a failure of this sweep: it
 	// holds nothing to preserve and something is stopping its removal.
-	if err := os.Remove(root); err == nil {
-		// The parent went with the root only if it held nothing else, which
-		// is the case CleanWorktreeRoot acts on and not one to report: a
-		// .gauntlet that still has the run's state in it is supposed to be
-		// there. A failure with the root already gone means the parent
-		// holds something this sweep has no business naming.
-		_ = os.Remove(filepath.Dir(root))
-	} else if !os.IsNotExist(err) && len(errs) == 0 {
-		if empty, lerr := isEmptyDir(root); lerr == nil && empty {
-			errs = append(errs, fmt.Errorf("cannot remove the empty worktree root %s: %w", root, err))
-		}
+	if err := r.CleanWorktreeRoot(); err != nil && len(errs) == 0 {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

@@ -791,6 +791,14 @@ var indexLineReaders = sync.Pool{New: func() any {
 // false stops the walk. The slice is reused between lines, so a visitor that
 // keeps one has to copy it.
 func indexLines(f *os.File, visit func([]byte) bool) error {
+	return scanBoundedLines(f, indexLineMax, true, visit)
+}
+
+// scanBoundedLines streams f one line at a time using a pooled bufio.Reader,
+// skipping any line longer than maxLen up to its newline instead of failing
+// the walk. When trimSkipEmpty is true, trailing CR/space/tab is trimmed and
+// empty lines are skipped; otherwise only an empty read at EOF is skipped.
+func scanBoundedLines(f io.Reader, maxLen int, trimSkipEmpty bool, visit func([]byte) bool) error {
 	r := indexLineReaders.Get().(*bufio.Reader)
 	r.Reset(f)
 	defer func() {
@@ -802,24 +810,15 @@ func indexLines(f *os.File, visit func([]byte) bool) error {
 		chunk, err := r.ReadSlice('\n')
 		line := chunk
 		if err == bufio.ErrBufferFull {
-			// A row longer than the buffer: gather it, since a visitor may
-			// need the whole line and the copy outlives the read. The gather
-			// stops at indexLineMax, the ceiling scanIndex puts on a row of
-			// this same file, because a line with no newline in it otherwise
-			// grows the buffer by whatever the file asks for. A row past
-			// the ceiling is skipped whole and the walk continues past its
-			// newline: it is a corrupt file, every visitor here answers
-			// "not a row" about one, and refusing the whole walk would
-			// brick every later Close and Prune on one bad row.
 			long = append(long[:0], chunk...)
-			over := len(long) > indexLineMax
+			over := len(long) > maxLen
 			for err == bufio.ErrBufferFull {
 				chunk, err = r.ReadSlice('\n')
 				if over {
 					continue
 				}
 				long = append(long, chunk...)
-				if len(long) > indexLineMax {
+				if len(long) > maxLen {
 					over = true
 					long = long[:0]
 				}
@@ -838,14 +837,20 @@ func indexLines(f *os.File, visit func([]byte) bool) error {
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
-		// ReadSlice hands back the terminator, so the line is cut there and
-		// then trimmed of the carriage return and blanks a writer may have
-		// left, which is what dropping a line and writing it back did.
 		if i := bytes.LastIndexByte(line, '\n'); i >= 0 {
 			line = line[:i]
 		}
-		if line = bytes.TrimRight(line, "\r \t"); len(line) > 0 && !visit(line) {
-			return nil
+		if trimSkipEmpty {
+			if line = bytes.TrimRight(line, "\r \t"); len(line) > 0 && !visit(line) {
+				return nil
+			}
+		} else {
+			if len(line) == 0 && errors.Is(err, io.EOF) {
+				return nil
+			}
+			if !visit(line) {
+				return nil
+			}
 		}
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -2287,38 +2292,11 @@ func commitIndex(write func(io.Writer) error) error {
 
 // writeIndexGeneration records next as the index rewrite generation: the
 // counter beside index.jsonl every process compares its parked ids
-// against before trusting them. The write is tmp-plus-rename with the file
-// and then the directory synced, the same shape commitIndex's index write
-// takes, so the value a peer reads is whole or the previous one, never
-// torn. The caller holds the index lock, which is what makes the fixed
-// tmp name safe.
+// against before trusting them.
 func writeIndexGeneration(next uint64) error {
-	body := strconv.FormatUint(next, 10)
-	genPath := indexGenPath()
-	tmp := genPath + ".tmp"
-	gf, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, werr := gf.WriteString(body); werr != nil {
-		_ = gf.Close()
-		_ = os.Remove(tmp)
-		return werr
-	}
-	if werr := gf.Sync(); werr != nil {
-		_ = gf.Close()
-		_ = os.Remove(tmp)
-		return werr
-	}
-	if werr := gf.Close(); werr != nil {
-		_ = os.Remove(tmp)
-		return werr
-	}
-	if err := os.Rename(tmp, genPath); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return safefile.SyncDir(Home())
+	home := Home()
+	return gauntlethome.WriteFileAtomic(home, ".index.gen-", filepath.Join(home, "index.gen"),
+		strconv.AppendUint(nil, next, 10))
 }
 
 // indexEvent is the subset of a journal line summarizeFile reads. History

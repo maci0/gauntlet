@@ -752,7 +752,11 @@ func TestExcludeOwnArtifactsAddsEntriesALookalikeDoesNotCover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !excludedEntries(string(body))["/"+worktreeRoot+"/"] {
+	present, _, err := excludedInTail(strings.NewReader(string(body)), wantedEntries())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !present["/"+worktreeRoot+"/"] {
 		t.Fatalf("the lookalike lines were taken for the entry:\n%s", body)
 	}
 	if n := strings.Count(string(body), "\n/"+worktreeRoot+"/\n"); n != 1 {

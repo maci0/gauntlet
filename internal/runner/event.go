@@ -265,16 +265,7 @@ func (b *Bus) AfterFn() TimerFn {
 	if b == nil {
 		return realTimer
 	}
-	return func(d time.Duration) (<-chan time.Time, func()) {
-		b.clockMu.RLock()
-		after := b.afterFn
-		b.clockMu.RUnlock()
-		if after != nil {
-			ch, stop := after(d)
-			return ch, timerStop(stop)
-		}
-		return realTimer(d)
-	}
+	return b.timer
 }
 
 // timer uses the injected clock or a stoppable wall timer.

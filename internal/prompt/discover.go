@@ -150,6 +150,27 @@ func DiscoverBundled(promptDir string) (Set, []string, error) {
 	return buildSet(byName), warnings, nil
 }
 
+// validatePromptPath checks that path's NFC stem is printable and not a
+// duplicate of an already-claimed prompt. kind names the prompt origin in
+// warnings ("prompt" or "project prompt").
+func validatePromptPath(path, kind string, prev func(stem string) (string, bool)) (stem, warn string, ok bool) {
+	stem = fuzzy.NFC(strings.TrimSuffix(filepath.Base(path), ".md"))
+	if !printableStem(stem) {
+		return "", "ignoring " + kind + " whose name is not printable text: " + normalize.Sanitize(stripInvisible(path)), false
+	}
+	if existing, dup := prev(stem); dup {
+		// Byte-identical copies (vendored snapshots, staging dirs) are
+		// harmless: first wins silently. Warn only when the ignored file
+		// disagrees with the one in use, or cannot be compared.
+		if !sameFile(existing, path) {
+			warn = fmt.Sprintf("conflicting duplicate %s %q: using %s, ignoring %s",
+				kind, stem, normalize.Sanitize(existing), normalize.Sanitize(path))
+		}
+		return "", warn, false
+	}
+	return stem, "", true
+}
+
 // promptsFromDir reads an explicit --prompt-dir into a fresh set. It fails
 // when the directory holds no prompt at all: a typo there must not silently
 // fall back to the bundled set.
@@ -169,23 +190,14 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 		if !isRegularFile(full) {
 			continue
 		}
-		stem := fuzzy.NFC(strings.TrimSuffix(name, ".md"))
-		if !printableStem(stem) {
-			warnings = append(warnings, "ignoring prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(full)))
-			continue
+		stem, warn, ok := validatePromptPath(full, "prompt", func(s string) (string, bool) {
+			p, dup := byName[s]
+			return p.Path, dup
+		})
+		if warn != "" {
+			warnings = append(warnings, warn)
 		}
-		// NFC and NFD spellings of one stem are one identity on a
-		// case-insensitive or normalization-insensitive volume (macOS
-		// hands out NFD), and Linux dirs can hold both files at once.
-		// The map key is the NFC stem, so a second spelling would
-		// silently overwrite the first; keep the first and say so,
-		// as addProjectPrompts does for duplicates in the tree.
-		if prev, dup := byName[stem]; dup {
-			if !sameFile(prev.Path, full) {
-				warnings = append(warnings, fmt.Sprintf(
-					"conflicting duplicate prompt %q: using %s, ignoring %s",
-					stem, normalize.Sanitize(prev.Path), normalize.Sanitize(full)))
-			}
+		if !ok {
 			continue
 		}
 		byName[stem] = Review{Name: stem, Path: full, Origin: Dir}
@@ -206,20 +218,14 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 		if ignored[path] {
 			continue
 		}
-		stem := fuzzy.NFC(strings.TrimSuffix(filepath.Base(path), ".md"))
-		if !printableStem(stem) {
-			warnings = append(warnings, "ignoring project prompt whose name is not printable text: "+normalize.Sanitize(stripInvisible(path)))
-			continue
+		stem, warn, ok := validatePromptPath(path, "project prompt", func(s string) (string, bool) {
+			p, dup := seen[s]
+			return p, dup
+		})
+		if warn != "" {
+			warnings = append(warnings, warn)
 		}
-		if prev, dup := seen[stem]; dup {
-			// Byte-identical copies (vendored snapshots, staging dirs) are
-			// harmless: first wins silently. Warn only when the ignored file
-			// disagrees with the one in use, or cannot be compared.
-			if !sameFile(prev, path) {
-				warnings = append(warnings, fmt.Sprintf(
-					"conflicting duplicate project prompt %q: using %s, ignoring %s",
-					stem, normalize.Sanitize(prev), normalize.Sanitize(path)))
-			}
+		if !ok {
 			continue
 		}
 		if prev, shadows := byName[stem]; shadows && !sameContent(prev, path) {
@@ -327,7 +333,16 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 	abspath := func(path string) string {
 		return filepath.Join(absRoot, strings.TrimPrefix(path, root))
 	}
-	if found, ok := gitProjectPrompts(ctx, repo, root, absPromptDir, abspath); ok {
+	// The prompt-dir's fold and FileInfo are properties of one directory,
+	// computed once for both the git listing and fallback walk rather than
+	// per entry: sameDir folds and stats both sides.
+	foldedPromptDir := ""
+	var promptDirInfo fs.FileInfo
+	if absPromptDir != "" {
+		foldedPromptDir = foldPath(absPromptDir)
+		promptDirInfo, _ = os.Stat(absPromptDir)
+	}
+	if found, ok := gitProjectPrompts(ctx, repo, root, absPromptDir, foldedPromptDir, promptDirInfo, abspath); ok {
 		return found, nil
 	}
 	var found []string
@@ -336,18 +351,6 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 	// skipped whatever the walk had not reached, so the walk's own error is
 	// handed to the caller. A single unreadable subtree is not that case and
 	// stays skipped below.
-	// The prompt-dir's fold and FileInfo are properties of one directory,
-	// computed once for the whole walk rather than per directory in it:
-	// sameDir folds and stats both sides, and a large tree asks about every
-	// directory it holds. Verbatim hoist of the same values sameDirFolded
-	// takes; the per-directory fold of path itself cannot be hoisted, as it
-	// is the variable under test.
-	foldedPromptDir := ""
-	var promptDirInfo fs.FileInfo
-	if absPromptDir != "" {
-		foldedPromptDir = foldPath(absPromptDir)
-		promptDirInfo, _ = os.Stat(absPromptDir)
-	}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -397,23 +400,13 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 // cannot list the tree, so the caller walks. An empty listing is a successful
 // miss: walking would only find ignored or generated-directory files, both
 // of which discovery already drops.
-func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir string, abspath func(string) string) ([]string, bool) {
+func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir, foldedPromptDir string, promptDirInfo fs.FileInfo, abspath func(string) string) ([]string, bool) {
 	rels, err := repo.ListFilesMatching(ctx, "*"+reviewFileSuffix)
 	if err != nil {
 		return nil, false
 	}
 	found := make([]string, 0, len(rels))
 	sep := string(os.PathSeparator)
-	// The prompt-dir's fold and FileInfo are properties of one directory,
-	// computed once here rather than per listed file: sameDir folds and stats
-	// both sides, and the listing can hold thousands of candidates that all
-	// ask about the same directory.
-	foldedPromptDir := ""
-	var promptDirInfo fs.FileInfo
-	if absPromptDir != "" {
-		foldedPromptDir = foldPath(absPromptDir)
-		promptDirInfo, _ = os.Stat(absPromptDir)
-	}
 	for _, rel := range rels {
 		if skipProjectRel(rel) {
 			continue

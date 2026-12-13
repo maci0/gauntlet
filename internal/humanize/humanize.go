@@ -196,19 +196,7 @@ func Plural(n int, one, many string) string {
 		return "1 " + one
 	}
 	var numBuf [26]byte
-	var num []byte
-	if n >= 0 && n < 1000 {
-		num = numBuf[:0]
-		if n >= 100 {
-			num = append(num, byte('0'+n/100))
-		}
-		if n >= 10 {
-			num = append(num, byte('0'+(n/10)%10))
-		}
-		num = append(num, byte('0'+n%10))
-	} else {
-		num = formatCount(&numBuf, n)
-	}
+	num := formatCount(&numBuf, n)
 	var b strings.Builder
 	b.Grow(len(num) + 1 + len(many))
 	b.Write(num)

@@ -111,16 +111,13 @@ type webServer struct {
 	// launches deduplicates launches by Idempotency-Key: a retry of a
 	// launch whose 202 was lost (proxy, browser retry, double-click)
 	// replays the original acceptance instead of starting a second run
-	// once the first has finished. Guarded by mu. controls and
-	// controlSeq are the same ledger for live-control POSTs, whose
-	// additive commands (extend, review-once) must not apply twice
-	// when a retry loses the first response.
-	launches   map[string]webLaunchRecord
-	launchSeq  []string
-	controls   map[string]webLaunchRecord
-	controlSeq []string
-	toolbar    map[string]webLaunchRecord
-	toolbarSeq []string
+	// once the first has finished. Guarded by mu. controls and toolbar
+	// are the same ledger for live-control POSTs, whose additive
+	// commands (extend, review-once) must not apply twice when a retry
+	// loses the first response.
+	launches webIdempotencyLedger
+	controls webIdempotencyLedger
+	toolbar  webIdempotencyLedger
 
 	// logLine, when set, receives one structured line per completed
 	// request (see logWebRequest); nil discards. tests set it to capture.
@@ -688,36 +685,23 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 const webGzipMinBytes = 512
 
 // webGzipped returns the BestCompression bytes for one embedded asset,
-// computed once per name for the life of the process. The assets change
-// only with the binary, so the compressed form is as fixed as the
-// identity bytes: recompressing per request spent a measured 8.4 ms
+// computed once per asset inside loadWebFiles (webFiles = sync.OnceValue).
+// The assets change only with the binary, so the compressed form is as fixed
+// as the identity bytes: recompressing per request spent a measured 8.4 ms
 // for app.js (21,256 gzipped after the comment strip, 29,901 before it)
-// before the first byte could go out, on every load and every reload.
-// The cache holds at most the five files handleWebRoot serves. A nil
+// before the first byte could go out, on every load and every reload. A nil
 // result means compression failed or did not shrink the body, so the
 // caller serves identity.
-var webGzipCache sync.Map // string -> []byte; a miss that cannot shrink is stored as an empty slice
-
-func webGzipped(name string, b []byte) []byte {
-	if v, ok := webGzipCache.Load(name); ok {
-		if gz := v.([]byte); len(gz) > 0 {
-			return gz
-		}
-		return nil
-	}
+func webGzipped(b []byte) []byte {
 	var buf bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if err != nil {
-		webGzipCache.Store(name, []byte{})
 		return nil
 	}
 	if _, err := gz.Write(b); err != nil || gz.Close() != nil || buf.Len() >= len(b) {
-		webGzipCache.Store(name, []byte{})
 		return nil
 	}
-	out := buf.Bytes()
-	webGzipCache.Store(name, out)
-	return out
+	return buf.Bytes()
 }
 
 // webAcceptsGzip reports whether Accept-Encoding lists gzip as a token
@@ -769,7 +753,7 @@ func loadWebFile(sub fs.FS, name string) (webFile, error) {
 	sum := sha256.Sum256(b)
 	f := webFile{identity: b, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
 	if len(b) >= webGzipMinBytes {
-		f.gzipped = webGzipped(name, b)
+		f.gzipped = webGzipped(b)
 	}
 	return f, nil
 }

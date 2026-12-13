@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"time"
@@ -117,10 +116,7 @@ func cmdUpdate(ctx context.Context, out io.Writer, pal report.Palette, opts *opt
 // binary is already current and when --check refused to install. latest is
 // the tag the human line names.
 func writeUpdateJSON(out io.Writer, current, latest string, changed bool, url, installedTo string) int {
-	enc := json.NewEncoder(out)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(struct {
+	if err := writeIndentedJSON(out, struct {
 		Current     string `json:"current"`
 		Latest      string `json:"latest"`
 		Changed     bool   `json:"changed"`

@@ -13,10 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/safefile"
@@ -358,16 +356,8 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// pruned/) and then every source shard (durably recording the unlinks from
 	// runs/), once per unique directory before rewriting the index or removing
 	// emptied shards.
-	for _, dir := range slices.Sorted(maps.Keys(syncDstDirs)) {
-		if err := safefile.SyncDir(dir); err != nil {
-			note(err)
-		}
-	}
-	for _, dir := range slices.Sorted(maps.Keys(syncSrcDirs)) {
-		if err := safefile.SyncDir(dir); err != nil {
-			note(err)
-		}
-	}
+	_ = syncDirs(syncDstDirs, note)
+	_ = syncDirs(syncSrcDirs, note)
 	// Drop the index rows of the runs that actually moved, now that their
 	// journals have left runs/: a row that outlived the file it points at
 	// would be an orphan, counted as a disagreement. A run whose rename
@@ -474,11 +464,9 @@ func readAllIndex() ([]Summary, error) {
 	return rows, nil
 }
 
-// scanIndex streams the whole index through visit, oldest first. It stops
-// when visit returns false; the caller decides what to park, so an audit that
-// needs only run ids never materializes every Summary (Dirs, Agents, Args
-// slices included) the way readAllIndex does.
-func scanIndex(visit func(Summary) bool) error {
+// scanIndexLines opens index.jsonl safely (treating a missing file as empty)
+// and streams each non-empty line to visit.
+func scanIndexLines(visit func([]byte) bool) error {
 	// safefile.OpenRead, not os.Open, for the reason indexNamesRun and summarizeFile
 	// use it: a planted FIFO at this path blocks every reader forever, and a
 	// planted symlink is followed.
@@ -493,7 +481,15 @@ func scanIndex(visit func(Summary) bool) error {
 	// indexLines, not a Scanner: a row past indexLineMax is skipped whole
 	// rather than ending the scan with token-too-long, which would refuse
 	// every later Close, Prune, and Inspect on one corrupt row.
-	return indexLines(f, func(line []byte) bool {
+	return indexLines(f, visit)
+}
+
+// scanIndex streams the whole index through visit, oldest first. It stops
+// when visit returns false; the caller decides what to park, so an audit that
+// needs only run ids never materializes every Summary (Dirs, Agents, Args
+// slices included) the way readAllIndex does.
+func scanIndex(visit func(Summary) bool) error {
+	return scanIndexLines(func(line []byte) bool {
 		s, ok := decodeSummary(line)
 		if !ok {
 			return true
