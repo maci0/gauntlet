@@ -668,7 +668,7 @@ func TestSharedQueueDrainRunsEveryJobOnce(t *testing.T) {
 				// lane 0's own loop-1 job would wait here forever and
 				// the test would hang instead of failing on cross.
 				if lane == 0 && q.loop == 1 && q.lane == 0 && q.idx == 0 {
-					for spins := 0; spins < 100000; spins++ {
+					for range 100000 {
 						mu.Lock()
 						seen := cross > 0
 						mu.Unlock()
