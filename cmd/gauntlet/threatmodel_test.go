@@ -109,6 +109,8 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		{"ci.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 88},
 		{"ci.yml", "HOMEBREW_NO_AUTO_UPDATE=1 brew install", 118},
 		{"release.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 254},
+		{"release.yml", "already published", 358},
+		{"release.yml", "Draft first, assets second, publish last", 367},
 	}
 	dir := filepath.Join(root, ".github", "workflows")
 	covered := map[string]bool{}
