@@ -2284,7 +2284,7 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 	}
 
 	// shots.sh cannot call `make build`: it needs `go test` to write the
-	// frames, not a linked binary. It renders through `make test-pkg`
+	// frames, not a linked binary. It renders through `make test-fast`
 	// (pinned by TestShotsPreflightTheFontsItNames), which inherits the
 	// Makefile's default TAGS, or a picture is drawn from a build flavor no
 	// release ships and nothing downstream notices. An ambient TAGS in the
@@ -2295,10 +2295,10 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 		t.Fatal("Makefile does not give TAGS a default")
 	}
 	if strings.Contains(shots, "-tags "+tags) {
-		t.Error("scripts/shots.sh must not spell -tags itself: make test-pkg owns the tag set, and a second spelling drifts from the Makefile default")
+		t.Error("scripts/shots.sh must not spell -tags itself: make test-fast owns the tag set, and a second spelling drifts from the Makefile default")
 	}
 	if strings.Contains(shots, "TAGS=") {
-		t.Error("scripts/shots.sh must not set TAGS: make test-pkg inherits the Makefile default, and an ambient assignment would move the shipped tag set")
+		t.Error("scripts/shots.sh must not set TAGS: make test-fast inherits the Makefile default, and an ambient assignment would move the shipped tag set")
 	}
 
 	// The build environment is the other half of that. shots.sh compiles the
@@ -2952,18 +2952,20 @@ func TestShotsPreflightTheFontsItNames(t *testing.T) {
 			t.Errorf("scripts/shots.sh must pin %q so the renderer interpreter does not follow the host", want)
 		}
 	}
-	// The frame render goes through make test-pkg, whose RUN_TESTS refuses
+	// The frame render goes through make test-fast, whose RUN_TESTS refuses
 	// a run that selected nothing: a bare `go test -run` exits 0 over a
 	// renamed or constrained-away TestWriteShots and the script then
-	// rasterizes frames an earlier run left behind.
+	// rasterizes frames an earlier run left behind. test-fast, not
+	// test-pkg: the render takes no figure, so the race detector's compile
+	// bought nothing the first run did not already draw.
 	renderLine := ""
 	for line := range strings.SplitSeq(shots, "\n") {
 		if strings.Contains(line, "TestWriteShots") && !strings.HasPrefix(strings.TrimSpace(line), "#") {
 			renderLine = line
 		}
 	}
-	if !strings.Contains(renderLine, "test-pkg PKG=./internal/ui RUN=TestWriteShots") {
-		t.Errorf("scripts/shots.sh must render through make test-pkg (PKG=./internal/ui RUN=TestWriteShots); a bare go test passes over a test it never ran, got: %q", renderLine)
+	if !strings.Contains(renderLine, "test-fast PKG=./internal/ui RUN=TestWriteShots") {
+		t.Errorf("scripts/shots.sh must render through make test-fast (PKG=./internal/ui RUN=TestWriteShots); a bare go test passes over a test it never ran, got: %q", renderLine)
 	}
 }
 
@@ -3053,8 +3055,11 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 		// The kept exits stamp elapsed and start onto the log before
 		// deciding, and remove only the status file; a log deleted on the
 		// failing exit is the record the gate most needs gone.
-		if !strings.Contains(string(dout), "elapsed ${elapsed}s started ${started}") {
-			t.Errorf("make %v does not stamp elapsed/start onto its kept log:\n%s", target, dout)
+		// The stamp carries TESTFLAGS beside the elapsed, because test and
+		// test-fast keep the same log: without the mode, a fast-loop
+		// elapsed reads as the race gate's when the log is compared.
+		if !strings.Contains(string(dout), "elapsed ${elapsed}s started ${started}") || !strings.Contains(string(dout), "TESTFLAGS='") {
+			t.Errorf("make %v does not stamp elapsed/start and its build mode (TESTFLAGS) onto its kept log:\n%s", target, dout)
 		}
 		fail := `kept per-package times in $kept_log (elapsed ${elapsed}s)" >&2; exit "$rc"`
 		if target[0] == "cover" {
@@ -3112,8 +3117,8 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 			t.Errorf("make cover discards its kept log on a failing exit; missing %q:\n%s", kept, cout)
 		}
 	}
-	if !strings.Contains(string(cout), "elapsed ${elapsed}s started ${started}") {
-		t.Errorf("make cover stamps no elapsed time and start onto its kept log, so its times cannot be compared across runs:\n%s", cout)
+	if !strings.Contains(string(cout), "elapsed ${elapsed}s started ${started}") || !strings.Contains(string(cout), "TESTFLAGS='") {
+		t.Errorf("make cover stamps no elapsed time, start, and build mode (TESTFLAGS) onto its kept log, so its times cannot be compared across runs:\n%s", cout)
 	}
 	// The empty-package refusal must not exit before the skip tally: a run
 	// that skipped tests in one package and selected none in another named

@@ -578,7 +578,7 @@ define RUN_TESTS
 	echo $$? >"$$log.status"; } | tee "$$log" || exit 1; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	elapsed=$$(( $$(date +%s) - started )); \
-	echo "test: elapsed $${elapsed}s started $${started} (package $(1) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
+	echo "test: elapsed $${elapsed}s started $${started} (package $(1) TAGS='$(TAGS)' RUN='$(RUN)' TESTFLAGS='$(TESTFLAGS)')" >>"$$log" 2>/dev/null || true; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
 			echo "test: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \
@@ -869,7 +869,7 @@ cover: ## test coverage summary, gated by COVER_MIN
 		rm -f "$$log.status"; exit 1; }; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	elapsed=$$(( $$(date +%s) - started )); \
-	echo "cover: elapsed $${elapsed}s started $${started} (package ./... TAGS='$(TAGS)' RUN='all')" >>"$$log" 2>/dev/null || true; \
+	echo "cover: elapsed $${elapsed}s started $${started} (package ./... TAGS='$(TAGS)' RUN='all' TESTFLAGS='$(TESTFLAGS)')" >>"$$log" 2>/dev/null || true; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
 			echo "cover: the test scratch directory $(TMPDIR) is not writable, so this run reported nothing to check" >&2; \

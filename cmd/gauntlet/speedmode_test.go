@@ -487,7 +487,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	// program's speed, and a figure a gate or record reads then carries
 	// the detector's cost under the program's name. Scripts and
 	// workflows are the only other places a go test command can live;
-	// scripts/shots.sh renders through make test-pkg (pinned in
+	// scripts/shots.sh renders through make test-fast (pinned in
 	// TestShotsPreflightTheFontsItNames), so its render line is a named
 	// unoptimized use: it writes pictures, not figures, and the race
 	// detector can only change its timing, never its output.
@@ -507,7 +507,7 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 			if !strings.Contains(line, "go test") && !strings.Contains(line, "$(GO) test") && !strings.Contains(line, "`go test") {
 				continue
 			}
-			if strings.Contains(line, "test-pkg PKG=./internal/ui RUN=TestWriteShots") {
+			if strings.Contains(line, "test-fast PKG=./internal/ui RUN=TestWriteShots") {
 				continue // renders pictures, takes no figure; see above
 			}
 			flags := speedFlags(line)
