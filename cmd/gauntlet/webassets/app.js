@@ -3059,7 +3059,13 @@
     if (pendingNote) {
       liveStatusEl.textContent = pendingNote;
     }
-    return apiPost(`/api/v1/runs/current/${action}`, {}).then(
+    // One key per click: a retried POST (lost response, proxy retry)
+    // replays the first application instead of toggling a second time.
+    var controlKey =
+      window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : String(Date.now()) + "-" + Math.random();
+    return apiPost(`/api/v1/runs/current/${action}`, {}, { "Idempotency-Key": controlKey }).then(
       (d) => {
         if (pendingNote && liveStatusEl.textContent === pendingNote) {
           liveStatusEl.textContent = "";

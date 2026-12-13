@@ -573,6 +573,43 @@ func (s *webServer) recordControl(key string, fp [32]byte, status int, body []by
 	}
 }
 
+// toolbarReplay reports what a repeat of a toolbar key must answer,
+// under s.mu. handled=false when key names no recorded control.
+func (s *webServer) toolbarReplay(key string, fp [32]byte) (status int, body []byte, handled bool, conflict bool) {
+	if key == "" {
+		return 0, nil, false, false
+	}
+	rec, ok := s.toolbar[key]
+	if !ok {
+		return 0, nil, false, false
+	}
+	if rec.fingerprint != fp {
+		return http.StatusConflict, nil, true, true
+	}
+	return rec.status, rec.body, true, false
+}
+
+// recordToolbar stores one applied toolbar control under its key,
+// evicting the oldest entries past webLaunchLedgerMax: the retention
+// window is bounded by construction, as the other ledgers'.
+func (s *webServer) recordToolbar(key string, fp [32]byte, status int, body []byte) {
+	if key == "" {
+		return
+	}
+	if s.toolbar == nil {
+		s.toolbar = make(map[string]webLaunchRecord)
+	}
+	if _, dup := s.toolbar[key]; !dup {
+		s.toolbarSeq = append(s.toolbarSeq, key)
+	}
+	s.toolbar[key] = webLaunchRecord{fingerprint: fp, status: status, body: body}
+	for len(s.toolbarSeq) > webLaunchLedgerMax {
+		oldest := s.toolbarSeq[0]
+		s.toolbarSeq = slices.Delete(s.toolbarSeq, 0, 1)
+		delete(s.toolbar, oldest)
+	}
+}
+
 func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeWebMethodNotAllowed(w, http.MethodPost)

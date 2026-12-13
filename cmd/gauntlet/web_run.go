@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,6 +97,14 @@ var webRun = newWebRunState()
 // an unauthenticated flood (or a reconnect storm) past it is refused
 // rather than growing the registry without bound.
 const maxWebEventSubscribers = 1024
+
+func (s *webRunState) snapshotJSON() []byte {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s.snapshot())
+	return buf.Bytes()
+}
 
 func (s *webRunState) snapshot() map[string]any {
 	s.mu.Lock()
@@ -227,8 +236,29 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			writeWebMethodNotAllowed(w, http.MethodPost)
 			return
 		}
+		key := r.Header.Get("Idempotency-Key")
+		if len(key) > webLaunchKeyMax {
+			writeWebError(w, http.StatusBadRequest, "Idempotency-Key too long")
+			return
+		}
+		fp := fingerprintControlBody([]byte(action))
 		webRun.editor.Lock()
 		defer webRun.editor.Unlock()
+		// Checked under the editor lock, so a concurrent duplicate
+		// cannot slip between the check and the record below.
+		if key != "" {
+			s.mu.Lock()
+			if status, recorded, handled, conflict := s.toolbarReplay(key, fp); handled {
+				s.mu.Unlock()
+				if conflict {
+					writeWebError(w, http.StatusConflict, "Idempotency-Key already used for a different operation")
+					return
+				}
+				writeWebLaunchResponse(w, status, recorded)
+				return
+			}
+			s.mu.Unlock()
+		}
 		webRun.mu.Lock()
 		controls := webRun.controls
 		running := webRun.running
@@ -287,6 +317,16 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			cancelFn()
 		}
 		webRun.broadcast(webRun.metaEvent())
+		if key != "" {
+			body := webRun.snapshotJSON()
+			var fpCopy [32]byte
+			copy(fpCopy[:], fp[:])
+			s.mu.Lock()
+			s.recordToolbar(key, fpCopy, http.StatusOK, body)
+			s.mu.Unlock()
+			writeWebLaunchResponse(w, http.StatusOK, body)
+			return
+		}
 		writeWebJSON(w, http.StatusOK, webRun.snapshot())
 	}
 }
