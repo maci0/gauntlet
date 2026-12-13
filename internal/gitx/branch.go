@@ -500,6 +500,36 @@ func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
 	return nil
 }
 
+// pushRefspecUsable reports whether ref may occupy one side of a push
+// refspec (src:dst). A refspec is parsed on ':' and a leading '+' forces
+// the update, so either character in a caller-supplied side lets that
+// side name a second ref or turn a fast-forward-only publish into a
+// forced one: source "HEAD:refs/heads/main" would publish HEAD to main
+// whatever branch the caller named, and "+HEAD" would force it there.
+// Only a plain ref or commit-ish -- non-empty, no ':', no leading '+' or
+// '-', no glob, no whitespace or control -- may join one. The caller
+// resolves it to a commit before pushing (Tip), so a revision expression
+// such as "HEAD~1" still resolves, but it cannot smuggle a second refspec.
+func pushRefspecSideUsable(ref string) bool {
+	if ref == "" || strings.HasPrefix(ref, "+") || strings.HasPrefix(ref, "-") {
+		return false
+	}
+	for _, c := range ref {
+		if c <= ' ' || c == 0x7f {
+			return false
+		}
+		switch c {
+		case ':', '*', '?', '[', '\\':
+			return false
+		}
+	}
+	return true
+}
+
+func errPushRefspecSide(ref string) error {
+	return fmt.Errorf("invalid push ref %q", ref)
+}
+
 // CanPushBranch checks new-branch permission without changing the remote.
 func (r *Repo) CanPushBranch(ctx context.Context, remote, source, branch string) error {
 	if r == nil || !Available() {
@@ -510,6 +540,9 @@ func (r *Repo) CanPushBranch(ctx context.Context, remote, source, branch string)
 	}
 	if err := r.ValidateBranchName(ctx, branch); err != nil {
 		return err
+	}
+	if !pushRefspecSideUsable(source) {
+		return errPushRefspecSide(source)
 	}
 	out, err := r.run(ctx, gitPush, "push", "--dry-run", "--", remote,
 		source+":refs/heads/"+branch)
@@ -1053,9 +1086,31 @@ func (r *Repo) BranchUpstream(ctx context.Context, branch string) (remote, ref s
 }
 
 // PushRef publishes one explicit ref without force or upstream changes.
+// Both sides are shape-checked before they join a refspec: a ':' or a
+// leading '+' in either would let that side name a second ref or force
+// the update past the fast-forward check this publish relies on, and a
+// leading '-' would read as an option to git despite the '--' separator
+// when the joined refspec is parsed. The target must also be a fully
+// qualified ref: a bare name would publish to the caller's default
+// refspec mapping instead of the one ref this call names.
 func (r *Repo) PushRef(ctx context.Context, remote, source, target string) error {
+	if r == nil || !Available() {
+		return errGitUnavailable
+	}
 	if !remoteNameUsable(remote) {
 		return errRemoteName(remote)
+	}
+	if !pushRefspecSideUsable(source) {
+		return errPushRefspecSide(source)
+	}
+	if !pushRefspecSideUsable(target) || !strings.HasPrefix(target, "refs/") {
+		return errPushRefspecSide(target)
+	}
+	if _, err := r.run(ctx, gitQuick, "check-ref-format", target); err != nil {
+		if exitsWith(err, 1) {
+			return errPushRefspecSide(target)
+		}
+		return fmt.Errorf("invalid push ref %q: %w", target, err)
 	}
 	out, err := r.run(ctx, gitPush, "push", "--no-follow-tags", "--recurse-submodules=no", "--", remote, source+":"+target)
 	if err != nil {

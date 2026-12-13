@@ -44,6 +44,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Telemetry now links all four run series to their traces and journal: token counters carry exemplars to the attempt span that fed them, the `gauntlet run` root span closes ERROR when any counted review failed, and every span, metric point, and `target_info` series carries `gauntlet.run_id`, the journal run id `gauntlet show` replays.
 - Two dead `//nolint:gosec` suppressions in the journal partial-walk test are gone: `gosec` is not wired into `make check` or CI (see `docs/IDEAS.md`), so the directives silenced nothing the gate reads and would have hidden a future vet or staticcheck finding on those lines; the test cleanups now read plain, like every other `Chmod` cleanup in the tree.
 
+- Pushes that join a caller-supplied ref into a refspec (`CanPushBranch`, `PushRef`) now refuse a side carrying `:` or a leading `+`: either would name a second ref or force the update past the fast-forward check, whatever branch the publish named. `PushRef` additionally requires a fully qualified `refs/` target that passes `check-ref-format`.
+
 ### Changed
 
 - The loopback metrics endpoint (`/metrics`) now requires a bearer token when `OTEL_PROMETHEUS_TOKEN` is set (unset keeps the open loopback scrape), and its `target_info` series no longer repeats operator-set `OTEL_RESOURCE_ATTRIBUTES` values a local scraper could read; they stay on the OTLP push. A `gauntlet web` server with an empty token now authorizes no credential, where an empty cookie previously compared equal to the empty configured token.

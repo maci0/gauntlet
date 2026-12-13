@@ -336,6 +336,28 @@ func TestPushFetchRejectInvalidBranchNames(t *testing.T) {
 	}
 }
 
+// A refspec side carrying ':' or a leading '+' would name a second ref
+// or force the update, whatever branch the caller asked to publish:
+// CanPushBranch joins source into "source:refs/heads/<branch>" and
+// PushRef joins both sides, so each side is refused before git parses it.
+func TestPushRefspecSidesRejectInjection(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	for _, badSource := range []string{"HEAD:refs/heads/main", "+HEAD", "-HEAD", "", "bad name", "a*b", `a\b`} {
+		if err := r.CanPushBranch(ctx, "origin", badSource, "review/01-sec"); err == nil {
+			t.Errorf("CanPushBranch source %q accepted", badSource)
+		}
+		if err := r.PushRef(ctx, "origin", badSource, "refs/heads/review/x"); err == nil {
+			t.Errorf("PushRef source %q accepted", badSource)
+		}
+	}
+	for _, badTarget := range []string{"refs/heads/main:refs/heads/other", "+refs/heads/x", "review/x", "refs/heads/a..b", "refs/heads/-x", ""} {
+		if err := r.PushRef(ctx, "origin", "HEAD", badTarget); err == nil {
+			t.Errorf("PushRef target %q accepted", badTarget)
+		}
+	}
+}
+
 func TestPushBranchCanPushBranchAndFetchBranch(t *testing.T) {
 	origin := newRepo(t)
 	cloneDir := t.TempDir()
