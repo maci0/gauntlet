@@ -867,7 +867,9 @@ func TestWebGzippedReusesOneCompressionPerAsset(t *testing.T) {
 // template expression, the vendor SVG strings), and the shipped shell
 // is actually smaller than the embedded source, so deleting the strip
 // fails here instead of silently returning ~10 KB gzipped to every
-// session. The CSS keeps its biome-ignore directive; the HTML keeps
+// session. The CSS carries no suppression of its own: the `!important`
+// override for `[hidden]` is allowed by a `biome.jsonc` override, so the
+// shipped bytes drop every comment like the script does. The HTML keeps
 // neither kind of comment.
 func TestWebShellShipsCommentFree(t *testing.T) {
 	for _, name := range []string{"app.js", "logos.js", "app.css", "index.html"} {
@@ -919,6 +921,9 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 	// keep-directive branch is pinned directly, not via the fixture.
 	if got := stripCSSComments([]byte("a{}/* biome-ignore x */b{}/* gone */c{}")); !strings.Contains(string(got), "biome-ignore") || strings.Contains(string(got), "gone") {
 		t.Errorf("stripCSSComments directive handling = %q, want directive kept and plain comment removed", got)
+	}
+	if strings.Contains(css, "biome-ignore") {
+		t.Error("stripped app.css still carries its source comment")
 	}
 	if strings.Contains(css, "Palette: the site tokens") {
 		t.Error("stripped app.css still carries its source comments")
@@ -1331,6 +1336,7 @@ func TestWebBusyDisableKeepsFocusAndErrorsNameTheirField(t *testing.T) {
 		"disableKeepingFocus(promptPreviewBtnEl, promptStatusEl)",
 		"disableKeepingFocus(suggestPreviewBtnEl, suggestStatusEl)",
 		"disableKeepingFocus(reloadConfigEl, errorTextEl)",
+		"disableKeepingFocus(apply, controlStatus)",
 		`dirInputEl.setAttribute("aria-invalid", "true")`,
 		`dirInputEl.setAttribute("aria-describedby", "dirInputHint errorText")`,
 		`dirInputEl.removeAttribute("aria-invalid")`,

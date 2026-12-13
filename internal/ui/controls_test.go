@@ -476,6 +476,27 @@ func TestControlsEmptyStatesNameTheWayOut(t *testing.T) {
 	}
 }
 
+// The controls cursor names itself, as the picker's cursor bar does: a
+// bare ">" is a shape a screen reader must guess at (SC 1.3.3). One pane
+// with a row is enough to see the mark; an empty pane draws no cursor.
+func TestControlsCursorNamesItself(t *testing.T) {
+	m := newModel(Config{
+		Controls: controlTestRead(func() runner.ControlSnapshot {
+			return runner.ControlSnapshot{Reviews: []runner.ControlRow{{ID: "scheduled-a", Label: "scheduled-a"}}}
+		}),
+		Control: func(_ string, _ runner.ControlCommand) error { return nil },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
+	controlApply(t, m, controlPress(m, "c"))
+	got := stripANSI(m.renderControls())
+	if !strings.Contains(got, "cursor:> ") {
+		t.Fatalf("controls cursor does not name itself:\n%s", got)
+	}
+	if strings.Contains(got, "\n> ") {
+		t.Fatalf("a bare > cursor is still drawn:\n%s", got)
+	}
+}
+
 func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
 	r := controlTestRunner(t)
 	m := newModel(Config{Controls: controlTestRead(r.Controls), Control: func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }})

@@ -2725,7 +2725,11 @@
       value: value.value,
     };
     revision++;
-    sending = apply.disabled = true;
+    sending = true;
+    // The submit button holds focus on this path; disabling it in place
+    // would drop focus to the body (SC 2.4.3). Land on the status line
+    // that announces the apply, as the busy disables above do.
+    disableKeepingFocus(apply, controlStatus);
     controlStatus.textContent = "Applying…";
     commandBox.hidden = true;
     // One key per Apply click, as the launch key: a retry of this POST
