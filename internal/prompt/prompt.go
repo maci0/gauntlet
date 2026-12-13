@@ -126,6 +126,9 @@ func decodePromptText(s string) string {
 func decodeUTF16(s string, bigEndian bool) string {
 	n := len(s) / 2
 	if n == 0 {
+		if len(s)%2 == 1 {
+			return "\ufffd"
+		}
 		return ""
 	}
 	u := make([]uint16, 0, n)

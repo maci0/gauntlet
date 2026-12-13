@@ -682,6 +682,9 @@ func decodeBOM(data []byte) []byte {
 func decodeUTF16(b []byte, bigEndian bool) string {
 	n := len(b) / 2
 	if n == 0 {
+		if len(b)%2 == 1 {
+			return "\ufffd"
+		}
 		return ""
 	}
 	u := make([]uint16, 0, n)
