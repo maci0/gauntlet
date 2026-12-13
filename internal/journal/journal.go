@@ -43,7 +43,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -130,32 +129,49 @@ func runIDOrder(a, b string) int {
 // runIDKey is one run id's ordering key, computed once per id instead of
 // once per comparison. A listing sort compares each id O(log n) times, and
 // splitRunID revalidated the stamp on every one of those: at 1k journals
-// that is ~10k validations the key needs only 1k of. The zero key (gen
-// false) orders as plain text, exactly as runIDOrder did before the key
-// existed.
+// that is ~10k validations the key needs only 1k of. A zero stamp orders as
+// plain text, exactly as runIDOrder did before the key existed; every valid
+// generated stamp has month >= 1 so its packed uint64 is always non-zero.
 type runIDKey struct {
 	id    string
-	stamp string
-	tail  string
-	gen   bool // generated form: stamp/tail below are meaningful
+	stamp uint64 // packed YYYYMMDDHHMMSS when generated; 0 for plain text
 }
 
 func keyOf(id string) runIDKey {
-	stamp, tail, ok := splitRunID(id)
-	if !ok {
-		return runIDKey{id: id}
+	stamp, _ := parseRunIDStamp(id)
+	return runIDKey{id: id, stamp: stamp}
+}
+
+// parseJournalID validates id with ValidRunID and computes its runIDKey in
+// one pass, avoiding scanning the 17-byte timestamp prefix twice on generated
+// ids.
+func parseJournalID(id string) (runIDKey, bool) {
+	if len(id) > maxRunIDLen {
+		return runIDKey{}, false
 	}
-	return runIDKey{id: id, stamp: stamp, tail: tail, gen: true}
+	if stamp, ok := parseRunIDStamp(id); ok {
+		if !validRunIDTail(id[runIDStampLen+1:]) {
+			return runIDKey{}, false
+		}
+		return runIDKey{id: id, stamp: stamp}, true
+	}
+	if !ValidRunID(id) {
+		return runIDKey{}, false
+	}
+	return runIDKey{id: id}, true
 }
 
 func (k runIDKey) compare(o runIDKey) int {
-	if !k.gen || !o.gen {
+	if k.stamp == 0 || o.stamp == 0 {
 		return strings.Compare(k.id, o.id)
 	}
 	if k.stamp != o.stamp {
-		return strings.Compare(k.stamp, o.stamp)
+		if k.stamp < o.stamp {
+			return -1
+		}
+		return 1
 	}
-	return compareHexTail(k.tail, o.tail)
+	return compareHexTail(k.id[runIDStampLen+1:], o.id[runIDStampLen+1:])
 }
 
 // compareHexTail compares two id tails as the hex numbers they spell.
@@ -227,6 +243,47 @@ func isHexTail(s string) bool {
 	return true
 }
 
+var monthDays = [12]uint8{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+
+// parseRunIDStamp validates the leading YYYYMMDDTHHMMSSZ- prefix of a
+// generated run id and packs the timestamp into a non-zero uint64 whose
+// numeric order matches lexicographical stamp order.
+func parseRunIDStamp(id string) (uint64, bool) {
+	if len(id) <= runIDStampLen+1 || id[runIDStampLen] != '-' || id[8] != 'T' || id[runIDStampLen-1] != 'Z' {
+		return 0, false
+	}
+	y0, y1, y2, y3 := id[0]-'0', id[1]-'0', id[2]-'0', id[3]-'0'
+	m0, m1 := id[4]-'0', id[5]-'0'
+	d0, d1 := id[6]-'0', id[7]-'0'
+	h0, h1 := id[9]-'0', id[10]-'0'
+	n0, n1 := id[11]-'0', id[12]-'0'
+	s0, s1 := id[13]-'0', id[14]-'0'
+	if y0 > 9 || y1 > 9 || y2 > 9 || y3 > 9 ||
+		m0 > 9 || m1 > 9 || d0 > 9 || d1 > 9 ||
+		h0 > 9 || h1 > 9 || n0 > 9 || n1 > 9 || s0 > 9 || s1 > 9 {
+		return 0, false
+	}
+	month := m0*10 + m1
+	day := d0*10 + d1
+	hour := h0*10 + h1
+	minute := n0*10 + n1
+	second := s0*10 + s1
+	if month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59 {
+		return 0, false
+	}
+	year := int(y0)*1000 + int(y1)*100 + int(y2)*10 + int(y3)
+	dim := monthDays[month-1]
+	if month == 2 && year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+		dim = 29
+	}
+	if day > dim {
+		return 0, false
+	}
+	packed := uint64(year)<<26 | uint64(month)<<22 | uint64(day)<<17 |
+		uint64(hour)<<12 | uint64(minute)<<6 | uint64(second)
+	return packed, true
+}
+
 // splitRunID returns the instant a generated id carries and the pid after it.
 // false says the id is not in the generated form, so it orders as text.
 //
@@ -240,43 +297,10 @@ func isHexTail(s string) bool {
 // round-trip rejected cannot exist under this layout, whose fields are all
 // zero-padded: every accepted stamp formats back to itself.
 func splitRunID(id string) (stamp, tail string, ok bool) {
-	if len(id) <= runIDStampLen+1 || id[runIDStampLen] != '-' || id[8] != 'T' || id[runIDStampLen-1] != 'Z' {
-		return "", "", false
-	}
-	for i := range 8 {
-		if id[i] < '0' || id[i] > '9' {
-			return "", "", false
-		}
-	}
-	year, _ := strconv.Atoi(id[:4])
-	month, okM := stampField(id, 4)
-	day, okD := stampField(id, 6)
-	hour, okH := stampField(id, 9)
-	minute, okMin := stampField(id, 11)
-	second, okS := stampField(id, 13)
-	if !okM || !okD || !okH || !okMin || !okS {
-		return "", "", false
-	}
-	if month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59 {
-		return "", "", false
-	}
-	daysInMonth := [...]int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}[month-1]
-	if month == 2 && year%4 == 0 && (year%100 != 0 || year%400 == 0) {
-		daysInMonth = 29
-	}
-	if day > daysInMonth {
+	if _, ok := parseRunIDStamp(id); !ok {
 		return "", "", false
 	}
 	return id[:runIDStampLen], id[runIDStampLen+1:], true
-}
-
-// stampField reads the two digits at i in a run id stamp.
-func stampField(id string, i int) (int, bool) {
-	a, b := id[i], id[i+1]
-	if a < '0' || a > '9' || b < '0' || b > '9' {
-		return 0, false
-	}
-	return int(a-'0')*10 + int(b-'0'), true
 }
 
 // Summary is the one-line record of a finished run, appended to index.jsonl.

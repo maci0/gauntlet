@@ -46,7 +46,7 @@ func fitGuard(s string, w int) (string, bool) {
 // only under this guard; anything else is measured, as clip does.
 func visibleASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
+		if s[i]-0x20 > 0x7e-0x20 {
 			return false
 		}
 	}

@@ -106,17 +106,52 @@ func prepareChartCols(vals []float64, w, h int, levelsBuf []float64, stepsBuf []
 }
 
 func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][5]string, levels []float64, steps []uint8, w int, rowBase float64, isBottom bool) {
-	for cx := range w {
-		lit := 4 - clampi(int(math.Ceil(rowBase-levels[cx])), 0, 4)
-		if lit == 0 {
-			if !isBottom {
-				out.WriteByte(' ')
+	levels = levels[:w]
+	steps = steps[:w]
+	rowBottom := rowBase - 4
+	if isBottom {
+		empty := glyphs[len(heatSteps)][1]
+		for cx, lvl := range levels {
+			var lit int
+			if lvl >= rowBase {
+				lit = 4
+			} else if lvl <= rowBottom {
+				out.WriteString(empty)
+				continue
+			} else {
+				lit = 4 - int(math.Ceil(rowBase-lvl))
+				if lit <= 0 {
+					out.WriteString(empty)
+					continue
+				}
+			}
+			out.WriteString(glyphs[steps[cx]][lit])
+		}
+		return
+	}
+	spaceRun := 0
+	for cx, lvl := range levels {
+		var lit int
+		if lvl >= rowBase {
+			lit = 4
+		} else if lvl <= rowBottom {
+			spaceRun++
+			continue
+		} else {
+			lit = 4 - int(math.Ceil(rowBase-lvl))
+			if lit <= 0 {
+				spaceRun++
 				continue
 			}
-			out.WriteString(glyphs[len(heatSteps)][1])
-			continue
+		}
+		if spaceRun > 0 {
+			out.WriteString(spaces(spaceRun))
+			spaceRun = 0
 		}
 		out.WriteString(glyphs[steps[cx]][lit])
+	}
+	if spaceRun > 0 {
+		out.WriteString(spaces(spaceRun))
 	}
 }
 
@@ -183,20 +218,29 @@ func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
 	glyphs := chartGlyphTable()
 	cellBytes := max(len(glyphs[0][1]), 1)
 	b.Grow(limit * cellBytes)
-	for cx := range limit {
-		sample := 0.0
-		if cx >= off {
-			sample = cleanSample(vs[cx-off])
+	empty := glyphs[len(heatSteps)][1]
+	pad := min(off, limit)
+	for range pad {
+		b.WriteString(empty)
+	}
+	for cx := pad; cx < limit; cx++ {
+		sample := cleanSample(vs[cx-off])
+		if sample <= 0 {
+			b.WriteString(empty)
+			continue
 		}
 		frac := clamp01(sample / peak)
-		level := frac * 4.0
-		lit := 4 - clampi(int(math.Ceil(4.0-level)), 0, 4)
-		cellStep := heatIndex(frac)
-		if lit == 0 {
-			lit = 1
-			cellStep = len(heatSteps)
+		var lit int
+		if frac >= 1.0 {
+			lit = 4
+		} else {
+			lit = 4 - int(math.Ceil(4.0-frac*4.0))
+			if lit <= 0 {
+				b.WriteString(empty)
+				continue
+			}
 		}
-		b.WriteString(glyphs[cellStep][lit])
+		b.WriteString(glyphs[heatIndex(frac)][lit])
 	}
 }
 
@@ -292,7 +336,7 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 	return styled(on, meterFillRun(filled)) + renderPalette(paletteTrack, meterTrackRun(w-filled))
 }
 
-func writeMeterEntry(b *strings.Builder, pal *[paletteStyleCount]plainFormat, frac float64, w int, on styledEntry) {
+func writeMeterEntry(b *strings.Builder, pal *[paletteStyleCount]plainFormat, frac float64, w int, on *styledEntry) {
 	if w < 3 {
 		w = 3
 	}
@@ -300,15 +344,15 @@ func writeMeterEntry(b *strings.Builder, pal *[paletteStyleCount]plainFormat, fr
 	filled := int(frac*float64(w) + 0.5)
 	filled = max(0, min(filled, w))
 	if filled == 0 {
-		writePaletteWith(b, pal, paletteTrack, meterTrackRun(w))
+		writePalettePlain(b, pal, paletteTrack, meterTrackRun(w))
 		return
 	}
 	if filled == w {
-		writeStyledEntry(b, on, meterFillRun(w))
+		writeStyledEntryPlain(b, on, meterFillRun(w))
 		return
 	}
-	writeStyledEntry(b, on, meterFillRun(filled))
-	writePaletteWith(b, pal, paletteTrack, meterTrackRun(w-filled))
+	writeStyledEntryPlain(b, on, meterFillRun(filled))
+	writePalettePlain(b, pal, paletteTrack, meterTrackRun(w-filled))
 }
 
 // meterFillRun and meterTrackRun are the two segment runs a meter draws,
@@ -353,6 +397,37 @@ var meterTrackRuns = func() (t [13]string) {
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	g, c := statusGlyphAdaptive(s)
 	return g, c
+}
+
+// statusGlyphPalette returns the glyph and its pre-resolved paletteStyle slot
+// so hot-path grid cells index the frame's palette array without map lookups.
+func statusGlyphPalette(s runner.Status) (string, paletteStyle) {
+	switch s {
+	case statusPending:
+		return "·", paletteFaint
+	case statusRunning:
+		return "▸", paletteInfo
+	case statusDisabled:
+		return "⊘", paletteDim
+	case statusPaused:
+		return "‖", paletteWarn
+	case statusUnscheduled:
+		return "○", paletteDim
+	case runner.StatusOK:
+		return "✓", paletteOK
+	case runner.StatusFail:
+		return "✗", paletteBad
+	case runner.StatusTimeout:
+		return "⧖", paletteWarn
+	case runner.StatusConflict:
+		return "⑂", paletteConflict
+	case runner.StatusSkipped:
+		return "–", paletteDim
+	case runner.StatusInterrupted:
+		return "␘", paletteWarn
+	default:
+		return "?", paletteWarn
+	}
 }
 
 // statusGlyphAdaptive returns the glyph and concrete AdaptiveColor without

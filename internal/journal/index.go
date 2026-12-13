@@ -550,9 +550,14 @@ func indexNamesRun(runID string) (bool, error) {
 	defer f.Close()
 	needle := runIDNeedle(runID)
 	if needle != nil {
-		hit, at, err := indexHasNeedle(f, needle)
+		hit, confirmed, at, err := indexScanNeedle(f, needle, func(line []byte) bool {
+			return namesRun(line, needle, runID)
+		})
 		if err != nil || !hit {
 			return hit, err
+		}
+		if confirmed {
+			return true, nil
 		}
 		// Confirm from the start of the line holding the hit, not from 0:
 		// the hit may sit at the end of a long index, and re-walking the
@@ -605,6 +610,16 @@ var indexScanBufs = sync.Pool{New: func() any {
 // recycled pooled buffer holds a previous scan's bytes past n, so only
 // buf[:overlap+n] may be searched or carried.
 func indexHasNeedle(r io.Reader, needle []byte) (bool, int64, error) {
+	hit, _, at, err := indexScanNeedle(r, needle, nil)
+	return hit, at, err
+}
+
+// indexScanNeedle implements indexHasNeedle and, when confirm is non-nil,
+// checks the complete line holding the first hit in place whenever both line
+// boundaries already lie inside the current chunk. That skips lineStartBefore,
+// Seek, and indexLines on the common hit path while falling back to the exact
+// line walk whenever a hit straddles a chunk boundary or confirm returns false.
+func indexScanNeedle(r io.Reader, needle []byte, confirm func([]byte) bool) (hit, confirmed bool, at int64, err error) {
 	size := max(indexBufBytes, len(needle))
 	if f, ok := r.(*os.File); ok {
 		if fi, err := f.Stat(); err == nil && fi.Size() > 0 && fi.Size() < int64(size) {
@@ -624,21 +639,45 @@ func indexHasNeedle(r io.Reader, needle []byte) (bool, int64, error) {
 	overlap := 0
 	var base int64
 	for {
-		n, err := r.Read(buf[overlap:])
+		n, rerr := r.Read(buf[overlap:])
 		if n > 0 {
-			if i := bytes.Index(buf[:overlap+n], needle); i >= 0 {
-				return true, base + int64(i), nil
+			chunk := buf[:overlap+n]
+			if i := bytes.Index(chunk, needle); i >= 0 {
+				if confirm != nil {
+					prevNL := bytes.LastIndexByte(chunk[:i], '\n')
+					hasStart := prevNL >= 0 || base == 0
+					after := i + len(needle)
+					nextNL := bytes.IndexByte(chunk[after:], '\n')
+					hasEnd := nextNL >= 0 || errors.Is(rerr, io.EOF)
+					if hasStart && hasEnd {
+						lineStart := 0
+						if prevNL >= 0 {
+							lineStart = prevNL + 1
+						}
+						lineEnd := len(chunk)
+						if nextNL >= 0 {
+							lineEnd = after + nextNL
+						}
+						if lineEnd-lineStart <= indexLineMax {
+							line := bytes.TrimRight(chunk[lineStart:lineEnd], "\r \t")
+							if len(line) > 0 && confirm(line) {
+								return true, true, base + int64(i), nil
+							}
+						}
+					}
+				}
+				return true, false, base + int64(i), nil
 			}
 			carry := min(len(needle)-1, overlap+n)
 			base += int64(overlap + n - carry)
-			copy(buf, buf[overlap+n-carry:overlap+n])
+			copy(buf, chunk[overlap+n-carry:overlap+n])
 			overlap = carry
 		}
-		if errors.Is(err, io.EOF) {
-			return false, 0, nil
+		if errors.Is(rerr, io.EOF) {
+			return false, false, 0, nil
 		}
-		if err != nil {
-			return false, 0, err
+		if rerr != nil {
+			return false, false, 0, rerr
 		}
 		if n == 0 {
 			// A (0, nil) read makes no progress; keep reading rather
@@ -661,7 +700,9 @@ func lineStartBefore(f *os.File, offset int64) (int64, error) {
 		return 0, nil
 	}
 	const back = indexBufBytes
-	buf := make([]byte, back)
+	bp := indexScanBufs.Get().(*[]byte)
+	buf := *bp
+	defer indexScanBufs.Put(bp)
 	for end := offset; end > 0; {
 		start := max(end-back, 0)
 		n, err := f.ReadAt(buf[:end-start], start)
@@ -740,18 +781,22 @@ func namesRun(line, needle []byte, runID string) bool {
 // row is a few hundred bytes, so a line this size is already a corrupt file.
 const indexBufBytes = 64 << 10
 
+// indexLineReaders pools indexBufBytes-sized bufio.Readers for indexLines.
+var indexLineReaders = sync.Pool{New: func() any {
+	return bufio.NewReaderSize(nil, indexBufBytes)
+}}
+
 // indexLines walks a file one line at a time, handing each non-empty line to
 // visit with its terminator and trailing whitespace trimmed. visit returning
 // false stops the walk. The slice is reused between lines, so a visitor that
 // keeps one has to copy it.
 func indexLines(f *os.File, visit func([]byte) bool) error {
-	size := indexBufBytes
-	// Most installs hold a handful of runs, so a reader the size of the whole
-	// index beats one that is always the ceiling.
-	if fi, err := f.Stat(); err == nil && fi.Size() > 0 && fi.Size() < int64(size) {
-		size = int(fi.Size())
-	}
-	r := bufio.NewReaderSize(f, size)
+	r := indexLineReaders.Get().(*bufio.Reader)
+	r.Reset(f)
+	defer func() {
+		r.Reset(nil)
+		indexLineReaders.Put(r)
+	}()
 	var long []byte
 	for {
 		chunk, err := r.ReadSlice('\n')
@@ -1175,9 +1220,11 @@ func indexStateFrom(all []namedJournal) (journalID, indexedID string, err error)
 // newestFirstN walks root's journals once and returns the newest n, one entry
 // per run id, in the same order allJournals would. Keeping only n candidates
 // while walking bounds the selection work at O(tree log n) instead of the
-// whole tree sort a listing that shows a page of runs does not need, while
-// the walk itself still stats every entry it must skip. n <= 0 keeps every
-// journal, which is allJournals.
+// whole tree sort a listing that shows a page of runs does not need. For small
+// pages (n <= 64), shard directories are streamed via Readdirnames to skip
+// per-entry DirEntry allocations, and only the <= n survivors are Lstat'd to
+// confirm they are not directories (falling back to ReadDir if any is).
+// n <= 0 keeps every journal, which is allJournals.
 //
 // A challenger displaces the weakest kept copy only when it ranks strictly
 // ahead of it: keys order first, then the shard preference for copies of one
@@ -1186,44 +1233,57 @@ func indexStateFrom(all []namedJournal) (journalID, indexedID string, err error)
 // id that ranks behind it is dropped, so a duplicate still spends one slot.
 func newestFirstN(root string, n int) ([]namedJournal, error) {
 	if n <= 0 {
-		out, err := walkShards(root, journalsInDir)
-		return sortNewestFirst(out), err
+		return allJournalsIn(root)
 	}
-	out, err := walkShardsLazy(root)
-	if len(out) <= n {
-		mat := make([]namedJournal, len(out))
-		for i, j := range out {
-			mat[i] = j.materialize()
+	if n <= 64 {
+		res, fallback, err := newestFirstNPass(root, n, true)
+		if !fallback {
+			return res, err
 		}
-		return sortNewestFirst(mat), err
 	}
+	res, _, err := newestFirstNPass(root, n, false)
+	return res, err
+}
+
+func newestFirstNPass(root string, n int, namesOnlyShards bool) ([]namedJournal, bool, error) {
 	type kept struct {
-		j    lazyJournal
-		key  runIDKey
-		pref int // -1 until a key tie owes it; see prefOf
-		seq  int
+		dir       string
+		name      string
+		key       runIDKey
+		pref      int // -1 until a key tie owes it; see prefOf
+		seq       int
+		fromShard bool
 	}
-	heap := make([]kept, 0, n)
+	heap := make([]kept, 0, min(n, 64))
 	prefOf := func(h *kept) int {
 		if h.pref < 0 {
-			h.pref = journalPreferenceKeyDir(h.key, h.j.dir)
+			h.pref = journalPreferenceKeyDir(h.key, h.dir)
 		}
 		return h.pref
 	}
-	// ahead reports whether a ranks ahead of b (newest first). pref, when
-	// non-nil, is a's preference reader: it runs only on a key tie, the one
-	// comparison a preference decides, so a journal the key already
-	// separates pays no path walk for one (sortNewestFirst memoizes the
-	// same way). A heap-internal comparison passes b's own prefOf, so a
-	// kept copy's preference is computed once, not per sift step.
-	ahead := func(aK runIDKey, aPref func() int, aSeq int, b *kept) bool {
+	// ahead reports whether challenger a ranks ahead of b (newest first).
+	// *aPref is computed only on a key tie (duplicate id), avoiding path work
+	// on distinct ids.
+	ahead := func(aK runIDKey, aDir string, aPref *int, aSeq int, b *kept) bool {
 		if c := aK.compare(b.key); c != 0 {
 			return c > 0
 		}
-		if ap, bp := aPref(), prefOf(b); ap != bp {
-			return ap < bp
+		if *aPref < 0 {
+			*aPref = journalPreferenceKeyDir(aK, aDir)
+		}
+		if bp := prefOf(b); *aPref != bp {
+			return *aPref < bp
 		}
 		return aSeq < b.seq
+	}
+	weaker := func(a, b *kept) bool { // a ranks behind b
+		if c := b.key.compare(a.key); c != 0 {
+			return c > 0
+		}
+		if bp, ap := prefOf(b), prefOf(a); bp != ap {
+			return bp < ap
+		}
+		return b.seq < a.seq
 	}
 	// at maps each kept id to its heap index only once the heap is wide
 	// enough that the per-journal linear scan costs more than a map
@@ -1236,20 +1296,14 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	if tracked {
 		at = make(map[string]int, n)
 	}
-	// siftUp and siftDown maintain heap as a weakest-first heap: heap[0] is
-	// the copy a challenger must beat to be kept.
-	var siftUp, siftDown func(i int)
-	weaker := func(a, b *kept) bool { // a ranks behind b
-		return ahead(b.key, func() int { return prefOf(b) }, b.seq, a)
-	}
 	swap := func(i, p int) {
 		heap[i], heap[p] = heap[p], heap[i]
 		if tracked {
-			at[heap[i].j.id] = i
-			at[heap[p].j.id] = p
+			at[heap[i].key.id] = i
+			at[heap[p].key.id] = p
 		}
 	}
-	siftUp = func(i int) {
+	siftUp := func(i int) {
 		for i > 0 {
 			p := (i - 1) / 2
 			if !weaker(&heap[i], &heap[p]) {
@@ -1259,7 +1313,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 			i = p
 		}
 	}
-	siftDown = func(i int) {
+	siftDown := func(i int) {
 		if len(heap) < 2 {
 			return
 		}
@@ -1282,63 +1336,64 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 			i = m
 		}
 	}
-	for seq, j := range out {
-		k := keyOf(j.id)
-		// pref is the challenger's preference, computed only if a
-		// comparison ties on key, which for distinct ids cannot happen:
-		// copies of one id share one key, so they are the only ties.
-		var pref func() int
+	seq := 0
+	err := streamJournals(root, namesOnlyShards, func(dir, name string, k runIDKey, fromShard bool) {
+		curSeq := seq
+		seq++
 		pv := -1
-		pref = func() int {
-			if pv < 0 {
-				pv = journalPreferenceKeyDir(k, j.dir)
-			}
-			return pv
-		}
 		sameIdx, dup := -1, false
 		if tracked {
-			sameIdx, dup = at[j.id]
+			sameIdx, dup = at[k.id]
 		} else {
 			for i := range heap {
-				if heap[i].j.id == j.id {
+				if heap[i].key.id == k.id {
 					sameIdx, dup = i, true
 					break
 				}
 			}
 		}
 		if dup {
-			if ahead(k, pref, seq, &heap[sameIdx]) {
-				heap[sameIdx] = kept{j, k, pv, seq}
+			if ahead(k, dir, &pv, curSeq, &heap[sameIdx]) {
+				heap[sameIdx] = kept{dir: dir, name: name, key: k, pref: pv, seq: curSeq, fromShard: fromShard}
 				siftUp(sameIdx)
 				siftDown(sameIdx)
 			}
-			continue
+			return
 		}
 		if len(heap) < n {
 			if tracked {
-				at[j.id] = len(heap)
+				at[k.id] = len(heap)
 			}
-			heap = append(heap, kept{j, k, -1, seq})
+			heap = append(heap, kept{dir: dir, name: name, key: k, pref: -1, seq: curSeq, fromShard: fromShard})
 			siftUp(len(heap) - 1)
-			continue
+			return
 		}
-		if ahead(k, pref, seq, &heap[0]) {
-			// pv is the preference ahead just computed on the tie that
-			// let this copy in; a win by key alone leaves it at -1,
-			// which prefOf fills if a later tie ever owes it.
+		if ahead(k, dir, &pv, curSeq, &heap[0]) {
 			if tracked {
-				delete(at, heap[0].j.id)
-				at[j.id] = 0
+				delete(at, heap[0].key.id)
+				at[k.id] = 0
 			}
-			heap[0] = kept{j, k, pv, seq}
+			heap[0] = kept{dir: dir, name: name, key: k, pref: pv, seq: curSeq, fromShard: fromShard}
 			siftDown(0)
+		}
+	})
+	if len(heap) == 0 {
+		return nil, false, err
+	}
+	if namesOnlyShards {
+		for i := range heap {
+			if !heap[i].fromShard {
+				continue
+			}
+			fi, lerr := os.Lstat(joinDirEntry(heap[i].dir, heap[i].name))
+			if lerr != nil || fi.IsDir() {
+				return nil, true, nil
+			}
 		}
 	}
 	// Order the survivors newest first, ties in read order: the stable sort
 	// over a seq-ordered slice keeps read order for equal ranks (same id,
-	// same preference), as sortNewestFirst's index sort does. seq is a
-	// read-order index into out, so ordering by sign rather than by
-	// difference keeps the comparator total at every int value.
+	// same preference), as sortNewestFirst's index sort does.
 	slices.SortFunc(heap, func(a, b kept) int {
 		switch {
 		case a.seq < b.seq:
@@ -1357,9 +1412,9 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	})
 	result := make([]namedJournal, len(heap))
 	for i, h := range heap {
-		result[i] = h.j.materialize()
+		result[i] = namedJournal{id: h.key.id, path: joinDirEntry(h.dir, h.name)}
 	}
-	return result, err
+	return result, false, err
 }
 
 // indexState pairs the newest journal on disk with the run the index's newest
@@ -1588,17 +1643,6 @@ type namedJournal struct {
 	id, path string
 }
 
-// lazyJournal defers joinDirEntry(dir, name) until the entry survives selection
-// in newestFirstN or newestJournal, keeping namedJournal at two strings for
-// full-tree callers like allJournals.
-type lazyJournal struct {
-	id, dir, name string
-}
-
-func (j lazyJournal) materialize() namedJournal {
-	return namedJournal{id: j.id, path: joinDirEntry(j.dir, j.name)}
-}
-
 // allJournals is every run journal under runs/, newest first, one entry per
 // run id.
 //
@@ -1614,17 +1658,74 @@ func (j lazyJournal) materialize() namedJournal {
 // listing, the keep window, and Inspect all count it once instead of spending
 // a slot on a duplicate and printing the same run twice.
 func allJournals() ([]namedJournal, error) {
-	// runs/ itself, then each shard under it: a journal filed at the top of
-	// the tree, which a hand-named run id produces, is read once here rather
-	// than once per entry.
-	//
-	// A journal the walk could not stat or open is not a reason to throw the
-	// rest of the tree away: the entries that did read are still the operator's
-	// runs, and losing the whole listing over one bad entry is a worse answer
-	// than a listing that says which entry it missed. So the error travels
-	// back with the batch instead of replacing it.
-	out, err := walkShards(runsDir(), journalsInDir)
-	return sortNewestFirst(out), err
+	return allJournalsIn(runsDir())
+}
+
+func allJournalsIn(root string) ([]namedJournal, error) {
+	rf, err := os.Open(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var shards []string
+	var out []namedJournal
+	var keys []runIDKey
+	var unread []error
+	for {
+		entries, rerr := rf.ReadDir(128)
+		for _, e := range entries {
+			if e.IsDir() {
+				shards = append(shards, e.Name())
+				continue
+			}
+			if k, name, ok := validJournalEntryKey(root, e, &unread); ok {
+				out = append(out, namedJournal{id: k.id, path: joinDirEntry(root, name)})
+				keys = append(keys, k)
+			}
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				rf.Close()
+				return nil, rerr
+			}
+			break
+		}
+		if len(entries) == 0 {
+			break
+		}
+	}
+	if cerr := rf.Close(); cerr != nil {
+		return nil, cerr
+	}
+	for _, shard := range shards {
+		dir := joinDirEntry(root, shard)
+		df, oerr := os.Open(dir)
+		if oerr != nil {
+			unread = append(unread, oerr)
+			continue
+		}
+		files, rerr := df.ReadDir(-1)
+		cerr := df.Close()
+		if rerr != nil {
+			unread = append(unread, rerr)
+			continue
+		}
+		if cerr != nil {
+			unread = append(unread, cerr)
+			continue
+		}
+		out = slices.Grow(out, len(files))
+		keys = slices.Grow(keys, len(files))
+		for _, f := range files {
+			if k, name, ok := validJournalEntryKey(dir, f, &unread); ok {
+				out = append(out, namedJournal{id: k.id, path: joinDirEntry(dir, name)})
+				keys = append(keys, k)
+			}
+		}
+	}
+	return sortNewestFirstWithKeys(out, keys), errors.Join(unread...)
 }
 
 // sortNewestFirst orders journals newest first by run id, one entry per id.
@@ -1634,18 +1735,31 @@ func allJournals() ([]namedJournal, error) {
 // journal (see runIDKey): the comparator otherwise revalidates every stamp
 // and reparses every pid on each of the O(n log n) compares.
 func sortNewestFirst(out []namedJournal) []namedJournal {
+	if len(out) == 0 {
+		return out
+	}
 	keys := make([]runIDKey, len(out))
 	for i, j := range out {
 		keys[i] = keyOf(j.id)
 	}
-	// Preferences separate only copies of one id, and compare==0 holds only
-	// for the same id (see runIDKey.compare), so they are computed on that
-	// rare tie rather than for every journal and memoized (-1: not yet).
-	prefs := make([]int, len(out))
-	for i := range prefs {
-		prefs[i] = -1
+	return sortNewestFirstWithKeys(out, keys)
+}
+
+func sortNewestFirstWithKeys(out []namedJournal, keys []runIDKey) []namedJournal {
+	if len(out) <= 1 {
+		return out
 	}
+	// Preferences separate only copies of one id, and compare==0 holds only
+	// for the same id (see runIDKey.compare), so prefs is allocated lazily on
+	// the rare tie rather than for every listing.
+	var prefs []int
 	pref := func(i int) int {
+		if prefs == nil {
+			prefs = make([]int, len(out))
+			for j := range prefs {
+				prefs[j] = -1
+			}
+		}
 		if prefs[i] < 0 {
 			prefs[i] = journalPreferenceKey(keys[i], out[i].path)
 		}
@@ -1680,15 +1794,6 @@ func sortNewestFirst(out []namedJournal) []namedJournal {
 // once per entry. readDir's errors are collected beside its batch: a shard
 // the walk could not read is not a reason to throw the rest of the tree
 // away, so the error travels back instead of replacing the batch.
-//
-// The shard names come from opens streaming root in ReadDir order
-// (sortDirList order, as os.ReadDir gives), not from a ReadDir of root:
-// root is read once either way, and the entries' ids above are what the
-// walk needs, so holding every entry of an ever-growing root (one
-// journal per run filed at its top) as []fs.DirEntry bought nothing a
-// per-entry name check does not. The top batch is still the one
-// readDir(root) os.ReadDir call inside journalsInDir — its own listing,
-// kept because its entries carry type data for the stat skip.
 func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]namedJournal, error) {
 	rf, err := os.Open(root)
 	if err != nil {
@@ -1731,7 +1836,11 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 		if err != nil {
 			unread = append(unread, err)
 		}
-		out = append(out, batch...)
+		if len(out) == 0 {
+			out = batch
+		} else {
+			out = append(out, batch...)
+		}
 	}
 	if len(unread) > 0 {
 		return out, errors.Join(unread...)
@@ -1739,16 +1848,21 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 	return out, nil
 }
 
-func walkShardsLazy(root string) ([]lazyJournal, error) {
+// streamJournals walks root's top-level journals and then each shard directory,
+// invoking visit for every valid journal entry without materializing a
+// whole-tree slice. When namesOnlyShards is true, shard directories are read
+// with Readdirnames to avoid per-entry DirEntry allocations; callers using
+// that mode must Lstat any surviving entries (fromShard == true) and fall back
+// to namesOnlyShards == false if any survivor is a directory or fails Lstat.
+func streamJournals(root string, namesOnlyShards bool, visit func(dir, name string, k runIDKey, fromShard bool)) error {
 	rf, err := os.Open(root)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil
 		}
-		return nil, err
+		return err
 	}
 	var shards []string
-	var out []lazyJournal
 	var unread []error
 	for {
 		entries, rerr := rf.ReadDir(128)
@@ -1757,12 +1871,14 @@ func walkShardsLazy(root string) ([]lazyJournal, error) {
 				shards = append(shards, e.Name())
 				continue
 			}
-			appendJournalEntryLazy(root, e, &out, &unread)
+			if k, name, ok := validJournalEntryKey(root, e, &unread); ok {
+				visit(root, name, k, false)
+			}
 		}
 		if rerr != nil {
 			if !errors.Is(rerr, io.EOF) {
 				rf.Close()
-				return nil, rerr
+				return rerr
 			}
 			break
 		}
@@ -1771,19 +1887,65 @@ func walkShardsLazy(root string) ([]lazyJournal, error) {
 		}
 	}
 	if cerr := rf.Close(); cerr != nil {
-		return nil, cerr
+		return cerr
 	}
-	for _, name := range shards {
-		batch, err := journalsInDirLazy(filepath.Join(root, name))
-		if err != nil {
-			unread = append(unread, err)
+	for _, shard := range shards {
+		dir := joinDirEntry(root, shard)
+		df, oerr := os.Open(dir)
+		if oerr != nil {
+			unread = append(unread, oerr)
+			continue
 		}
-		out = append(out, batch...)
+		var readErr error
+		if namesOnlyShards {
+			for {
+				names, rerr := df.Readdirnames(256)
+				for _, name := range names {
+					if !strings.HasSuffix(name, ".jsonl") {
+						continue
+					}
+					id := name[:len(name)-len(".jsonl")]
+					if k, ok := parseJournalID(id); ok {
+						visit(dir, name, k, true)
+					}
+				}
+				if rerr != nil {
+					if !errors.Is(rerr, io.EOF) {
+						readErr = rerr
+					}
+					break
+				}
+				if len(names) == 0 {
+					break
+				}
+			}
+		} else {
+			for {
+				entries, rerr := df.ReadDir(256)
+				for _, e := range entries {
+					if k, name, ok := validJournalEntryKey(dir, e, &unread); ok {
+						visit(dir, name, k, false)
+					}
+				}
+				if rerr != nil {
+					if !errors.Is(rerr, io.EOF) {
+						readErr = rerr
+					}
+					break
+				}
+				if len(entries) == 0 {
+					break
+				}
+			}
+		}
+		cerr := df.Close()
+		if readErr != nil {
+			unread = append(unread, readErr)
+		} else if cerr != nil {
+			unread = append(unread, cerr)
+		}
 	}
-	if len(unread) > 0 {
-		return out, errors.Join(unread...)
-	}
-	return out, nil
+	return errors.Join(unread...)
 }
 
 // journalPreferenceKey ranks the copies of one run id: the one in the shard
@@ -1796,9 +1958,11 @@ func journalPreferenceKey(k runIDKey, path string) int {
 }
 
 func journalPreferenceKeyDir(k runIDKey, dir string) int {
-	if shard := shardFromStamp(k.stamp); shard != "" &&
-		filepath.Base(dir) == shard {
-		return 0
+	if k.stamp != 0 {
+		if shard := shardFromStamp(k.id[:runIDStampLen]); shard != "" &&
+			filepath.Base(dir) == shard {
+			return 0
+		}
 	}
 	return 1
 }
@@ -1819,38 +1983,52 @@ func validJournalEntry(dir string, f os.DirEntry, statErrs *[]error) (id, name s
 	if !strings.HasSuffix(name, ".jsonl") {
 		return "", "", false
 	}
-	id = strings.TrimSuffix(name, ".jsonl")
+	id = name[:len(name)-len(".jsonl")]
 	if !ValidRunID(id) {
 		return "", "", false
 	}
+	if !validJournalEntryType(dir, name, f, statErrs) {
+		return "", "", false
+	}
+	return id, name, true
+}
+
+func validJournalEntryKey(dir string, f os.DirEntry, statErrs *[]error) (k runIDKey, name string, ok bool) {
+	name = f.Name()
+	if !strings.HasSuffix(name, ".jsonl") {
+		return runIDKey{}, "", false
+	}
+	id := name[:len(name)-len(".jsonl")]
+	k, ok = parseJournalID(id)
+	if !ok {
+		return runIDKey{}, "", false
+	}
+	if !validJournalEntryType(dir, name, f, statErrs) {
+		return runIDKey{}, "", false
+	}
+	return k, name, true
+}
+
+func validJournalEntryType(dir, name string, f os.DirEntry, statErrs *[]error) bool {
 	typ := f.Type()
 	switch {
 	case typ.IsDir():
-		return "", "", false
+		return false
 	case typ.IsRegular():
-		// known file: no stat
+		return true
 	default:
 		fi, err := f.Info()
 		if err != nil {
 			*statErrs = append(*statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, name), err))
-			return "", "", false
+			return false
 		}
-		if fi.IsDir() {
-			return "", "", false
-		}
+		return !fi.IsDir()
 	}
-	return id, name, true
 }
 
 func appendJournalEntry(dir string, f os.DirEntry, batch *[]namedJournal, statErrs *[]error) {
 	if id, name, ok := validJournalEntry(dir, f, statErrs); ok {
 		*batch = append(*batch, namedJournal{id: id, path: joinDirEntry(dir, name)})
-	}
-}
-
-func appendJournalEntryLazy(dir string, f os.DirEntry, batch *[]lazyJournal, statErrs *[]error) {
-	if id, name, ok := validJournalEntry(dir, f, statErrs); ok {
-		*batch = append(*batch, lazyJournal{id: id, dir: dir, name: name})
 	}
 }
 
@@ -1898,30 +2076,6 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 	return batch, nil
 }
 
-func journalsInDirLazy(dir string) ([]lazyJournal, error) {
-	df, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	files, err := df.ReadDir(-1)
-	cerr := df.Close()
-	if err != nil {
-		return nil, err
-	}
-	if cerr != nil {
-		return nil, cerr
-	}
-	batch := make([]lazyJournal, 0, len(files))
-	var statErrs []error
-	for _, f := range files {
-		appendJournalEntryLazy(dir, f, &batch, &statErrs)
-	}
-	if len(statErrs) > 0 {
-		return batch, errors.Join(statErrs...)
-	}
-	return batch, nil
-}
-
 // newestJournal is the latest run file under runs/. It scans the tree once
 // keeping the best entry under the listing's order (newest id, then the
 // shard preference for copies of one id, then read order) instead of sorting
@@ -1929,55 +2083,20 @@ func journalsInDirLazy(dir string) ([]lazyJournal, error) {
 // acquisition, on histories that only grow.
 func newestJournal() (id, path string, ok bool, err error) {
 	root := runsDir()
-	// One walk, streamed: root is read once, collecting shard names and
-	// top-level journals in the same ReadDir pass, then each shard is read
-	// once through journalsInDirLazy. Streaming each shard's entries and
-	// considering them on arrival keeps the same read order (top of runs/,
-	// then shards in ReadDir order), so a tie the preference cannot separate
-	// still keeps the copy allJournals would list first: consider only
-	// replaces on a strict win.
-	rf, err := os.Open(root)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", "", false, nil
-		}
-		return "", "", false, err
+	id, path, ok, fallback, err := newestJournalPass(root, true)
+	if !fallback {
+		return id, path, ok, err
 	}
-	var shards []string
-	var top []lazyJournal
-	var unread []error
-	collectErr := func() error {
-		for {
-			entries, rerr := rf.ReadDir(128)
-			for _, e := range entries {
-				if e.IsDir() {
-					shards = append(shards, e.Name())
-					continue
-				}
-				appendJournalEntryLazy(root, e, &top, &unread)
-			}
-			if rerr != nil {
-				if errors.Is(rerr, io.EOF) {
-					return nil
-				}
-				return rerr
-			}
-			if len(entries) == 0 {
-				return nil
-			}
-		}
-	}()
-	if cerr := rf.Close(); cerr != nil && collectErr == nil {
-		collectErr = cerr
-	}
-	if collectErr != nil {
-		return "", "", false, collectErr
-	}
-	var best lazyJournal
+	id, path, ok, _, err = newestJournalPass(root, false)
+	return id, path, ok, err
+}
+
+func newestJournalPass(root string, namesOnlyShards bool) (id, path string, ok, fallback bool, err error) {
+	var bestDir, bestName string
 	bestKey := runIDKey{}
-	bestPref := 0
-	consider := func(j lazyJournal) {
-		k := keyOf(j.id)
+	bestPref := -1
+	bestFromShard := false
+	err = streamJournals(root, namesOnlyShards, func(dir, name string, k runIDKey, fromShard bool) {
 		pref := -1
 		if ok {
 			if c := k.compare(bestKey); c < 0 {
@@ -1986,33 +2105,28 @@ func newestJournal() (id, path string, ok bool, err error) {
 				// Equal keys: only the shard preference can displace the
 				// incumbent. The incumbent's read-order position wins ties
 				// the preference cannot separate, as in allJournals.
-				pref = journalPreferenceKeyDir(k, j.dir)
+				if bestPref < 0 {
+					bestPref = journalPreferenceKeyDir(bestKey, bestDir)
+				}
+				pref = journalPreferenceKeyDir(k, dir)
 				if pref >= bestPref {
 					return
 				}
 			}
 		}
-		if pref < 0 {
-			pref = journalPreferenceKeyDir(k, j.dir)
-		}
-		best, bestKey, bestPref, ok = j, k, pref, true
-	}
-	for _, j := range top {
-		consider(j)
-	}
-	for _, name := range shards {
-		batch, derr := journalsInDirLazy(filepath.Join(root, name))
-		if derr != nil {
-			unread = append(unread, derr)
-		}
-		for _, j := range batch {
-			consider(j)
-		}
-	}
+		bestDir, bestName, bestKey, bestPref, bestFromShard, ok = dir, name, k, pref, fromShard, true
+	})
 	if !ok {
-		return "", "", false, errors.Join(unread...)
+		return "", "", false, false, err
 	}
-	return best.id, joinDirEntry(best.dir, best.name), true, errors.Join(unread...)
+	full := joinDirEntry(bestDir, bestName)
+	if namesOnlyShards && bestFromShard {
+		fi, lerr := os.Lstat(full)
+		if lerr != nil || fi.IsDir() {
+			return "", "", false, true, nil
+		}
+	}
+	return bestKey.id, full, true, false, err
 }
 
 func listJournals() ([]namedJournal, error) {

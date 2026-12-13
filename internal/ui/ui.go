@@ -63,6 +63,10 @@ func SetMonochrome() {
 	paletteFormats.Store(nil)
 	paletteLast.Store(nil)
 	paletteFormatsMu.Unlock()
+	hueStyleTablesMu.Lock()
+	hueStyleTables.Store(nil)
+	hueStyleLast.Store(nil)
+	hueStyleTablesMu.Unlock()
 	helpRowsMu.Lock()
 	helpRowsCache = nil
 	helpRowsMu.Unlock()

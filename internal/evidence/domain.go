@@ -29,29 +29,53 @@ const (
 
 // scanPlainCode advances j past contiguous ordinary code bytes (none of
 // '"', '#', '\”, '/', '`') using an 8-byte SWAR scan before the tail loop.
+// '"' (0x22) and '#' (0x23) differ only in bit 0, and '\” (0x27) and '/'
+// (0x2f) differ only in bit 3, so three zero-byte tests cover all five
+// openers with zero false positives.
 func scanPlainCode(head []byte, j int) int {
-	n := len(head)
-	for j+8 <= n {
-		w := binary.LittleEndian.Uint64(head[j:])
-		x1 := w ^ (uint64('"') * swarLo8)
-		x2 := w ^ (uint64('#') * swarLo8)
-		x3 := w ^ (uint64('\'') * swarLo8)
-		x4 := w ^ (uint64('/') * swarLo8)
-		x5 := w ^ (uint64('`') * swarLo8)
+	s := head[j:]
+	for len(s) >= 16 {
+		w1 := binary.LittleEndian.Uint64(s)
+		w2 := binary.LittleEndian.Uint64(s[8:])
+		x1 := (w1 &^ swarLo8) ^ (uint64('"') * swarLo8)
+		x2 := (w1 &^ (0x08 * swarLo8)) ^ (uint64('\'') * swarLo8)
+		x3 := w1 ^ (uint64('`') * swarLo8)
+		m1 := (((x1 - swarLo8) &^ x1) |
+			((x2 - swarLo8) &^ x2) |
+			((x3 - swarLo8) &^ x3)) & swarHi8
+		y1 := (w2 &^ swarLo8) ^ (uint64('"') * swarLo8)
+		y2 := (w2 &^ (0x08 * swarLo8)) ^ (uint64('\'') * swarLo8)
+		y3 := w2 ^ (uint64('`') * swarLo8)
+		m2 := (((y1 - swarLo8) &^ y1) |
+			((y2 - swarLo8) &^ y2) |
+			((y3 - swarLo8) &^ y3)) & swarHi8
+		if m1|m2 != 0 {
+			if m1 != 0 {
+				return len(head) - len(s) + bits.TrailingZeros64(m1)>>3
+			}
+			return len(head) - len(s) + 8 + bits.TrailingZeros64(m2)>>3
+		}
+		s = s[16:]
+	}
+	for len(s) >= 8 {
+		w := binary.LittleEndian.Uint64(s)
+		x1 := (w &^ swarLo8) ^ (uint64('"') * swarLo8)
+		x2 := (w &^ (0x08 * swarLo8)) ^ (uint64('\'') * swarLo8)
+		x3 := w ^ (uint64('`') * swarLo8)
 		m := (((x1 - swarLo8) &^ x1) |
 			((x2 - swarLo8) &^ x2) |
-			((x3 - swarLo8) &^ x3) |
-			((x4 - swarLo8) &^ x4) |
-			((x5 - swarLo8) &^ x5)) & swarHi8
+			((x3 - swarLo8) &^ x3)) & swarHi8
 		if m != 0 {
-			return j + bits.TrailingZeros64(m)>>3
+			return len(head) - len(s) + bits.TrailingZeros64(m)>>3
 		}
-		j += 8
+		s = s[8:]
 	}
-	for j < n && !nonCodeOpener[head[j]] {
-		j++
+	for i, c := range s {
+		if nonCodeOpener[c] {
+			return len(head) - len(s) + i
+		}
 	}
-	return j
+	return len(head)
 }
 
 var (
@@ -363,7 +387,7 @@ func isDomainArrow(rest []byte) bool {
 			if i >= len(rest) || !isDomainIdentStart(rest[i]) {
 				return false
 			}
-			for i < len(rest) && (isDomainIdentStart(rest[i]) || rest[i] >= '0' && rest[i] <= '9') {
+			for i < len(rest) && domainIdentClass[rest[i]] != 0 {
 				i++
 			}
 		}
@@ -463,45 +487,52 @@ var (
 	domainNewPrefix       = []byte("new")
 )
 
+const (
+	identNon   uint8 = 0
+	identDigit uint8 = 1
+	identLower uint8 = 2 // 'a'-'z', '$'
+	identUpper uint8 = 4 // 'A'-'Z'
+	identUnder uint8 = 8 // '_'
+)
+
 // isDomainIdentStart is the identifier start ([A-Za-z_$]); the walk in
-// domainSignalsCode continues with that class plus digits. Scanning inline
+// domainSignalsFolded continues with that class plus digits. Scanning inline
 // avoids FindAllIndex's per-match allocation for a trivial byte class.
 func isDomainIdentStart(c byte) bool {
-	return domainIdentStartByte[c]
+	return domainIdentClass[c] >= identLower
 }
 
-// domainIdentStartByte and domainIdentClass are the walk's byte classes
-// as tables: the identifier walk tests every byte of every head (the
-// profile's flat cost), and a table lookup replaces the range chain the
-// compiler could not fold to one load. domainIdentClass encodes:
-// 0 = non-ident, 1 = lowercase/digit/$, 2 = uppercase, 4 = '_'.
+// domainIdentClass encodes identifier byte classes in one 256-byte table:
+// 0 = non-ident, 1 = digit, 2 = lowercase/$, 4 = uppercase, 8 = '_'.
+// Values >= identLower are valid identifier starts; values != 0 continue one.
 // Built once at init.
-var domainIdentStartByte = func() (t [256]bool) {
-	for c := byte('A'); c <= 'Z'; c++ {
-		t[c] = true
+var domainIdentClass = func() (t [256]uint8) {
+	for c := byte('0'); c <= '9'; c++ {
+		t[c] = identDigit
 	}
 	for c := byte('a'); c <= 'z'; c++ {
-		t[c] = true
+		t[c] = identLower
 	}
-	t['_'] = true
-	t['$'] = true
+	t['$'] = identLower
+	for c := byte('A'); c <= 'Z'; c++ {
+		t[c] = identUpper
+	}
+	t['_'] = identUnder
 	return t
 }()
 
-var domainIdentClass = func() (t [256]uint8) {
-	for c := byte('a'); c <= 'z'; c++ {
-		t[c] = 1
-	}
-	for c := byte('0'); c <= '9'; c++ {
-		t[c] = 1
-	}
-	t['$'] = 1
-	for c := byte('A'); c <= 'Z'; c++ {
-		t[c] = 2
-	}
-	t['_'] = 4
-	return t
-}()
+// domainCallableNext classifies the byte immediately following an identifier
+// for callable detection: 0 = not callable, 1 = whitespace, 2 = '(', 3 = '='.
+var domainCallableNext = [256]uint8{
+	' ':  1,
+	'\t': 1,
+	'\n': 1,
+	'\r': 1,
+	'\v': 1,
+	'\f': 1,
+	'(':  2,
+	'=':  3,
+}
 
 // domainSignals supplements the import and API markers with model semantics.
 // Generic entity/repository/service names need a domain boundary and guarded
@@ -547,11 +578,20 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		return
 	}
 	// The directory check and the path scans share the one fold above.
-	for part := range strings.SplitSeq(lowerPath, "/") {
-		switch part {
+	for p := lowerPath; ; {
+		idx := strings.IndexByte(p, '/')
+		seg := p
+		if idx >= 0 {
+			seg = p[:idx]
+		}
+		switch seg {
 		case "test", "tests", "spec", "__tests__", "testdata", "fixtures", "examples":
 			return
 		}
+		if idx < 0 {
+			break
+		}
+		p = p[idx+1:]
 	}
 	// Both marks are presence flags (set to 1, never counted past it). Once
 	// both stand, only a domain path could change either reading, so off one
@@ -572,35 +612,48 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		code = maskNonCodeInto(maskStack[:0], head)
 	}
 	tactical := hasAggregateAnnotation(code)
-	var aggregate, business, operation, constructor, guarded, invariant, state, rejection, model bool
+	// state and rejection only contribute to ddd_behavior on a domain path,
+	// so mark them satisfied off a domain path to skip their checks.
+	// operation and constructor only appear as (operation || constructor),
+	// so one flag tracks both.
+	var aggregate, business, opOrCtor, guarded, invariant, model bool
+	state := !domPath
+	rejection := !domPath
 	// lowerBuf/nameBuf reused per identifier only when normalization is
 	// needed: already-lowercase underscore-free identifiers alias rawBytes
 	// directly with zero copies.
 	var nameStack, lowerStack [64]byte
 	nameBuf := nameStack[:0]
 	lowerBuf := lowerStack[:0]
-	codeLen := len(code)
-	for start := 0; start < codeLen; {
-		for start < codeLen && !domainIdentStartByte[code[start]] {
-			start++
+	n := uint(len(code))
+	for i := uint(0); i < n; {
+		first := code[i]
+		clsMask := domainIdentClass[first]
+		if clsMask < identLower {
+			i++
+			continue
 		}
-		if start >= codeLen {
-			break
-		}
-		end := start + 1
-		clsMask := domainIdentClass[code[start]]
-		for end < codeLen {
-			cls := domainIdentClass[code[end]]
+		start := i
+		i++
+		for i < n {
+			cls := domainIdentClass[code[i]]
 			if cls == 0 {
 				break
 			}
 			clsMask |= cls
-			end++
+			i++
+		}
+		end := i
+		// Advance past the terminating non-ident byte for the next iteration:
+		// domainIdentClass[code[end]] == 0 already proved it cannot start an
+		// identifier.
+		i = end + 1
+		if end-start < 2 {
+			continue
 		}
 		rawBytes := code[start:end]
-		start = end
 		var name []byte
-		if clsMask&(2|4) == 0 {
+		if clsMask&(identUpper|identUnder) == 0 {
 			name = rawBytes
 		} else {
 			nameBuf = nameBuf[:0]
@@ -616,115 +669,168 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			name = nameBuf
 		}
 		nlen := len(name)
-		if !tactical && nlen >= 11 {
+		if nlen < 2 {
+			continue
+		}
+		if nlen >= 5 {
 			last := name[nlen-1]
-			if m := domainTacticalMinLen[last]; m > 0 && nlen >= int(m) {
-				for _, suffix := range domainTacticalSuffixesByLast[last] {
-					if bytes.HasSuffix(name, suffix) {
-						tactical = true
-						break
+			if !business {
+				if m := domainBusinessMinLen[last]; m > 0 && nlen >= int(m) {
+					for _, suffix := range domainBusinessSuffixesByLast[last] {
+						if bytes.HasSuffix(name, suffix) {
+							business = true
+							break
+						}
 					}
 				}
 			}
-		}
-		if !aggregate && nlen >= 9 && rawBytes[0] >= 'A' && rawBytes[0] <= 'Z' {
-			aggregate = bytes.HasSuffix(name, domainAggregateSuffix)
-		}
-		if !business && nlen >= 5 {
-			last := name[nlen-1]
-			if m := domainBusinessMinLen[last]; m > 0 && nlen >= int(m) {
-				for _, suffix := range domainBusinessSuffixesByLast[last] {
-					if bytes.HasSuffix(name, suffix) {
-						business = true
-						break
+			if nlen >= 9 {
+				if !aggregate && first >= 'A' && first <= 'Z' {
+					aggregate = bytes.HasSuffix(name, domainAggregateSuffix)
+				}
+				if !tactical && nlen >= 11 {
+					if m := domainTacticalMinLen[last]; m > 0 && nlen >= int(m) {
+						for _, suffix := range domainTacticalSuffixesByLast[last] {
+							if bytes.HasSuffix(name, suffix) {
+								tactical = true
+								break
+							}
+						}
 					}
 				}
 			}
 		}
 		// Callable checks (constructor, operation, invariant): pre-filter on
-		// cheap length/byte conditions before scanning trailing whitespace
-		// or checking arrows.
-		if !(constructor && operation && invariant) {
-			wantCtor := !constructor && nlen >= 5 && (name[nlen-1] == 'y' || name[nlen-1] == 'e')
-			var wantOp bool
-			if !operation {
-				opMin := domainOpMinLen[rawBytes[0]]
-				wantOp = opMin > 0 && len(rawBytes) >= int(opMin)
-			}
-			wantInv := !invariant && nlen >= 6 && (name[0] == 'v' || name[0] == 'e' || name[0] == 'c')
-			if wantCtor || wantOp || wantInv {
-				restIdx := start
-				for restIdx < codeLen && (code[restIdx] == ' ' || code[restIdx] == '\t' || code[restIdx] == '\n' || code[restIdx] == '\r' || code[restIdx] == '\v' || code[restIdx] == '\f') {
-					restIdx++
+		// the immediately following byte before checking keyword tables or
+		// scanning whitespace.
+		if (!opOrCtor || (!invariant && (domPath || !guarded))) && end < n {
+			nextCls := domainCallableNext[code[end]]
+			if nextCls != 0 && (nextCls != 1 || end+1 < n && domainCallableNext[code[end+1]] != 0) {
+				wantCtor := !opOrCtor && nlen >= 5 && (name[nlen-1] == 'y' || name[nlen-1] == 'e')
+				var wantOp bool
+				if !opOrCtor {
+					opMin := domainOpMinLen[first]
+					wantOp = opMin > 0 && len(rawBytes) >= int(opMin)
 				}
-				if restIdx < codeLen && (code[restIdx] == '(' || code[restIdx] == '=' && isDomainArrow(code[restIdx:])) {
-					var lower []byte
-					if wantCtor || wantOp {
-						if clsMask&2 == 0 {
-							lower = rawBytes
-						} else if clsMask&4 == 0 {
-							lower = name
-						} else {
-							lowerBuf = append(lowerBuf[:0], rawBytes...)
-							for i, c := range lowerBuf {
-								if 'A' <= c && c <= 'Z' {
-									lowerBuf[i] = c + ('a' - 'A')
+				wantInv := !invariant && (domPath || !guarded) && nlen >= 6 && (name[0] == 'v' || name[0] == 'e' || name[0] == 'c')
+				if wantCtor || wantOp || wantInv {
+					restIdx := end
+					if nextCls == 1 {
+						restIdx++
+						for restIdx < n && domainCallableNext[code[restIdx]] == 1 {
+							restIdx++
+						}
+					}
+					if restIdx < n && (code[restIdx] == '(' || code[restIdx] == '=' && isDomainArrow(code[restIdx:])) {
+						var lower []byte
+						if wantCtor || wantOp {
+							if clsMask&identUpper == 0 {
+								lower = rawBytes
+							} else if clsMask&identUnder == 0 {
+								lower = name
+							} else {
+								lowerBuf = append(lowerBuf[:0], rawBytes...)
+								for j, c := range lowerBuf {
+									if 'A' <= c && c <= 'Z' {
+										lowerBuf[j] = c + ('a' - 'A')
+									}
+								}
+								lower = lowerBuf
+							}
+						}
+						if wantCtor {
+							for _, value := range domainValueNames {
+								if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
+									opOrCtor = true
+									break
 								}
 							}
-							lower = lowerBuf
 						}
-					}
-					if wantCtor {
-						for _, value := range domainValueNames {
-							if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
-								constructor = true
-								break
+						if !opOrCtor && wantOp && len(lower) > 0 {
+							for _, prefix := range domainOperationPrefixesByFirst[lower[0]] {
+								if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
+									opOrCtor = true
+									break
+								}
 							}
 						}
-					}
-					if wantOp && len(lower) > 0 {
-						for _, prefix := range domainOperationPrefixesByFirst[lower[0]] {
-							if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
-								operation = true
-								break
-							}
-						}
-					}
-					if wantInv {
-						for _, prefix := range domainGuardPrefixes {
-							if bytes.HasPrefix(name, prefix) {
-								guarded = true
-								invariant = true
-								break
+						if wantInv {
+							for _, prefix := range domainGuardPrefixes {
+								if bytes.HasPrefix(name, prefix) {
+									guarded = true
+									invariant = true
+									break
+								}
 							}
 						}
 					}
 				}
 			}
 		}
-		if !guarded {
-			switch string(name) {
-			case "if", "switch", "match", "raise", "throw", "assert", "guard":
-				guarded = true
-			}
+		if !rejection && first == 'E' && len(rawBytes) >= 3 && rawBytes[1] == 'r' && rawBytes[2] == 'r' {
+			rejection = true
 		}
-		if !model {
-			switch string(name) {
-			case "class", "interface", "struct", "type", "record", "enum", "impl", "def", "func", "fn", "fun", "function":
-				model = true
-				tactPath = isTacticalPath(lowerPath)
-			}
-		}
-		if !state && (string(name) == "state" || string(name) == "status") {
-			state = true
-		}
-		if !rejection {
-			if len(rawBytes) >= 3 && rawBytes[0] == 'E' && rawBytes[1] == 'r' && rawBytes[2] == 'r' {
-				rejection = true
-			} else {
+		if nlen <= 9 && (!guarded || !model || !state || !rejection) {
+			switch nlen {
+			case 2:
+				if name[0] == 'i' && name[1] == 'f' {
+					guarded = true
+				} else if !model && name[0] == 'f' && name[1] == 'n' {
+					model = true
+					tactPath = isTacticalPath(lowerPath)
+				}
+			case 3:
+				if !model && (string(name) == "def" || string(name) == "fun") {
+					model = true
+					tactPath = isTacticalPath(lowerPath)
+				}
+			case 4:
+				if !model {
+					switch string(name) {
+					case "func", "type", "enum", "impl":
+						model = true
+						tactPath = isTacticalPath(lowerPath)
+					}
+				}
+			case 5:
 				switch string(name) {
-				case "raise", "throw", "assert":
+				case "raise", "throw":
+					guarded = true
 					rejection = true
+				case "match", "guard":
+					guarded = true
+				case "state":
+					state = true
+				case "class":
+					if !model {
+						model = true
+						tactPath = isTacticalPath(lowerPath)
+					}
+				}
+			case 6:
+				switch string(name) {
+				case "assert":
+					guarded = true
+					rejection = true
+				case "switch":
+					guarded = true
+				case "status":
+					state = true
+				case "struct", "record":
+					if !model {
+						model = true
+						tactPath = isTacticalPath(lowerPath)
+					}
+				}
+			case 8:
+				if !model && string(name) == "function" {
+					model = true
+					tactPath = isTacticalPath(lowerPath)
+				}
+			case 9:
+				if !model && string(name) == "interface" {
+					model = true
+					tactPath = isTacticalPath(lowerPath)
 				}
 			}
 		}
@@ -734,14 +840,14 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		// to change. Per-file cost then falls toward the position of the
 		// identifiers that settle it rather than the head's length.
 		if model && guarded && (tactical || tactPath || aggregate && (business || domPath)) &&
-			(business && (operation || constructor) || (invariant || state && rejection) && domPath) {
+			(business && opOrCtor || (invariant || state && rejection) && domPath) {
 			break
 		}
 	}
 	if model && (tactical || tactPath || aggregate && (business || domPath)) {
 		s.mark["ddd_model"] = 1
 	}
-	if guarded && (business && (operation || constructor) || model && (invariant || state && rejection) && domPath) {
+	if guarded && (business && opOrCtor || model && (invariant || state && rejection) && domPath) {
 		s.mark["ddd_behavior"] = 1
 	}
 }

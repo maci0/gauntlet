@@ -70,6 +70,7 @@ func (m *model) View() string {
 	// of a busy frame put a third of its CPU there.
 	key := currentProfileKey()
 	pal := paletteTableFor(key)
+	hues := hueTableFor(key)
 
 	content := max(m.h-1, 1)
 	var out strings.Builder
@@ -144,7 +145,7 @@ func (m *model) View() string {
 	)
 	writeTopEdge()
 	if rowsWritten < content {
-		rowsWritten += m.writeLanesPanelRows(&out, f, key, &pal, inner, laneH, content-rowsWritten)
+		rowsWritten += m.writeLanesPanelRows(&out, f, hues, &pal, inner, laneH, content-rowsWritten)
 	}
 	writeBotEdge()
 
@@ -155,7 +156,7 @@ func (m *model) View() string {
 	)
 	writeTopEdge()
 	if rowsWritten < content {
-		rowsWritten += m.writeGridPanelRows(&out, f, key, &pal, inner, gridH, content-rowsWritten)
+		rowsWritten += m.writeGridPanelRows(&out, f, hues, &pal, inner, gridH, content-rowsWritten)
 	}
 	writeBotEdge()
 
@@ -166,7 +167,7 @@ func (m *model) View() string {
 	)
 	writeTopEdge()
 	if rowsWritten < content {
-		rowsWritten += m.writeFeedPanelRows(&out, f, key, &pal, inner, feedH, content-rowsWritten)
+		rowsWritten += m.writeFeedPanelRows(&out, f, hues, &pal, inner, feedH, content-rowsWritten)
 	}
 	writeBotEdge()
 
@@ -177,7 +178,7 @@ func (m *model) View() string {
 		out.WriteByte('\n')
 		rowsWritten++
 	}
-	m.writeFooter(&out, key, &pal)
+	m.writeFooter(&out, hues, &pal)
 	return out.String()
 }
 
@@ -595,12 +596,19 @@ func laneColumns(w, dirs int) (nameW, revW, meterW, elapsedW, statsW int) {
 	return nameW, revW, meterW, elapsedW, statsW
 }
 
-func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel string, hueEntry styledEntry, pal *[paletteStyleCount]plainFormat, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, w int, timeoutSecs float64, still bool, durBuf, doneBuf []byte) int {
-	trimmedLabel := trim(cleanLabel, nameW)
-	labelW := cellWidthUpTo(trimmedLabel, nameW)
-	writeStyledEntry(out, hueEntry, trimmedLabel)
-	if gap := nameW - labelW; gap > 0 {
-		out.WriteString(spaces(gap))
+func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel string, hueEntry *styledEntry, pal *[paletteStyleCount]plainFormat, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, w int, timeoutSecs float64, still bool, durBuf, doneBuf []byte) int {
+	if visibleASCII(cleanLabel) && len(cleanLabel) <= nameW {
+		writeStyledEntryPlain(out, hueEntry, cleanLabel)
+		if gap := nameW - len(cleanLabel); gap > 0 {
+			out.WriteString(spaces(gap))
+		}
+	} else {
+		trimmedLabel := trim(cleanLabel, nameW)
+		labelW := cellWidthUpTo(trimmedLabel, nameW)
+		writeStyledEntry(out, hueEntry, trimmedLabel)
+		if gap := nameW - labelW; gap > 0 {
+			out.WriteString(spaces(gap))
+		}
 	}
 	out.WriteByte(' ')
 
@@ -619,11 +627,18 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 			// lane, clock back to zero.
 			name = name + " ↻" + itoa(l.attempt)
 		}
-		trimmedRev := trim(name, revW)
-		revTextW := cellWidthUpTo(trimmedRev, revW)
-		writePaletteWith(out, pal, paletteValue, trimmedRev)
-		if gap := revW - revTextW; gap > 0 {
-			out.WriteString(spaces(gap))
+		if visibleASCII(name) && len(name) <= revW {
+			writePalettePlain(out, pal, paletteValue, name)
+			if gap := revW - len(name); gap > 0 {
+				out.WriteString(spaces(gap))
+			}
+		} else {
+			trimmedRev := trim(name, revW)
+			revTextW := cellWidthUpTo(trimmedRev, revW)
+			writePaletteWith(out, pal, paletteValue, trimmedRev)
+			if gap := revW - revTextW; gap > 0 {
+				out.WriteString(spaces(gap))
+			}
 		}
 		out.WriteByte(' ')
 		writeMeterEntry(out, pal, frac, meterW, hueEntry)
@@ -643,12 +658,12 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 			}
 		}
 	} else {
-		writePaletteWith(out, pal, paletteDim, "idle")
+		writePalettePlain(out, pal, paletteDim, "idle")
 		if gap := revW - 4; gap > 0 {
 			out.WriteString(spaces(gap))
 		}
 		out.WriteByte(' ')
-		writePaletteWith(out, pal, paletteTrack, meterTrackRun(meterW))
+		writePalettePlain(out, pal, paletteTrack, meterTrackRun(meterW))
 		out.WriteByte(' ')
 		out.WriteString(spaces(elapsedW))
 	}
@@ -686,7 +701,7 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 // writeLanesPanelRows writes up to min(innerH, maxRows) framed lane rows
 // directly into out, each terminated by '\n', avoiding intermediate row
 // strings and slice allocations on every dashboard frame.
-func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, key profileKey, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
+func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
 	if innerH < 0 {
 		innerH = 0
 	}
@@ -732,7 +747,7 @@ func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, key pro
 			break
 		}
 		l := m.lanes[label]
-		hueEntry := adaptiveStyledEntryFor(key, m.hues.get(label))
+		hueEntry := &hues.hues[m.hues.slot(label)]
 		cleanLabel := l.label
 		if l.labelRaw != label {
 			cleanLabel = normalize.Sanitize(label)
@@ -787,6 +802,7 @@ func (m *model) renderLanes(w, h int) string {
 	}
 	key := currentProfileKey()
 	pal := paletteTableFor(key)
+	hues := hueTableFor(key)
 	nameW, revW, meterW, elapsedW, statsW := laneColumns(w, len(m.cfg.Dirs))
 	maxLaneRows := h
 	if len(m.laneOrd) > maxLaneRows {
@@ -812,7 +828,7 @@ func (m *model) renderLanes(w, h int) string {
 			out.WriteByte('\n')
 		}
 		l := m.lanes[label]
-		hueEntry := adaptiveStyledEntryFor(key, m.hues.get(label))
+		hueEntry := &hues.hues[m.hues.slot(label)]
 		cleanLabel := l.label
 		if l.labelRaw != label {
 			cleanLabel = normalize.Sanitize(label)
@@ -854,17 +870,18 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still 
 	var b strings.Builder
 	b.Grow(160)
 	var doneBuf [24]byte
-	outW, dropped := writeLaneStats(&b, m, l, adaptiveStyledEntryFor(key, hue), &pal, w, still, strconv.AppendInt(doneBuf[:0], int64(l.done), 10))
+	hueEntry := adaptiveStyledEntryFor(key, hue)
+	outW, dropped := writeLaneStats(&b, m, l, &hueEntry, &pal, w, still, strconv.AppendInt(doneBuf[:0], int64(l.done), 10))
 	return b.String(), outW, dropped
 }
 
-func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry styledEntry, pal *[paletteStyleCount]plainFormat, w int, still bool, doneBytes []byte) (int, bool) {
+func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styledEntry, pal *[paletteStyleCount]plainFormat, w int, still bool, doneBytes []byte) (int, bool) {
 	failStyle := paletteDim
 	if l.failed > 0 {
 		failStyle = paletteBad
 	}
 	writePaletteBytesWith(b, pal, paletteValue, doneBytes)
-	writePaletteWith(b, pal, paletteDim, " done")
+	writePalettePlain(b, pal, paletteDim, " done")
 	outW := len(doneBytes) + len(" done")
 
 	var numBuf [40]byte
@@ -875,7 +892,7 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry styledE
 	}
 	b.WriteString("  ")
 	writePaletteBytesWith(b, pal, failStyle, failBytes)
-	writePaletteWith(b, pal, paletteDim, " fail")
+	writePalettePlain(b, pal, paletteDim, " fail")
 	outW += 2 + failW
 
 	// A count is shown once one was reported, by the finished reviews or by
@@ -890,7 +907,7 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry styledE
 		}
 		b.WriteString("  ")
 		writePaletteBytesWith(b, pal, paletteDim, tokBytes)
-		writePaletteWith(b, pal, paletteDim, " tok")
+		writePalettePlain(b, pal, paletteDim, " tok")
 		outW += 2 + segW
 	}
 	if l.tokenRate > 0 {
@@ -1205,11 +1222,10 @@ func fitTitle(segs []string, w int) string {
 	return b.String()
 }
 
-func (m *model) writeGridCell(out *strings.Builder, name string, cellW int, key profileKey, pal *[paletteStyleCount]plainFormat, countBuf []byte) int {
+func (m *model) writeGridCell(out *strings.Builder, name string, cellW int, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, countBuf []byte) int {
 	r := m.reviews[name]
 	status := r.gridStatus()
-	glyph, col := statusGlyphAdaptive(status)
-	colEntry := adaptiveStyledEntryFor(key, col)
+	glyph, colStyle := statusGlyphPalette(status)
 	var countBytes []byte
 	countW := 0
 	if r.runs > 0 {
@@ -1235,18 +1251,18 @@ func (m *model) writeGridCell(out *strings.Builder, name string, cellW int, key 
 		short = trim(shortName, cellW-3-countW)
 		nameW = cellWidth(short)
 	}
-	writeStyledEntry(out, colEntry, glyph)
+	writePalettePlain(out, pal, colStyle, glyph)
 	out.WriteByte(' ')
 	switch status {
 	case statusRunning:
-		writeStyledEntry(out, adaptiveStyledEntryFor(key, m.hues.get(r.agentLbl)), short)
+		writeStyledEntry(out, &hues.hues[m.hues.slot(r.agentLbl)], short)
 	case statusPending:
 		// Faint alone is a low-contrast dim (SC 1.4.3): pending cells
 		// read in the dim token, which clears 4.5:1 on the base, and the
 		// glyph already carries the state, so no new text is needed.
 		writePaletteWith(out, pal, paletteDim, short)
 	default:
-		writeStyledEntry(out, colEntry, short)
+		writePaletteWith(out, pal, colStyle, short)
 	}
 	if countBytes != nil {
 		writePaletteBytesWith(out, pal, paletteFaint, countBytes)
@@ -1290,7 +1306,7 @@ func writeGridMoreCell(out *strings.Builder, hidden, cellW int, pal *[paletteSty
 // writeGridPanelRows writes up to min(innerH, maxRows) framed review-grid rows
 // directly into out, each terminated by '\n', avoiding intermediate row
 // strings and slice allocations on every dashboard frame.
-func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, key profileKey, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
+func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
 	if innerH < 0 {
 		innerH = 0
 	}
@@ -1328,7 +1344,7 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, key prof
 				}
 				out.WriteString(f.left)
 			}
-			rowW += m.writeGridCell(out, name, cellW, key, pal, countBuf[:0])
+			rowW += m.writeGridCell(out, name, cellW, hues, pal, countBuf[:0])
 			inRow++
 			if inRow == cols {
 				if gap := innerW - rowW; gap > 0 {
@@ -1373,7 +1389,7 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, key prof
 				break
 			}
 			scratch.Reset()
-			m.writeGridCell(&scratch, name, cellW, key, pal, countBuf[:0])
+			m.writeGridCell(&scratch, name, cellW, hues, pal, countBuf[:0])
 			writeClippedFrameRow(out, f, scratch.String(), innerW)
 			written++
 		}
@@ -1404,6 +1420,7 @@ func (m *model) renderGrid(w, h int) string {
 	}
 	key := currentProfileKey()
 	pal := paletteTableFor(key)
+	hues := hueTableFor(key)
 	cellW := m.reviewCellWidth()
 	cols := max(w/cellW, 1)
 	names := m.sortedOrder()
@@ -1423,7 +1440,7 @@ func (m *model) renderGrid(w, h int) string {
 		if inRow == 0 && rowsWritten > 0 {
 			out.WriteByte('\n')
 		}
-		m.writeGridCell(&out, name, cellW, key, &pal, countBuf[:0])
+		m.writeGridCell(&out, name, cellW, hues, &pal, countBuf[:0])
 		inRow++
 		if inRow == cols {
 			inRow = 0
@@ -1650,22 +1667,28 @@ func (m *model) emptyFeedMessage() string {
 	return "waiting for agent output…"
 }
 
-func (m *model) writeFeedPrefix(out *strings.Builder, l *feedLine, key profileKey, pal *[paletteStyleCount]plainFormat) {
+func (m *model) writeFeedPrefix(out *strings.Builder, l *feedLine, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat) {
 	if l.review != "" {
-		short := trim(reviewShort(l.review), 16)
-		sw := cellWidthUpTo(short, 16)
-		writeStyledEntryPadded(out, adaptiveStyledEntryFor(key, m.hues.get(l.agent)), short, 16-sw)
-		writePaletteWith(out, pal, paletteFaint, " │ ")
+		shortName := reviewShort(l.review)
+		hue := &hues.hues[m.hues.slot(l.agent)]
+		if visibleASCII(shortName) && len(shortName) <= 16 {
+			writeStyledEntryPaddedPlain(out, hue, shortName, 16-len(shortName))
+		} else {
+			short := trim(shortName, 16)
+			sw := cellWidthUpTo(short, 16)
+			writeStyledEntryPadded(out, hue, short, 16-sw)
+		}
+		writePalettePlain(out, pal, paletteFaint, " │ ")
 	}
 	// Error lines carry no marker in their text, so one cell says what
 	// hue alone would (SC 1.4.1).
 	if l.kind == normalize.Error {
-		writePaletteWith(out, pal, paletteBad, feedMarkError)
+		writePalettePlain(out, pal, paletteBad, feedMarkError)
 	}
 }
 
-func (m *model) writeFeedLineASCII(out *strings.Builder, l *feedLine, key profileKey, pal *[paletteStyleCount]plainFormat, w, prefixW, markW int, repBuf []byte) int {
-	m.writeFeedPrefix(out, l, key, pal)
+func (m *model) writeFeedLineASCII(out *strings.Builder, l *feedLine, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, w, prefixW, markW int, repBuf []byte) int {
+	m.writeFeedPrefix(out, l, hues, pal)
 	rem := w - prefixW - markW
 	textLen := len(l.text)
 	var repBytes []byte
@@ -1677,13 +1700,13 @@ func (m *model) writeFeedLineASCII(out *strings.Builder, l *feedLine, key profil
 		if l.repeat > 1 {
 			writeKindRepeatBytesWith(out, pal, l.kind, l.text, repBytes)
 		} else {
-			writePaletteWith(out, pal, kindPalette(l.kind), l.text)
+			writePalettePlain(out, pal, kindPalette(l.kind), l.text)
 		}
 		return prefixW + markW + textLen
 	}
 	if rem > 0 {
 		if len(l.text) >= rem {
-			writePaletteWith(out, pal, kindPalette(l.kind), l.text[:rem])
+			writePalettePlain(out, pal, kindPalette(l.kind), l.text[:rem])
 		} else {
 			writeKindRepeatClippedWith(out, pal, l.kind, l.text, repBytes, rem)
 		}
@@ -1692,8 +1715,8 @@ func (m *model) writeFeedLineASCII(out *strings.Builder, l *feedLine, key profil
 	return prefixW + markW
 }
 
-func (m *model) writeFeedLineFull(out *strings.Builder, l *feedLine, key profileKey, pal *[paletteStyleCount]plainFormat, repBuf []byte) {
-	m.writeFeedPrefix(out, l, key, pal)
+func (m *model) writeFeedLineFull(out *strings.Builder, l *feedLine, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, repBuf []byte) {
+	m.writeFeedPrefix(out, l, hues, pal)
 	if l.repeat > 1 {
 		repBytes := strconv.AppendInt(repBuf[:0], int64(l.repeat), 10)
 		writeKindRepeatBytesWith(out, pal, l.kind, l.text, repBytes)
@@ -1705,7 +1728,7 @@ func (m *model) writeFeedLineFull(out *strings.Builder, l *feedLine, key profile
 // writeFeedPanelRows writes up to min(innerH, maxRows) framed feed rows
 // directly into out, each terminated by '\n', avoiding intermediate row
 // strings and slice allocations on every dashboard frame.
-func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, key profileKey, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
+func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
 	if innerH < 0 {
 		innerH = 0
 	}
@@ -1765,7 +1788,7 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, key prof
 		}
 		if visibleASCII(l.text) && (l.review == "" || !hasTabOrNewline(l.review)) && prefixW+markW <= innerW {
 			out.WriteString(f.left)
-			visW := m.writeFeedLineASCII(out, l, key, pal, innerW, prefixW, markW, repBuf[:0])
+			visW := m.writeFeedLineASCII(out, l, hues, pal, innerW, prefixW, markW, repBuf[:0])
 			if gap := innerW - visW; gap > 0 {
 				out.WriteString(spaces(gap))
 			}
@@ -1775,7 +1798,7 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, key prof
 			continue
 		}
 		scratch.Reset()
-		m.writeFeedLineFull(&scratch, l, key, pal, repBuf[:0])
+		m.writeFeedLineFull(&scratch, l, hues, pal, repBuf[:0])
 		row := scratch.String()
 		if strings.IndexByte(row, '\n') >= 0 {
 			for part := range strings.SplitSeq(row, "\n") {
@@ -1803,6 +1826,7 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, key prof
 func (m *model) renderFeed(w, h int) string {
 	key := currentProfileKey()
 	pal := paletteTableFor(key)
+	hues := hueTableFor(key)
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
 		return renderPalette(paletteFaint, m.emptyFeedMessage())
@@ -1829,14 +1853,14 @@ func (m *model) renderFeed(w, h int) string {
 			markW = 1
 		}
 		if w > 0 && visibleASCII(l.text) && prefixW+markW <= w {
-			m.writeFeedLineASCII(&out, l, key, &pal, w, prefixW, markW, repBuf[:0])
+			m.writeFeedLineASCII(&out, l, hues, &pal, w, prefixW, markW, repBuf[:0])
 			continue
 		}
 		if w <= 0 {
 			continue
 		}
 		scratch.Reset()
-		m.writeFeedLineFull(&scratch, l, key, &pal, repBuf[:0])
+		m.writeFeedLineFull(&scratch, l, hues, &pal, repBuf[:0])
 		row := scratch.String()
 		if cellWidthUpTo(row, w) <= w {
 			out.WriteString(row)
@@ -1930,7 +1954,7 @@ func (m *model) renderFooter() string {
 	}
 	var out strings.Builder
 	out.Grow(max(m.w+128, 192))
-	m.writeFooter(&out, key, &pal)
+	m.writeFooter(&out, hueTableFor(key), &pal)
 	return out.String()
 }
 
@@ -1945,7 +1969,7 @@ const (
 	footerSegBudget
 )
 
-func (m *model) writeFooter(out *strings.Builder, key profileKey, pal *[paletteStyleCount]plainFormat) {
+func (m *model) writeFooter(out *strings.Builder, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat) {
 	if m.w < 12 {
 		out.WriteString(m.renderFooter())
 		return
@@ -2080,17 +2104,17 @@ func (m *model) writeFooter(out *strings.Builder, key profileKey, pal *[paletteS
 			writePaletteBytesWith(out, pal, paletteDim, diffBytes)
 		case footerSegTok:
 			writePaletteBytesWith(out, pal, paletteValue, tokBytes)
-			writePaletteWith(out, pal, paletteDim, " tok")
+			writePalettePlain(out, pal, paletteDim, " tok")
 		case footerSegThink:
 			writePaletteBytesWith(out, pal, paletteThink, thinkBytes)
 		case footerSegLiveRate:
 			writePaletteBytesWith(out, pal, paletteValue, rateBytes)
-			writePaletteWith(out, pal, paletteDim, " tok/s live")
+			writePalettePlain(out, pal, paletteDim, " tok/s live")
 		case footerSegAvgRate:
 			writePaletteBytesWith(out, pal, paletteDim, rateBytes)
 		case footerSegBudget:
-			writeMeterEntry(out, pal, budgetFrac, 10, adaptiveStyledEntryFor(key, heatColorAdaptive(budgetFrac)))
-			writePaletteWith(out, pal, paletteDim, " budget ")
+			writeMeterEntry(out, pal, budgetFrac, 10, &hues.heat[heatIndex(budgetFrac)])
+			writePalettePlain(out, pal, paletteDim, " budget ")
 			if budgetOver {
 				writePaletteBytesWith(out, pal, paletteWarn, pctBytes)
 			} else {
@@ -2100,7 +2124,7 @@ func (m *model) writeFooter(out *strings.Builder, key profileKey, pal *[paletteS
 	}
 	if ellipsis {
 		out.WriteString("  ")
-		writePaletteWith(out, pal, paletteFaint, "…")
+		writePalettePlain(out, pal, paletteFaint, "…")
 	}
 }
 
