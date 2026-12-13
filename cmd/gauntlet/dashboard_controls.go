@@ -55,8 +55,11 @@ func (c dashboardControls) apply(dir string, cmd runner.ControlCommand) error {
 	}
 	d.controlMu.Lock()
 	defer d.controlMu.Unlock()
-	if d.r == nil || d.r.ControlsFinished() {
-		return errors.New("this directory has already finished")
+	if d.r == nil {
+		return errWebControlsStarting
+	}
+	if d.r.ControlsFinished() {
+		return errWebControlsFinished
 	}
 	switch cmd.Action {
 	case "copy-command", "save-preset":
@@ -69,7 +72,7 @@ func (c dashboardControls) apply(dir string, cmd runner.ControlCommand) error {
 			return err
 		}
 		if d.r.ControlsFinished() {
-			return errors.New("this directory has already finished")
+			return errWebControlsFinished
 		}
 		if cmd.Action == "save-preset" {
 			return preset.save(cmd.Value)

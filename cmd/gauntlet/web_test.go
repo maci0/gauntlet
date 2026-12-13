@@ -307,12 +307,49 @@ func TestWebPromptPreviewMatchesShowPrompt(t *testing.T) {
 	// hide behind the 404 for an unknown review.
 	for _, tc := range []struct{ name, q string }{
 		{"bad timeout beats unknown review", "name=secc&timeout=later"},
+		{"zero timeout beats unknown review", "name=secc&timeout=0"},
 		{"unsafe paths entry beats unknown review", "name=secc&paths=../outside"},
 		{"over-cap append beats unknown review", "name=secc&append=" + strings.Repeat("x", prompt.AppendInstructionMax+1)},
+		{"unrecognized yolo beats unknown review", "name=secc&yolo=later"},
 	} {
 		status, env, _ = webDo(t, http.MethodGet, base+"/api/v1/config/prompt?"+tc.q+"&dir="+url.QueryEscape(dir), token, nil)
 		if status != http.StatusBadRequest {
 			t.Fatalf("%s = %d msg %q, want 400", tc.name, status, env.Msg)
+		}
+	}
+	// Every spelling the CLI's bool flags accept (strconv.ParseBool plus
+	// the page's 1/0) selects or clears yolo; any other value is refused
+	// above rather than silently previews the guarded prompt.
+	yoloWant := normalize.Document(
+		prompt.Compose(body, defaultTimeout, rev.Name, true, toolsFor(rev.Name), nil, ""))
+	for _, raw := range []string{"1", "true", "True", "TRUE", "t", "T", "yes", "on"} {
+		status, env, _ = webDo(t, http.MethodGet, base+"/api/v1/config/prompt?name=sec&yolo="+raw+"&dir="+url.QueryEscape(dir), token, nil)
+		if status != http.StatusOK {
+			t.Fatalf("yolo=%s = %d msg %q, want 200", raw, status, env.Msg)
+		}
+		var ydata struct {
+			Prompt string `json:"prompt"`
+		}
+		if err := json.Unmarshal(env.Data, &ydata); err != nil {
+			t.Fatal(err)
+		}
+		if ydata.Prompt != yoloWant {
+			t.Fatalf("yolo=%s did not select the yolo prompt", raw)
+		}
+	}
+	for _, raw := range []string{"0", "false", "False", "FALSE", "f", "F", "no", "off"} {
+		status, env, _ = webDo(t, http.MethodGet, base+"/api/v1/config/prompt?name=sec&yolo="+raw+"&dir="+url.QueryEscape(dir), token, nil)
+		if status != http.StatusOK {
+			t.Fatalf("yolo=%s = %d msg %q, want 200", raw, status, env.Msg)
+		}
+		var ydata struct {
+			Prompt string `json:"prompt"`
+		}
+		if err := json.Unmarshal(env.Data, &ydata); err != nil {
+			t.Fatal(err)
+		}
+		if ydata.Prompt != want {
+			t.Fatalf("yolo=%s did not clear the yolo prompt", raw)
 		}
 	}
 }
@@ -1741,4 +1778,40 @@ func TestWebDashboardControls(t *testing.T) {
 	webRun.finishing = true
 	webRun.mu.Unlock()
 	send("current", dir, "reset", "", "", 409)
+	// A well-formed command refused because the run state moved is a state
+	// conflict, as the sibling toolbar answers a late pause, never a 400
+	// that blames the caller's body: only a malformed command is 400,
+	// whatever state the run is in.
+	send("current", dir, "jobs", "", "0", 409)
+	request("POST", "/controls", []byte(`{"runId":"current","dir":"`+dir+`","command":{"action":"bogus"}}`), 409)
+	// The finishing gate above is state-first, as the sibling run
+	// handlers answer: while finishing, even a malformed command reads
+	// as the state conflict until the gate lifts. Clearing it restores
+	// the body class: a bad value is 400, an unknown action is 400, and
+	// the finished-run refusal behind them stays 409.
+	webRun.mu.Lock()
+	webRun.finishing = false
+	webRun.mu.Unlock()
+	send("current", dir, "jobs", "", "0", 400)
+	request("POST", "/controls", []byte(`{"runId":"current","dir":"`+dir+`","command":{"action":"bogus"}}`), 400)
+}
+
+// TestWebSuggestPreviewScanErrorIsEnvelopeError pins the suggest-preview
+// failure shape: a scan that cannot run is an error the envelope carries
+// (a 400, as the sibling build refusal answers), never a 200 whose data
+// mixes suggestions with an error string. The page reads data.error on
+// the 200 success path only, so a partial scan stays a 200 with that
+// field; a scan of a directory that cannot be read fails before any
+// suggestion exists and must fail the request.
+func TestWebSuggestPreviewScanErrorIsEnvelopeError(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	base, token, _ := startWebTestServer(t, t.TempDir())
+	body, _ := json.Marshal(map[string]any{"dir": dir})
+	status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/config/suggest-preview", token, body)
+	if status != http.StatusBadRequest {
+		t.Fatalf("suggest preview of a missing dir = %d msg %q, want 400", status, env.Msg)
+	}
+	if env.Msg == "" || string(env.Data) != "null" {
+		t.Fatalf("suggest preview error = code %d msg %q data %s, want the envelope error alone", env.Code, env.Msg, env.Data)
+	}
 }

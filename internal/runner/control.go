@@ -59,6 +59,13 @@ type liveReview struct {
 
 var errControlsFinished = errors.New("this run has already finished")
 
+// ErrControlsFinished reports whether err refuses a control because the
+// run has finished. Callers that answer over a wire map it to a state
+// conflict rather than a malformed-request error.
+func ErrControlsFinished(err error) bool {
+	return errors.Is(err, errControlsFinished)
+}
+
 // ControlsFinished reports whether the run has stopped accepting changes and exports.
 func (r *Runner) ControlsFinished() bool {
 	r.controlJournal.applyMu.Lock()

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -140,6 +141,23 @@ func (s *webServer) handleWebConfig(w http.ResponseWriter, r *http.Request) {
 	writeWebJSON(w, http.StatusOK, doc)
 }
 
+// parseWebBool reads a query bool the way the CLI spells one:
+// strconv.ParseBool (1, t, T, true, TRUE, True, 0, f, F, false, FALSE,
+// False) plus the yes/no and on/off words, with the empty value reading
+// false as an unset flag would. A value no spelling covers is an error
+// so a mistyped toggle is refused instead of quietly reading false.
+func parseWebBool(raw string) (bool, error) {
+	switch raw {
+	case "":
+		return false, nil
+	case "yes", "on":
+		return true, nil
+	case "no", "off":
+		return false, nil
+	}
+	return strconv.ParseBool(raw)
+}
+
 func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Request) {
 	if !webGetOnly(w, r) {
 		return
@@ -166,9 +184,25 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid timeout: %v", err))
 			return
 		}
+		// The --timeout flag refuses zero (durationFlag without
+		// allowZero), so a zero preview is no launchable run's prompt:
+		// refuse it with the same sentence, not a prompt composed with
+		// no deadline the CLI would never send.
+		if d <= 0 {
+			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("duration must be positive: %q", raw))
+			return
+		}
 		timeout = d
 	}
-	yolo := q.Get("yolo") == "1" || q.Get("yolo") == "true"
+	// The page sends 1/0; strconv.ParseBool's spellings (plus yes/on,
+	// the words the form uses) select the same way. Any other value
+	// is refused below rather than silently previewing the guarded
+	// prompt for a caller who asked for the yolo one.
+	yolo, err := parseWebBool(q.Get("yolo"))
+	if err != nil {
+		writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid yolo: %q", q.Get("yolo")))
+		return
+	}
 	var paths []string
 	for p := range strings.SplitSeq(q.Get("paths"), ",") {
 		if p = strings.TrimSpace(p); p != "" {
@@ -279,6 +313,15 @@ func (s *webServer) handleWebSuggestPreview(w http.ResponseWriter, r *http.Reque
 	// The file-signal suggester, previewed for free: same call the runner
 	// makes at launch (internal/runner/suggest.go), pool minus excludes.
 	suggestions, serr := evidence.Reviews(doc.Dir, pool, set, s.clock())
+	// A scan that never ran (the directory cannot be listed) fails the
+	// request as the sibling build refusal above answers, never a 200
+	// whose data mixes suggestions with an error string the page cannot
+	// show beside results. A partial scan (suggestions with a joined
+	// history error) still answers 200 below, its error field kept.
+	if serr != nil && len(suggestions) == 0 {
+		writeWebError(w, http.StatusBadRequest, serr.Error())
+		return
+	}
 	out := make([]webSuggestion, 0, len(suggestions))
 	for _, sug := range suggestions {
 		out = append(out, webSuggestion{Name: sug.Name, Reason: sug.Reason, Weight: sug.Weight})

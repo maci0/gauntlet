@@ -250,8 +250,8 @@ Phase 3 routes stay unadvertised until they exist.
 |---|---|
 | `GET /meta` | version, protocol version, start directory, capabilities (`configure`, `launch`, `dry_run`, `prompt_preview`, `suggest_preview`, `live_run`, `run_control`, `live_controls`) |
 | `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary (full text on a review's first group occurrence, name-only after), local branches, dirty flag, CPUs, defaults (timeout etc.) |
-| `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed `timeout`, `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
-| `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the current selection's pool |
+| `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed or zero `timeout`, an unrecognized `yolo`, a bad `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
+| `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the pool; a scan that cannot run is a 400 envelope error, a partial scan answers 200 with its error in `data.error` |
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
 | `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`) |
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal. Optional `Idempotency-Key` header: a retry with the same key and argv replays the original `202` instead of launching twice (the ledger keeps the last 128 keys); the same key with a different argv is `409`. The page mints one key per Start click |
@@ -259,7 +259,7 @@ Phase 3 routes stay unadvertised until they exist.
 | `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus `web_meta` (run id/paused) and `web_done` (exit code) control frames; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
 | `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish |
 | `GET /runs/current/controls?section=Reviews&row=memory-review` | runId, dir, finished, menu and history for the selected row. `section` (`Reviews`, `Review sets`, `Agents`, `Workers`, `Settings`) is required: a missing or unknown section is 400. |
-| `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. Missing `runId`, `dir`, or `command.action` is 400. A stale run or directory returns 409. Copy returns the quoted command. |
+| `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. Missing `runId`, `dir`, or `command.action` is 400. A stale run or directory returns 409. A well-formed command the finished or starting run refuses is 409; a command the run itself rejects (unknown action, bad value) is 400. Copy returns the quoted command. |
 | `POST /runs/current/finish` | graceful drain (the dashboard's `s` key path) |
 | `POST /runs/current/stop` | cancel the run context (hard stop) |
 | `GET /runs` · `GET /runs/{id}` · resume · `/doctor` | *(Phase 3)* history list/detail, checkpoint resume, doctor probes |

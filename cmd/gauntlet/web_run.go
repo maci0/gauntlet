@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -392,7 +393,15 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 		var command string
 		c.copyCommand = func(value string) { command = value }
 		if err := c.apply(dir, req.Command); err != nil {
-			writeWebError(w, http.StatusBadRequest, err.Error())
+			// A well-formed command refused because the run state moved
+			// (finished, still starting) is a state conflict, as the
+			// toolbar handler answers a late pause: the caller's body
+			// is not at fault, so it must not read as a 400.
+			if isWebControlConflict(err) {
+				writeWebError(w, http.StatusConflict, err.Error())
+			} else {
+				writeWebError(w, http.StatusBadRequest, err.Error())
+			}
 			return
 		}
 		writeWebJSON(w, http.StatusOK, map[string]string{"command": command})
@@ -402,3 +411,21 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 	writeWebJSON(w, http.StatusOK, map[string]any{"runId": id, "dir": dir, "finished": state.Finished,
 		"menu": state.Menu(section, r.URL.Query().Get("row")), "history": state.History})
 }
+
+// isWebControlConflict reports whether a controls refusal names run state
+// rather than the caller's body: the finished run, and the directory that
+// has finished or is still starting so no control can land yet. The
+// sibling toolbar handler answers every apply refusal as 409; the POST
+// body handler keeps 400 for the refusals that blame the command itself
+// (an unknown action, a bad value), so a mistyped command still reads as
+// the caller's error wherever the run stands.
+func isWebControlConflict(err error) bool {
+	return runner.ErrControlsFinished(err) ||
+		errors.Is(err, errWebControlsFinished) ||
+		errors.Is(err, errWebControlsStarting)
+}
+
+var (
+	errWebControlsFinished = errors.New("this directory has already finished")
+	errWebControlsStarting = errors.New("this directory is still starting")
+)
