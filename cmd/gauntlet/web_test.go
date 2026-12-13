@@ -1150,10 +1150,12 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 
 // The browser surface is one squared instrument: marks are still, counts
 // and the meter take the reported value at once, and the fallback mark for
-// an agent with no vendor logo is two squares at the page's 2px corner.
-// A WAAPI pop, shake, fade, roll, or spring, or a circle over a rounded
-// rect, is the stock dashboard look arriving one effect at a time, and
-// the roll/spring also showed readings the run never reported.
+// an agent with no vendor logo is the mark.svg blade-and-arrow artwork
+// itself, so it carries this product's motif rather than the stock
+// overlapping-squares placeholder. A WAAPI pop, shake, fade, roll, or
+// spring, or a circle over a rounded rect, is the stock dashboard look
+// arriving one effect at a time, and the roll/spring also showed readings
+// the run never reported.
 func TestWebSurfaceStaysStillAndSquared(t *testing.T) {
 	js, err := webAssets.ReadFile("webassets/app.js")
 	if err != nil {
@@ -1183,9 +1185,14 @@ func TestWebSurfaceStaysStillAndSquared(t *testing.T) {
 			t.Errorf("app.css still uses %q: agent marks carry no transition", bad)
 		}
 	}
-	for _, want := range []string{`x: "2", y: "2", width: "12", height: "12", rx: "2"`, `x: "10", y: "10", width: "12", height: "12", rx: "2"`} {
+	for _, want := range []string{`points: "6,16 22,16 38,50 22,50"`, `d: "M4 60 H100 L93 50 L124 64 L93 78 L100 68 H4 Z"`, `viewBox: "0 0 128 128"`} {
 		if !strings.Contains(string(js), want) {
-			t.Errorf("app.js lost the squared fallback mark %q", want)
+			t.Errorf("app.js lost the blade-and-arrow fallback mark %q", want)
+		}
+	}
+	for _, bad := range []string{`svgEl("rect"`, `x: "2", y: "2", width: "12", height: "12", rx: "2"`} {
+		if strings.Contains(string(js), bad) {
+			t.Errorf("app.js still draws the stock overlapping-squares fallback %q; the fallback is the mark's own blade and arrow", bad)
 		}
 	}
 }

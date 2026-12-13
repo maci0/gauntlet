@@ -896,10 +896,11 @@
   }
 
   // The mark for one agent: its vendor logo from logos.js, or a drawn
-  // fallback for a tool that has none: two overlapping squares at the page's
-  // own 2px corner, the blade's square and the arrowhead's field. A circle
-  // over a rounded rect would be the one stock icon glyph in an otherwise
-  // squared instrument. An agent label can carry a model and effort
+  // fallback for a tool that has none: the blade-and-arrow artwork of
+  // mark.svg itself, slate chevrons over the path arrow, so an agent with
+  // no vendor mark still shows this product's motif rather than the stock
+  // overlapping-squares placeholder every dashboard ships. An agent label
+  // can carry a model and effort
   // (tool:model@effort); the tool picks the logo. Gradient and mask ids are
   // renamed per copy so two copies of a logo never share one. logos.js is
   // async (see index.html), so a mark drawn before it lands shows the
@@ -932,12 +933,27 @@
     return svg;
   }
   function fallbackMarkSvg() {
-    var svg = svgEl("svg", { viewBox: "0 0 24 24" });
+    // mark.svg's artwork scaled to 24: the blade polygon and its two
+    // mirrored chevron rows (muted), then the flat path arrow (accent).
+    // Classes f1/f2 keep the muted/accent fills the stylesheet gives them.
+    var svg = svgEl("svg", { viewBox: "0 0 128 128" });
+    var row = svgEl("g", {});
+    var blade = svgEl("g", {});
+    blade.appendChild(svgEl("polygon", { points: "6,16 22,16 38,50 22,50", class: "f1" }));
+    blade.appendChild(svgEl("polygon", { points: "6,16 22,16 30,33 22,50", class: "f1-lit" }));
+    blade.appendChild(svgEl("polygon", { points: "22,16 38,50 30,50 18,26", class: "f1-shade" }));
+    row.appendChild(blade);
+    for (var dx = 24; dx <= 72; dx += 24) {
+      var copy = blade.cloneNode(true);
+      copy.setAttribute("transform", `translate(${dx} 0)`);
+      row.appendChild(copy);
+    }
+    svg.appendChild(row);
+    var mirror = row.cloneNode(true);
+    mirror.setAttribute("transform", "translate(0 128) scale(1 -1)");
+    svg.appendChild(mirror);
     svg.appendChild(
-      svgEl("rect", { x: "2", y: "2", width: "12", height: "12", rx: "2", class: "f1" }),
-    );
-    svg.appendChild(
-      svgEl("rect", { x: "10", y: "10", width: "12", height: "12", rx: "2", class: "f2" }),
+      svgEl("path", { d: "M4 60 H100 L93 50 L124 64 L93 78 L100 68 H4 Z", class: "f2" }),
     );
     svg.setAttribute("aria-hidden", "true");
     return svg;

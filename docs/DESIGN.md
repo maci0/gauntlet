@@ -1170,10 +1170,13 @@ The dashboard presents measured state on one screen.
 - Missing data shows as missing (`~`, `n/a`), never as zero or an interpolation.
 - The browser surface (`gauntlet web`, `docs/WEB.md`) renders this same
   state and drives `--pick`'s argv from a form. Its header pairs the
-  wordmark with the blade mark (`mark.svg`, the favicon it already serves)
-  and every status glyph reads the one `--radius` corner, so the browser
-  surface carries the same motif and corner decision as the terminal and
-  the site rather than bare text and a round dot. It is server code in
+  wordmark with the blade mark (`mark.svg`, the favicon it already serves),
+  every status glyph reads the one `--radius` corner, and an agent with no
+  vendor logo falls back to the mark's own blade-and-arrow artwork, so the
+  browser surface carries the same motif and corner decision as the
+  terminal and the site rather than bare text, a round dot, or a stock
+  placeholder glyph. Configure section heads are set in the wordmark's
+  monospace, as the site's are; the Run title keeps the sans display face. It is server code in
   `cmd/gauntlet`, stdlib-only and loopback-first, so the layering above does
   not change: no package in `internal/` learns HTTP. At bus creation
   `run()` taps one subscription into the server's SSE fan-out and

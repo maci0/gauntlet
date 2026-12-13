@@ -57,8 +57,13 @@ h3,
 p {
   margin: 0;
 }
+/* Configure section heads are set in the wordmark's monospace, as the
+   site's own section heads are: they are panel names, the CLI vocabulary
+   the surface is built from. The Run title below keeps the sans display
+   face, so the two views do not share one stock heading style. */
 h2 {
-  font: 700 1.35rem / 1.2 var(--sans);
+  font: 700 1.15rem / 1.25 var(--mono);
+  letter-spacing: 0.01em;
   margin-bottom: 4px;
 }
 h3 {
@@ -131,7 +136,7 @@ dialog::backdrop {
   background: rgba(10, 20, 26, 0.55);
 }
 dialog h2 {
-  font-size: 1.15rem;
+  font-size: 1.05rem;
   margin-bottom: 12px;
 }
 dialog dl {
@@ -1080,11 +1085,17 @@ body.has-detail[data-mode="configure"] .stage {
 }
 .agent-ic .f1 {
   fill: var(--muted);
-  fill-opacity: 0.6;
+}
+.agent-ic .f1-lit {
+  fill: var(--muted);
+  fill-opacity: 0.72;
+}
+.agent-ic .f1-shade {
+  fill: var(--muted);
+  fill-opacity: 0.55;
 }
 .agent-ic .f2 {
   fill: var(--accent);
-  fill-opacity: 0.8;
 }
 .agents tr.off .agent-ic svg,
 .lanes tr.idle .agent-ic svg {

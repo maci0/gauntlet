@@ -366,8 +366,12 @@ func TestSiteKeepsALeftEdge(t *testing.T) {
 // other surface pairs the name with the blade-arrow mark. One hue per surface
 // is pinned by TestWebAccentIsTheSiteAccent; this pins its use and motif.
 // The live-run badge likewise: a round 50% dot was the one stock status
-// glyph in a 2px-square instrument (the switch, the agent fallback, and
-// every panel share --radius), so it reads var(--radius) now.
+// glyph in a 2px-square instrument (the switch and every panel share
+// --radius), so it reads var(--radius) now. Configure's section heads are
+// set in the wordmark's monospace like the site's own, not in the sans
+// display face the Run title keeps: one shared stock heading style across
+// both views is the interchangeable default this surface already avoids
+// on the site.
 func TestWebBrandIsTheMarkInk(t *testing.T) {
 	css := readRepoFile(t, filepath.Join(moduleRoot(t), "cmd", "gauntlet", "webassets", "app.css"))
 	found := strings.Contains(css, ".brand {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  font: 700 1.1rem var(--mono);\n  letter-spacing: 0.01em;\n  color: var(--accent);\n}")
@@ -383,6 +387,12 @@ func TestWebBrandIsTheMarkInk(t *testing.T) {
 	}
 	if !strings.Contains(css, ".run-badge {\n  display: inline-block;\n  width: 8px;\n  height: 8px;\n  border-radius: var(--radius);") {
 		t.Error("the live-run badge does not read --radius, so its corner is a second corner decision")
+	}
+	if !strings.Contains(css, "h2 {\n  font: 700 1.15rem / 1.25 var(--mono);") {
+		t.Error("Configure section heads are not set in the wordmark monospace, so the web surface shares the stock sans heading every generated page ships")
+	}
+	if !strings.Contains(css, ".run-title {\n  font: 700 1.35rem / 1.2 var(--sans);") {
+		t.Error("the Run title no longer keeps the sans display face, so Configure's mono heads and the Run title no longer read as two views of one product")
 	}
 }
 
