@@ -103,6 +103,10 @@ func Sort(names []string) {
 		slices.Sort(names)
 		return
 	}
+	if asciiNames(names) {
+		slices.SortFunc(names, compareASCIINames)
+		return
+	}
 	// Sort on this goroutine with a pooled private collator:
 	// slices.SortFunc compares sequentially, so the shared collator's
 	// per-comparison lock (rootCollatorMu, taken ~n log n times by
@@ -149,6 +153,71 @@ func plainName(s string) bool {
 	return true
 }
 
+// asciiNames reports whether every name is ASCII letters (either case),
+// digits, and hyphens only. Each such rune has a single UCA collation element
+// with primary weight in lowercase-ASCII byte order ('-' < '0'-'9' < 'a'-'z'),
+// identical secondary weight, and tertiary weight placing lowercase before
+// uppercase. compareASCIINames computes that exact order without a collator.
+func asciiNames(names []string) bool {
+	for _, n := range names {
+		if !asciiName(n) {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func compareASCIINames(a, b string) int {
+	n := min(len(a), len(b))
+	firstCaseDiff := 0
+	for i := range n {
+		ca, cb := a[i], b[i]
+		if ca == cb {
+			continue
+		}
+		la, lb := ca, cb
+		if 'A' <= la && la <= 'Z' {
+			la += 'a' - 'A'
+		}
+		if 'A' <= lb && lb <= 'Z' {
+			lb += 'a' - 'A'
+		}
+		if la != lb {
+			if la < lb {
+				return -1
+			}
+			return 1
+		}
+		if firstCaseDiff == 0 {
+			// Lowercase ('a'=97) > uppercase ('A'=65) in ASCII, and UCA root
+			// collation orders lowercase before uppercase at tertiary level.
+			if ca > cb {
+				firstCaseDiff = -1
+			} else {
+				firstCaseDiff = 1
+			}
+		}
+	}
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return firstCaseDiff
+}
+
 // rootCollator is the one root collator Comparator orders by, and
 // rootCollatorMu guards the per-comparison state it carries.
 var (
@@ -181,17 +250,17 @@ var (
 // not one per closure.
 //
 // Two plain names (lowercase ASCII letters, digits, hyphens only) compare
-// by bytes without the collator or its lock, exactly as Sort's shortcut
-// does: their collation order is their byte order, the fact that shortcut
-// already relies on (TestSortPlainNamesMatchesCollation). Every built-in
-// review and agent label is plain, so the per-report sorts in stats and
-// summary — the callers that build a comparator per sort — take no lock
-// and run no collation per comparison. One plain and one non-plain name
-// still collate, so cross-class order is unchanged.
+// by bytes without the collator or its lock, and two ASCII letter/digit/hyphen
+// names compare via compareASCIINames without the collator or its lock,
+// exactly as Sort's shortcuts do. One ASCII and one non-ASCII name still
+// collate, so cross-class order is unchanged.
 func Comparator() func(a, b string) int {
 	return func(a, b string) int {
 		if plainName(a) && plainName(b) {
 			return strings.Compare(a, b)
+		}
+		if asciiName(a) && asciiName(b) {
+			return compareASCIINames(a, b)
 		}
 		rootCollatorMu.Lock()
 		v := rootCollator.CompareString(a, b)
@@ -453,7 +522,7 @@ func SearchFold(s string) string {
 			start = i
 			break
 		}
-		if unicode.Is(unicode.Mn, r) || decomposes(s[i:]) {
+		if unicode.Is(unicode.Mn, r) || decomposes(s[i:], r) {
 			start = i
 			break
 		}
@@ -469,33 +538,104 @@ func SearchFold(s string) string {
 // searchFoldTail folds s[:start] rune by rune (every rune there
 // decomposes to itself, so this agrees with the whole-string NFD path)
 // and NFD-decomposes s[start:], stripping marks as SearchFold always
-// has.
+// has. When every surviving rune has CCC == 0 (the common case for Latin,
+// Greek, Cyrillic, etc.), PropertiesString's table decomposition gives
+// the exact NFD output without allocating a normalizer buffer; Hangul
+// syllables and non-Mn runes with non-zero CCC fall back to norm.NFD.
 func searchFoldTail(s string, start int) string {
-	decomposed := norm.NFD.String(s[start:])
 	var b strings.Builder
-	b.Grow(start + len(decomposed) + 8)
+	b.Grow(len(s))
 	writeFolded(&b, s[:start])
-	for _, r := range decomposed {
-		if unicode.Is(unicode.Mn, r) {
+	for i := start; i < len(s); {
+		if c := s[i]; c < utf8.RuneSelf {
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			b.WriteByte(c)
+			i++
 			continue
 		}
-		b.WriteRune(foldRune(r))
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		if 0xAC00 <= r && r <= 0xD7A3 {
+			return searchFoldTailNFD(s, start)
+		}
+		if unicode.Is(unicode.Mn, r) {
+			i += size
+			continue
+		}
+		p := norm.NFD.PropertiesString(s[i:])
+		if p.CCC() != 0 {
+			return searchFoldTailNFD(s, start)
+		}
+		decomp := p.Decomposition()
+		if len(decomp) == 0 {
+			b.WriteRune(foldRune(r))
+			i += size
+			continue
+		}
+		for j := 0; j < len(decomp); {
+			if c := decomp[j]; c < utf8.RuneSelf {
+				if 'a' <= c && c <= 'z' {
+					c -= 'a' - 'A'
+				}
+				b.WriteByte(c)
+				j++
+				continue
+			}
+			dr, dsize := utf8.DecodeRune(decomp[j:])
+			if !unicode.Is(unicode.Mn, dr) {
+				if norm.NFD.Properties(decomp[j:]).CCC() != 0 {
+					return searchFoldTailNFD(s, start)
+				}
+				b.WriteRune(foldRune(dr))
+			}
+			j += dsize
+		}
+		i += size
 	}
 	return b.String()
 }
 
-// decomposes reports whether the first rune of s has a canonical
-// decomposition: norm's Properties lookup for the rune, one trie walk,
-// rather than a normalizer run. Hangul syllables decompose
+func searchFoldTailNFD(s string, start int) string {
+	decomposed := norm.NFD.String(s[start:])
+	var b strings.Builder
+	b.Grow(start + len(decomposed))
+	writeFolded(&b, s[:start])
+	for i := 0; i < len(decomposed); {
+		if c := decomposed[i]; c < utf8.RuneSelf {
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(decomposed[i:])
+		if !unicode.Is(unicode.Mn, r) {
+			b.WriteRune(foldRune(r))
+		}
+		i += size
+	}
+	return b.String()
+}
+
+// decomposes reports whether the first rune of s (already decoded as r) has a
+// canonical decomposition: norm's Properties lookup for the rune, one trie
+// walk, rather than a normalizer run. Hangul syllables decompose
 // algorithmically and report no table decomposition, so they take the
 // tail path too -- detected by their block range, the one algorithmic
 // decomposition NFD has.
-func decomposes(s string) bool {
-	if p := norm.NFD.PropertiesString(s); len(p.Decomposition()) > 0 {
+func decomposes(s string, r rune) bool {
+	if 0xAC00 <= r && r <= 0xD7A3 {
 		return true
 	}
-	r, _ := utf8.DecodeRuneInString(s)
-	return 0xAC00 <= r && r <= 0xD7A3
+	p := norm.NFD.PropertiesString(s)
+	return len(p.Decomposition()) > 0
 }
 
 // writeFolded writes s folded rune by rune, rewriting invalid bytes as
@@ -503,6 +643,14 @@ func decomposes(s string) bool {
 // prefix matches Fold byte for byte.
 func writeFolded(b *strings.Builder, s string) {
 	for i := 0; i < len(s); {
+		if c := s[i]; c < utf8.RuneSelf {
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			b.WriteByte(c)
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
 			b.WriteRune(utf8.RuneError)

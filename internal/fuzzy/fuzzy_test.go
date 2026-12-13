@@ -10,6 +10,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -775,6 +777,44 @@ func TestSortPlainNamesMatchesCollation(t *testing.T) {
 	Sort(gotPlain)
 	if !slices.Equal(gotPlain, byteSorted) {
 		t.Fatalf("Sort(plain names) = %q, want byte order %q", gotPlain, byteSorted)
+	}
+}
+
+// TestSortASCIINamesMatchesCollation pins Sort's mixed-case ASCII shortcut
+// against the root collator directly across all length-<=3 strings over
+// {'-', '0', '9', 'a', 'A', 'z', 'Z'}.
+func TestSortASCIINamesMatchesCollation(t *testing.T) {
+	alpha := []byte{'-', '0', '9', 'a', 'A', 'z', 'Z'}
+	var list []string
+	list = append(list, "")
+	var gen func(string, int)
+	gen = func(prefix string, depth int) {
+		if prefix != "" {
+			list = append(list, prefix)
+		}
+		if depth == 0 {
+			return
+		}
+		for _, ch := range alpha {
+			gen(prefix+string(ch), depth-1)
+		}
+	}
+	gen("", 3)
+	if !asciiNames(list) {
+		t.Fatal("probe list is not all ASCII names")
+	}
+	c := collate.New(language.Und)
+	want := slices.Clone(list)
+	slices.SortFunc(want, func(a, b string) int {
+		if v := c.CompareString(a, b); v != 0 {
+			return v
+		}
+		return strings.Compare(a, b)
+	})
+	got := slices.Clone(list)
+	Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("Sort(ascii names) differed from root collation")
 	}
 }
 
