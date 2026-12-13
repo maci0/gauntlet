@@ -231,6 +231,7 @@ var helpEnvVars = []helpEnvVar{
 	{"GAUNTLET_NO_ANIMATION", "stop the dashboard moving (reduced motion): the reasoning glyph holds one frame and the screen stops redrawing ten times a second; read first, so set to 0 or false it outranks the two below", false},
 	{"NO_MOTION", "same as GAUNTLET_NO_ANIMATION; an explicit false GAUNTLET_NO_ANIMATION (non-empty) outranks it, an empty one defers to it", false},
 	{"REDUCED_MOTION", "same as GAUNTLET_NO_ANIMATION; an explicit false GAUNTLET_NO_ANIMATION (non-empty) outranks it, an empty one defers to it", false},
+	{"GAUNTLET_TUI", "anything but empty, 0, false, no, or off: refuse the alt-screen dashboard and picker (screen-reader path): --tui is refused and pick exits with the flags to compose instead; the web UI is unaffected", false},
 	{report.EnvNoColor, "disable color, at any value but empty after trimming", false},
 	{report.EnvCLIColorForce, "keep color when the output is piped", false},
 	{report.EnvForceColor, "same as CLICOLOR_FORCE", false},

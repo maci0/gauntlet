@@ -673,6 +673,19 @@ const (
 // life: building the slice per call allocated it on every tick lookup.
 var motionEnvs = []string{envNoAnimation, envNoMotion, envReducedMotion}
 
+// envNoTUI is the opt-out for the alternate-screen interfaces. A screen
+// reader reads a terminal linearly: a repainted alt-screen grid is a stream
+// of re-announced fragments, not a document the reader can move through, so
+// the caller refuses the dashboard and the picker when it is set and names
+// the plain path instead (SC 1.3.1, 4.1.3). It follows the motion variables'
+// rule: anything but empty, "0", "false", "no", or "off" turns painting off.
+const envNoTUI = "GAUNTLET_TUI"
+
+// NoTUI reports whether the operator asked for no alternate-screen painting.
+func NoTUI() bool {
+	return envx.On(os.Getenv(envNoTUI))
+}
+
 func motionOff() bool {
 	for _, env := range motionEnvs {
 		v, set := os.LookupEnv(env)
@@ -899,7 +912,10 @@ func (m *model) renderGrid(w, h int) string {
 		case statusRunning:
 			cell += styled(m.hues.get(r.agentLbl), short)
 		case statusPending:
-			cell += renderPalette(paletteFaint, short)
+			// Faint alone is a low-contrast dim (SC 1.4.3): pending cells
+			// read in the dim token, which clears 4.5:1 on the base, and the
+			// glyph already carries the state, so no new text is needed.
+			cell += renderPalette(paletteDim, short)
 		default:
 			cell += styled(col, short)
 		}

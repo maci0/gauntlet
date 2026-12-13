@@ -1592,7 +1592,7 @@
     }
     confirmGoEl.textContent = s.unsafe.length ? "Start with safeguards off" : "Start run";
     confirmGoEl.classList.toggle("unsafe", s.unsafe.length > 0);
-    confirmDialogEl.showModal();
+    openDialog(confirmDialogEl, launchBtnEl);
     confirmCancelEl.focus();
   }
 
@@ -1600,7 +1600,7 @@
     resultTitleEl.textContent = title;
     resultOutputEl.textContent = text;
     if (!resultPanelEl.open) {
-      resultPanelEl.showModal();
+      openDialog(resultPanelEl, launchBtnEl.disabled ? dryRunBtnEl : launchBtnEl);
       resultCloseEl.focus();
     }
   }
@@ -3401,14 +3401,32 @@
 
   launchBtnEl.addEventListener("click", askOrLaunch);
   dryRunBtnEl.addEventListener("click", dryRun);
+  // A dialog opened over a disabled or hidden trigger (a failed launch's
+  // result over the busy Start, a dry run's over its busy button) restores
+  // focus to <body> on close, stranding a keyboard user at the document top
+  // (SC 2.4.3). Return it to the opener's live successor instead: Start for
+  // the confirm dialog, and the run controls for a result.
+  var dialogReturnFocus = null;
+  function openDialog(dialog, ret) {
+    dialogReturnFocus = ret;
+    dialog.showModal();
+  }
+  function closeDialog(dialog) {
+    dialog.close();
+    var ret = dialogReturnFocus;
+    dialogReturnFocus = null;
+    if (ret && ret.isConnected && !ret.disabled && ret.offsetParent !== null) {
+      ret.focus();
+    }
+  }
   resultCloseEl.addEventListener("click", () => {
-    resultPanelEl.close();
+    closeDialog(resultPanelEl);
   });
   confirmCancelEl.addEventListener("click", () => {
-    confirmDialogEl.close();
+    closeDialog(confirmDialogEl);
   });
   confirmGoEl.addEventListener("click", () => {
-    confirmDialogEl.close();
+    closeDialog(confirmDialogEl);
     launchRun();
   });
   argvCopyEl.addEventListener("click", () => {

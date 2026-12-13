@@ -1478,6 +1478,41 @@ func TestWebBusyDisableKeepsFocusAndErrorsNameTheirField(t *testing.T) {
 	}
 }
 
+// A modal opened over a busy-disabled trigger restores focus to <body> on
+// close (SC 2.4.3): the confirm and result dialogs return focus to a live
+// run control through closeDialog instead of relying on that restore.
+func TestWebDialogsReturnFocusToARunControl(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(js)
+	for _, want := range []string{
+		"function openDialog(dialog, ret)",
+		"function closeDialog(dialog)",
+		"openDialog(confirmDialogEl, launchBtnEl)",
+		"openDialog(resultPanelEl, launchBtnEl.disabled ? dryRunBtnEl : launchBtnEl)",
+		"closeDialog(resultPanelEl)",
+		"closeDialog(confirmDialogEl)",
+		"ret.focus()",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("app.js lost %q: a dialog closed over a disabled trigger must return focus to a run control, not the document top (SC 2.4.3)", want)
+		}
+	}
+	html, err := webAssets.ReadFile("webassets/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`id="argvPreview" tabindex="0" role="region" aria-labelledby="argvLabel"`,
+	} {
+		if !strings.Contains(string(html), want) {
+			t.Errorf("index.html lost %q: the focusable command preview must be a named region (SC 4.1.2)", want)
+		}
+	}
+}
+
 func TestWebCSRFGuards(t *testing.T) {
 	dir := t.TempDir()
 	base, token, _ := startWebTestServer(t, dir)

@@ -31,6 +31,7 @@ func TestFooterNamesTheMotionStop(t *testing.T) {
 	}
 	// Below the 120-column gate the segment is not named and no reading
 	// loses its place to it, whatever room the legend would have had.
+	// GAUNTLET_TUI is the screen-reader opt-out (see TestNoTUIFollowsTheBooleanRule).
 	motionStillOverride.Store(false)
 	m.w = 80
 	m.haveLines = true

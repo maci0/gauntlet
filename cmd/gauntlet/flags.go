@@ -31,6 +31,7 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/runx"
 	"github.com/maci0/gauntlet/internal/selfupdate"
+	"github.com/maci0/gauntlet/internal/ui"
 	"golang.org/x/term"
 )
 
@@ -1264,6 +1265,13 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	}
 	if o.tui && o.wantsJSON() {
 		return nil, errors.New("--tui conflicts with --output json")
+	}
+	if o.tui && ui.NoTUI() {
+		return nil, flaggedError{
+			error: errors.New("--tui was asked for, but GAUNTLET_TUI turns the alt-screen dashboard off: a screen reader reads a repainted grid as fragments, not a document. Drop --tui (or unset GAUNTLET_TUI) for plain log output."),
+			kind:  "tty_required",
+			hint:  "Drop --tui for plain log output, or unset GAUNTLET_TUI.",
+		}
 	}
 	if o.tui && (!term.IsTerminal(int(os.Stdout.Fd())) || !stdinIsTerminal()) {
 		// Both, the same gate cmdPick applies. A dashboard reads keys from

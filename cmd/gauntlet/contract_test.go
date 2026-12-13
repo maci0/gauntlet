@@ -89,6 +89,7 @@ var goldenEnvVars = []string{
 	"FORCE_COLOR",
 	"GAUNTLET_HOME",
 	"GAUNTLET_NO_ANIMATION",
+	"GAUNTLET_TUI",
 	"GIT_SSH_COMMAND",
 	"GH_TOKEN",
 	"GITHUB_TOKEN",
