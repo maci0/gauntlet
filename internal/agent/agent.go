@@ -331,14 +331,23 @@ func ResolveMany(names []string) map[string]string {
 	// tools) are then mostly table lookups instead of a goroutine and
 	// semaphore slot per name.
 	var misses []string
-	for _, n := range uniq {
-		if p, ok := resolveLookup(n, path); ok {
-			if p != "" {
-				out[n] = p
+	resolveMu.RLock()
+	if resolvePath == path {
+		for _, n := range uniq {
+			if p, ok := resolveCache[n]; ok {
+				if p != "" {
+					out[n] = p
+				}
+			} else {
+				misses = append(misses, n)
 			}
-		} else {
-			misses = append(misses, n)
 		}
+	} else {
+		misses = uniq
+	}
+	resolveMu.RUnlock()
+	if len(misses) == 0 {
+		return out
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup

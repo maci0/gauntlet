@@ -537,11 +537,13 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			var event struct {
 				SessionID string `json:"sessionId"`
 				Update    struct {
-					Kind         string                     `json:"sessionUpdate"`
-					Title        string                     `json:"title"`
-					Meta         map[string]json.RawMessage `json:"_meta"`
-					CurrentModel string                     `json:"currentModelId"`
-					CurrentMode  string                     `json:"currentModeId"`
+					Kind  string `json:"sessionUpdate"`
+					Title string `json:"title"`
+					Meta  struct {
+						ChildSession json.RawMessage `json:"opencode/child-session"`
+					} `json:"_meta"`
+					CurrentModel string `json:"currentModelId"`
+					CurrentMode  string `json:"currentModeId"`
 					Options      []struct {
 						ID      string `json:"id"`
 						Current string `json:"currentValue"`
@@ -568,7 +570,7 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 						}
 					}
 				}
-				_, child := event.Update.Meta["opencode/child-session"]
+				child := len(event.Update.Meta.ChildSession) > 0
 				if event.Update.Kind == "agent_message_chunk" && event.Update.Content.Type == "text" && text != nil && !child {
 					text(event.Update.Content.Text)
 				} else if event.Update.Kind == "tool_call" && event.Update.Title != "" && progress != nil {

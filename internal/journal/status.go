@@ -10,7 +10,13 @@
 
 package journal
 
-import "github.com/maci0/gauntlet/internal/safefile"
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+
+	"github.com/maci0/gauntlet/internal/safefile"
+)
 
 // Status is the state tree read as a whole: the journals, the index built
 // from them, and the pruned journals still recoverable.
@@ -58,11 +64,11 @@ func Inspect() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	// Inspect needs only run ids, so it streams them instead of parking
-	// every Summary this process built from the whole index.
+	// Inspect needs only run ids, so it decodes only run_id per line instead
+	// of unmarshaling full Summary structs, slices, top-level keys, and counts.
 	var namedIDs []string
-	if err := scanIndex(func(s Summary) bool {
-		namedIDs = append(namedIDs, s.RunID)
+	if err := scanIndexIDs(func(id string) bool {
+		namedIDs = append(namedIDs, id)
 		return true
 	}); err != nil {
 		return Status{}, err
@@ -151,4 +157,29 @@ func truncated(path string) bool {
 		return false
 	}
 	return last[0] != '\n'
+}
+
+// scanIndexIDs streams only the run_id of every decodable row in index.jsonl,
+// oldest first, skipping malformed JSON and empty-id rows without unmarshaling
+// full Summary structs, allocating Dirs/Agents/Args slices, scanning for
+// top-level keys, or clamping counts.
+func scanIndexIDs(visit func(string) bool) error {
+	f, _, err := safefile.OpenRead(indexPath())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+	type rowID struct {
+		RunID string `json:"run_id"`
+	}
+	return indexLines(f, func(line []byte) bool {
+		var r rowID
+		if err := json.Unmarshal(line, &r); err != nil || r.RunID == "" {
+			return true
+		}
+		return visit(r.RunID)
+	})
 }

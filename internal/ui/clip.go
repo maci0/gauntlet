@@ -119,13 +119,22 @@ func clipNarrow(s string, w int) string {
 func clipNarrowW(s string, w int) (string, int) {
 	var b strings.Builder
 	b.Grow(len(s))
+	visible := writeClipNarrowW(&b, s, w)
+	return b.String(), visible
+}
+
+// writeClipNarrowW writes s clipped to at most w visible columns directly into
+// out, closing any open ANSI style on a cut, and returns the visible width
+// written.
+func writeClipNarrowW(out *strings.Builder, s string, w int) int {
+	if w <= 0 {
+		return 0
+	}
 	visible := 0
 	styled := false
-	var out string
-	done := false
 	walkTokens(s, func(tok string) bool {
 		if tok[0] == 0x1b {
-			b.WriteString(tok)
+			out.WriteString(tok)
 			styled = true
 			return true
 		}
@@ -137,7 +146,7 @@ func clipNarrowW(s string, w int) (string, int) {
 		if tok[0] >= 0x20 && tok[0] <= 0x7e {
 			cw = len(tok)
 		} else {
-			cw = uniseg.StringWidth(tok)
+			cw = cellWidth(tok)
 		}
 		if visible+cw > w {
 			// A token past the budget is one cluster (or one ASCII run)
@@ -147,25 +156,20 @@ func clipNarrowW(s string, w int) (string, int) {
 			// prefix with the run.
 			if strings.IndexByte(tok, 0x1b) < 0 && visibleASCII(tok) {
 				if keep := w - visible; keep > 0 {
-					b.WriteString(tok[:keep])
+					out.WriteString(tok[:keep])
 					visible += keep
 				}
 			}
-			out = b.String()
 			if styled {
-				out += "\x1b[0m"
+				out.WriteString("\x1b[0m")
 			}
-			done = true
 			return false
 		}
 		visible += cw
-		b.WriteString(tok)
+		out.WriteString(tok)
 		return true
 	})
-	if done {
-		return out, visible
-	}
-	return b.String(), visible
+	return visible
 }
 
 // escapeEnd returns the end of the ANSI escape sequence starting at i:
@@ -240,10 +244,42 @@ func walkTokens(s string, fn func(string) bool) {
 			i = j
 			continue
 		}
+		// Fast-path known 1-cell dashboard glyphs when followed by ASCII, EOF,
+		// or another non-combining dashboard glyph (no combining mark or ZWJ
+		// can extend the cluster).
+		if n, ok := narrowAt(s, i); ok && nextIsSimpleBoundary(s, i+n) {
+			if !fn(s[i : i+n]) {
+				return
+			}
+			i += n
+			continue
+		}
+		if ((s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0xb7) ||
+			(s[i] == 0xc3 && i+1 < len(s) && s[i+1] == 0x97)) && nextIsSimpleBoundary(s, i+2) {
+			if !fn(s[i : i+2]) {
+				return
+			}
+			i += 2
+			continue
+		}
 		cluster, rest, _, _ := uniseg.FirstGraphemeClusterInString(s[i:], -1)
 		if !fn(cluster) {
 			return
 		}
 		i = len(s) - len(rest)
 	}
+}
+
+// nextIsSimpleBoundary reports whether position j in s cannot extend a
+// preceding narrow dashboard glyph's grapheme cluster: EOF, any ASCII byte,
+// or the start of another known non-combining dashboard glyph.
+func nextIsSimpleBoundary(s string, j int) bool {
+	if j >= len(s) || s[j] < 0x80 {
+		return true
+	}
+	if _, ok := narrowAt(s, j); ok {
+		return true
+	}
+	return (s[j] == 0xc2 && j+1 < len(s) && s[j+1] == 0xb7) ||
+		(s[j] == 0xc3 && j+1 < len(s) && s[j+1] == 0x97)
 }

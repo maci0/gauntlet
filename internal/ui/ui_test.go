@@ -984,7 +984,6 @@ func chartCellByCell(vals []float64, w, h int) string {
 	cols, peak := tailCols(vals, w)
 	dotH := h * 4
 	glyphs := chartGlyphTable()
-	var cache [len(brailleSuffix)]dot
 	rows := make([]strings.Builder, h)
 	for cy := range h {
 		for cx := range w {
@@ -995,7 +994,7 @@ func chartCellByCell(vals []float64, w, h int) string {
 			var step int
 			switch {
 			case pattern == 0 && cy == h-1:
-				pattern, lit = brailleSuffix[1], 1
+				lit = 1
 				step = len(heatSteps)
 			case pattern == 0:
 				rows[cy].WriteByte(' ')
@@ -1003,11 +1002,7 @@ func chartCellByCell(vals []float64, w, h int) string {
 			default:
 				step = heatIndex(frac)
 			}
-			d := &cache[lit]
-			if d.step != step {
-				*d = dot{step: step, glyph: glyphs[step][pattern]}
-			}
-			rows[cy].WriteString(d.glyph)
+			rows[cy].WriteString(glyphs[step][lit])
 		}
 	}
 	out := make([]string, h)
@@ -1084,7 +1079,7 @@ func TestHeatIndexNamesTheRampStep(t *testing.T) {
 	}
 	// The unlit baseline is stroked in the track, which is the ramp's cold
 	// end, so the table's extra row has to be that same step.
-	if track := chartGlyphTable()[len(heatSteps)]; track[brailleSuffix[1]] != chartGlyphTable()[0][brailleSuffix[1]] {
+	if track := chartGlyphTable()[len(heatSteps)]; track[1] != chartGlyphTable()[0][1] {
 		t.Fatal("the unlit baseline is not drawn in the ramp's cold end")
 	}
 }
@@ -1148,9 +1143,9 @@ func TestChartGlyphsMatchARenderedGlyph(t *testing.T) {
 
 	table := chartGlyphTable()
 	for i, c := range heatSteps {
-		for _, pattern := range brailleSuffix {
+		for lit, pattern := range brailleSuffix {
 			glyph := string(rune(0x2800 + pattern))
-			if got, want := table[i][pattern], styled(c, glyph); got != want {
+			if got, want := table[i][lit], styled(c, glyph); got != want {
 				t.Fatalf("chart glyph for step %d is %q, want %q", i, got, want)
 			}
 		}
@@ -1651,6 +1646,20 @@ func TestEscapeEndAndClipKeepVisibleBytesAfterEscapes(t *testing.T) {
 	} {
 		if got, want := cellWidthUpTo(c.s, c.w), c.want; got != want {
 			t.Errorf("cellWidthUpTo(%q, %d) = %d, want %d", c.s, c.w, got, want)
+		}
+	}
+	for _, g := range []string{"·", "×", "✗", "○", "⊘", "↻"} {
+		if lw := lipgloss.Width(g); lw != 1 {
+			t.Errorf("lipgloss.Width(%q) = %d, want 1", g, lw)
+		}
+		if cw := cellWidth(g); cw != 1 {
+			t.Errorf("cellWidth(%q) = %d, want 1", g, cw)
+		}
+		if cw := cellWidthUpTo(g, 1); cw != 1 {
+			t.Errorf("cellWidthUpTo(%q, 1) = %d, want 1", g, cw)
+		}
+		if cw := cellWidthUpTo("a"+g, 1); cw != 2 {
+			t.Errorf("cellWidthUpTo(%q, 1) = %d, want 2", "a"+g, cw)
 		}
 	}
 	// clip closes a styled run it cut, so the reset follows the visible bytes.

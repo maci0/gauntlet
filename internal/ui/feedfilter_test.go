@@ -69,3 +69,40 @@ func TestFeedUnmeasuredTextStillClipsToThePane(t *testing.T) {
 		}
 	}
 }
+
+func TestPushFeedEvictionKeepsFilteredViewConsistent(t *testing.T) {
+	m := newModel(demoConfig())
+	m.w, m.h, m.ready = 100, 40, true
+	m.filter = feedSignal
+	// Seed past 2*feedMax so both sliding-window advances and compaction run,
+	// with a mix of kept and dropped lines.
+	_ = m.visibleFeed()
+	for i := range 2*feedMax + 50 {
+		kind := normalize.Plain
+		if i%7 == 0 {
+			kind = normalize.Error
+		}
+		m.pushFeed(feedLine{text: "line-" + itoa(i), kind: kind})
+		if i >= feedMax && m.feedDirty {
+			t.Fatalf("push %d marked feedDirty under stable active filter", i)
+		}
+	}
+	if len(m.feed) != feedMax {
+		t.Fatalf("len(feed) = %d, want %d", len(m.feed), feedMax)
+	}
+	var want []feedLine
+	for _, l := range m.feed {
+		if m.keepFeedLine(l) {
+			want = append(want, l)
+		}
+	}
+	got := m.visibleFeed()
+	if len(got) != len(want) {
+		t.Fatalf("len(visibleFeed) = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("visibleFeed[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

@@ -145,11 +145,15 @@ func journalIdle(path string) (bool, error) {
 // append a row between the read that decides what to keep and the write that
 // keeps it. The caller holds the lock.
 func pruneLocked(keep int) (PruneResult, error) {
-	all, err := listJournals()
-	if err != nil {
-		return PruneResult{}, err
+	// One walk serves both the newest-first keep window and the stray lookup
+	// below: a partial walk names fewer copies than the tree holds, so refuse
+	// the pass rather than prune over a tree it did not fully read.
+	raw, walkErr := walkShards(runsDir(), journalsInDir)
+	if walkErr != nil {
+		return PruneResult{}, fmt.Errorf("cannot walk %s to prune it: %w", runsDir(), walkErr)
 	}
-	// listJournals is newest first, so everything past the window is the tail.
+	all := sortNewestFirst(raw)
+	// all is newest first, so everything past the window is the tail.
 	// A history already inside the bound moves no journal, but it still
 	// compacts the index below: recoverIndexFrom appends a reconstructed row
 	// for a run that died before Close, and nothing else drops a row whose
@@ -209,19 +213,15 @@ func pruneLocked(keep int) (PruneResult, error) {
 		movable = append(movable, j)
 	}
 
-	// One walk grouped by run id serves every stray lookup below, and the
-	// idle probe for the copies it names: asking for copies per moved run
-	// re-read the whole runs/ tree per run, so a prune past the window cost
-	// O(moved * tree) directory reads. The walk runs under the index lock,
-	// so no Close appends a copy mid-pass.
-	straysByID, walkErr := copiesByID(runsDir())
-	if walkErr != nil {
-		// A partial walk names fewer copies than the tree holds: moving a
-		// run it under-counts unlinks the listed copy and strands the rest
-		// past the bound, and a copy it missed is never probed for a live
-		// writer. Refuse the pass rather than prune over a tree it did not
-		// fully read.
-		return PruneResult{}, fmt.Errorf("cannot walk %s to prune it: %w", runsDir(), walkErr)
+	// Build straysByID only when journals are actually moving and raw held
+	// duplicate copies (len(raw) > len(all)): when nothing moves or every id
+	// appeared once, no stray exists to probe or unlink.
+	var straysByID map[string][]namedJournal
+	if len(movable) > 0 && len(raw) > len(all) {
+		straysByID = make(map[string][]namedJournal, len(raw))
+		for _, j := range raw {
+			straysByID[j.id] = append(straysByID[j.id], j)
+		}
 	}
 	releaseRun := func(j namedJournal) {
 		releaseHold(j.path)
@@ -235,7 +235,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// anywhere. One open copy keeps the whole run: its listed copy, its
 	// strays, and its index row all stay, the same answer the listed-copy
 	// probe already gives for the copy it names.
-	if len(movable) > 0 {
+	if len(movable) > 0 && len(straysByID) > 0 {
 		kept := movable[:0]
 		for _, j := range movable {
 			busy := false
@@ -307,7 +307,9 @@ func pruneLocked(keep int) (PruneResult, error) {
 	movedIDs := make(map[string]struct{}, len(movable))
 
 	touched := make(map[string]struct{}, 4)
-	strayDirs := make(map[string]struct{}, 4)
+	createdDstDirs := make(map[string]struct{}, 4)
+	syncDstDirs := make(map[string]struct{}, 4)
+	syncSrcDirs := make(map[string]struct{}, 4)
 	res := PruneResult{}
 	for _, j := range movable {
 		// Held until this run's copies have moved: the exclusive lock
@@ -318,7 +320,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 		// is already gone is the outcome the rename wanted, so it is not
 		// an error; anything else leaves the run where it was and is
 		// reported with the rest.
-		if err := quarantine(j.id, j.path); err != nil {
+		if err := quarantineDeferred(j.id, j.path, createdDstDirs, syncDstDirs, syncSrcDirs); err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				note(err)
 			}
@@ -332,7 +334,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 		// allJournals dedupes by id, so the listed copy is the only one
 		// quarantine saw, and a stray copy would stay in the listing tree
 		// past the bound, resurrecting the run at the next listing.
-		// quarantine() already refused to clobber an existing copy, so a
+		// quarantineDeferred already refused to clobber an existing copy, so a
 		// stray is dropped, never renamed over the kept one.
 		for _, stray := range straysByID[j.id] {
 			if stray.path == j.path {
@@ -348,11 +350,20 @@ func pruneLocked(keep int) (PruneResult, error) {
 				continue
 			}
 			touched[filepath.Dir(stray.path)] = struct{}{}
-			strayDirs[filepath.Dir(stray.path)] = struct{}{}
+			syncSrcDirs[filepath.Dir(stray.path)] = struct{}{}
 		}
 		releaseRun(j)
 	}
-	for _, dir := range slices.Sorted(maps.Keys(strayDirs)) {
+	// Sync every destination shard first (durably recording the new links in
+	// pruned/) and then every source shard (durably recording the unlinks from
+	// runs/), once per unique directory before rewriting the index or removing
+	// emptied shards.
+	for _, dir := range slices.Sorted(maps.Keys(syncDstDirs)) {
+		if err := safefile.SyncDir(dir); err != nil {
+			note(err)
+		}
+	}
+	for _, dir := range slices.Sorted(maps.Keys(syncSrcDirs)) {
 		if err := safefile.SyncDir(dir); err != nil {
 			note(err)
 		}

@@ -81,15 +81,52 @@ func journalPath(runID string) string {
 // way; the unlink follows the link, so a crash leaves the journal under
 // both names or only the destination, never nowhere.
 func quarantine(runID, path string) error {
-	dst := quarantinePath(runID)
-	if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
+	dstDirs := make(map[string]struct{}, 1)
+	srcDirs := make(map[string]struct{}, 1)
+	if err := quarantineDeferred(runID, path, nil, dstDirs, srcDirs); err != nil {
 		return err
+	}
+	for dir := range dstDirs {
+		if err := safefile.SyncDir(dir); err != nil {
+			return err
+		}
+	}
+	for dir := range srcDirs {
+		if err := safefile.SyncDir(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// quarantineDeferred moves one pruned journal into pruned/ without syncing
+// directories immediately, recording each modified destination and source
+// directory in syncDstDirs and syncSrcDirs so a batch caller (pruneLocked)
+// can sync each unique directory once after the loop. When createdDstDirs is
+// non-nil, destination directories already created during the batch skip
+// redundant MkdirAllPrivateDurable walks.
+func quarantineDeferred(runID, path string, createdDstDirs, syncDstDirs, syncSrcDirs map[string]struct{}) error {
+	dst := quarantinePath(runID)
+	dstDir := filepath.Dir(dst)
+	if createdDstDirs == nil {
+		if err := gauntlethome.MkdirAllPrivateDurable(dstDir); err != nil {
+			return err
+		}
+	} else if _, ok := createdDstDirs[dstDir]; !ok {
+		if err := gauntlethome.MkdirAllPrivateDurable(dstDir); err != nil {
+			return err
+		}
+		createdDstDirs[dstDir] = struct{}{}
 	}
 	if fi, err := os.Lstat(dst); err == nil {
 		if !fi.Mode().IsRegular() {
 			return fmt.Errorf("quarantine destination %s is not a regular file", dst)
 		}
-		return removeQuarantineDuplicate(path)
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		syncSrcDirs[filepath.Dir(path)] = struct{}{}
+		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -104,17 +141,20 @@ func quarantine(runID, path string) error {
 			if !fi.Mode().IsRegular() {
 				return fmt.Errorf("quarantine destination %s is not a regular file", dst)
 			}
-			return removeQuarantineDuplicate(path)
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			syncSrcDirs[filepath.Dir(path)] = struct{}{}
+			return nil
 		}
 		return err
 	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	if err := safefile.SyncDir(filepath.Dir(dst)); err != nil {
-		return err
-	}
-	return safefile.SyncDir(filepath.Dir(path))
+	syncDstDirs[dstDir] = struct{}{}
+	syncSrcDirs[filepath.Dir(path)] = struct{}{}
+	return nil
 }
 
 // removeQuarantineDuplicate unlinks a second copy of a run the quarantine

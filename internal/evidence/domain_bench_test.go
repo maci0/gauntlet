@@ -4,6 +4,7 @@
 package evidence
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -85,6 +86,49 @@ func TestIsDomainArrowPinsRegexSemantics(t *testing.T) {
 	} {
 		if got := isDomainArrow([]byte(tc.in)); got != tc.want {
 			t.Errorf("isDomainArrow(%q) = %v, want %v (former domainArrow regex)", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestDomainPathMatchersPinRegexSemantics pins isDomainPath, isTacticalPath,
+// and hasAggregateAnnotation to the former regexes they replaced.
+func TestDomainPathMatchersPinRegexSemantics(t *testing.T) {
+	domainPathRE := regexp.MustCompile(`(?:^|/)(?:domain|domains|aggregates?|value[_-]?objects?|bounded[_-]?contexts?)(?:/|$)`)
+	tacticalPathRE := regexp.MustCompile(`(?:^|[/._-])(?:aggregates?|value[_-]?objects?|domain[_-]?events?|bounded[_-]?contexts?)(?:[/._-]|$)`)
+	aggAnnRE := regexp.MustCompile(`@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]ggregate\b`)
+
+	paths := []string{
+		"", "domain", "domains", "domain/order.go", "a/domains/b.go", "subdomain/order.go", "domain2/order.go",
+		"aggregate", "aggregates", "a/aggregate/b", "a/aggregates/b", "a/my_aggregate/b", "a/aggregate_root.go",
+		"valueobject", "valueobjects", "value_object", "value_objects", "value-object", "value-objects",
+		"a/value_objects/money.go", "a/value-object.ts", "value_value_object", "value__object",
+		"domainevent", "domainevents", "domain_event", "domain_events", "domain-event", "domain-events",
+		"a/domain_events.go", "a/domain-events/x.go", "domain_domain_event.go",
+		"boundedcontext", "boundedcontexts", "bounded_context", "bounded_contexts", "bounded-context", "bounded-contexts",
+		"a/bounded-contexts/billing.go", "a/bounded_context.rs", "boundedcontexts2/x.go",
+		"aggregates_x.go", "aggregatesx.go", "aggregate_s.go", "_aggregate", "foo.aggregate.ts",
+		"src/order.go", "internal/api/handler.go", "///domain///", "/aggregates/",
+	}
+	for _, p := range paths {
+		if got, want := isDomainPath(p), domainPathRE.MatchString(p); got != want {
+			t.Errorf("isDomainPath(%q) = %v, want %v", p, got, want)
+		}
+		if got, want := isTacticalPath(p), tacticalPathRE.MatchString(p); got != want {
+			t.Errorf("isTacticalPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+
+	anns := []string{
+		"", "@", "@Aggregate", "@aggregate", "@AggregateRoot", "@aggregate2",
+		"@org.axonframework.modelling.command.Aggregate",
+		"@com.example.aggregate\nclass X {}",
+		"@Aggregate.foo", "@foo.bar.Aggregate()", "@foo..Aggregate",
+		"@123.Aggregate", "@_a1.b_2.Aggregate ", "@$a.Aggregate",
+		"user@example.com @Aggregate", "user@aggregate.com", "@foo.Aggregate_x",
+	}
+	for _, s := range anns {
+		if got, want := hasAggregateAnnotation([]byte(s)), aggAnnRE.Match([]byte(s)); got != want {
+			t.Errorf("hasAggregateAnnotation(%q) = %v, want %v", s, got, want)
 		}
 	}
 }
@@ -186,7 +230,7 @@ func BenchmarkDomainSignals(b *testing.B) {
 			// precomputed here under StopTimer, as peek computes them
 			// once per file outside this call.
 			lowerPath := foldKey("domain/order.go")
-			domPath := domainPath.MatchString(lowerPath)
+			domPath := isDomainPath(lowerPath)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {

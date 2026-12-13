@@ -17,13 +17,36 @@ import (
 // dashboard already measures this way; these listings are the same text on
 // the same terminal, and were the last place still counting something else.
 func Cells(s string) int {
-	// Printable ASCII is one column per byte under uniseg's table, so it
-	// skips the grapheme walk; a control byte (width 0 there) or any
-	// non-ASCII byte falls back to the full measurement.
-	if allPrintableASCII(s) {
-		return len(s)
+	// Printable ASCII (0x20..0x7e) followed by ASCII or end of string is
+	// its own 1-column grapheme cluster under uniseg's table, so runs of
+	// it skip the grapheme walk. A byte before a non-ASCII byte is left
+	// to uniseg because a combining mark, variation selector, or ZWJ may
+	// attach to it; state is threaded across consecutive uniseg calls.
+	width := 0
+	state := -1
+	for len(s) > 0 {
+		i := 0
+		for i < len(s) && s[i] >= 0x20 && s[i] <= 0x7e {
+			i++
+		}
+		if i > 0 {
+			if i < len(s) && s[i] >= 0x80 {
+				i--
+			}
+			if i > 0 {
+				width += i
+				s = s[i:]
+				if len(s) == 0 {
+					return width
+				}
+				state = -1
+			}
+		}
+		var w int
+		_, s, w, state = uniseg.FirstGraphemeClusterInString(s, state)
+		width += w
 	}
-	return uniseg.StringWidth(s)
+	return width
 }
 
 // PadCells right-pads s to w terminal columns. fmt's %-*s pads to a rune
@@ -88,33 +111,44 @@ func TrimCells(s string, w int) string {
 		// byte-length fit is a column fit. Return s unchanged.
 		return s
 	}
-	// Printable ASCII is one column per byte (see Cells), so the cut is a
-	// byte slice: the grapheme walk below would segment every byte only
-	// to keep w-1 of them. Only the first w+1 bytes decide it: printable
-	// there already puts w+1 columns on the walk, past w, with the cut
-	// at w-1, whatever follows. A non-printable byte inside them falls
-	// through to the walk, which can still keep the text whole (a
-	// zero-width tail past w columns of bytes).
-	printablePrefix := true
-	for i := 0; i < w+1 && i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			printablePrefix = false
-			break
-		}
-	}
-	if printablePrefix {
-		return strings.TrimRight(s[:w-1], " ") + "…"
-	}
 	// One pass settles both questions: walk clusters accumulating width
 	// until the cut; reaching the end within w means the text fits whole.
-	// Measuring first (Cells) then walking again doubled the segmentation
-	// cost on every long non-ASCII line.
+	// Printable ASCII runs (bounded to w-used+2 bytes so a long ASCII
+	// tail is never scanned) skip uniseg, and state is threaded across
+	// consecutive uniseg calls.
 	// cut is where the text ends if it needs the ellipsis: the last cluster
 	// boundary within w-1 columns. Text of exactly w columns stays whole.
 	used, cut := 0, -1
 	rest := s
+	state := -1
 	for len(rest) > 0 {
-		_, tail, cw, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
+		maxScan := min(len(rest), w-used+2)
+		i := 0
+		for i < maxScan && rest[i] >= 0x20 && rest[i] <= 0x7e {
+			i++
+		}
+		if i > 0 {
+			if i < len(rest) && rest[i] >= 0x80 {
+				i--
+			}
+			if i > 0 {
+				if cut < 0 && used+i > w-1 {
+					cut = len(s) - len(rest) + (w - 1 - used)
+				}
+				used += i
+				if used > w {
+					return strings.TrimRight(s[:cut], " ") + "…"
+				}
+				rest = rest[i:]
+				if len(rest) == 0 {
+					return s
+				}
+				state = -1
+			}
+		}
+		var cw int
+		var tail string
+		_, tail, cw, state = uniseg.FirstGraphemeClusterInString(rest, state)
 		if cut < 0 && used+cw > w-1 {
 			cut = len(s) - len(rest)
 		}
@@ -125,18 +159,6 @@ func TrimCells(s string, w int) string {
 		rest = tail
 	}
 	return s
-}
-
-// allPrintableASCII reports whether every byte of s is printable ASCII
-// (0x20 through 0x7e), the class Cells measures without the grapheme walk
-// and in which each byte is its own cluster of width one.
-func allPrintableASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 || c >= 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 // WrapIndent wraps a comma-separated list under a hanging indent. Columns
@@ -156,27 +178,46 @@ func WrapIndent(s string, width, indent int) string {
 	}
 	// The hanging indent is built on the first wrap, not per wrapped
 	// line and not when nothing wraps.
-	indentStr := ""
+	const nlSpaces = "\n                                " // '\n' + 32 spaces
+	nlIndent := ""
 	var b strings.Builder
+	// width-indent >= 20 is guaranteed above; estimate wraps conservatively so
+	// the builder allocates once in the common case.
+	b.Grow(len(s) + (len(s)/(width-indent)+1)*indent)
 	col := indent
 	first := true
-	for word := range strings.SplitSeq(s, " ") {
+	for rest := s; ; {
+		var word string
+		sp := strings.IndexByte(rest, ' ')
+		if sp >= 0 {
+			word = rest[:sp]
+		} else {
+			word = rest
+		}
 		n := Cells(word)
 		if !first {
 			if col+n+1 > width {
-				if indentStr == "" {
-					indentStr = strings.Repeat(" ", indent)
+				if nlIndent == "" {
+					if indent < len(nlSpaces) {
+						nlIndent = nlSpaces[:1+indent]
+					} else {
+						nlIndent = "\n" + strings.Repeat(" ", indent)
+					}
 				}
-				b.WriteString("\n" + indentStr)
+				b.WriteString(nlIndent)
 				col = indent
 			} else {
-				b.WriteString(" ")
+				b.WriteByte(' ')
 				col++
 			}
 		}
 		b.WriteString(word)
 		col += n
 		first = false
+		if sp < 0 {
+			break
+		}
+		rest = rest[sp+1:]
 	}
 	return b.String()
 }

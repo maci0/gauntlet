@@ -532,14 +532,14 @@ func TestDecoderAcceptsDepthAndRejectsTrailingBytes(t *testing.T) {
 // itself; skipValue's own nesting count refuses one that arrives as a token.
 func TestSkipValueRejectsACloser(t *testing.T) {
 	for _, in := range []string{"}", "]", "}{"} {
-		dec := json.NewDecoder(strings.NewReader(in))
-		if err := skipValue(dec); err == nil {
-			t.Errorf("skipValue(%q) succeeded, want an error", in)
+		s := jsonScanner{b: []byte(in)}
+		if s.skipValue() {
+			t.Errorf("skipValue(%q) succeeded, want false", in)
 		}
 	}
-	dec := json.NewDecoder(strings.NewReader(`{"a":1}`))
-	if err := skipValue(dec); err != nil {
-		t.Fatalf("skipValue of one object: %v", err)
+	s := jsonScanner{b: []byte(`{"a":1}`)}
+	if !s.skipValue() {
+		t.Fatal("skipValue of one object failed")
 	}
 }
 

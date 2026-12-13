@@ -205,7 +205,11 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 	}
 
 	st := parseShortstat(diff)
-	var live []string
+	type liveEntry struct {
+		path string
+		fi   os.FileInfo
+	}
+	var live []liveEntry
 	// One checker for the scan, not one per file: a fresh checker (and its
 	// parent-directory memo) per call would pay the EvalSymlinks walk for
 	// every untracked file instead of once per directory. The checker holds
@@ -220,14 +224,25 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 			continue
 		}
 		p := filepath.Join(r.Dir, string(name))
-		if checker.isOwn(p) {
+		own, fi := checker.isOwn(p)
+		if own {
 			continue
 		}
-		live = append(live, p)
+		live = append(live, liveEntry{path: p, fi: fi})
 	}
-	r.pruneLineCounts(live)
-	for _, p := range live {
-		n, ok := r.countLinesMeasured(p)
+	if len(r.lineCounts) > 0 {
+		keep := make(map[string]struct{}, len(live))
+		for _, e := range live {
+			keep[e.path] = struct{}{}
+		}
+		for p := range r.lineCounts {
+			if _, ok := keep[p]; !ok {
+				delete(r.lineCounts, p)
+			}
+		}
+	}
+	for _, e := range live {
+		n, ok := r.countLinesMeasuredWithInfo(e.path, e.fi)
 		if !ok {
 			// A file git listed but this sample could not read (a symlink
 			// it refuses to follow, a permission error, a race past
@@ -264,24 +279,6 @@ func (r *Repo) Invalidate() {
 	r.mu.Unlock()
 }
 
-// pruneLineCounts drops entries that are not in this sample's untracked
-// set. Reviews commit or delete files they created; without this those
-// paths occupy the cap forever and later untracked files are never cached.
-func (r *Repo) pruneLineCounts(live []string) {
-	if len(r.lineCounts) == 0 {
-		return
-	}
-	keep := make(map[string]struct{}, len(live))
-	for _, p := range live {
-		keep[p] = struct{}{}
-	}
-	for p := range r.lineCounts {
-		if _, ok := keep[p]; !ok {
-			delete(r.lineCounts, p)
-		}
-	}
-}
-
 // countLinesCached counts the newlines in a regular file through the repo's
 // sample cache: an unchanged file (same size and mtime) returns its
 // remembered count instead of being read again. Sample calls this for every
@@ -296,31 +293,36 @@ func (r *Repo) countLinesCached(path string) int {
 	// any future caller), so take the same lock rather than racing the map.
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n, _ := r.countLinesMeasured(path)
+	n, _ := r.countLinesMeasuredWithInfo(path, nil)
 	return n
 }
 
-// countLinesMeasured is countLinesCached with the verdict Sample owes its
-// caller: a file that vanished between ls-files and the open is decided
+// countLinesMeasuredWithInfo is countLinesCached with the verdict Sample owes
+// its caller: a file that vanished between ls-files and the open is decided
 // absent (0, true, cache dropped), while a file still present but unreadable
 // — a symlink OpenRead refuses to follow, a permission error — is not
-// measured at all (0, false). Callers with no file left to account for use
-// countLinesCached; Sample sums only measured counts.
-func (r *Repo) countLinesMeasured(path string) (int, bool) {
+// measured at all (0, false). When li is non-nil (from ownArtifactChecker's
+// Lstat), the initial Lstat is skipped.
+func (r *Repo) countLinesMeasuredWithInfo(path string, li os.FileInfo) (int, bool) {
 	// Answer from the cache off an Lstat, before opening. A cached file is one
 	// the previous sample already read, so this is the whole cost of it: the
 	// open is not skipped for a hit, and a no-follow open of an unchanged tree
 	// spends three times the syscalls to learn what one stat says. A symlink
 	// carries the link's own size and mtime, which never match a cached regular
 	// file, so it falls through to the open that refuses it.
-	if li, err := os.Lstat(path); err == nil {
+	if li == nil {
+		var err error
+		li, err = os.Lstat(path)
+		if err != nil && os.IsNotExist(err) {
+			delete(r.lineCounts, path)
+			return 0, true // vanished between ls-files and here: absent, not unmeasured
+		}
+	}
+	if li != nil {
 		if e, ok := r.lineCounts[path]; ok && li.Mode().IsRegular() &&
 			e.size == li.Size() && e.modTime.Equal(li.ModTime()) {
 			return e.lines, true
 		}
-	} else if os.IsNotExist(err) {
-		delete(r.lineCounts, path)
-		return 0, true // vanished between ls-files and here: absent, not unmeasured
 	}
 	f, fi, err := safefile.OpenRead(path)
 	if err != nil {

@@ -635,6 +635,7 @@ type Journal struct {
 	// oversized event drops the buffer instead of retaining past-bound
 	// bytes for the run's life.
 	scratch bytes.Buffer
+	enc     *json.Encoder
 	err     error
 	// dropped counts the events Write turned away after err was set. The
 	// error itself names the failure once; the count is what says how much
@@ -921,12 +922,16 @@ func (j *Journal) Write(v any) {
 		return
 	}
 	j.scratch.Reset()
-	if err := json.NewEncoder(&j.scratch).Encode(v); err != nil {
+	if j.enc == nil {
+		j.enc = json.NewEncoder(&j.scratch)
+	}
+	if err := j.enc.Encode(v); err != nil {
 		j.err = err
 		return
 	}
 	if j.scratch.Len() > journalLineMax {
 		j.scratch = bytes.Buffer{}
+		j.enc = nil
 		if !j.oversized {
 			j.oversized = true
 			if j.err == nil {

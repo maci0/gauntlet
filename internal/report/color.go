@@ -24,6 +24,13 @@ func (p Palette) wrap(code, s string) string {
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
+func (p Palette) wrap2(code, a, b string) string {
+	if !p.On {
+		return a + b
+	}
+	return "\x1b[" + code + "m" + a + b + "\x1b[0m"
+}
+
 // Bold wraps s in the bold code.
 func (p Palette) Bold(s string) string { return p.wrap("1", s) }
 

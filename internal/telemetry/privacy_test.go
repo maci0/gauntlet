@@ -34,7 +34,7 @@ func TestAgentLabelStaysOutOfTelemetry(t *testing.T) {
 	}
 	defer tel2.Close()
 	for _, a := range tel2.resource {
-		if v := a.Value["stringValue"]; strings.Contains(v, home) || strings.Contains(v, "alice@myhost") {
+		if v := a.Value.StringValue; strings.Contains(v, home) || strings.Contains(v, "alice@myhost") {
 			t.Fatalf("resource attribute %s names the operator: %q", a.Key, v)
 		}
 	}
@@ -75,8 +75,8 @@ func TestAgentLabelStaysOutOfTelemetry(t *testing.T) {
 	}
 	for _, s := range tel.spans {
 		for _, a := range s.Attributes {
-			if v, ok := a.Value["stringValue"]; ok && (strings.Contains(v, "alice@myhost") || strings.Contains(v, home)) {
-				t.Fatalf("span attribute %s names the operator: %s", a.Key, v)
+			if !a.Value.isInt && (strings.Contains(a.Value.StringValue, "alice@myhost") || strings.Contains(a.Value.StringValue, home)) {
+				t.Fatalf("span attribute %s names the operator: %s", a.Key, a.Value.StringValue)
 			}
 		}
 	}

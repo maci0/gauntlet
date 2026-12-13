@@ -446,7 +446,13 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 			panic(p)
 		}
 	}()
-	files, err := gitx.Open(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
+	sub := r.repo
+	if sub != nil {
+		sub = sub.SubRepo(wt.Dir)
+	} else {
+		sub = gitx.Open(wt.Dir)
+	}
+	files, err := sub.ListFilesAtMost(ctx, splitMaxFiles)
 	if err != nil {
 		cut.err = err
 	} else {

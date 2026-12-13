@@ -150,6 +150,9 @@ type openKey struct {
 type openReview struct {
 	start            time.Time
 	spanID           string
+	agent            string
+	review           string
+	labelsSet        bool
 	tokens, thinking int
 }
 
@@ -571,7 +574,9 @@ func (t *Telemetry) Start(now func() time.Time, warn func(string)) {
 	t.now, t.warn, t.runStart = now, warn, now()
 	t.stop, t.stopCtx, t.cancel = stop, stopCtx, cancel
 	t.mu.Unlock()
-	t.loopDone.Go(func() { t.loop(stop, stopCtx) })
+	if t.tracesURL != "" || t.metricsURL != "" {
+		t.loopDone.Go(func() { t.loop(stop, stopCtx) })
+	}
 	if t.promAddr == "" {
 		return
 	}
@@ -669,7 +674,13 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 				continue
 			}
 			t.migrateUsageBase(base)
-			t.open[k] = &openReview{start: ev.Time, spanID: ev.SpanID}
+			t.open[k] = &openReview{
+				start:     ev.Time,
+				spanID:    ev.SpanID,
+				agent:     agentLabel(ev.Agent),
+				review:    reviewName(ev.Review),
+				labelsSet: true,
+			}
 			t.mu.Lock()
 			t.inFlight = saturatingAdd64(t.inFlight, 1)
 			t.mu.Unlock()
@@ -685,7 +696,13 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 				if spanID == "" {
 					spanID = newID(8)
 				}
-				o = &openReview{start: ev.Time, spanID: spanID}
+				o = &openReview{
+					start:     ev.Time,
+					spanID:    spanID,
+					agent:     agentLabel(ev.Agent),
+					review:    reviewName(ev.Review),
+					labelsSet: true,
+				}
 			} else {
 				if ev.SpanID != "" {
 					o.spanID = ev.SpanID
@@ -744,8 +761,13 @@ func (t *Telemetry) migrateUsageBase(base reviewKey) {
 
 func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) *openReview {
 	if ev.SpanID != "" {
-		if o, ok := t.open[openKey{base: base, spanID: ev.SpanID, hasSpan: true}]; ok {
+		if o, ok := t.open[openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: true}]; ok {
 			return o
+		}
+		if ev.Attempt != 0 {
+			if o, ok := t.open[openKey{base: base, spanID: ev.SpanID, hasSpan: true}]; ok {
+				return o
+			}
 		}
 	}
 	if ev.Attempt != 0 {
@@ -753,7 +775,7 @@ func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) *openReview {
 			return o
 		}
 		// Live usage ticks carry Attempt from the attempt; a span-keyed
-		// open has Attempt set too, so the two spellings above cover it.
+		// open has Attempt set too, so the probes above cover it.
 		// Fall through to the most recent open for the base.
 	}
 	var best *openReview
@@ -770,10 +792,17 @@ func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) *openReview {
 
 func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
 	if ev.SpanID != "" {
-		k := openKey{base: base, spanID: ev.SpanID, hasSpan: true}
+		k := openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: true}
 		if o, ok := t.open[k]; ok {
 			delete(t.open, k)
 			return k, o, true
+		}
+		if ev.Attempt != 0 {
+			k = openKey{base: base, spanID: ev.SpanID, hasSpan: true}
+			if o, ok := t.open[k]; ok {
+				delete(t.open, k)
+				return k, o, true
+			}
 		}
 	}
 	if ev.Attempt != 0 {
@@ -914,13 +943,18 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	if ev.Tokens <= o.tokens && ev.Thinking <= o.thinking {
 		return
 	}
+	if !o.labelsSet {
+		o.agent = agentLabel(ev.Agent)
+		o.review = reviewName(ev.Review)
+		o.labelsSet = true
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// Register the growing attempt's span under each token point it feeds:
 	// endReview registers under the status point, so a token series keyed
 	// by type would never find its exemplar in lastSpan by its own key.
 	if ev.Tokens > o.tokens {
-		p := point{agentLabel(ev.Agent), reviewName(ev.Review), "output"}
+		p := point{o.agent, o.review, "output"}
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Tokens, o.tokens))
 		o.tokens = ev.Tokens
 		if o.spanID != "" {
@@ -931,7 +965,7 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 		}
 	}
 	if ev.Thinking > o.thinking {
-		p := point{agentLabel(ev.Agent), reviewName(ev.Review), "thinking"}
+		p := point{o.agent, o.review, "thinking"}
 		t.tokens[p] = saturatingAdd64(t.tokens[p], saturatingDelta64(ev.Thinking, o.thinking))
 		o.thinking = ev.Thinking
 		if o.spanID != "" {
@@ -965,11 +999,16 @@ func saturatingAdd64(a, b int64) int64 {
 }
 
 func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
+	if !o.labelsSet {
+		o.agent = agentLabel(ev.Agent)
+		o.review = reviewName(ev.Review)
+		o.labelsSet = true
+	}
 	t.addTokens(o, ev)
 	attrs := []kv{
 		str("gen_ai.operation.name", "invoke_agent"),
-		str("gen_ai.agent.name", agentLabel(ev.Agent)),
-		str("gauntlet.review", reviewName(ev.Review)),
+		str("gen_ai.agent.name", o.agent),
+		str("gauntlet.review", o.review),
 		num("gauntlet.attempt", int64(ev.Attempt)),
 		num("gauntlet.loop", int64(ev.Loop)),
 		str("gauntlet.status", string(ev.Status)),
@@ -995,7 +1034,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	}
 	s := span{
 		TraceID: t.traceID, SpanID: o.spanID, ParentSpanID: t.runSpanID, TraceState: t.traceState,
-		Name: "invoke_agent " + agentLabel(ev.Agent), Kind: spanKindInternal,
+		Name: "invoke_agent " + o.agent, Kind: spanKindInternal,
 		Start: nanos(o.start), End: nanos(ev.Time), Attributes: attrs,
 	}
 	if ev.Status.Failed() {
@@ -1005,7 +1044,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 		}
 		s.Status = st
 	}
-	p := point{agentLabel(ev.Agent), reviewName(ev.Review), string(ev.Status)}
+	p := point{o.agent, o.review, string(ev.Status)}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.queue(s)
@@ -1379,14 +1418,36 @@ func refuseRedirect(req *http.Request, via []*http.Request) error {
 }
 
 type kv struct {
-	Key   string            `json:"key"`
-	Value map[string]string `json:"value"`
+	Key   string  `json:"key"`
+	Value kvValue `json:"value"`
 }
 
-func str(k, v string) kv { return kv{k, map[string]string{"stringValue": v}} }
+// kvValue encodes an OTLP/JSON AnyValue without allocating a map per attribute.
+type kvValue struct {
+	StringValue string
+	IntValue    string
+	isInt       bool
+}
+
+func (v kvValue) MarshalJSON() ([]byte, error) {
+	if v.isInt {
+		b := make([]byte, 0, len(`{"intValue":""}`)+len(v.IntValue))
+		b = append(b, `{"intValue":"`...)
+		b = append(b, v.IntValue...)
+		b = append(b, `"}`...)
+		return b, nil
+	}
+	return json.Marshal(struct {
+		StringValue string `json:"stringValue"`
+	}{v.StringValue})
+}
+
+func str(k, v string) kv { return kv{Key: k, Value: kvValue{StringValue: v}} }
 
 // num encodes an int64 as OTLP/JSON does: a decimal string.
-func num(k string, v int64) kv { return kv{k, map[string]string{"intValue": strconv.FormatInt(v, 10)}} }
+func num(k string, v int64) kv {
+	return kv{Key: k, Value: kvValue{IntValue: strconv.FormatInt(v, 10), isInt: true}}
+}
 
 type span struct {
 	TraceID      string      `json:"traceId"`

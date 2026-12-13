@@ -38,12 +38,13 @@ type openLoop struct {
 // slowest one is done. Which lane runs a review is still position%Jobs in
 // that loop's seeded schedule. Guarded by Runner.pendingMu.
 type rolling struct {
-	queue   []laneItem // opened and not started, in loop then schedule order
-	running []laneItem
-	open    map[int]*openLoop
-	jobs    int           // slot numbering for the handoff
-	next    int           // the next loop to open
-	wake    chan struct{} // closed and replaced whenever a waiting lane should look again
+	queue         []laneItem // opened and not started, in loop then schedule order
+	running       []laneItem
+	open          map[int]*openLoop
+	jobs          int           // slot numbering for the handoff
+	next          int           // the next loop to open
+	policyOpening bool          // a lane is sampling policyLoopStart for next outside pendingMu
+	wake          chan struct{} // closed and replaced whenever a waiting lane should look again
 }
 
 // wakeLanes makes every lane waiting in nextFor look at the queue again.
@@ -97,14 +98,30 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 				openLane = 0
 			}
 			track := r.tracksUnchangedLoops()
-			if track && ro.next > nextLoopNo(r.Loops()) {
+			if track && (ro.next > nextLoopNo(r.Loops()) || ro.policyOpening) {
 				r.pendingMu.Unlock()
 				r.waitSchedule(ctx, wake, time.Time{})
 				continue
 			}
+			var policyBefore string
+			if track && r.canOpenNextLocked(openLane) {
+				targetLoop := ro.next
+				ro.policyOpening = true
+				r.pendingMu.Unlock()
+				policyBefore = r.policyLoopStart(ctx, targetLoop)
+				r.pendingMu.Lock()
+				ro.policyOpening = false
+				if ctx.Err() != nil || r.soft.Load() || r.finish.Load() {
+					r.wakeLanesLocked()
+					r.pendingMu.Unlock()
+					break
+				}
+			}
 			loopNo, opened := r.openNextLocked(openLane)
 			if opened && track {
-				ro.open[loopNo].policyBefore = r.policyLoopStart(ctx, loopNo)
+				ro.open[loopNo].policyBefore = policyBefore
+			} else if track {
+				r.wakeLanesLocked()
 			}
 			wait := r.live.lanes && (len(ro.open)+len(ro.queue)+len(ro.running) > 0 ||
 				r.canOpenLocked(ro.next) && r.perLoopLocked() == 0)
@@ -187,28 +204,37 @@ func (r *Runner) overlapLocked(i int) bool {
 
 const maxOpenRollingLoops = 2 // one loop of lookahead
 
-func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
+func (r *Runner) canOpenNextLocked(lane int) bool {
 	ro := r.roll
-	loopNo = ro.next
+	loopNo := ro.next
 	if !r.canOpenLocked(loopNo) || lane >= r.laneExitWidth() {
-		return 0, false
+		return false
 	}
 	if r.live.lanes {
 		if len(ro.open) >= maxOpenRollingLoops {
-			return 0, false
+			return false
 		}
 		if latest := ro.open[loopNo-1]; latest != nil && latest.left > 0 && lane >= latest.width {
-			return 0, false
+			return false
 		}
 		// Do not accumulate loops behind a paused item while another lane
 		// keeps finding work. Existing open loops can still drain.
 		now := r.now()
 		for _, q := range ro.queue {
 			if paused, _ := r.live.reviews[q.review].pauseAt(now); paused && !r.splitStartedLocked(q) {
-				return 0, false
+				return false
 			}
 		}
 	}
+	return true
+}
+
+func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
+	if !r.canOpenNextLocked(lane) {
+		return 0, false
+	}
+	ro := r.roll
+	loopNo = ro.next
 	order := r.orderLocked(loopNo)
 	ro.jobs = max(r.cfg.Jobs, 1)
 	ro.open[loopNo] = &openLoop{start: r.now()}

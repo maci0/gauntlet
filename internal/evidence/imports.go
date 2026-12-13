@@ -124,19 +124,23 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	if ext == ".go" {
 		// A partial AST preserves complete imports and top-level declarations
 		// before a cut-off body. Comments and strings never become declarations.
-		// SkipObjectResolution drops the deprecated resolver pass: this scan
-		// reads only file.Imports, decl names and value literals (all built
-		// before resolution), so the resolver's per-file AST walk and its
-		// scope/object allocations bought nothing. AllErrors keeps the
-		// partial-AST behaviour on a head cut mid-declaration.
-		file, _ := parser.ParseFile(token.NewFileSet(), "", head, parser.AllErrors|parser.SkipObjectResolution)
+		// When declarations cannot establish any unset mark, ImportsOnly stops
+		// parsing after the import block instead of walking the full head.
+		// SkipObjectResolution drops the deprecated resolver pass on full
+		// parses; AllErrors keeps partial-AST behaviour on truncated heads.
+		needDecls := !isTest && ((s.mark["library"] == 0 && filepath.Dir(rel) == ".") || (s.mark["release"] == 0 && bytes.IndexByte(head, '=') >= 0))
+		mode := parser.ImportsOnly | parser.AllErrors
+		if needDecls {
+			mode = parser.AllErrors | parser.SkipObjectResolution
+		}
+		file, _ := parser.ParseFile(token.NewFileSet(), "", head, mode)
 		if file != nil {
 			for _, spec := range file.Imports {
 				if module, err := strconv.Unquote(spec.Path.Value); err == nil {
 					importedFolded(s, rel, module, inFixture)
 				}
 			}
-			if !isTest {
+			if needDecls {
 				publicRoot := file.Name.Name != "main" && filepath.Dir(rel) == "."
 				for _, decl := range file.Decls {
 					if fn, ok := decl.(*ast.FuncDecl); publicRoot && ok && fn.Name.IsExported() {
@@ -177,9 +181,11 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	// Skip standalone block comments and docstrings before considering imports.
 	// Filtered lines keep their bytes in a head-sized buffer: grow-on-append
 	// paid a reallocation copy per file, and the kept code never exceeds the
-	// head. The whole pass runs on bytes: string(head) copied the 4 KiB head
-	// per file only to split it back into lines.
-	code := make([]byte, 0, len(head))
+	// head. Python is scanned line-by-line and never appends to code.
+	var code []byte
+	if ext != ".py" {
+		code = make([]byte, 0, len(head))
+	}
 	var quoted []byte
 	for line := range bytes.SplitSeq(head, impNewline) {
 		trim := bytes.TrimSpace(line)
@@ -232,6 +238,9 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 			code = append(code, line...)
 			code = append(code, '\n')
 		}
+	}
+	if ext == ".py" {
+		return
 	}
 	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(code) && moduleVersion.Match(code) {
 		s.mark["release"] = 1

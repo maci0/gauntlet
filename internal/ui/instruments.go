@@ -4,8 +4,8 @@
 package ui
 
 import (
-	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -36,14 +36,6 @@ var brailleSuffix = func() (t [5]int) {
 	return t
 }()
 
-// dot is one rendered chart cell: the step of the ramp it was drawn in and the
-// glyph that step produces. A cell holding no step is the one thing that means
-// "not drawn yet".
-type dot struct {
-	step  int
-	glyph string
-}
-
 // chart renders a series as a braille dot matrix. Every cell is a 2x4 dot
 // grid, and every pattern it draws sets both columns (brailleSuffix), so
 // the extra resolution is vertical: a w by h chart draws w columns by h*4
@@ -55,11 +47,125 @@ func chart(vals []float64, w, h int) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	// The tail window tailCols materializes, taken inline: the column
-	// loop below reads off+index directly instead of calling tailWindow's
-	// closure once per column (chart runs per lane plus the activity
-	// strip every frame). Zero padding and cleanSample are verbatim:
-	// cx < off is the closure's 0, and cleanSample(0) is 0.
+	if h == 1 {
+		var row strings.Builder
+		writeChart1(&row, vals, w)
+		return row.String()
+	}
+	glyphs := chartGlyphTable()
+	cellBytes := max(len(glyphs[0][1]), 1)
+	var b strings.Builder
+	b.Grow(h*(w*cellBytes+1) - 1)
+	var levelsBuf [256]float64
+	var stepsBuf [256]uint8
+	levels, steps := prepareChartCols(vals, w, h, levelsBuf[:], stepsBuf[:])
+	dotH := h * 4
+	for cy := range h {
+		if cy > 0 {
+			b.WriteByte('\n')
+		}
+		writeChartRow(&b, glyphs, levels, steps, w, float64(dotH-cy*4), cy == h-1)
+	}
+	return b.String()
+}
+
+func prepareChartCols(vals []float64, w, h int, levelsBuf []float64, stepsBuf []uint8) ([]float64, []uint8) {
+	vs := vals
+	if len(vs) > w {
+		vs = vs[len(vs)-w:]
+	}
+	peak := 0.0
+	for _, v := range vs {
+		if v > peak && !math.IsInf(v, 0) {
+			peak = v
+		}
+	}
+	if peak <= 0 {
+		peak = 1
+	}
+	var levels []float64
+	var steps []uint8
+	if w <= len(levelsBuf) {
+		levels = levelsBuf[:w]
+		steps = stepsBuf[:w]
+		clear(levels)
+		clear(steps)
+	} else {
+		levels = make([]float64, w)
+		steps = make([]uint8, w)
+	}
+	off := w - len(vs)
+	dotH := float64(h * 4)
+	for cx := off; cx < w; cx++ {
+		sample := cleanSample(vs[cx-off])
+		frac := clamp01(sample / peak)
+		levels[cx] = frac * dotH
+		steps[cx] = uint8(heatIndex(frac))
+	}
+	return levels, steps
+}
+
+func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][5]string, levels []float64, steps []uint8, w int, rowBase float64, isBottom bool) {
+	for cx := range w {
+		lit := 4 - clampi(int(math.Ceil(rowBase-levels[cx])), 0, 4)
+		if lit == 0 {
+			if !isBottom {
+				out.WriteByte(' ')
+				continue
+			}
+			out.WriteString(glyphs[len(heatSteps)][1])
+			continue
+		}
+		out.WriteString(glyphs[steps[cx]][lit])
+	}
+}
+
+// writeChartPanelRows writes up to min(innerH, maxRows) framed activity chart
+// rows directly into out, each terminated by '\n', avoiding intermediate row
+// strings and slice allocations on every dashboard frame.
+func writeChartPanelRows(out *strings.Builder, f *frameParts, vals []float64, innerW, innerH, maxRows int) int {
+	if innerH < 0 {
+		innerH = 0
+	}
+	limit := min(innerH, maxRows)
+	if limit <= 0 {
+		return 0
+	}
+	if innerW <= 0 {
+		for range limit {
+			writeFrameRow(out, f, "", 0)
+			out.WriteByte('\n')
+		}
+		return limit
+	}
+	glyphs := chartGlyphTable()
+	var levelsBuf [256]float64
+	var stepsBuf [256]uint8
+	levels, steps := prepareChartCols(vals, innerW, innerH, levelsBuf[:], stepsBuf[:])
+	dotH := innerH * 4
+	for cy := range limit {
+		out.WriteString(f.left)
+		writeChartRow(out, glyphs, levels, steps, innerW, float64(dotH-cy*4), cy == innerH-1)
+		out.WriteString(f.right)
+		out.WriteByte('\n')
+	}
+	return limit
+}
+
+// writeChart1 writes a single-row sparkline directly into b without allocating
+// an intermediate string.
+func writeChart1(b *strings.Builder, vals []float64, w int) {
+	writeChart1Limit(b, vals, w, w)
+}
+
+// writeChart1Limit writes up to min(w, maxCols) columns of a w-column
+// single-row sparkline directly into b, keeping the same window and peak
+// scaling as writeChart1(b, vals, w).
+func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
+	limit := min(w, maxCols)
+	if limit <= 0 {
+		return
+	}
 	vs := vals
 	if len(vs) > w {
 		vs = vs[len(vs)-w:]
@@ -74,75 +180,24 @@ func chart(vals []float64, w, h int) string {
 		peak = 1
 	}
 	off := w - len(vs)
-	dotH := h * 4
-	// One lookup of the glyph table for the whole chart, not one per cell.
 	glyphs := chartGlyphTable()
-
-	// A braille cell is eight dots, so a rendered glyph for one is fixed once
-	// the color is known. The table is a local array rather than a map: chart
-	// runs once per lane plus once for the activity strip on every frame, and
-	// a map keyed by the formatted color would allocate and hash a string for
-	// each of its cells.
-	// A data cell's step repeats below the first lit cell of its column, and
-	// the baseline is drawn only in the last row, so one slot per lit count
-	// is shared state: a cold column (step 0) serving the baseline slot
-	// (step len(heatSteps)) overwrites a glyph the previous column may
-	// still need. One slot per step instead, keyed by the same pair the
-	// glyph table is indexed by, so a hit needs no step check at all.
-	var cache [len(heatSteps) + 1][len(brailleSuffix)]dot
-	rows := make([]strings.Builder, h)
-	// The column's fraction, level, and drawn step are the same for every row
-	// of that column, so the walk is column by column and derives them once.
-	// The activity strip is the frame's widest chart, and asking for them per
-	// cell asked h times for the same division and the same ramp step.
-	for cx := range w {
+	cellBytes := max(len(glyphs[0][1]), 1)
+	b.Grow(limit * cellBytes)
+	for cx := range limit {
 		sample := 0.0
 		if cx >= off {
 			sample = cleanSample(vs[cx-off])
 		}
 		frac := clamp01(sample / peak)
-		level := frac * float64(dotH)
-		// step is the index of the color a data cell of this column is drawn
-		// in: the heat ramp's for data, the track for the unlit baseline.
-		step := heatIndex(frac)
-		// rowBase is dotH-cy*4, stepped down by four per row as the row
-		// descends, so the inner loop carries it instead of recomputing the
-		// descent. Set beside lit, before any continue, so an unlit cell
-		// cannot strand it.
-		rowBase := dotH
-		for cy := range h {
-			// Sub-row sr lights when dotH-(cy*4+sr) <= level, that is when
-			// sr >= dotH-cy*4-level, so the lit run is the sub-rows from
-			// that bound to the cell's last.
-			lit := 4 - clampi(int(math.Ceil(float64(rowBase)-level)), 0, 4)
-			rowBase -= 4
-			pattern := brailleSuffix[lit]
-			cellStep := step
-			if pattern == 0 {
-				if cy != h-1 {
-					rows[cy].WriteByte(' ')
-					continue
-				}
-				// Unlit baseline grid: dim, several times fainter than data,
-				// but still a readable stroke (3:1), not near-invisible.
-				pattern, lit = brailleSuffix[1], 1
-				cellStep = len(heatSteps)
-			}
-			d := &cache[cellStep][lit]
-			if d.glyph == "" {
-				// Keyed by step and lit count, so an empty glyph is the
-				// only miss: every pattern the table holds renders to a
-				// non-empty string.
-				*d = dot{step: cellStep, glyph: glyphs[cellStep][pattern]}
-			}
-			rows[cy].WriteString(d.glyph)
+		level := frac * 4.0
+		lit := 4 - clampi(int(math.Ceil(4.0-level)), 0, 4)
+		cellStep := heatIndex(frac)
+		if lit == 0 {
+			lit = 1
+			cellStep = len(heatSteps)
 		}
+		b.WriteString(glyphs[cellStep][lit])
 	}
-	out := make([]string, h)
-	for i := range rows {
-		out[i] = rows[i].String()
-	}
-	return strings.Join(out, "\n")
 }
 
 // cleanSample folds one series value to its drawn form: non-finite and
@@ -237,6 +292,25 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 	return styled(on, meterFillRun(filled)) + renderPalette(paletteTrack, meterTrackRun(w-filled))
 }
 
+func writeMeterEntry(b *strings.Builder, pal *[paletteStyleCount]plainFormat, frac float64, w int, on styledEntry) {
+	if w < 3 {
+		w = 3
+	}
+	frac = clamp01(frac)
+	filled := int(frac*float64(w) + 0.5)
+	filled = max(0, min(filled, w))
+	if filled == 0 {
+		writePaletteWith(b, pal, paletteTrack, meterTrackRun(w))
+		return
+	}
+	if filled == w {
+		writeStyledEntry(b, on, meterFillRun(w))
+		return
+	}
+	writeStyledEntry(b, on, meterFillRun(filled))
+	writePaletteWith(b, pal, paletteTrack, meterTrackRun(w-filled))
+}
+
 // meterFillRun and meterTrackRun are the two segment runs a meter draws,
 // rendered once per run length the meters use. Widths are fixed by the lane
 // tiers (3..12) and the budget meter (10), and a request past the table
@@ -277,6 +351,13 @@ var meterTrackRuns = func() (t [13]string) {
 
 // statusGlyph is the review grid's cell: one column, one meaning.
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
+	g, c := statusGlyphAdaptive(s)
+	return g, c
+}
+
+// statusGlyphAdaptive returns the glyph and concrete AdaptiveColor without
+// boxing into lipgloss.TerminalColor.
+func statusGlyphAdaptive(s runner.Status) (string, lipgloss.AdaptiveColor) {
 	switch s {
 	case statusPending:
 		// Pending is real state, not chrome: the glyph reads at text
@@ -312,6 +393,34 @@ func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
 	}
 }
 
+// appendRate appends fmtRate(v) to dst using strconv.AppendFloat so callers
+// formatting into a stack buffer avoid fmt.Sprintf allocations.
+func appendRate(dst []byte, v float64) []byte {
+	switch {
+	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
+		return append(dst, "n/a"...)
+	case v >= 999_950_000:
+		// Past here the k figure needs seven digits before the point
+		// (a replayed 1<<40-token report over the half-second rate
+		// window reads 2199023255.6k): scale on so the figure stays
+		// dashboard-width instead of pushing its column out.
+		dst = strconv.AppendFloat(dst, v/1e9, 'f', 1, 64)
+		return append(dst, 'G')
+	case v >= 999_950:
+		dst = strconv.AppendFloat(dst, v/1e6, 'f', 1, 64)
+		return append(dst, 'M')
+	case v >= 999.5:
+		dst = strconv.AppendFloat(dst, v/1000, 'f', 1, 64)
+		return append(dst, 'k')
+	case v >= 100:
+		return strconv.AppendFloat(dst, v, 'f', 0, 64)
+	case v < 0.05:
+		return append(dst, "<0.1"...)
+	default:
+		return strconv.AppendFloat(dst, v, 'f', 1, 64)
+	}
+}
+
 // fmtRate formats a tokens-per-second figure compactly. The .0f branch is
 // bounded below 999.5 -- not 1000 -- so a figure that rounds to 1000 there
 // prints as "1.0k" instead of a unitless "1000" beside the "1.5k" figures
@@ -323,23 +432,11 @@ func fmtRate(v float64) string {
 	switch {
 	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
 		return "n/a"
-	case v >= 999_950_000:
-		// Past here the k figure needs seven digits before the point
-		// (a replayed 1<<40-token report over the half-second rate
-		// window reads 2199023255.6k): scale on so the figure stays
-		// dashboard-width instead of pushing its column out.
-		return fmt.Sprintf("%.1fG", v/1e9)
-	case v >= 999_950:
-		return fmt.Sprintf("%.1fM", v/1e6)
-	case v >= 999.5:
-		return fmt.Sprintf("%.1fk", v/1000)
-	case v >= 100:
-		return fmt.Sprintf("%.0f", v)
 	case v < 0.05:
 		return "<0.1"
-	default:
-		return fmt.Sprintf("%.1f", v)
 	}
+	var buf [32]byte
+	return string(appendRate(buf[:0], v))
 }
 
 func clamp01(v float64) float64 {

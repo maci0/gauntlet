@@ -124,16 +124,58 @@ var skipDirs = map[string]bool{
 // skipDir applies equally to git listings and walks. Versioned MSVC installs
 // contain the compiler's headers and examples, not the application's source.
 func skipDir(name string) bool {
-	name = foldKey(name)
 	if skipDirs[name] {
 		return true
 	}
+	hasUpper := false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 0x80 {
+			folded := foldKey(name)
+			return skipDirs[folded] || isMSVCVersion(folded)
+		}
+		if 'A' <= c && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return isMSVCVersion(name)
+	}
+	if len(name) <= 32 {
+		var buf [32]byte
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		b := buf[:len(name)]
+		return skipDirs[string(b)] || isMSVCVersionBytes(b)
+	}
+	folded := foldKey(name)
+	return skipDirs[folded] || isMSVCVersion(folded)
+}
+
+func isMSVCVersion(name string) bool {
 	version, msvc := strings.CutPrefix(name, "msvc")
 	if !msvc || version == "" {
 		return false
 	}
 	for i := 0; i < len(version); i++ {
 		if version[i] < '0' || version[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isMSVCVersionBytes(b []byte) bool {
+	if len(b) < 5 || b[0] != 'm' || b[1] != 's' || b[2] != 'v' || b[3] != 'c' {
+		return false
+	}
+	for i := 4; i < len(b); i++ {
+		if b[i] < '0' || b[i] > '9' {
 			return false
 		}
 	}
@@ -177,6 +219,10 @@ type markEntry struct {
 	// counted kinds are recorded once per file, up to langMinFiles files, so a
 	// rule can ask how much of the tree spells them.
 	counted bool
+	// kindID is 1..64 for built-in says kinds (assigned at init) so
+	// markFoundBucketed can track satisfied kinds in a uint64 bitmask;
+	// 0 for declared or test-constructed marks.
+	kindID uint8
 }
 
 // countedKinds are the mark kinds a rule weighs by how many files spell them:
@@ -490,6 +536,42 @@ var marks = []markEntry{
 	mark("hyperfine -", "benchmark"), mark("hyperfine '", "benchmark"), mark("hyperfine \"", "benchmark"),
 }
 
+// Built-in mark metadata and default buckets computed once at init: assigning
+// each built-in says kind a dense ID (1..64) lets markFoundBucketed track
+// satisfied kinds in a uint64 bitmask instead of querying s.mark per needle,
+// and precomputing defaultWantedBuckets/defaultInTestsBuckets avoids re-bucketing
+// ~580 marks on every scan with no declared marks.
+var (
+	builtinKindID         map[string]uint8
+	builtinKindCounted    uint64
+	defaultWantedBuckets  markBuckets
+	defaultInTestsBuckets markBuckets
+	emptyMarkBuckets      markBuckets
+)
+
+func init() {
+	builtinKindID = make(map[string]uint8, 64)
+	var nextID uint8
+	for i := range marks {
+		says := marks[i].says
+		id, ok := builtinKindID[says]
+		if !ok {
+			if nextID >= 64 {
+				panic("evidence: more than 64 built-in mark kinds")
+			}
+			nextID++
+			id = nextID
+			builtinKindID[says] = id
+			if countedKinds[says] {
+				builtinKindCounted |= uint64(1) << (id - 1)
+			}
+		}
+		marks[i].kindID = id
+	}
+	defaultWantedBuckets = bucketMarks(marks)
+	defaultInTestsBuckets = bucketMarks(withoutProgramKinds(marks))
+}
+
 // signals is what one pass over a tree found. Counts, not booleans: how much
 // of a thing there is decides whether its reviews are worth proposing.
 type signals struct {
@@ -529,13 +611,15 @@ type signals struct {
 }
 
 type ruleCache struct {
-	benchSet, bench        bool
-	skeSet, ske            bool
-	promptSet, promptFiles bool
-	cfgSet, cfg            bool
-	shaderSet              bool
-	shaderVal              float64
-	drawsSet, draws        bool
+	benchSet, bench         bool
+	benchNameSet, benchName bool
+	specsNameSet, specsName bool
+	skeSet, ske             bool
+	promptSet, promptFiles  bool
+	cfgSet, cfg             bool
+	shaderSet               bool
+	shaderVal               float64
+	drawsSet, draws         bool
 }
 
 // owned is the tree as the shader, texture and art rules count it.
@@ -805,6 +889,18 @@ const (
 	buildSizeMinGo = 200
 )
 
+func isBenchFileName(name string) bool {
+	return name == "bench_test.go" || strings.HasSuffix(name, "_bench_test.go") || name == "benchmark_test.go" ||
+		name == "benchmarks_test.go" || strings.HasSuffix(name, "_benchmark_test.go") || strings.HasSuffix(name, "_bench.rs") ||
+		strings.HasSuffix(name, "_benchmark.py") || strings.HasSuffix(name, ".bench.ts") ||
+		strings.HasSuffix(name, ".bench.js") || strings.HasPrefix(name, "bench_") && strings.HasSuffix(name, ".py")
+}
+
+func isSpecFileName(name string) bool {
+	return strings.HasPrefix(name, "adr-") || strings.HasPrefix(name, "rfc-") ||
+		strings.HasSuffix(name, "-adr.md") || strings.HasSuffix(name, ".prd.md") || name == "requirements.md"
+}
+
 // The predicates several rules share.
 var (
 	// hasBenchmarks is a benchmark suite: its directory, a benchmark source's
@@ -815,13 +911,14 @@ var (
 		}
 		found := s.anyPath("bench", "benches", "benchmark", "benchmarks") || s.anyName("asv.conf.json", "locustfile.py") || s.anyMark("benchmark")
 		if !found {
-			for name := range s.name {
-				if name == "bench_test.go" || strings.HasSuffix(name, "_bench_test.go") || name == "benchmark_test.go" ||
-					name == "benchmarks_test.go" || strings.HasSuffix(name, "_benchmark_test.go") || strings.HasSuffix(name, "_bench.rs") ||
-					strings.HasSuffix(name, "_benchmark.py") || strings.HasSuffix(name, ".bench.ts") ||
-					strings.HasSuffix(name, ".bench.js") || strings.HasPrefix(name, "bench_") && strings.HasSuffix(name, ".py") {
-					found = true
-					break
+			if s.rules != nil && s.rules.benchNameSet {
+				found = s.rules.benchName
+			} else {
+				for name := range s.name {
+					if isBenchFileName(name) {
+						found = true
+						break
+					}
 				}
 			}
 		}
@@ -1012,12 +1109,20 @@ var fastRules = []rule{
 		if s.anyPath("docs/adr", "docs/decisions", "docs/rfcs", "docs/specs") {
 			return true
 		}
+		if s.rules != nil && s.rules.specsNameSet {
+			return s.rules.specsName
+		}
+		found := false
 		for name := range s.name {
-			if strings.HasPrefix(name, "adr-") || strings.HasPrefix(name, "rfc-") || strings.HasSuffix(name, "-adr.md") || strings.HasSuffix(name, ".prd.md") || name == "requirements.md" {
-				return true
+			if isSpecFileName(name) {
+				found = true
+				break
 			}
 		}
-		return false
+		if s.rules != nil {
+			s.rules.specsNameSet, s.rules.specsName = true, found
+		}
+		return found
 	}), []string{"specs-review"}},
 	{"compiled code where speed is visible", weightNormal, lang(".c", ".cc", ".cpp", ".rs", ".go", ".zig"),
 		[]string{"perf-review"}},
@@ -1435,15 +1540,26 @@ func historyWeight(h journal.ReviewHistory) float64 {
 // as evidence of absence. Reviews joins it with the history read's error so
 // one message covers everything this pass had to assume.
 func scan(dir string, declared []string, now func() time.Time) (signals, error) {
-	s := signals{
-		ext: map[string]int{}, name: map[string]bool{},
-		path: map[string]bool{}, mark: map[string]int{}, hot: map[string]int{}, own: map[string]int{},
-		rules: &ruleCache{},
-	}
 	root := filepath.Clean(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), churnTimeout)
 	defer cancel()
 	paths, repo, err := listTree(ctx, root)
+	n := min(len(paths), scanMaxFiles)
+	s := signals{
+		ext:  make(map[string]int),
+		name: make(map[string]bool, n),
+		path: make(map[string]bool, n),
+		mark: make(map[string]int),
+		hot:  make(map[string]int),
+		own:  make(map[string]int),
+		rules: &ruleCache{
+			skeSet:       true,
+			promptSet:    true,
+			cfgSet:       true,
+			benchNameSet: true,
+			specsNameSet: true,
+		},
+	}
 	for _, rel := range paths {
 		if s.files >= scanMaxFiles {
 			break
@@ -1519,14 +1635,14 @@ func record(s *signals, rel string) {
 		s.goTests = s.goTests || base == "go.mod"
 		s.rustTests = s.rustTests || base == "cargo.toml"
 	}
-	if isTestFile(base) {
+	if kinds.named {
 		s.tests = true
 	}
 	s.name[base] = true
 	s.path[lower] = true
 	// Walking the segments backwards records every ancestor path and
-	// its base in one scan; path.Dir+path.Base per level rescanned the
-	// tail and rebuilt each prefix string.
+	// its base in one scan; once an ancestor is already recorded, all
+	// of its ancestors were recorded with it.
 	for rest := lower; ; {
 		i := strings.LastIndexByte(rest, '/')
 		if i < 0 {
@@ -1536,6 +1652,10 @@ func record(s *signals, rel string) {
 		if dir == "" {
 			dir = "/"
 		}
+		if s.path[dir] {
+			s.path[pathBaseOf(dir)] = true
+			break
+		}
 		s.path[dir] = true
 		s.path[pathBaseOf(dir)] = true
 		if dir == "/" {
@@ -1544,6 +1664,23 @@ func record(s *signals, rel string) {
 		rest = dir
 	}
 	ext := fileExt(base)
+	if s.rules != nil {
+		if !s.rules.ske && strings.HasSuffix(base, "_ske.json") {
+			s.rules.ske = true
+		}
+		if !s.rules.promptFiles && strings.HasSuffix(base, "-review.md") {
+			s.rules.promptFiles = true
+		}
+		if !s.rules.cfg && ext == ".cfg" && base != "setup.cfg" {
+			s.rules.cfg = true
+		}
+		if !s.rules.benchName && isBenchFileName(base) {
+			s.rules.benchName = true
+		}
+		if !s.rules.specsName && isSpecFileName(base) {
+			s.rules.specsName = true
+		}
+	}
 	// The sample test is the classifyPath verdicts above, asked
 	// only when one of the two consumers needs it.
 	isSample := func() bool { return kinds.fixture || kinds.testFile || kinds.carried }
@@ -1689,11 +1826,18 @@ func headText(b []byte) []byte {
 // overwhelmingly ASCII and bytes.ToLower would allocate a fresh buffer per
 // file; folding in place keeps the peek allocation-free after startup.
 func asciiFold(dst, b []byte) []byte {
-	for _, c := range b {
+	if len(b) == 0 {
+		return dst
+	}
+	off := len(dst)
+	dst = slices.Grow(dst, len(b))[:off+len(b)]
+	out := dst[off:]
+	_ = out[len(b)-1]
+	for i, c := range b {
 		if 'A' <= c && c <= 'Z' {
 			c += 'a' - 'A'
 		}
-		dst = append(dst, c)
+		out[i] = c
 	}
 	return dst
 }
@@ -1703,6 +1847,13 @@ func asciiFold(dst, b []byte) []byte {
 // rooted at the reviewed tree, so a FIFO or escaping path is skipped.
 // Imports and package fields share the same file/head budget as literal marks.
 func peek(root string, paths []string, s *signals, declared []string) error {
+	// Filter to peekable files before sorting: non-peekable files (images,
+	// docs, data, lockfiles) are never opened, so keeping them in paths
+	// paid UCA collation over up to scanMaxFiles entries only to skip them.
+	paths = slices.DeleteFunc(paths, func(rel string) bool {
+		name := foldKey(pathBaseOf(filepath.ToSlash(rel)))
+		return !sourceExts[fileExt(name)] && !manifestNames[name] && !testConfig(name) && !buildFileNames[name]
+	})
 	// One canonical order for the head budget: the git listing's order
 	// and a walk's order name different first files, and spending
 	// peekMaxFiles in listing order reads different heads for one tree,
@@ -1720,16 +1871,26 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		return fmt.Errorf("cannot open %s to read its files: %w", root, err)
 	}
 	defer dir.Close()
-	wanted := markSearch(declared)
-	inTests := withoutProgramKinds(wanted)
-	// Bucketed once per scan: markFoundBucketed gates each needle on its
-	// first byte appearing in the head, so a 4 KiB head pays one present[]
-	// pass instead of a whole-head bytes.Index per table entry (~580).
-	wantedBuckets := bucketMarks(wanted)
-	inTestsBuckets := bucketMarks(inTests)
-	declaredOnlyBuckets := bucketMarks(wanted[len(marks):])
+	// Bucketed once per scan (or reused from init when declared is empty):
+	// markFoundBucketed gates each needle on its first two bytes appearing
+	// in the head, passed by pointer to avoid copying ~6 KiB per file.
+	var wantedBuckets, inTestsBuckets, declaredOnlyBuckets *markBuckets
+	if len(declared) == 0 {
+		wantedBuckets = &defaultWantedBuckets
+		inTestsBuckets = &defaultInTestsBuckets
+		declaredOnlyBuckets = &emptyMarkBuckets
+	} else {
+		wanted := markSearch(declared)
+		wb := bucketMarks(wanted)
+		itb := bucketMarks(withoutProgramKinds(wanted))
+		dob := bucketMarks(wanted[len(marks):])
+		wantedBuckets = &wb
+		inTestsBuckets = &itb
+		declaredOnlyBuckets = &dob
+	}
 	buf := make([]byte, peekBytes)
 	scratch := make([]byte, peekBytes)
+	maskBuf := make([]byte, peekBytes)
 	read := 0
 	for _, rel := range paths {
 		if read >= peekMaxFiles {
@@ -1775,18 +1936,18 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		// One classifyPath walk serves the fixture gate, the test
 		// marks and every program-data verdict below.
 		kinds := classifyPath(rel, lower)
-		// A settled domain scan reads nothing more from this head, so the
-		// mask testSignals builds for it is dead work: pass a flag instead
-		// of a mask the domain scan will not use. domPath is the one
-		// domainPath verdict peek shares with both domainSettled checks
-		// below; it was re-evaluated per check over the same lowered path.
-		domPath := domainPath.MatchString(lower)
-		var code []byte
-		if !legacy || !domainSettled(s, domPath) {
-			code = testSignalsFolded(s, head, name, ext, isTest, kinds)
-		} else {
-			code = domainMask(s, head, ext, isTest, kinds)
+		// Gate domainPath on eligible non-test source files: manifests,
+		// build files, scripts, fixtures, and test files never enter
+		// domainSignalsFolded, so evaluating domainPath or keeping a mask
+		// for them buys nothing.
+		domEligible := sourceExts[ext] && ext != ".sql" && ext != ".sh" && ext != ".bash" && ext != ".zsh" &&
+			!kinds.fixture && !isTest
+		domPath := false
+		if domEligible {
+			domPath = isDomainPath(lower)
 		}
+		needDomain := domEligible && !domainSettled(s, domPath)
+		code := testSignalsFolded(s, head, maskBuf, name, ext, isTest, kinds, needDomain)
 		if buildFile && !legacy {
 			// A Make or Meson head is build configuration, not code: record the
 			// markers it spells (an instruction-set flag above all) without
@@ -1804,7 +1965,9 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		}
 		if name == "package.json" || name == "plugin.json" || name == "pyproject.toml" || name == "cargo.toml" || name == "setup.cfg" {
 			packageMetadata(s, rel, head)
-			markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head))
+			if declaredOnlyBuckets.count > 0 {
+				markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head))
+			}
 		} else if !sourceExts[ext] {
 			// A build file (Makefile, .cargo/config.toml) carries no imports or
 			// domain: only its level flag, searched for here, and only at a path
@@ -1816,7 +1979,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
 		} else {
 			sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
-			if !domainSettled(s, domPath) {
+			if needDomain {
 				domainSignalsFolded(s, rel, head, code, lower, domPath, true)
 			}
 			search := wantedBuckets
@@ -1893,6 +2056,7 @@ func markBoundaryOK(head []byte, m markEntry, i, end int) bool {
 type markBuckets struct {
 	byFirst [256][]markEntry
 	other   []markEntry // non-ASCII needles (nil needle), searched via folded string
+	count   int
 }
 
 func bucketMarks(wanted []markEntry) markBuckets {
@@ -1903,6 +2067,7 @@ func bucketMarks(wanted []markEntry) markBuckets {
 		} else {
 			b.other = append(b.other, m)
 		}
+		b.count++
 	}
 	return b
 }
@@ -1921,10 +2086,30 @@ func bucketMarks(wanted []markEntry) markBuckets {
 // once per scan, not once per file; this wrapper keeps the signature tests
 // and fuzz seeds use.
 func markFound(s *signals, wanted []markEntry, head []byte) {
-	markFoundBucketed(s, bucketMarks(wanted), head)
+	b := bucketMarks(wanted)
+	markFoundBucketed(s, &b, head)
 }
 
-func markFoundBucketed(s *signals, buckets markBuckets, head []byte) {
+func markFoundBucketed(s *signals, buckets *markBuckets, head []byte) {
+	if buckets.count == 0 {
+		return
+	}
+	// Snapshot already-satisfied built-in kinds into a uint64 bitmask so the
+	// needle loop checks a bit instead of querying s.mark per entry (~580 per
+	// file). Built-in counted kinds also set their bit on first hit in this
+	// file, enforcing the once-per-file cap without scanning done.
+	var satisfied uint64
+	for k, v := range s.mark {
+		if v <= 0 {
+			continue
+		}
+		if id := builtinKindID[k]; id != 0 {
+			bit := uint64(1) << (id - 1)
+			if builtinKindCounted&bit == 0 || v >= langMinFiles {
+				satisfied |= bit
+			}
+		}
+	}
 	// One pass builds both gates: which single bytes occur and which
 	// adjacent pairs occur. A needle is searched only when its first two
 	// bytes occur adjacently (or, for one-byte needles, its byte occurs).
@@ -1934,11 +2119,13 @@ func markFoundBucketed(s *signals, buckets markBuckets, head []byte) {
 	// follow c somewhere in the head.
 	var pairSeen [256][4]uint64
 	var present [256]bool
-	for i, c := range head {
-		present[c] = true
-		if i+1 < len(head) {
-			n := head[i+1]
-			pairSeen[c][n>>6] |= 1 << (n & 63)
+	if len(head) > 0 {
+		prev := head[0]
+		present[prev] = true
+		for _, n := range head[1:] {
+			present[n] = true
+			pairSeen[prev][n>>6] |= 1 << (n & 63)
+			prev = n
 		}
 	}
 	pairHit := func(m markEntry) bool {
@@ -1953,7 +2140,11 @@ func markFoundBucketed(s *signals, buckets markBuckets, head []byte) {
 	var doneBuf [2]string
 	done := doneBuf[:0]
 	try := func(m markEntry) {
-		if m.counted {
+		if m.kindID != 0 {
+			if satisfied&(uint64(1)<<(m.kindID-1)) != 0 {
+				return
+			}
+		} else if m.counted {
 			if s.mark[m.says] >= langMinFiles || slices.Contains(done, m.says) {
 				return
 			}
@@ -1980,7 +2171,9 @@ func markFoundBucketed(s *signals, buckets markBuckets, head []byte) {
 		}
 		if hit {
 			s.mark[m.says]++
-			if m.counted {
+			if m.kindID != 0 {
+				satisfied |= uint64(1) << (m.kindID - 1)
+			} else if m.counted {
 				done = append(done, m.says)
 			}
 		}
@@ -2019,11 +2212,23 @@ func openPeek(root *os.Root, rel string) (*os.File, error) {
 	}
 	// Clearing O_NONBLOCK is load-bearing, not tidiness: if it fails, the
 	// caller's read returns EAGAIN at once and reads as an empty head, so
-	// the file is silently left unscanned. Journal's openNoFollow returns
-	// this failure for the same reason; mirror it.
-	if err := syscall.SetNonblock(int(f.Fd()), false); err != nil {
+	// the file is silently left unscanned. SyscallConn().Control avoids
+	// f.Fd()'s own SetBlocking() syscall before SetNonblock.
+	raw, err := f.SyscallConn()
+	if err != nil {
 		f.Close()
 		return nil, err
+	}
+	var setErr error
+	if err := raw.Control(func(fd uintptr) {
+		setErr = syscall.SetNonblock(int(fd), false)
+	}); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if setErr != nil {
+		f.Close()
+		return nil, setErr
 	}
 	return f, nil
 }

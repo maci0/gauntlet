@@ -295,7 +295,7 @@ func TestDecoderParseStringMatchesParse(t *testing.T) {
 func TestHeldTakePendingOverCap(t *testing.T) {
 	var h held
 	over := strings.Repeat("x", maxFragmentLine+100)
-	h.pending.WriteString(over)
+	h.pending = append(h.pending, over...)
 	got := h.take("abc\ndef")
 	if got != over+"\nabc" {
 		t.Fatalf("over-cap pending: take head = %q, want held line then fragment head", got[:min(len(got), 24)])

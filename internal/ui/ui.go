@@ -49,6 +49,10 @@ func SetMonochrome() {
 	styledStylesMu.Lock()
 	styledStyles.Store(nil)
 	styledStylesMu.Unlock()
+	adaptiveStylesMu.Lock()
+	adaptiveStyles.Store(nil)
+	adaptiveLast.Store(nil)
+	adaptiveStylesMu.Unlock()
 	wordmarkGlyphsMu.Lock()
 	wordmarkGlyphs.Store(nil)
 	wordmarkGlyphsMu.Unlock()
@@ -57,6 +61,7 @@ func SetMonochrome() {
 	plainFormatsMu.Unlock()
 	paletteFormatsMu.Lock()
 	paletteFormats.Store(nil)
+	paletteLast.Store(nil)
 	paletteFormatsMu.Unlock()
 	helpRowsMu.Lock()
 	helpRowsCache = nil
@@ -242,10 +247,14 @@ const (
 
 // keep reports whether a line survives the current filter.
 func (f feedFilter) keep(l feedLine) bool {
+	return f.keepKind(l.kind)
+}
+
+func (f feedFilter) keepKind(k normalize.Kind) bool {
 	if f == feedAll {
 		return true
 	}
-	switch l.kind {
+	switch k {
 	case normalize.Error, normalize.Result,
 		normalize.DiffAdd, normalize.DiffDel, normalize.DiffMeta:
 		return true
@@ -299,17 +308,17 @@ type model struct {
 	// append to order, so the measured prefix never shrinks.
 	cellMeasured int
 	feedView     []feedLine // feed through the current filter, while feedDirty is false
+	feedViewBuf  []feedLine // double-capacity backing buffer for amortized-O(1) feedView eviction
 	feedLane     int
 	feedDir      string
 	feedDirty    bool // the feed or the filter changed; feedView must be rebuilt
 
-	feed []feedLine
+	feed    []feedLine
+	feedBuf []feedLine // double-capacity backing buffer for amortized-O(1) feed eviction
 	// feedViewSeen is how many feed lines the cached feedView already
-	// covers, so a push under a stable filter extends the cache by one
-	// kept line instead of invalidating it for a full rebuild. A ring
-	// trim shifts every retained line, so it resets the count to 0 and
-	// the next read rebuilds once. Filter/lane changes set feedDirty,
-	// which the rebuild also covers.
+	// covers, so a push under a stable filter extends or shifts the cache
+	// in O(1) instead of invalidating it for a full rebuild. Filter/lane
+	// changes set feedDirty, which the next read rebuilds once.
 	feedViewSeen int
 	scroll       int
 	filter       feedFilter
@@ -1181,24 +1190,74 @@ func (m *model) pushFeed(l feedLine) {
 	// prompt names). Every line is sanitized here, once, so nothing reaches
 	// the terminal able to drive it; visible text is untouched.
 	l.text = normalize.Sanitize(l.text)
+	var evicted feedLine
 	trimmed := false
 	if len(m.feed) >= feedMax {
-		copy(m.feed, m.feed[1:])
-		m.feed[len(m.feed)-1] = l
+		n := len(m.feed)
+		evicted = m.feed[0]
 		trimmed = true
+		if cap(m.feed) > n {
+			// Advance the window in O(1) inside the 2*feedMax backing array;
+			// clear the vacated slot so evicted strings are collectable.
+			m.feed[0] = feedLine{}
+			m.feed = append(m.feed[1:], l)
+		} else {
+			// Compact once every feedMax pushes: amortized O(1).
+			if cap(m.feedBuf) < 2*n {
+				m.feedBuf = make([]feedLine, 2*n)
+			}
+			buf := m.feedBuf[:n]
+			copy(buf, m.feed[1:])
+			buf[n-1] = l
+			clear(m.feedBuf[n:])
+			m.feed = buf
+		}
 	} else {
 		m.feed = append(m.feed, l)
 	}
-	// Extend the cached filtered view in place when it still covers every
-	// prior line: one keep check for the new line replaces invalidating
-	// the cache and rescanning all feedMax lines on the next frame.
-	// A trim shifted the retained lines, so the cached positions are
-	// stale and the next read rebuilds.
+	// Maintain the cached filtered view in O(1) when it still covers every
+	// prior line: one keep check on the new line (and on the evicted oldest
+	// line when full) replaces invalidating the cache and rescanning all
+	// feedMax lines on the next frame.
+	keepNew := m.keepFeedLine(l)
 	if trimmed {
-		m.feedDirty = true
-		m.feedViewSeen = 0
+		if !m.feedDirty && m.feedViewSeen == len(m.feed) && (m.filter != feedAll || m.feedLane != 0) {
+			ok := true
+			if m.keepFeedLine(evicted) {
+				if len(m.feedView) > 0 && m.feedView[0] == evicted {
+					m.feedView[0] = feedLine{}
+					m.feedView = m.feedView[1:]
+				} else {
+					ok = false
+				}
+			}
+			if ok {
+				if keepNew {
+					if cap(m.feedView) == len(m.feedView) && len(m.feedView) > 0 {
+						vn := len(m.feedView)
+						need := max(2*feedMax, 2*(vn+1))
+						if cap(m.feedViewBuf) < need {
+							m.feedViewBuf = make([]feedLine, need)
+						}
+						vbuf := m.feedViewBuf[:vn+1]
+						copy(vbuf, m.feedView)
+						vbuf[vn] = l
+						clear(m.feedViewBuf[vn+1:])
+						m.feedView = vbuf
+					} else {
+						m.feedView = append(m.feedView, l)
+					}
+				}
+			} else {
+				m.feedDirty = true
+				m.feedViewSeen = 0
+			}
+		} else {
+			m.feedDirty = true
+			m.feedViewSeen = 0
+		}
 	} else if !m.feedDirty && m.feedViewSeen == len(m.feed)-1 {
-		if m.keepFeedLine(l) {
+		if keepNew {
 			m.feedView = append(m.feedView, l)
 		}
 		m.feedViewSeen = len(m.feed)
@@ -1209,7 +1268,7 @@ func (m *model) pushFeed(l feedLine) {
 	// anchored to the lines it shows while history grows underneath, and
 	// nothing printed during a pause is discarded.
 	if m.paused || m.scroll > 0 {
-		if m.keepFeedLine(l) {
+		if keepNew {
 			m.scroll++
 			// A length, not the view: feedViewLen is feedTitle's own
 			// count (len(feed) under feedAll, the cached filtered view

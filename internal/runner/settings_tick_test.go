@@ -73,12 +73,67 @@ func TestSettingsTickUsesBusTimer(t *testing.T) {
 	}
 
 	// Advance simulated clock past jobsEnd and fire the armed tick: the
-	// decision must follow simulated time, with no real 250ms wait.
+	// decision must follow simulated time, with no real 250ms wait. Once
+	// jobs-for expires and jobs restores, no further timer is armed.
 	now.Store(base.Add(2 * time.Second))
 	before := armed.Load()
 	fire()
-	waitArmed(before + 1)
+	deadline := time.Now().Add(5 * time.Second)
+	for r.workerJobs() != 4 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if got := r.workerJobs(); got != 4 {
 		t.Fatalf("jobs after simulated expiry = %d, want 4", got)
+	}
+	if got := armed.Load(); got != before {
+		t.Fatalf("bus.After armed %d times after expiry, want %d (idle should park)", got, before)
+	}
+}
+
+// TestSettingsTickIdleDoesNotPoll verifies that an idle run with no timed
+// actions or memory monitoring arms zero bus timers, wakes immediately when a
+// timed setting is installed via Control, and stops arming timers once cleared.
+func TestSettingsTickIdleDoesNotPoll(t *testing.T) {
+	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	bus := NewBus()
+	bus.SetClock(func() time.Time { return base })
+
+	var armed atomic.Int64
+	bus.SetAfter(func(d time.Duration) (<-chan time.Time, func()) {
+		armed.Add(1)
+		return make(chan time.Time, 1), nil
+	})
+
+	r := &Runner{cfg: Config{Jobs: 4}, bus: bus, st: NewStats(base, nil)}
+	stop := r.startSettingTicks(t.Context())
+	defer stop()
+
+	// Give the goroutine time to settle into idle parking; zero timers armed.
+	time.Sleep(20 * time.Millisecond)
+	if got := armed.Load(); got != 0 {
+		t.Fatalf("idle settings tick armed %d timers, want 0", got)
+	}
+
+	// Installing a timed action wakes the goroutine and arms a bus timer.
+	applySetting(t, r, "jobs-for", "2@1s")
+	deadline := time.Now().Add(5 * time.Second)
+	for armed.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := armed.Load(); got < 1 {
+		t.Fatalf("jobs-for did not wake settings tick: armed=%d", got)
+	}
+	if got := r.workerJobs(); got != 2 {
+		t.Fatalf("temporary jobs = %d, want 2", got)
+	}
+
+	// Clearing jobs-for wakes the goroutine to restore jobs and park again.
+	applySetting(t, r, "jobs-for", "0")
+	deadline = time.Now().Add(5 * time.Second)
+	for r.workerJobs() != 4 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := r.workerJobs(); got != 4 {
+		t.Fatalf("restored jobs after jobs-for 0 = %d, want 4", got)
 	}
 }
