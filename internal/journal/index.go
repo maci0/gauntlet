@@ -1185,12 +1185,20 @@ func indexStateFrom(all []namedJournal) (journalID, indexedID string, err error)
 // displacing on a tie (see sortNewestFirst). A kept copy of a challenger's own
 // id that ranks behind it is dropped, so a duplicate still spends one slot.
 func newestFirstN(root string, n int) ([]namedJournal, error) {
-	out, err := walkShards(root, journalsInDir)
-	if n <= 0 || len(out) <= n {
+	if n <= 0 {
+		out, err := walkShards(root, journalsInDir)
 		return sortNewestFirst(out), err
 	}
+	out, err := walkShardsLazy(root)
+	if len(out) <= n {
+		mat := make([]namedJournal, len(out))
+		for i, j := range out {
+			mat[i] = j.materialize()
+		}
+		return sortNewestFirst(mat), err
+	}
 	type kept struct {
-		j    namedJournal
+		j    lazyJournal
 		key  runIDKey
 		pref int // -1 until a key tie owes it; see prefOf
 		seq  int
@@ -1198,7 +1206,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	heap := make([]kept, 0, n)
 	prefOf := func(h *kept) int {
 		if h.pref < 0 {
-			h.pref = journalPreferenceKey(h.key, h.j.path)
+			h.pref = journalPreferenceKeyDir(h.key, h.j.dir)
 		}
 		return h.pref
 	}
@@ -1283,7 +1291,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 		pv := -1
 		pref = func() int {
 			if pv < 0 {
-				pv = journalPreferenceKey(k, j.path)
+				pv = journalPreferenceKeyDir(k, j.dir)
 			}
 			return pv
 		}
@@ -1349,7 +1357,7 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 	})
 	result := make([]namedJournal, len(heap))
 	for i, h := range heap {
-		result[i] = h.j
+		result[i] = h.j.materialize()
 	}
 	return result, err
 }
@@ -1580,6 +1588,17 @@ type namedJournal struct {
 	id, path string
 }
 
+// lazyJournal defers joinDirEntry(dir, name) until the entry survives selection
+// in newestFirstN or newestJournal, keeping namedJournal at two strings for
+// full-tree callers like allJournals.
+type lazyJournal struct {
+	id, dir, name string
+}
+
+func (j lazyJournal) materialize() namedJournal {
+	return namedJournal{id: j.id, path: joinDirEntry(j.dir, j.name)}
+}
+
 // allJournals is every run journal under runs/, newest first, one entry per
 // run id.
 //
@@ -1720,21 +1739,73 @@ func walkShards(root string, readDir func(string) ([]namedJournal, error)) ([]na
 	return out, nil
 }
 
+func walkShardsLazy(root string) ([]lazyJournal, error) {
+	rf, err := os.Open(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var shards []string
+	var out []lazyJournal
+	var unread []error
+	for {
+		entries, rerr := rf.ReadDir(128)
+		for _, e := range entries {
+			if e.IsDir() {
+				shards = append(shards, e.Name())
+				continue
+			}
+			appendJournalEntryLazy(root, e, &out, &unread)
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				rf.Close()
+				return nil, rerr
+			}
+			break
+		}
+		if len(entries) == 0 {
+			break
+		}
+	}
+	if cerr := rf.Close(); cerr != nil {
+		return nil, cerr
+	}
+	for _, name := range shards {
+		batch, err := journalsInDirLazy(filepath.Join(root, name))
+		if err != nil {
+			unread = append(unread, err)
+		}
+		out = append(out, batch...)
+	}
+	if len(unread) > 0 {
+		return out, errors.Join(unread...)
+	}
+	return out, nil
+}
+
 // journalPreferenceKey ranks the copies of one run id: the one in the shard
 // its id names, which is where Open, Restore, and the prune file a run, ahead
 // of a stray filed beside it. It takes a key computed once for the entry: the
 // stamp it carries is already validated, so a listing's tie path stamps the
 // shard from it instead of revalidating per copy.
 func journalPreferenceKey(k runIDKey, path string) int {
+	return journalPreferenceKeyDir(k, filepath.Dir(path))
+}
+
+func journalPreferenceKeyDir(k runIDKey, dir string) int {
 	if shard := shardFromStamp(k.stamp); shard != "" &&
-		filepath.Base(filepath.Dir(path)) == shard {
+		filepath.Base(dir) == shard {
 		return 0
 	}
 	return 1
 }
 
-// appendJournalEntry filters one directory entry and appends it to batch when
-// it is a valid journal file, recording any fallback stat error in statErrs.
+// validJournalEntry filters one directory entry, returning its run id and file
+// name when it is a valid journal file, recording any fallback stat error in
+// statErrs.
 //
 // A directory carrying a run id and a .jsonl suffix, which is what a
 // repository volume holding a stray copy of one looks like, is not a journal.
@@ -1743,32 +1814,44 @@ func journalPreferenceKey(k runIDKey, path string) int {
 // cost on a large tree. Only an irregular entry (no type from readdir, for
 // example on some network/FUSE mounts) falls back to the stat. A stat that
 // fails is collected rather than silently dropped.
-func appendJournalEntry(dir string, f os.DirEntry, batch *[]namedJournal, statErrs *[]error) {
-	name := f.Name()
+func validJournalEntry(dir string, f os.DirEntry, statErrs *[]error) (id, name string, ok bool) {
+	name = f.Name()
 	if !strings.HasSuffix(name, ".jsonl") {
-		return
+		return "", "", false
 	}
-	id := strings.TrimSuffix(name, ".jsonl")
+	id = strings.TrimSuffix(name, ".jsonl")
 	if !ValidRunID(id) {
-		return
+		return "", "", false
 	}
 	typ := f.Type()
 	switch {
 	case typ.IsDir():
-		return
+		return "", "", false
 	case typ.IsRegular():
 		// known file: no stat
 	default:
 		fi, err := f.Info()
 		if err != nil {
 			*statErrs = append(*statErrs, fmt.Errorf("%s: %w", filepath.Join(dir, name), err))
-			return
+			return "", "", false
 		}
 		if fi.IsDir() {
-			return
+			return "", "", false
 		}
 	}
-	*batch = append(*batch, namedJournal{id: id, path: joinDirEntry(dir, name)})
+	return id, name, true
+}
+
+func appendJournalEntry(dir string, f os.DirEntry, batch *[]namedJournal, statErrs *[]error) {
+	if id, name, ok := validJournalEntry(dir, f, statErrs); ok {
+		*batch = append(*batch, namedJournal{id: id, path: joinDirEntry(dir, name)})
+	}
+}
+
+func appendJournalEntryLazy(dir string, f os.DirEntry, batch *[]lazyJournal, statErrs *[]error) {
+	if id, name, ok := validJournalEntry(dir, f, statErrs); ok {
+		*batch = append(*batch, lazyJournal{id: id, dir: dir, name: name})
+	}
 }
 
 // joinDirEntry joins an already-clean directory path with a single DirEntry
@@ -1815,6 +1898,30 @@ func journalsInDir(dir string) ([]namedJournal, error) {
 	return batch, nil
 }
 
+func journalsInDirLazy(dir string) ([]lazyJournal, error) {
+	df, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	files, err := df.ReadDir(-1)
+	cerr := df.Close()
+	if err != nil {
+		return nil, err
+	}
+	if cerr != nil {
+		return nil, cerr
+	}
+	batch := make([]lazyJournal, 0, len(files))
+	var statErrs []error
+	for _, f := range files {
+		appendJournalEntryLazy(dir, f, &batch, &statErrs)
+	}
+	if len(statErrs) > 0 {
+		return batch, errors.Join(statErrs...)
+	}
+	return batch, nil
+}
+
 // newestJournal is the latest run file under runs/. It scans the tree once
 // keeping the best entry under the listing's order (newest id, then the
 // shard preference for copies of one id, then read order) instead of sorting
@@ -1824,7 +1931,7 @@ func newestJournal() (id, path string, ok bool, err error) {
 	root := runsDir()
 	// One walk, streamed: root is read once, collecting shard names and
 	// top-level journals in the same ReadDir pass, then each shard is read
-	// once through journalsInDir. Streaming each shard's entries and
+	// once through journalsInDirLazy. Streaming each shard's entries and
 	// considering them on arrival keeps the same read order (top of runs/,
 	// then shards in ReadDir order), so a tie the preference cannot separate
 	// still keeps the copy allJournals would list first: consider only
@@ -1837,7 +1944,7 @@ func newestJournal() (id, path string, ok bool, err error) {
 		return "", "", false, err
 	}
 	var shards []string
-	var top []namedJournal
+	var top []lazyJournal
 	var unread []error
 	collectErr := func() error {
 		for {
@@ -1847,7 +1954,7 @@ func newestJournal() (id, path string, ok bool, err error) {
 					shards = append(shards, e.Name())
 					continue
 				}
-				appendJournalEntry(root, e, &top, &unread)
+				appendJournalEntryLazy(root, e, &top, &unread)
 			}
 			if rerr != nil {
 				if errors.Is(rerr, io.EOF) {
@@ -1866,10 +1973,10 @@ func newestJournal() (id, path string, ok bool, err error) {
 	if collectErr != nil {
 		return "", "", false, collectErr
 	}
-	var best namedJournal
+	var best lazyJournal
 	bestKey := runIDKey{}
 	bestPref := 0
-	consider := func(j namedJournal) {
+	consider := func(j lazyJournal) {
 		k := keyOf(j.id)
 		pref := -1
 		if ok {
@@ -1879,14 +1986,14 @@ func newestJournal() (id, path string, ok bool, err error) {
 				// Equal keys: only the shard preference can displace the
 				// incumbent. The incumbent's read-order position wins ties
 				// the preference cannot separate, as in allJournals.
-				pref = journalPreferenceKey(k, j.path)
+				pref = journalPreferenceKeyDir(k, j.dir)
 				if pref >= bestPref {
 					return
 				}
 			}
 		}
 		if pref < 0 {
-			pref = journalPreferenceKey(k, j.path)
+			pref = journalPreferenceKeyDir(k, j.dir)
 		}
 		best, bestKey, bestPref, ok = j, k, pref, true
 	}
@@ -1894,7 +2001,7 @@ func newestJournal() (id, path string, ok bool, err error) {
 		consider(j)
 	}
 	for _, name := range shards {
-		batch, derr := journalsInDir(filepath.Join(root, name))
+		batch, derr := journalsInDirLazy(filepath.Join(root, name))
 		if derr != nil {
 			unread = append(unread, derr)
 		}
@@ -1902,7 +2009,10 @@ func newestJournal() (id, path string, ok bool, err error) {
 			consider(j)
 		}
 	}
-	return best.id, best.path, ok, errors.Join(unread...)
+	if !ok {
+		return "", "", false, errors.Join(unread...)
+	}
+	return best.id, joinDirEntry(best.dir, best.name), true, errors.Join(unread...)
 }
 
 func listJournals() ([]namedJournal, error) {

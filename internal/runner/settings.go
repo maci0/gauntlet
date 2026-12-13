@@ -20,6 +20,7 @@ type runLimits struct {
 type liveSettings struct {
 	mu     sync.Mutex
 	limits *runLimits
+	wake   chan struct{}
 
 	cost, costReports, missingCosts int64
 	estimatedCost, estimatedReports int64
@@ -37,6 +38,31 @@ type liveSettings struct {
 	memoryKnown                            bool
 	stopUnchanged, unchanged               int
 	reviews                                map[policyKey]policyResult
+}
+
+func (s *liveSettings) wakeChan() chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wake == nil {
+		s.wake = make(chan struct{}, 1)
+	}
+	return s.wake
+}
+
+func (s *liveSettings) signalWakeLocked() {
+	if s.wake == nil {
+		return
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *liveSettings) needsPolling() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.resumeAt.IsZero() || s.jobsFor > 0 || s.memory || s.lastJobs != 0
 }
 
 func (r *Runner) limitsLocked() runLimits {
@@ -126,10 +152,12 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			return fmt.Errorf("resume-at requires a future RFC3339 timestamp or 0")
 		}
 		s.resumeAt = at
+		s.signalWakeLocked()
 		return nil
 	case "jobs-for":
 		if value == "0" || value == "off" {
 			s.jobsFor, s.jobsEnd = 0, time.Time{}
+			s.signalWakeLocked()
 			return nil
 		}
 		count, duration, found := strings.Cut(value, "@")
@@ -139,6 +167,7 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			return fmt.Errorf("jobs-for requires N@duration, with 1 to %d jobs and a positive duration, or 0", maxLiveJobs)
 		}
 		s.jobsFor, s.jobsEnd = n, now.Add(d)
+		s.signalWakeLocked()
 		return nil
 	case "adaptive-priority", "reduce-frequency", "skip-unchanged-paths", "memory-pressure":
 		on, err := strconv.ParseBool(value)
@@ -160,6 +189,7 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			if !on {
 				s.lowMemory, s.memoryKnown = false, false
 			}
+			s.signalWakeLocked()
 		}
 		if !s.adaptive && !s.frequency && !s.skipPaths {
 			s.reviews = nil
@@ -186,6 +216,7 @@ func (r *Runner) resetSettings() {
 	s.lowMemory, s.memoryKnown = false, false
 	s.stopUnchanged, s.unchanged = 0, 0
 	s.reviews = nil
+	s.signalWakeLocked()
 }
 
 func settingDuration(value string) (time.Duration, error) {
