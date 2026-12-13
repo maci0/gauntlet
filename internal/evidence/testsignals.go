@@ -165,14 +165,15 @@ func testSignals(s *signals, rel string, head []byte) []byte {
 	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
 		name = lower[i+1:]
 	}
-	return testSignalsFolded(s, head, name, fileExt(name), isTestFile(filepath.Base(rel)), classifyPath(rel, lower))
+	return testSignalsFolded(s, head, nil, name, fileExt(name), isTestFile(filepath.Base(rel)), classifyPath(rel, lower), true)
 }
 
 // testSignalsFolded is testSignals over the folds peek already made for
 // this head: name and ext the folded base and extension, isTest
-// isTestFile over the base. The config-file branches run on name alone
-// and need no fold; no branch reads the path itself.
-func testSignalsFolded(s *signals, head []byte, name, ext string, isTest bool, kinds pathKinds) []byte {
+// isTestFile over the base. maskBuf is a reusable scratch buffer for
+// maskNonCodeInto (nil allocates per call); keepMask reports whether the
+// caller will reuse the returned masked slice.
+func testSignalsFolded(s *signals, head, maskBuf []byte, name, ext string, isTest bool, kinds pathKinds, keepMask bool) []byte {
 	if kinds.fixture {
 		return nil
 	}
@@ -196,15 +197,25 @@ func testSignalsFolded(s *signals, head []byte, name, ext string, isTest bool, k
 	if !sourceExts[ext] || ext == ".sql" || ext == ".h" || ext == ".hpp" || strings.HasSuffix(name, ".d.ts") {
 		return nil
 	}
-	return testSignalsMasked(s, head, ext, isTest, kinds)
+	return markTestCode(s, head, maskBuf, ext, isTest, kinds, keepMask)
 }
 
 // markTestCode sets the test marks a masked source-file head earns and
 // returns the mask when keepMask holds (the domain scan reuses it);
 // peek's settled-domain branch needs only whether any code survived
-// masking, so it passes false and gets nil.
-func markTestCode(s *signals, head []byte, ext string, isTest bool, kinds pathKinds, keepMask bool) []byte {
-	code := maskNonCode(head)
+// masking, so it passes false and gets nil. When !keepMask and every test
+// mark this file can set is already non-zero, masking is skipped entirely.
+func markTestCode(s *signals, head, maskBuf []byte, ext string, isTest bool, kinds pathKinds, keepMask bool) []byte {
+	if !keepMask {
+		if isTest || kinds.testFile {
+			if s.mark["test_contract"] > 0 {
+				return nil
+			}
+		} else if s.mark["test_production"] > 0 && (!(ext == ".go" && s.goTests || ext == ".rs" && s.rustTests) || s.mark["test_runner"] > 0) {
+			return nil
+		}
+	}
+	code := maskNonCodeInto(maskBuf, head)
 	ret := func() []byte {
 		if keepMask {
 			return code
@@ -223,24 +234,4 @@ func markTestCode(s *signals, head []byte, ext string, isTest bool, kinds pathKi
 		s.mark["test_runner"] = 1
 	}
 	return ret()
-}
-
-// domainMask is testSignalsFolded's source-file tail without the mask:
-// the test marks it sets depend only on whether the masked code is
-// non-empty. A head has surviving code iff it holds a byte that is not
-// whitespace and not inside a comment or quoted literal; maskNonCode
-// leaves exactly those bytes (plus spaces for masked spans and kept
-// newlines), so TrimSpace on the mask answers it. Checking the head
-// directly would need the same state machine, so this branch pays
-// one mask build. peek calls it when the domain scan is settled and
-// no consumer needs the mask, saving the domain walk and the second
-// mask domainSignalsFolded would build from a nil code.
-func domainMask(s *signals, head []byte, ext string, isTest bool, kinds pathKinds) []byte {
-	return markTestCode(s, head, ext, isTest, kinds, false)
-}
-
-// testSignalsMasked is the masked tail of testSignalsFolded: it builds
-// the mask once and folds the test marks into it.
-func testSignalsMasked(s *signals, head []byte, ext string, isTest bool, kinds pathKinds) []byte {
-	return markTestCode(s, head, ext, isTest, kinds, true)
 }

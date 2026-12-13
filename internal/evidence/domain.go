@@ -29,11 +29,18 @@ import (
 // through verbatim. Reproducing that failure would leave a truncated
 // escape's tail readable as code, so the scan masks to EOF instead.
 func maskNonCode(head []byte) []byte {
+	return maskNonCodeInto(make([]byte, 0, len(head)), head)
+}
+
+func maskNonCodeInto(dst, head []byte) []byte {
 	// Every branch emits at most one byte per input byte consumed (a
 	// comment or literal span collapses to a single space), so the mask
-	// never outgrows the head: reserve it whole instead of paying a
-	// doubling reallocation per growth step on every peeked file.
-	out := make([]byte, 0, len(head))
+	// never outgrows the head: reuse dst when it fits instead of
+	// allocating a fresh 4 KiB buffer per peeked file.
+	out := dst[:0]
+	if cap(out) < len(head) {
+		out = make([]byte, 0, len(head))
+	}
 	for i := 0; i < len(head); {
 		c := head[i]
 		// Line comments: // and # run to the newline, which is kept (it is
@@ -223,10 +230,11 @@ var (
 // byte, built once from the tables above: the walk pays one table lookup
 // per identifier instead of a memeq per entry.
 var (
-	domainTacticalSuffixesByLast = suffixesByLast(domainTacticalSuffixes)
-	domainBusinessSuffixesByLast = suffixesByLast(domainBusinessSuffixes)
-	domainGuardKeywordsByFirst   = keywordsByFirst(domainGuardKeywords)
-	domainModelKeywordsByFirst   = keywordsByFirst(domainModelKeywords)
+	domainTacticalSuffixesByLast   = suffixesByLast(domainTacticalSuffixes)
+	domainBusinessSuffixesByLast   = suffixesByLast(domainBusinessSuffixes)
+	domainGuardKeywordsByFirst     = keywordsByFirst(domainGuardKeywords)
+	domainModelKeywordsByFirst     = keywordsByFirst(domainModelKeywords)
+	domainOperationPrefixesByFirst = keywordsByFirst(domainOperationPrefixes)
 )
 
 func suffixesByLast(table [][]byte) [256][][]byte {
@@ -389,7 +397,9 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 	// folding is exactly strings.ToLower here and bytes.HasSuffix on the
 	// scratch equals the string checks. Suffix/prefix tables are
 	// package-level so ranging them allocates nothing.
-	var nameBuf, lowerBuf []byte
+	var nameStack, lowerStack [64]byte
+	nameBuf := nameStack[:0]
+	lowerBuf := lowerStack[:0]
 	for start := 0; start < len(code); {
 		if !domainIdentStartByte[code[start]] {
 			start++
@@ -485,8 +495,8 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 					}
 				}
 			}
-			if !operation {
-				for _, prefix := range domainOperationPrefixes {
+			if !operation && len(lower) > 0 {
+				for _, prefix := range domainOperationPrefixesByFirst[lower[0]] {
 					if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
 						operation = true
 						break
@@ -508,7 +518,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		}
 		if !model {
 			model = isDomainKeyword(name, domainModelKeywordsByFirst)
-			if model && !tactPath {
+			if model {
 				tactPath = tacticalPath.MatchString(lowerPath)
 			}
 		}
@@ -527,9 +537,6 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			guarded && (business && (operation || constructor) || model && (invariant || state && rejection) && domPath) {
 			break
 		}
-	}
-	if model && !tactPath {
-		tactPath = tacticalPath.MatchString(lowerPath)
 	}
 	if model && (tactical || tactPath || aggregate && (business || domPath)) {
 		s.mark["ddd_model"] = 1
