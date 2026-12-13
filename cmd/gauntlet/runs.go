@@ -122,6 +122,13 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 	// people paste into an issue or a chat, and a resolved path under
 	// /Users/<account> names the operator in every copy of it. "~" is the
 	// spelling the operator reads, and the one a shell expands for them.
+	// Flush first: the table sits in bw until return, and an unbuffered
+	// stderr write would land ahead of it when both streams share one
+	// destination (`2>&1`), printing the location before the listing it
+	// belongs after.
+	if err := bw.Flush(); err != nil && w.Err == nil {
+		w.Err = err
+	}
 	fmt.Fprintf(os.Stderr, "\nJournals: %s\n", normalize.RedactHome(filepath.Join(home, "runs")))
 	// A prune is unattended, so the runs it moved out of the listing are
 	// named where the user reads the listing: a dropped run is recoverable

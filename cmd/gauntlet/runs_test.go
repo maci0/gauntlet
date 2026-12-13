@@ -418,6 +418,39 @@ func TestRunsPrintsJournalLocationOnStderr(t *testing.T) {
 	}
 }
 
+// The table is buffered and the journal location is not, so with both
+// streams on one destination (`2>&1`) the location used to print first.
+func TestRunsTextStreamsKeepTheirOrderWhenMerged(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	seedClosedRun(t, journal.Summary{Start: start, End: start.Add(time.Second)})
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origErr, origOut := os.Stderr, os.Stdout
+	os.Stderr, os.Stdout = w, w
+	code := cmdRuns(w, report.Palette{}, 10, 0, nil, "", false)
+	os.Stderr, os.Stdout = origErr, origOut
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := io.ReadAll(r)
+	r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != exitOK {
+		t.Fatalf("listing exited %d", code)
+	}
+	text := string(merged)
+	noteAt := strings.Index(text, "\nJournals: ")
+	tableAt := strings.Index(text, "RUN")
+	if noteAt < 0 || tableAt < 0 || noteAt < tableAt {
+		t.Fatalf("merged streams out of order (table at %d, journals at %d):\n%s", tableAt, noteAt, text)
+	}
+}
+
 func TestRunsFailsWhenOutputCannotBeWritten(t *testing.T) {
 	for _, populated := range []bool{false, true} {
 		t.Run(strconv.FormatBool(populated), func(t *testing.T) {
