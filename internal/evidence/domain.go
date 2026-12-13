@@ -6,8 +6,24 @@ package evidence
 import (
 	"bytes"
 	"path/filepath"
-	"regexp"
 	"strings"
+)
+
+// nonCodeOpener marks the five bytes that can begin a comment or quoted
+// literal in maskNonCodeInto. A table lookup replaces the 5-way branch in
+// the hot ordinary-code scan.
+var nonCodeOpener = [256]bool{
+	'"':  true,
+	'\'': true,
+	'`':  true,
+	'#':  true,
+	'/':  true,
+}
+
+var (
+	blockCommentEnd = []byte("*/")
+	tripleDoubleEnd = []byte(`"""`)
+	tripleSingleEnd = []byte(`'''`)
 )
 
 // Domain evidence must come from implementation, not README vocabulary,
@@ -43,6 +59,15 @@ func maskNonCodeInto(dst, head []byte) []byte {
 	}
 	for i := 0; i < len(head); {
 		c := head[i]
+		if !nonCodeOpener[c] {
+			j := i + 1
+			for j < len(head) && !nonCodeOpener[head[j]] {
+				j++
+			}
+			out = append(out, head[i:j]...)
+			i = j
+			continue
+		}
 		// Line comments: // and # run to the newline, which is kept (it is
 		// not part of either branch in the regex).
 		if c == '#' || c == '/' && i+1 < len(head) && head[i+1] == '/' {
@@ -60,27 +85,31 @@ func maskNonCodeInto(dst, head []byte) []byte {
 		if c == '/' && i+1 < len(head) && head[i+1] == '*' {
 			out = append(out, ' ')
 			i += 2
-			for i < len(head) {
-				if head[i] == '*' && i+1 < len(head) && head[i+1] == '/' {
-					i += 2
-					break
-				}
-				i++
+			if idx := bytes.Index(head[i:], blockCommentEnd); idx >= 0 {
+				i += idx + 2
+			} else {
+				i = len(head)
 			}
 			continue
 		}
 		// Triple-quoted strings: to the closing triple or EOF.
-		if c == '"' && i+2 < len(head) && head[i+1] == '"' && head[i+2] == '"' ||
-			c == '\'' && i+2 < len(head) && head[i+1] == '\'' && head[i+2] == '\'' {
+		if c == '"' && i+2 < len(head) && head[i+1] == '"' && head[i+2] == '"' {
 			out = append(out, ' ')
-			q := head[i]
 			i += 3
-			for i < len(head) {
-				if head[i] == q && i+2 < len(head) && head[i+1] == q && head[i+2] == q {
-					i += 3
-					break
-				}
-				i++
+			if idx := bytes.Index(head[i:], tripleDoubleEnd); idx >= 0 {
+				i += idx + 3
+			} else {
+				i = len(head)
+			}
+			continue
+		}
+		if c == '\'' && i+2 < len(head) && head[i+1] == '\'' && head[i+2] == '\'' {
+			out = append(out, ' ')
+			i += 3
+			if idx := bytes.Index(head[i:], tripleSingleEnd); idx >= 0 {
+				i += idx + 3
+			} else {
+				i = len(head)
 			}
 			continue
 		}
@@ -115,33 +144,153 @@ func maskNonCodeInto(dst, head []byte) []byte {
 			}
 			continue
 		}
-		// Ordinary run: copy the stretch up to the next byte that can
-		// open a masked span ('"', '\'', '`', '#') or a comment ('/').
-		// The per-byte append above paid a bounds check and a copy per
-		// byte over the overwhelmingly-code head; one IndexAny-free
-		// scan (bytes.IndexByte on the rarest of the openers is not
-		// enough -- any of the five ends the run) still walks bytes
-		// once, but the copy is a single memmove. The run always
-		// advances at least one byte (c itself is none of the
-		// openers: every opener was handled above), so no spin.
+		// Lone '/' (not // or /*): copy it and any following ordinary run.
 		j := i + 1
-		for j < len(head) {
-			switch head[j] {
-			case '"', '\'', '`', '#', '/':
-				goto run
-			}
+		for j < len(head) && !nonCodeOpener[head[j]] {
 			j++
 		}
-	run:
 		out = append(out, head[i:j]...)
 		i = j
 	}
 	return out
 }
 
-var domainPath = regexp.MustCompile(`(?:^|/)(?:domain|domains|aggregates?|value[_-]?objects?|bounded[_-]?contexts?)(?:/|$)`)
-var tacticalPath = regexp.MustCompile(`(?:^|[/._-])(?:aggregates?|value[_-]?objects?|domain[_-]?events?|bounded[_-]?contexts?)(?:[/._-]|$)`)
-var aggregateAnnotation = regexp.MustCompile(`@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]ggregate\b`)
+// isDomainPath matches the former domainPath regex:
+// `(?:^|/)(?:domain|domains|aggregates?|value[_-]?objects?|bounded[_-]?contexts?)(?:/|$)`.
+func isDomainPath(lowerPath string) bool {
+	for p := lowerPath; ; {
+		idx := strings.IndexByte(p, '/')
+		seg := p
+		if idx >= 0 {
+			seg = p[:idx]
+		}
+		switch seg {
+		case "domain", "domains",
+			"aggregate", "aggregates",
+			"valueobject", "valueobjects", "value_object", "value_objects", "value-object", "value-objects",
+			"boundedcontext", "boundedcontexts", "bounded_context", "bounded_contexts", "bounded-context", "bounded-contexts":
+			return true
+		}
+		if idx < 0 {
+			return false
+		}
+		p = p[idx+1:]
+	}
+}
+
+func isTacticalSep(c byte) bool {
+	return c == '/' || c == '.' || c == '_' || c == '-'
+}
+
+// isTacticalPath matches the former tacticalPath regex:
+// `(?:^|[/._-])(?:aggregates?|value[_-]?objects?|domain[_-]?events?|bounded[_-]?contexts?)(?:[/._-]|$)`.
+func isTacticalPath(lowerPath string) bool {
+	n := len(lowerPath)
+	for i := 0; i < n; {
+		if i > 0 && !isTacticalSep(lowerPath[i-1]) {
+			i++
+			continue
+		}
+		rem := lowerPath[i:]
+		var end int
+		switch rem[0] {
+		case 'a':
+			if strings.HasPrefix(rem, "aggregate") {
+				end = 9
+				if end < len(rem) && rem[end] == 's' {
+					end++
+				}
+			}
+		case 'v':
+			if strings.HasPrefix(rem, "value") {
+				j := 5
+				if j < len(rem) && (rem[j] == '_' || rem[j] == '-') {
+					j++
+				}
+				if strings.HasPrefix(rem[j:], "object") {
+					end = j + 6
+					if end < len(rem) && rem[end] == 's' {
+						end++
+					}
+				}
+			}
+		case 'd':
+			if strings.HasPrefix(rem, "domain") {
+				j := 6
+				if j < len(rem) && (rem[j] == '_' || rem[j] == '-') {
+					j++
+				}
+				if strings.HasPrefix(rem[j:], "event") {
+					end = j + 5
+					if end < len(rem) && rem[end] == 's' {
+						end++
+					}
+				}
+			}
+		case 'b':
+			if strings.HasPrefix(rem, "bounded") {
+				j := 7
+				if j < len(rem) && (rem[j] == '_' || rem[j] == '-') {
+					j++
+				}
+				if strings.HasPrefix(rem[j:], "context") {
+					end = j + 7
+					if end < len(rem) && rem[end] == 's' {
+						end++
+					}
+				}
+			}
+		}
+		if end > 0 && (end == len(rem) || isTacticalSep(rem[end])) {
+			return true
+		}
+		i++
+		for i < n && !isTacticalSep(lowerPath[i-1]) {
+			i++
+		}
+	}
+	return false
+}
+
+func isWordStartByte(c byte) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || c == '_'
+}
+
+func isWordByte(c byte) bool {
+	return isWordStartByte(c) || '0' <= c && c <= '9'
+}
+
+// hasAggregateAnnotation matches the former aggregateAnnotation regex:
+// `@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]ggregate\b`.
+func hasAggregateAnnotation(code []byte) bool {
+	for pos := 0; pos < len(code); {
+		idx := bytes.IndexByte(code[pos:], '@')
+		if idx < 0 {
+			return false
+		}
+		j := pos + idx + 1
+		pos = j
+		for {
+			if j+9 <= len(code) && (code[j] == 'A' || code[j] == 'a') &&
+				string(code[j+1:j+9]) == "ggregate" &&
+				(j+9 == len(code) || !isWordByte(code[j+9])) {
+				return true
+			}
+			if j >= len(code) || !isWordStartByte(code[j]) {
+				break
+			}
+			j++
+			for j < len(code) && isWordByte(code[j]) {
+				j++
+			}
+			if j >= len(code) || code[j] != '.' {
+				break
+			}
+			j++
+		}
+	}
+	return false
+}
 
 // isDomainArrow reports whether rest (already left-trimmed, first byte '=')
 // matches the former regex
@@ -235,7 +384,22 @@ var (
 	domainGuardKeywordsByFirst     = keywordsByFirst(domainGuardKeywords)
 	domainModelKeywordsByFirst     = keywordsByFirst(domainModelKeywords)
 	domainOperationPrefixesByFirst = keywordsByFirst(domainOperationPrefixes)
+	domainTacticalMinLen           = minLenByBucket(domainTacticalSuffixesByLast)
+	domainBusinessMinLen           = minLenByBucket(domainBusinessSuffixesByLast)
+	domainOpMinLen                 = minLenByBucket(domainOperationPrefixesByFirst)
 )
+
+func minLenByBucket(buckets [256][][]byte) (out [256]uint8) {
+	for b, list := range buckets {
+		for _, item := range list {
+			n := uint8(len(item))
+			if out[b] == 0 || n < out[b] {
+				out[b] = n
+			}
+		}
+	}
+	return out
+}
 
 func suffixesByLast(table [][]byte) [256][][]byte {
 	var out [256][][]byte
@@ -276,7 +440,6 @@ var (
 	domainAsyncPrefix     = []byte("async")
 	domainAggregateSuffix = []byte("aggregate")
 	domainNewPrefix       = []byte("new")
-	domainErrPrefix       = []byte("Err")
 	domainStateName       = []byte("state")
 	domainStatusName      = []byte("status")
 	domainRaiseName       = []byte("raise")
@@ -293,10 +456,12 @@ func isDomainIdentStart(c byte) bool {
 	return domainIdentStartByte[c]
 }
 
-// domainIdentStartByte and domainIdentByte are the walk's two byte classes
+// domainIdentStartByte and domainIdentClass are the walk's byte classes
 // as tables: the identifier walk tests every byte of every head (the
 // profile's flat cost), and a table lookup replaces the range chain the
-// compiler could not fold to one load. Built once at init.
+// compiler could not fold to one load. domainIdentClass encodes:
+// 0 = non-ident, 1 = lowercase/digit/$, 2 = uppercase, 4 = '_'.
+// Built once at init.
 var domainIdentStartByte = func() (t [256]bool) {
 	for c := byte('A'); c <= 'Z'; c++ {
 		t[c] = true
@@ -309,10 +474,27 @@ var domainIdentStartByte = func() (t [256]bool) {
 	return t
 }()
 
-var domainIdentByte = func() (t [256]bool) {
-	t = domainIdentStartByte
+var domainIdentClass = func() (t [256]uint8) {
+	for c := byte('a'); c <= 'z'; c++ {
+		t[c] = 1
+	}
 	for c := byte('0'); c <= '9'; c++ {
-		t[c] = true
+		t[c] = 1
+	}
+	t['$'] = 1
+	for c := byte('A'); c <= 'Z'; c++ {
+		t[c] = 2
+	}
+	t['_'] = 4
+	return t
+}()
+
+var asciiLowerByte = func() (t [256]byte) {
+	for i := range t {
+		t[i] = byte(i)
+	}
+	for c := byte('A'); c <= 'Z'; c++ {
+		t[c] = c + ('a' - 'A')
 	}
 	return t
 }()
@@ -328,10 +510,8 @@ func domainSignals(s *signals, rel string, head []byte) { domainSignalsCode(s, r
 // hoisted so peek can skip building the mask for the head at all. A
 // domain path is the one case domainSignalsFolded keeps scanning past
 // settled marks, since it can still flip a mark the scan would otherwise
-// leave unset on a shorter path. domPath is that domainPath verdict,
-// computed once by peek alongside lowerPath and passed in: peek evaluated
-// the regex here and domainSignalsFolded evaluated it again over the same
-// lowered path, two full regex scans per settled head for one boolean.
+// leave unset on a shorter path. domPath is that isDomainPath verdict,
+// computed once by peek alongside lowerPath and passed in.
 func domainSettled(s *signals, domPath bool) bool {
 	return s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath
 }
@@ -348,10 +528,8 @@ func domainSignalsCode(s *signals, rel string, head, code []byte) {
 // lowerPath is foldKey(filepath.ToSlash(rel)), which peek made once for
 // the head. The extension and base come off that one fold, so the scan
 // folds the path zero times rather than twice; a wrapper folds it here.
-// hasDom marks domPath as peek's domainPath verdict over the same
-// lowerPath: re-running domainPath here paid a third regex scan per
-// settled head for the same boolean (peek's domainSettled check is the
-// second).
+// hasDom marks domPath as peek's isDomainPath verdict over the same
+// lowerPath.
 func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath string, domPath, hasDom bool) {
 	// One scan finds both the base and its extension: Base and Ext each
 	// walked back from the end of the same path.
@@ -364,7 +542,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 		strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
 		return
 	}
-	// The directory check and the path regexes share the one fold above.
+	// The directory check and the path scans share the one fold above.
 	for part := range strings.SplitSeq(lowerPath, "/") {
 		switch part {
 		case "test", "tests", "spec", "__tests__", "testdata", "fixtures", "examples":
@@ -380,23 +558,20 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 	// back in verbatim.
 	tactPath := false
 	if !hasDom {
-		domPath = domainPath.MatchString(lowerPath)
+		domPath = isDomainPath(lowerPath)
 	}
 	if s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath {
 		return
 	}
 	if code == nil {
-		code = maskNonCode(head)
+		var maskStack [peekBytes]byte
+		code = maskNonCodeInto(maskStack[:0], head)
 	}
-	// The annotation regex needs a literal '@'; most heads have none.
-	tactical := bytes.IndexByte(code, '@') >= 0 && aggregateAnnotation.Match(code)
+	tactical := hasAggregateAnnotation(code)
 	var aggregate, business, operation, constructor, guarded, invariant, state, rejection, model bool
-	// lowerBuf/nameBuf reused per identifier: the old code allocated
-	// string(raw), ToLower, and ReplaceAll per identifier (~1.5k allocs per
-	// 4KiB head). Identifiers match [A-Za-z_$][A-Za-z_0-9$]*, so ASCII
-	// folding is exactly strings.ToLower here and bytes.HasSuffix on the
-	// scratch equals the string checks. Suffix/prefix tables are
-	// package-level so ranging them allocates nothing.
+	// lowerBuf/nameBuf reused per identifier only when normalization is
+	// needed: already-lowercase underscore-free identifiers alias rawBytes
+	// directly with zero copies.
 	var nameStack, lowerStack [64]byte
 	nameBuf := nameStack[:0]
 	lowerBuf := lowerStack[:0]
@@ -405,128 +580,133 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			start++
 			continue
 		}
-		end := start + 1
-		for end < len(code) && domainIdentByte[code[end]] {
+		end := start
+		var clsMask uint8
+		for end < len(code) {
+			cls := domainIdentClass[code[end]]
+			if cls == 0 {
+				break
+			}
+			clsMask |= cls
 			end++
 		}
 		rawBytes := code[start:end]
 		start = end
-		// One fused pass builds nameBuf (lowercased, '_' dropped) -- the
-		// buffer every unconditional check reads -- instead of first
-		// lowercasing into lowerBuf and then re-walking it to filter:
-		// two passes and two writes per byte over every identifier in
-		// every 4 KiB head. lowerBuf is built lazily below, only for
-		// the callable branch that reads lower (operation/constructor
-		// prefixes); most identifiers are not callable and never pay
-		// for a second copy. The fold is inline ASCII, exactly the
-		// strings.ToLower this already relied on for [A-Za-z_$] ids.
-		nameBuf = nameBuf[:0]
-		for _, c := range rawBytes {
-			if c == '_' {
-				continue
-			}
-			if 'A' <= c && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			nameBuf = append(nameBuf, c)
-		}
-		name := nameBuf
-		// lower aliases nameBuf until the callable branch materializes
-		// it; nothing reads lower before that branch (the suffix,
-		// aggregate, state, rejection, and keyword checks all read
-		// name or rawBytes). Declared here so the branch reuses it.
-		lower := nameBuf
-		// Bucket by last byte: most identifiers end in a byte no suffix
-		// ends in, and HasSuffix still memeq-compared every suffix of that
-		// length. Grouping by the byte both sides already read turns the
-		// common case into one comparison.
-		if !tactical && len(name) > 0 {
-			for _, suffix := range domainTacticalSuffixesByLast[name[len(name)-1]] {
-				if bytes.HasSuffix(name, suffix) {
-					tactical = true
-					break
+		var name []byte
+		if clsMask&(2|4) == 0 {
+			name = rawBytes
+		} else {
+			nameBuf = nameBuf[:0]
+			for _, c := range rawBytes {
+				if c == '_' {
+					continue
 				}
-			}
-		}
-		if !aggregate {
-			aggregate = bytes.HasSuffix(name, domainAggregateSuffix) && rawBytes[0] >= 'A' && rawBytes[0] <= 'Z'
-		}
-		if !business && len(name) > 0 {
-			for _, suffix := range domainBusinessSuffixesByLast[name[len(name)-1]] {
-				if bytes.HasSuffix(name, suffix) {
-					business = true
-					break
-				}
-			}
-		}
-		// Left-trim only: the original TrimSpace scanned to the end of
-		// the head per identifier (the whole remainder after the last
-		// identifier, and a copy-free view but O(n) per id). Only the
-		// first non-space byte is ever read.
-		rest := code[start:]
-		for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r' || rest[0] == '\v' || rest[0] == '\f') {
-			rest = rest[1:]
-		}
-		callable := len(rest) > 0 && (rest[0] == '(' || rest[0] == '=' && isDomainArrow(rest))
-		// Every flag below only turns true, so once one stands its table
-		// walk buys nothing on later identifiers: guard each walk on the
-		// flag it can only set, leaving the checks verbatim. constructor,
-		// operation and invariant are set only inside callable, so one
-		// callable test covers their three walks, and a non-callable
-		// identifier skips all three at once. Each walk stops at its
-		// first hit for the same reason the bucket walks do: it can only
-		// set the flag.
-		if callable {
-			// Materialize lower (lowercased, '_' kept) only here: it is
-			// the one consumer that prefixes against the underscored
-			// spelling. Reuse the scratch the old eager pass filled.
-			lowerBuf = append(lowerBuf[:0], rawBytes...)
-			for i, c := range lowerBuf {
 				if 'A' <= c && c <= 'Z' {
-					lowerBuf[i] = c + ('a' - 'A')
+					c += 'a' - 'A'
 				}
+				nameBuf = append(nameBuf, c)
 			}
-			lower = lowerBuf
-			if !constructor {
-				for _, value := range domainValueNames {
-					if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
-						constructor = true
-						break
-					}
-				}
-			}
-			if !operation && len(lower) > 0 {
-				for _, prefix := range domainOperationPrefixesByFirst[lower[0]] {
-					if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
-						operation = true
-						break
-					}
-				}
-			}
-			if !invariant {
-				for _, prefix := range domainGuardPrefixes {
-					if bytes.HasPrefix(name, prefix) {
-						guarded = true
-						invariant = true
+			name = nameBuf
+		}
+		nlen := len(name)
+		if !tactical && nlen >= 11 {
+			last := name[nlen-1]
+			if m := domainTacticalMinLen[last]; m > 0 && nlen >= int(m) {
+				for _, suffix := range domainTacticalSuffixesByLast[last] {
+					if bytes.HasSuffix(name, suffix) {
+						tactical = true
 						break
 					}
 				}
 			}
 		}
-		if !guarded {
+		if !aggregate && nlen >= 9 && rawBytes[0] >= 'A' && rawBytes[0] <= 'Z' {
+			aggregate = bytes.HasSuffix(name, domainAggregateSuffix)
+		}
+		if !business && nlen >= 5 {
+			last := name[nlen-1]
+			if m := domainBusinessMinLen[last]; m > 0 && nlen >= int(m) {
+				for _, suffix := range domainBusinessSuffixesByLast[last] {
+					if bytes.HasSuffix(name, suffix) {
+						business = true
+						break
+					}
+				}
+			}
+		}
+		// Callable checks (constructor, operation, invariant): pre-filter on
+		// cheap length/byte conditions before scanning trailing whitespace
+		// or checking arrows.
+		wantCtor := !constructor && nlen >= 5 && (name[nlen-1] == 'y' || name[nlen-1] == 'e')
+		opMin := domainOpMinLen[asciiLowerByte[rawBytes[0]]]
+		wantOp := !operation && opMin > 0 && len(rawBytes) >= int(opMin)
+		wantInv := !invariant && nlen >= 6 && (name[0] == 'v' || name[0] == 'e' || name[0] == 'c')
+		if wantCtor || wantOp || wantInv {
+			rest := code[start:]
+			for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r' || rest[0] == '\v' || rest[0] == '\f') {
+				rest = rest[1:]
+			}
+			if len(rest) > 0 && (rest[0] == '(' || rest[0] == '=' && isDomainArrow(rest)) {
+				var lower []byte
+				if wantCtor || wantOp {
+					if clsMask&2 == 0 {
+						lower = rawBytes
+					} else if clsMask&4 == 0 {
+						lower = name
+					} else {
+						lowerBuf = append(lowerBuf[:0], rawBytes...)
+						for i, c := range lowerBuf {
+							if 'A' <= c && c <= 'Z' {
+								lowerBuf[i] = c + ('a' - 'A')
+							}
+						}
+						lower = lowerBuf
+					}
+				}
+				if wantCtor {
+					for _, value := range domainValueNames {
+						if bytes.Equal(name, value) || bytes.HasSuffix(name, value) && bytes.HasPrefix(lower, domainNewPrefix) {
+							constructor = true
+							break
+						}
+					}
+				}
+				if wantOp && len(lower) > 0 {
+					for _, prefix := range domainOperationPrefixesByFirst[lower[0]] {
+						if bytes.HasPrefix(lower, prefix) && (len(rawBytes) == len(prefix) || rawBytes[len(prefix)] == '_' || rawBytes[len(prefix)] >= 'A' && rawBytes[len(prefix)] <= 'Z') {
+							operation = true
+							break
+						}
+					}
+				}
+				if wantInv {
+					for _, prefix := range domainGuardPrefixes {
+						if bytes.HasPrefix(name, prefix) {
+							guarded = true
+							invariant = true
+							break
+						}
+					}
+				}
+			}
+		}
+		if !guarded && (nlen == 2 || nlen == 5 || nlen == 6) {
 			guarded = isDomainKeyword(name, domainGuardKeywordsByFirst)
 		}
-		if !model {
+		if !model && nlen >= 2 && nlen <= 9 {
 			model = isDomainKeyword(name, domainModelKeywordsByFirst)
 			if model {
-				tactPath = tacticalPath.MatchString(lowerPath)
+				tactPath = isTacticalPath(lowerPath)
 			}
 		}
-		if !state && (bytes.Equal(name, domainStateName) || bytes.Equal(name, domainStatusName)) {
+		if !state && (nlen == 5 || nlen == 6) && name[0] == 's' && (bytes.Equal(name, domainStateName) || bytes.Equal(name, domainStatusName)) {
 			state = true
 		}
-		if !rejection && (bytes.Equal(name, domainRaiseName) || bytes.Equal(name, domainThrowName) || bytes.Equal(name, domainAssertName) || bytes.HasPrefix(rawBytes, domainErrPrefix)) {
-			rejection = true
+		if !rejection {
+			if len(rawBytes) >= 3 && rawBytes[0] == 'E' && rawBytes[1] == 'r' && rawBytes[2] == 'r' ||
+				(nlen == 5 || nlen == 6) && (bytes.Equal(name, domainRaiseName) || bytes.Equal(name, domainThrowName) || bytes.Equal(name, domainAssertName)) {
+				rejection = true
+			}
 		}
 		// Every flag above only ever turns true, and both marks need only
 		// those flags plus the path verdicts hoisted above, so once both

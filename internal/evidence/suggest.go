@@ -1937,7 +1937,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			!kinds.fixture && !isTest
 		domPath := false
 		if domEligible {
-			domPath = domainPath.MatchString(lower)
+			domPath = isDomainPath(lower)
 		}
 		needDomain := domEligible && !domainSettled(s, domPath)
 		code := testSignalsFolded(s, head, maskBuf, name, ext, isTest, kinds, needDomain)
