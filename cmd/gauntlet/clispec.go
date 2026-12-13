@@ -65,10 +65,10 @@ func resetExit() {
 	exitMu.Unlock()
 }
 
-func noteExit(kind, msg, hint string) {
+func setExit(kind, msg, hint string, overwrite bool) {
 	exitMu.Lock()
 	defer exitMu.Unlock()
-	if exitState.kind != "" {
+	if !overwrite && exitState.kind != "" {
 		return
 	}
 	exitState.kind = kind
@@ -76,17 +76,13 @@ func noteExit(kind, msg, hint string) {
 	exitState.hint = hint
 }
 
+func noteExit(kind, msg, hint string) { setExit(kind, msg, hint, false) }
+
 // replaceExit overwrites a noted exit. Only a later failure that happened
 // after the noted one was printed may use it: the envelope is the last
 // stderr line, so it has to name the failure that made the exit nonzero
 // last, not the first warning on the way to it.
-func replaceExit(kind, msg, hint string) {
-	exitMu.Lock()
-	defer exitMu.Unlock()
-	exitState.kind = kind
-	exitState.msg = msg
-	exitState.hint = hint
-}
+func replaceExit(kind, msg, hint string) { setExit(kind, msg, hint, true) }
 
 // lastFailExit returns the most recent failExit sentence.
 func lastFailExit() string {
@@ -346,26 +342,18 @@ func (n *ndjsonText) emit(line []byte) error {
 	// else keeps the string path, whose Sanitize contract is unchanged
 	// (tab becomes one space, controls drop, invalid bytes repair).
 	trimmed := bytes.TrimRight(line, "\r")
+	var text string
 	if isPlainNDJSONLine(trimmed) {
 		if len(bytes.TrimSpace(trimmed)) == 0 {
 			return nil
 		}
-		n.enc.Reset()
-		if n.jenc == nil {
-			n.jenc = json.NewEncoder(&n.enc)
-			n.jenc.SetEscapeHTML(false)
+		text = unsafe.String(unsafe.SliceData(trimmed), len(trimmed))
+	} else {
+		s := strings.TrimRight(string(line), "\r")
+		if strings.TrimSpace(s) == "" {
+			return nil
 		}
-		if err := n.jenc.Encode(struct {
-			Text string `json:"text"`
-		}{unsafe.String(unsafe.SliceData(trimmed), len(trimmed))}); err != nil {
-			return err
-		}
-		_, err := n.dst.Write(n.enc.Bytes())
-		return err
-	}
-	s := strings.TrimRight(string(line), "\r")
-	if strings.TrimSpace(s) == "" {
-		return nil
+		text = normalize.Sanitize(s)
 	}
 	n.enc.Reset()
 	if n.jenc == nil {
@@ -374,7 +362,7 @@ func (n *ndjsonText) emit(line []byte) error {
 	}
 	if err := n.jenc.Encode(struct {
 		Text string `json:"text"`
-	}{normalize.Sanitize(s)}); err != nil {
+	}{text}); err != nil {
 		return err
 	}
 	_, err := n.dst.Write(n.enc.Bytes())
@@ -725,50 +713,33 @@ func schemaFieldFor(name string, t reflect.Type) schemaField {
 // args repeatedly, and registering the full flag set per ask re-pays the
 // same registrations `gauntlet schema` does once per process.
 var schemaFlagSet = sync.OnceValue(func() *flag.FlagSet {
-	o := &options{
-		bin:            map[string]string{},
-		timeout:        defaultTimeout,
-		suggestTimeout: defaultTimeout,
-		jobs:           1,
-		retries:        defaultRetries,
-		hotReload:      true,
-		stream:         true,
-		runsLimit:      defaultRunsLimit,
-		keepRuns:       defaultKeepRuns,
-	}
-	fs, _ := buildFlagSet(o)
+	fs, _ := buildFlagSet(defaultOptions())
 	return fs
 })
 
-func reviewArgs() []schemaArg {
+func collectSchemaArgs(include func(string) bool) []schemaArg {
 	fs := schemaFlagSet()
 	var out []schemaArg
 	for _, g := range helpGroups {
 		for _, f := range g.Flags {
-			if schemaSkip[f.Long] {
-				continue
-			}
-			out = append(out, flagArg(fs, f))
-		}
-	}
-	return out
-}
-
-func argsByName(names []string) []schemaArg {
-	want := map[string]bool{}
-	for _, n := range names {
-		want[n] = true
-	}
-	fs := schemaFlagSet()
-	var out []schemaArg
-	for _, g := range helpGroups {
-		for _, f := range g.Flags {
-			if want[f.Long] {
+			if include(f.Long) {
 				out = append(out, flagArg(fs, f))
 			}
 		}
 	}
 	return out
+}
+
+func reviewArgs() []schemaArg {
+	return collectSchemaArgs(func(name string) bool { return !schemaSkip[name] })
+}
+
+func argsByName(names []string) []schemaArg {
+	want := make(map[string]bool, len(names))
+	for _, n := range names {
+		want[n] = true
+	}
+	return collectSchemaArgs(func(name string) bool { return want[name] })
 }
 
 func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {

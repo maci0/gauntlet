@@ -383,34 +383,26 @@ func anchoredStart(s, symbols string) string {
 	return s
 }
 
-// hasAnchoredWordIn reports whether s starts with a word from the
-// byFirst group (words bucketed by lowercased first byte) at a word
-// boundary, as the \b after each anchored alternation in progressRe
-// requires. Bucketing by first byte means a line whose head starts
-// with none of the listed words leaves after one lookup instead of a
-// fold-compare against every word: plain narration is the commonest
-// shape an agent emits, and classify asks this twice per line
-// (progress, then tool).
-func hasAnchoredWordIn(s string, byFirst *[256][]string) bool {
+// matchAnchoredWord reports whether s starts with a word from the byFirst
+// group (words bucketed by lowercased first byte) at a word boundary, and
+// returns the canonical word. Bucketing by first byte means a line whose head
+// starts with none of the listed words leaves after one lookup instead of a
+// fold-compare against every word.
+func matchAnchoredWord(s string, byFirst *[256][]string) (string, bool) {
 	if s == "" {
-		return false
+		return "", false
 	}
 	for _, w := range byFirst[asciiLower(s[0])] {
-		if len(s) < len(w) || !asciiFoldEqual(s[:len(w)], w) {
-			continue
-		}
-		if len(s) == len(w) {
-			return true
-		}
-		if !isWordByte(s[len(w)]) {
-			return true
+		if len(s) >= len(w) && asciiFoldEqual(s[:len(w)], w) &&
+			(len(s) == len(w) || !isWordByte(s[len(w)])) {
+			return w, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // groupByFirst buckets words by lowercased first byte, for
-// hasAnchoredWordIn. Built once at package init for each word list.
+// matchAnchoredWord. Built once at package init for each word list.
 func groupByFirst(words []string) [256][]string {
 	var byFirst [256][]string
 	for _, w := range words {
@@ -438,7 +430,7 @@ func asciiFoldEqual(a, b string) bool {
 }
 
 // isWordByte reports whether c continues an ASCII word, the word-boundary
-// complement hasAnchoredWordIn and the progress-verb recovery share.
+// complement matchAnchoredWord uses.
 func isWordByte(c byte) bool {
 	return ('0' <= c && c <= '9') || ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z') || c == '_'
 }
@@ -469,25 +461,25 @@ func maybeResult(start string) bool {
 	return false
 }
 
+func hasNonASCIIPrefix(s string, n int) bool {
+	for i := 0; i < n && i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
 // matchProgress checks whether start begins with a progress verb and returns
 // the canonical lowercase verb in a single pass, falling back to progressRe
 // only when a non-ASCII byte appears within the verb window (folded ſ/K).
 func matchProgress(s, start string) (string, bool) {
-	if start == "" {
-		return "", false
+	if w, ok := matchAnchoredWord(start, &progressByFirst); ok {
+		return w, true
 	}
-	for _, w := range progressByFirst[asciiLower(start[0])] {
-		if len(start) >= len(w) && asciiFoldEqual(start[:len(w)], w) &&
-			(len(start) == len(w) || !isWordByte(start[len(w)])) {
-			return w, true
-		}
-	}
-	for i := 0; i < maxProgressRunes && i < len(start); i++ {
-		if start[i] >= 0x80 {
-			if m := progressRe.FindStringSubmatchIndex(s); m != nil {
-				return strings.ToLower(s[m[2]:m[3]]), true
-			}
-			return "", false
+	if hasNonASCIIPrefix(start, maxProgressRunes) {
+		if m := progressRe.FindStringSubmatchIndex(s); m != nil {
+			return strings.ToLower(s[m[2]:m[3]]), true
 		}
 	}
 	return "", false
@@ -496,15 +488,8 @@ func matchProgress(s, start string) (string, bool) {
 // maybeProgress gates progressRe: an anchored verb at a word boundary.
 // start is anchoredStart(s, ""), computed once by the caller.
 func maybeProgress(s, start string) bool {
-	if hasAnchoredWordIn(start, &progressByFirst) {
-		return true
-	}
-	for i := 0; i < maxProgressRunes && i < len(start); i++ {
-		if start[i] >= 0x80 {
-			return true
-		}
-	}
-	return false
+	_, ok := matchAnchoredWord(start, &progressByFirst)
+	return ok || hasNonASCIIPrefix(start, maxProgressRunes)
 }
 
 // maxProgressRunes is the rune count of the longest progress word, the
@@ -523,7 +508,8 @@ var maxProgressRunes = func() int {
 // maybeTool: an anchored tool word, optionally behind the decoration
 // symbols allowed before it. start is anchoredStart(s, "").
 func maybeTool(start string) bool {
-	return hasAnchoredWordIn(anchoredStart(start, "✓✔✗✘⏺⎿·•>"), &toolByFirst)
+	_, ok := matchAnchoredWord(anchoredStart(start, "✓✔✗✘⏺⎿·•>"), &toolByFirst)
+	return ok
 }
 
 // maybeGutter gates gutterRe: the first non-space rune must be one of the

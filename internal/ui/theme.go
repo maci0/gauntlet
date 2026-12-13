@@ -6,6 +6,7 @@ package ui
 import (
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,14 +127,6 @@ const (
 	hueSlotCount     uint8 = 15
 )
 
-var brandHueSlots = map[string]uint8{
-	"claude": hueSlotBrandBase + 0,
-	"codex":  hueSlotBrandBase + 1,
-	"gemini": hueSlotBrandBase + 2,
-	"qwen":   hueSlotBrandBase + 3,
-	"grok":   hueSlotBrandBase + 4,
-}
-
 var hueColors = func() (t [hueSlotCount]lipgloss.AdaptiveColor) {
 	t[hueSlotDim] = cDim
 	for i, c := range agentHues {
@@ -153,8 +146,10 @@ func brandHueSlot(label string) (uint8, bool) {
 	// fuzzy.FoldKey): a label built by hand as "CLAUDE" or decomposed
 	// must hit the same brand row as the folded "claude" ParseSpecs
 	// produces, not fall through to the rotation hue.
-	s, ok := brandHueSlots[fuzzy.FoldKey(tool)]
-	return s, ok
+	if i := slices.Index(brandHueOrder[:], fuzzy.FoldKey(tool)); i >= 0 {
+		return hueSlotBrandBase + uint8(i), true
+	}
+	return 0, false
 }
 
 type hueSlotPair struct {
@@ -419,7 +414,11 @@ func (c *snapshotCache[K, V]) get(k K, build func() V) V {
 		}
 	}
 	v := build()
-	next := make(map[K]V, lenMap(t)+1)
+	n := 1
+	if t != nil {
+		n += len(*t)
+	}
+	next := make(map[K]V, n)
 	if t != nil {
 		maps.Copy(next, *t)
 	}
@@ -436,6 +435,26 @@ func (c *snapshotCache[K, V]) reset(extra ...func()) {
 		fn()
 	}
 	c.mu.Unlock()
+}
+
+func writeWrapped(b *strings.Builder, f plainFormat, s string) {
+	if f.open != "" {
+		b.WriteString(f.open)
+	}
+	b.WriteString(s)
+	if f.reset != "" {
+		b.WriteString(f.reset)
+	}
+}
+
+func writeWrappedBytes(b *strings.Builder, f plainFormat, s []byte) {
+	if f.open != "" {
+		b.WriteString(f.open)
+	}
+	b.Write(s)
+	if f.reset != "" {
+		b.WriteString(f.reset)
+	}
 }
 
 // renderPlainBold is renderPlain for a bold style created per call from fg:
@@ -455,19 +474,10 @@ func plainFormatBoldFor(key colorKey) plainFormat {
 func writePlainBoldBytes(b *strings.Builder, key profileKey, fg lipgloss.TerminalColor, s []byte) {
 	f := plainFormatBoldFor(colorKey{c: fg, prof: key.prof, dark: key.dark, bold: true})
 	if f.ok && !bytesHasControlWS(s) {
-		b.WriteString(f.open)
-		b.Write(s)
-		b.WriteString(f.reset)
+		writeWrappedBytes(b, f, s)
 		return
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(fg).Render(string(s)))
-}
-
-func lenMap[K comparable, V any](p *map[K]V) int {
-	if p == nil {
-		return 0
-	}
-	return len(*p)
 }
 
 // renderPlain renders s in st's format when st is a plain style: text with
@@ -481,7 +491,9 @@ func renderPlain(st lipgloss.Style, s string) string {
 	// renderPalette, whose format is keyed by the style itself. The key
 	// carries the bold and italic bits plainOf allows, so a bold style
 	// never takes a plain foreground's format.
-	f := plainFormatOf(styleBits{st: st})
+	pk := currentProfileKey()
+	key := colorKey{c: st.GetForeground(), prof: pk.prof, dark: pk.dark, bold: st.GetBold(), ital: st.GetItalic()}
+	f := plainFormats.get(key, func() plainFormat { return plainOf(st) })
 	if f.ok && !hasTabOrNewline(s) {
 		return f.open + s + f.reset
 	}
@@ -503,15 +515,6 @@ type colorKey struct {
 	dark bool
 	bold bool
 	ital bool
-}
-
-type styleBits struct{ st lipgloss.Style }
-
-func plainFormatOf(b styleBits) plainFormat {
-	key := colorKey{c: b.st.GetForeground(), prof: lipgloss.DefaultRenderer().ColorProfile(),
-		dark: lipgloss.DefaultRenderer().HasDarkBackground(),
-		bold: b.st.GetBold(), ital: b.st.GetItalic()}
-	return plainFormats.get(key, func() plainFormat { return plainOf(b.st) })
 }
 
 // paletteFormats is the plainFormat of each fixed style above, resolved
@@ -611,27 +614,9 @@ func renderPalette(i paletteStyle, s string) string {
 	return paletteStyles[i].Render(s)
 }
 
-// writePalette writes renderPalette(i, s) directly into b without allocating
-// an intermediate concatenated string on the common single-line path.
-func writePalette(b *strings.Builder, i paletteStyle, s string) {
-	if f := paletteFormat(i); f.ok && !hasTabOrNewline(s) {
-		b.WriteString(f.open)
-		b.WriteString(s)
-		b.WriteString(f.reset)
-		return
-	}
-	b.WriteString(paletteStyles[i].Render(s))
-}
-
 func writePaletteWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s string) {
 	if f := pal[i]; f.ok && !hasTabOrNewline(s) {
-		if f.open != "" {
-			b.WriteString(f.open)
-		}
-		b.WriteString(s)
-		if f.reset != "" {
-			b.WriteString(f.reset)
-		}
+		writeWrapped(b, f, s)
 		return
 	}
 	b.WriteString(paletteStyles[i].Render(s))
@@ -641,13 +626,7 @@ func writePaletteWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i
 // s carries no tab, newline, or carriage return (constants or visibleASCII).
 func writePalettePlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s string) {
 	if f := pal[i]; f.ok {
-		if f.open != "" {
-			b.WriteString(f.open)
-		}
-		b.WriteString(s)
-		if f.reset != "" {
-			b.WriteString(f.reset)
-		}
+		writeWrapped(b, f, s)
 		return
 	}
 	b.WriteString(paletteStyles[i].Render(s))
@@ -655,13 +634,7 @@ func writePalettePlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, 
 
 func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
 	if f := pal[i]; f.ok && !bytesHasControlWS(s) {
-		if f.open != "" {
-			b.WriteString(f.open)
-		}
-		b.Write(s)
-		if f.reset != "" {
-			b.WriteString(f.reset)
-		}
+		writeWrappedBytes(b, f, s)
 		return
 	}
 	b.WriteString(paletteStyles[i].Render(string(s)))
@@ -669,13 +642,7 @@ func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainForm
 
 func writePaletteBytesPlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
 	if f := pal[i]; f.ok {
-		if f.open != "" {
-			b.WriteString(f.open)
-		}
-		b.Write(s)
-		if f.reset != "" {
-			b.WriteString(f.reset)
-		}
+		writeWrappedBytes(b, f, s)
 		return
 	}
 	b.WriteString(paletteStyles[i].Render(string(s)))
@@ -744,7 +711,7 @@ func hueTableFor(key profileKey) *hueStyleTable {
 			st := lipgloss.NewStyle().Foreground(c)
 			tbl.hues[i] = styledEntry{st: st, format: plainOf(st)}
 		}
-		for i, c := range heatAdaptiveSteps {
+		for i, c := range heatSteps {
 			st := lipgloss.NewStyle().Foreground(c)
 			tbl.heat[i] = styledEntry{st: st, format: plainOf(st)}
 		}
@@ -756,13 +723,7 @@ func hueTableFor(key profileKey) *hueStyleTable {
 
 func writeStyledEntry(b *strings.Builder, e *styledEntry, s string) {
 	if e.format.ok && !hasTabOrNewline(s) {
-		if e.format.open != "" {
-			b.WriteString(e.format.open)
-		}
-		b.WriteString(s)
-		if e.format.reset != "" {
-			b.WriteString(e.format.reset)
-		}
+		writeWrapped(b, e.format, s)
 		return
 	}
 	b.WriteString(e.st.Render(s))
@@ -770,13 +731,7 @@ func writeStyledEntry(b *strings.Builder, e *styledEntry, s string) {
 
 func writeStyledEntryPlain(b *strings.Builder, e *styledEntry, s string) {
 	if e.format.ok {
-		if e.format.open != "" {
-			b.WriteString(e.format.open)
-		}
-		b.WriteString(s)
-		if e.format.reset != "" {
-			b.WriteString(e.format.reset)
-		}
+		writeWrapped(b, e.format, s)
 		return
 	}
 	b.WriteString(e.st.Render(s))
@@ -784,40 +739,14 @@ func writeStyledEntryPlain(b *strings.Builder, e *styledEntry, s string) {
 
 func writeStyledEntryBytesPlain(b *strings.Builder, e *styledEntry, s []byte) {
 	if e.format.ok {
-		if e.format.open != "" {
-			b.WriteString(e.format.open)
-		}
-		b.Write(s)
-		if e.format.reset != "" {
-			b.WriteString(e.format.reset)
-		}
+		writeWrappedBytes(b, e.format, s)
 		return
 	}
 	b.WriteString(e.st.Render(string(s)))
 }
 
-func writeStyledEntryPadded(b *strings.Builder, e *styledEntry, s string, padN int) {
-	if e.format.ok && !hasTabOrNewline(s) {
-		if e.format.open != "" {
-			b.WriteString(e.format.open)
-		}
-		b.WriteString(s)
-		if padN > 0 {
-			b.WriteString(spaces(padN))
-		}
-		if e.format.reset != "" {
-			b.WriteString(e.format.reset)
-		}
-		return
-	}
-	if padN > 0 {
-		s += spaces(padN)
-	}
-	b.WriteString(e.st.Render(s))
-}
-
-func writeStyledEntryPaddedPlain(b *strings.Builder, e *styledEntry, s string, padN int) {
-	if e.format.ok {
+func writeStyledEntryPadded(b *strings.Builder, e *styledEntry, s string, padN int, plain bool) {
+	if e.format.ok && (plain || !hasTabOrNewline(s)) {
 		if e.format.open != "" {
 			b.WriteString(e.format.open)
 		}
@@ -958,12 +887,6 @@ func spaces(n int) string {
 	return strings.Repeat(" ", n)
 }
 
-// frameRow is one row inside a frame: a left glyph, the padding, the content,
-// the padding, a right glyph.
-func frameRow(t *frameParts, row string) string {
-	return t.left + row + t.right
-}
-
 // writeFrameRow writes one framed row with optional trailing padding directly
 // into out without allocating an intermediate row string.
 func writeFrameRow(out *strings.Builder, t *frameParts, row string, gap int) {
@@ -1003,7 +926,10 @@ func writeBlankFrameRows(out *strings.Builder, f *frameParts, innerW, n int) {
 // glyph table and edge separately.
 func panel(title, content string, innerW, innerH int) string {
 	f := frameTable()
-	rows := panelLines(f, content, innerW, innerH)
+	rows := paddedLines(content, innerW, innerH)
+	for i, row := range rows {
+		rows[i] = f.left + row + f.right
+	}
 	// The edge spans the two padding spaces inside the verticals and the
 	// content, which is innerW+2 cells wide with a corner at each end.
 	edge := frameEdge(f, max(innerW+2, 1))
@@ -1015,17 +941,6 @@ func panel(title, content string, innerW, innerH int) string {
 		"\n" + f.topStart + edge + f.topEnd + "\n" +
 		strings.Join(rows, "\n") + "\n" +
 		f.bottomStart + edge + f.bottomEnd
-}
-
-// panelLines is panel's body rows below the title edge: padBlock's rows,
-// framed. View builds the same rows to widen the title to the pane, so the
-// body is never split out of a joined panel string only to be re-joined.
-func panelLines(f *frameParts, content string, innerW, innerH int) []string {
-	rows := paddedLines(content, innerW, innerH)
-	for i, row := range rows {
-		rows[i] = frameRow(f, row)
-	}
-	return rows
 }
 
 // writeClippedFrameRow writes a single styled row framed by f and padded or
@@ -1136,8 +1051,7 @@ func paddedLines(content string, innerW, innerH int) []string {
 // heatSteps is the ramp as an indexed table, cold to hot, so a hot loop can
 // name the color it drew a cell in by index instead of asking lipgloss for a
 // value on every cell of every frame.
-var heatSteps = [...]lipgloss.TerminalColor{cTrack, cTeal, cCyan, cGreen, cYellow, cRed}
-var heatAdaptiveSteps = [...]lipgloss.AdaptiveColor{cTrack, cTeal, cCyan, cGreen, cYellow, cRed}
+var heatSteps = [...]lipgloss.AdaptiveColor{cTrack, cTeal, cCyan, cGreen, cYellow, cRed}
 
 // heatBands are the ramp's cut points: the cold end covers everything up to
 // and including the first, and each later entry opens the step above it. One

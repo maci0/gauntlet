@@ -298,13 +298,9 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 
 	r.log("Running %s step with %s", action, spec.Label())
 	r.st.addCommitRun()
-	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("%s step with %s", action, spec.Label()), withACP(ctx, procOpts{
-		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
-		Argv: argv, Dir: r.cfg.Dir, Timeout: timeout,
-		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
-		Stream: r.cfg.Stream,
-		Sink:   r.outputSink("commit", spec.Label(), 0, noLane),
-	}, spec, commitPrompt, false, ""))
+	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("%s step with %s", action, spec.Label()), withACP(ctx,
+		r.baseProcOpts(spec.Tool, argv, r.cfg.Dir, timeout, r.outputSink("commit", spec.Label(), 0, noLane)),
+		spec, commitPrompt, false, ""))
 
 	status := StatusOK
 	switch {

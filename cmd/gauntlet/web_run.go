@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
-	"github.com/maci0/gauntlet/internal/ui"
 )
 
 // webControlSections are the live-controls sections handleWebControls
@@ -116,15 +115,11 @@ func (s *webRunState) snapshot() map[string]any {
 	}
 	// argv is a list in every run state; null before the first launch would
 	// make a typed client handle two shapes for one field.
-	argv := s.argv
-	if argv == nil {
-		argv = []string{}
-	}
 	return map[string]any{
 		"running":   s.running,
 		"finishing": s.finishing,
 		"paused":    s.isPaused(),
-		"argv":      argv,
+		"argv":      nonNil(s.argv),
 		"runId":     s.runID,
 		"lastCode":  lastCode,
 	}
@@ -245,8 +240,7 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 
 func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeWebMethodNotAllowed(w, http.MethodPost)
+		if !webPostOnly(w, r) {
 			return
 		}
 		key, ok := webIdempotencyKey(w, r)
@@ -257,13 +251,8 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 		// an empty object, as every sibling POST does: an unknown field,
 		// trailing JSON, or an empty body is a 400 before the run-state
 		// checks below, never masked by a 409 "no run in progress".
-		body, ok := readWebBody(w, r)
-		if !ok {
-			return
-		}
 		var req struct{}
-		if err := decodeWebStrict(body, &req); err != nil {
-			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid request: %v", err))
+		if _, ok := decodeWebJSON(w, r, &req, "invalid request: "); !ok {
 			return
 		}
 		fp := fingerprintControlBody([]byte(action))
@@ -400,12 +389,8 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		body, ok := readWebBody(w, r)
+		body, ok := decodeWebJSON(w, r, &req, "")
 		if !ok {
-			return
-		}
-		if err := decodeWebStrict(body, &req); err != nil {
-			writeWebError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		// Required fields are refused before the run-state checks below, as
@@ -479,18 +464,12 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if key != "" {
-			data, merr := json.Marshal(map[string]string{"command": command})
-			if merr == nil {
-				var recorded []byte
-				recorded, merr = marshalWebEnvelope(0, "success", json.RawMessage(data))
-				if merr == nil {
-					recorded = append(recorded, '\n')
-					s.mu.Lock()
-					s.controls.record(key, fp, http.StatusOK, recorded)
-					s.mu.Unlock()
-					writeWebLaunchResponse(w, http.StatusOK, recorded)
-					return
-				}
+			if recorded, merr := marshalWebSuccess(map[string]string{"command": command}); merr == nil {
+				s.mu.Lock()
+				s.controls.record(key, fp, http.StatusOK, recorded)
+				s.mu.Unlock()
+				writeWebLaunchResponse(w, http.StatusOK, recorded)
+				return
 			}
 			// The command already landed; an unencodable success
 			// falls through to the plain envelope below rather than
@@ -503,21 +482,11 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 	menu := state.Menu(section, r.URL.Query().Get("row"))
 	// List fields are [] in every state, never null: a typed client
 	// handles one shape per field, as snapshot's argv already does.
-	if menu.Rows == nil {
-		menu.Rows = []ui.ControlItem{}
-	}
-	if menu.Details == nil {
-		menu.Details = []string{}
-	}
-	if menu.Actions == nil {
-		menu.Actions = []ui.ControlAction{}
-	}
-	history := state.History
-	if history == nil {
-		history = []string{}
-	}
+	menu.Rows = nonNil(menu.Rows)
+	menu.Details = nonNil(menu.Details)
+	menu.Actions = nonNil(menu.Actions)
 	writeWebJSON(w, http.StatusOK, map[string]any{"runId": id, "dir": dir, "finished": state.Finished,
-		"menu": menu, "history": history})
+		"menu": menu, "history": nonNil(state.History)})
 }
 
 // isWebControlConflict reports whether a controls refusal names run state

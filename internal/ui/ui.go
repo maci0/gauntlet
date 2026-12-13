@@ -663,6 +663,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if key != "q" && key != "esc" {
+			m.quitArmed = false
+		}
+		// Keys that work at every terminal size, including the narrow fallback.
 		switch key {
 		case "q":
 			// q while the run is live is a hard stop. One press arms it so an
@@ -674,24 +678,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.quitArmed = true
 			return m, nil
 		case "esc":
-			if m.quitArmed {
+			switch {
+			case m.quitArmed:
 				m.quitArmed = false
-				return m, nil
-			}
-			if m.paused {
-				m.paused = false
+			case m.paused:
+				m.paused, m.scroll = false, 0
+			case m.scroll > 0:
 				m.scroll = 0
-				return m, nil
-			}
-			if m.scroll > 0 {
-				m.scroll = 0
-				return m, nil
-			}
-			if m.feedLane != 0 {
+			case m.feedLane != 0:
 				m.filterFeedLane(0, "")
-				return m, nil
-			}
-			if m.done || m.finishing {
+			case m.done || m.finishing:
 				return m, tea.Quit
 			}
 			return m, nil
@@ -700,12 +696,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 			return m, nil
-		default:
-			if m.quitArmed {
-				m.quitArmed = false
-			}
-		}
-		switch key {
 		case "ctrl+c":
 			if m.done {
 				return m, tea.Quit
@@ -719,13 +709,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, tea.Quit
-		}
-		if key == "c" && m.cfg.Controls != nil {
-			m.controls.open = true
-			return m, m.refreshControls()
-		}
-		// Keys that work at every terminal size, including the narrow fallback.
-		switch key {
+		case "c":
+			if m.cfg.Controls != nil {
+				m.controls.open = true
+				return m, m.refreshControls()
+			}
 		case "s":
 			// Asking twice changes nothing, so the screen says it once and
 			// keeps saying it in the header until the run ends.
@@ -742,8 +730,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			toggleMotionStill()
 			return m, nil
 		case "?", "h":
-			m.help = !m.help
-			m.helpScroll = 0
+			m.help, m.helpScroll = !m.help, 0
 			return m, nil
 		case "r":
 			// One press asks. The same command starts again only on y, so a
@@ -751,7 +738,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// rerun wired the press answers why on the header instead of
 			// looking dead: the footer and help already drop the key.
 			if m.cfg.OnRerun != nil {
-				m.quitArmed = false
 				m.rerunArmed = true
 			} else {
 				m.deadMsg = "r: this run cannot be run again"
@@ -1056,21 +1042,15 @@ const (
 // live rate) for a lane with nothing to measure.
 func (l *laneState) sampleRate(tokens int, at time.Time) {
 	poisoned := l.tokenRate <= 0 || math.IsNaN(l.tokenRate) || math.IsInf(l.tokenRate, 0)
+	if poisoned {
+		l.tokenRate = 0
+	}
 	if l.lastAt.IsZero() || at.Before(l.lastAt) {
 		l.lastTokens, l.lastAt = tokens, at
-		if poisoned {
-			l.tokenRate = 0
-		}
 		return
 	}
 	dt := at.Sub(l.lastAt).Seconds()
 	if dt < rateWindow.Seconds() {
-		// A report inside the window is still a report: clear a poisoned
-		// seed the view would otherwise read, without moving the baseline
-		// the next rate is measured from.
-		if poisoned {
-			l.tokenRate = 0
-		}
 		return
 	}
 	// Compare before subtracting: a baseline at MaxInt against a small
@@ -1080,10 +1060,7 @@ func (l *laneState) sampleRate(tokens int, at time.Time) {
 	// whose float conversion cannot overflow.
 	if tokens <= l.lastTokens {
 		// No growth is no measurement, not a zero: keep the last measured
-		// rate standing. A poisoned seed must not stand in its place.
-		if poisoned {
-			l.tokenRate = 0
-		}
+		// rate standing. A poisoned seed was already cleared above.
 		l.lastTokens, l.lastAt = tokens, at
 		return
 	}

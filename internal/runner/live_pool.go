@@ -151,17 +151,8 @@ func (r *Runner) addPoolAgent(p *livePool, name string) error {
 	if old != nil && old.mode != poolModeRemoved {
 		return fmt.Errorf("agent %q is already in the pool", id)
 	}
-	if agent.IsOptIn(spec.Tool) {
-		optedIn := false
-		for _, configured := range r.cfg.Agents {
-			if configured.Tool == spec.Tool {
-				optedIn = true
-				break
-			}
-		}
-		if !optedIn {
-			return fmt.Errorf("agent %q requires startup opt-in", spec.Tool)
-		}
+	if agent.IsOptIn(spec.Tool) && !slices.ContainsFunc(r.cfg.Agents, func(a agent.Spec) bool { return a.Tool == spec.Tool }) {
+		return fmt.Errorf("agent %q requires startup opt-in", spec.Tool)
 	}
 	bin := r.cfg.Bin[spec.Tool]
 	if bin == "" {

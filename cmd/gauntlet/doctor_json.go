@@ -18,7 +18,6 @@ import (
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/runner"
-	"github.com/maci0/gauntlet/internal/runx"
 )
 
 // doctorAt is doctor with a JSON document beside it. The text printer stays
@@ -126,7 +125,7 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		if path := overrides[a]; path != "" && binRunnable(path) {
 			pinned = true
 		}
-		doc.Agents = append(doc.Agents, doctorAgent{Name: row.Name, Installed: row.Installed, Usable: row.Usable, Note: redactJournalText(runx.RedactSecrets(row.Note))})
+		doc.Agents = append(doc.Agents, doctorAgent{Name: row.Name, Installed: row.Installed, Usable: row.Usable, Note: redactJournalEntry(row.Note)})
 	}
 	for _, c := range agent.CoreTools {
 		doc.Core = append(doc.Core, doctorCore{Name: c.Name, Installed: have(c.Name), Purpose: c.Purpose})
@@ -143,22 +142,22 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		doc.Git = &doctorGit{Version: line, BelowFloor: known && below, VersionKnown: knownPtr}
 	}
 	if detail, ok, err := runner.SandboxSupport(); err != nil {
-		doc.Sandbox = doctorSandbox{OK: false, Detail: redactJournalText(runx.RedactSecrets(err.Error()))}
+		doc.Sandbox = doctorSandbox{OK: false, Detail: redactJournalEntry(err.Error())}
 	} else {
-		doc.Sandbox = doctorSandbox{OK: ok, Detail: redactJournalText(runx.RedactSecrets(detail))}
+		doc.Sandbox = doctorSandbox{OK: ok, Detail: redactJournalEntry(detail)}
 	}
 	doc.RecommendedMissing = missingRecommended(have)
 
 	root, _ := gauntlethome.Dir()
 	problem := stateRootProblem(root)
-	doc.State = doctorState{Path: normalize.RedactHome(root), Source: gauntlethome.Source(), Problem: redactJournalText(runx.RedactSecrets(problem))}
+	doc.State = doctorState{Path: normalize.RedactHome(root), Source: gauntlethome.Source(), Problem: redactJournalEntry(problem)}
 
 	if st, err := journal.Inspect(); err != nil {
 		// History is null, but the counts are independent reads: a tree
 		// whose journals cannot be walked can still name a corrupt
 		// agents.json, and a null must not hide that.
 		doc.History = nil
-		doc.AgentsJSONErr = redactJournalText(runx.RedactSecrets(countsErr(root)))
+		doc.AgentsJSONErr = redactJournalEntry(countsErr(root))
 	} else {
 		history := &historyJSON{
 			Journals: st.Journals, Rows: st.Rows, Disagreed: st.Disagreed,
@@ -178,7 +177,7 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		// Name a parse failure from the reads above, not a re-read: a
 		// file deleted between the reads would report no error beside a
 		// zero the first read earned.
-		doc.AgentsJSONErr = redactJournalText(runx.RedactSecrets(countsErrOf(agentsErr, presetsErr)))
+		doc.AgentsJSONErr = redactJournalEntry(countsErrOf(agentsErr, presetsErr))
 	}
 	if branches, err := laneBranches(); err == nil && len(branches) > 0 {
 		doc.Unlanded = branches
@@ -187,7 +186,7 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		// which is the one claim this field must not make unchecked: null
 		// with the failure named beside it, rather than [].
 		doc.Unlanded = nil
-		doc.UnlandedErr = redactJournalText(runx.RedactSecrets(err.Error()))
+		doc.UnlandedErr = redactJournalEntry(err.Error())
 	}
 
 	code := exitOK
@@ -271,8 +270,5 @@ func missingRecommended(have func(string) bool) []string {
 		}
 	}
 	fuzzy.Sort(missing)
-	if missing == nil {
-		missing = []string{}
-	}
-	return missing
+	return nonNil(missing)
 }

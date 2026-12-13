@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/runx"
@@ -211,21 +212,13 @@ type lineCount struct {
 // production always sees 4096. Sample reads it under r.mu from lanes, so
 // tests write it through setLineCountCacheMax: a plain write racing a
 // lane's read is a data race.
-var lineCountCacheMax = 4096
+var lineCountCacheMax atomic.Int64
 
-var lineCountCacheMaxMu sync.RWMutex
+func init() { lineCountCacheMax.Store(4096) }
 
-func getLineCountCacheMax() int {
-	lineCountCacheMaxMu.RLock()
-	defer lineCountCacheMaxMu.RUnlock()
-	return lineCountCacheMax
-}
+func getLineCountCacheMax() int { return int(lineCountCacheMax.Load()) }
 
-func setLineCountCacheMax(n int) {
-	lineCountCacheMaxMu.Lock()
-	defer lineCountCacheMaxMu.Unlock()
-	lineCountCacheMax = n
-}
+func setLineCountCacheMax(n int) { lineCountCacheMax.Store(int64(n)) }
 
 // configStamp identifies one reading of a config file, local or watched. Size
 // and mtime are the same pair countLinesCached trusts, and for the same reason: a

@@ -444,14 +444,24 @@ func parseFlags(argv []string) (*options, error) {
 // the caller's control: configure=false validates everything else (the
 // same errors a launch would refuse on) without loading or redefining
 // any agent definition.
-func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
-	o := &options{
-		skipAgentConfigure: !configureAgents,
-		bin:                map[string]string{}, timeout: defaultTimeout,
-		suggestTimeout: defaultTimeout, jobs: 1, retries: defaultRetries,
-		hotReload: true, stream: true,
-		runsLimit: defaultRunsLimit, keepRuns: defaultKeepRuns, width: terminalWidth(),
+func defaultOptions() *options {
+	return &options{
+		bin:            map[string]string{},
+		timeout:        defaultTimeout,
+		suggestTimeout: defaultTimeout,
+		jobs:           1,
+		retries:        defaultRetries,
+		hotReload:      true,
+		stream:         true,
+		runsLimit:      defaultRunsLimit,
+		keepRuns:       defaultKeepRuns,
 	}
+}
+
+func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
+	o := defaultOptions()
+	o.skipAgentConfigure = !configureAgents
+	o.width = terminalWidth()
 
 	cmd, argv := peelSubcommand(argv)
 	switch {
@@ -464,33 +474,21 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	}
 
 	fs, raw := buildFlagSet(o)
-	if o.command == "schema" {
-		// Like show/resume: the optional command word may sit either side
-		// of the global flags, so `schema doctor --json` means the same as
-		// `schema --json doctor`.
+	// schema, show, and resume peel their one optional/required bare word
+	// from either side of the flags (`show --no-color RUN` and `show RUN
+	// --no-color` mean the same thing). Extra bare words are held aside so
+	// finishFlags checks them before --help or --version wins.
+	switch o.command {
+	case "schema", "show", "resume":
 		id, rest, extra := peelShowRunExtra(fs, argv)
-		o.schemaArgs = nil
-		if id != "" {
-			o.schemaArgs = []string{id}
-		}
-		o.peeledWord = id
-		o.peeledExtra = extra
-		argv = rest
-	}
-	if o.command == "show" || o.command == "resume" {
-		// A run id never starts with '-', so flags are peeled off either side
-		// of it (`show --no-color RUN` and `show RUN --no-color` mean the same
-		// thing). Whether an id was given is decided in finishFlags, after the
-		// flags parse: a miss on one of them is what a user who mistyped
-		// `--limt` needs to read, and reporting the missing id instead sends
-		// them looking in the wrong place. A second bare word is kept:
-		// finishFlags checks it the way it checks leftovers on the commands
-		// that do not peel, so `show RUN extra --help` is a usage error
-		// rather than the help screen over a request nobody answered.
-		id, rest, extra := peelShowRunExtra(fs, argv)
-		if o.command == "show" {
+		switch o.command {
+		case "schema":
+			if id != "" {
+				o.schemaArgs = []string{id}
+			}
+		case "show":
 			o.showRun = id
-		} else {
+		case "resume":
 			o.resumeRun = id
 		}
 		o.peeledWord = id
@@ -897,13 +895,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	if len(o.peeledExtra) > 0 {
 		return nil, misplacedArgument(o.peeledExtra[0])
 	}
-	if o.command == "schema" {
-		// peelShowRun already claimed the first bare word as schemaArgs[0];
-		// any leftover positional is a second word and is refused.
-		if fs.NArg() > 0 {
-			return nil, misplacedArgument(fs.Arg(0))
-		}
-	} else if fs.NArg() > 0 {
+	if fs.NArg() > 0 {
 		return nil, misplacedArgument(fs.Arg(0))
 	}
 	if showVersion {

@@ -239,16 +239,15 @@ func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) 
 	if st.MaxReviews != 0 {
 		add("--max-reviews", strconv.Itoa(st.MaxReviews))
 	}
-	for _, b := range st.BinOverrides {
-		if b != "" {
-			add("--bin", b)
+	addNonEmpty := func(flag string, vals []string) {
+		for _, v := range vals {
+			if v != "" {
+				add(flag, v)
+			}
 		}
 	}
-	for _, c := range st.AgentCmds {
-		if c != "" {
-			add("--agent-cmd", c)
-		}
-	}
+	addNonEmpty("--bin", st.BinOverrides)
+	addNonEmpty("--agent-cmd", st.AgentCmds)
 	if st.ContinueSessions {
 		add("--continue-sessions")
 	}
@@ -258,11 +257,7 @@ func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) 
 	if st.NoSandbox {
 		add("--no-sandbox")
 	}
-	for _, d := range st.SandboxWrite {
-		if d != "" {
-			add("--sandbox-write", d)
-		}
-	}
+	addNonEmpty("--sandbox-write", st.SandboxWrite)
 	if st.Yes {
 		add("--yes")
 	}

@@ -57,25 +57,21 @@ func sanitizeFrom(s string, idx int, tab string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	runStart := 0
+	flush := func(i int) {
+		if runStart < i {
+			b.WriteString(s[runStart:i])
+		}
+	}
 	for i := at; i < len(s); {
 		c := s[i]
 		if c >= 0x20 && c <= 0x7e {
 			i++
 			continue
 		}
-		if c == '\t' {
-			if runStart < i {
-				b.WriteString(s[runStart:i])
-			}
-			b.WriteString(tab)
-			i++
-			runStart = i
-			continue
-		}
 		if c < 0x80 {
-			// ASCII control byte other than tab: drop.
-			if runStart < i {
-				b.WriteString(s[runStart:i])
+			flush(i)
+			if c == '\t' {
+				b.WriteString(tab)
 			}
 			i++
 			runStart = i
@@ -83,27 +79,19 @@ func sanitizeFrom(s string, idx int, tab string) string {
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
-			if runStart < i {
-				b.WriteString(s[runStart:i])
-			}
+			flush(i)
 			b.WriteRune(utf8.RuneError)
 			i++
 			runStart = i
-			continue
-		}
-		if isControl(r) {
-			if runStart < i {
-				b.WriteString(s[runStart:i])
-			}
+		} else if isControl(r) {
+			flush(i)
 			i += size
 			runStart = i
-			continue
+		} else {
+			i += size
 		}
-		i += size
 	}
-	if runStart < len(s) {
-		b.WriteString(s[runStart:])
-	}
+	flush(len(s))
 	return b.String()
 }
 
@@ -162,20 +150,13 @@ func Document(s string) string {
 // pass Sanitize unchanged: no tab, control (including ESC), formatting,
 // or invalid byte.
 func documentClean(s string) bool {
-	idx := -1
-	for i := 0; i < len(s); i++ {
-		if (s[i] < 0x20 && s[i] != '\n') || s[i] > 0x7e {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return true
-	}
-	for i := idx; i < len(s); {
+	for i := 0; i < len(s); {
 		if (s[i] >= 0x20 && s[i] <= 0x7e) || s[i] == '\n' {
 			i++
 			continue
+		}
+		if s[i] < 0x80 {
+			return false
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
@@ -235,17 +216,11 @@ func Truncate(s string, w int) string {
 // returned it) passes needRepair=false: Repair is then identity, and
 // skipping it is exact.
 func truncate(s string, w int, needRepair bool) string {
-	rep := func(x string) string {
+	if w <= 1 || len(s) <= w {
 		if needRepair {
-			return Repair(x)
+			return Repair(s)
 		}
-		return x
-	}
-	if w <= 1 {
-		return rep(s)
-	}
-	if len(s) <= w {
-		return rep(s)
+		return s
 	}
 	// The repair and the rune count run only over the window that decides
 	// the cut: every code point past w+1 can sit unchanged behind the mark,
@@ -259,7 +234,10 @@ func truncate(s string, w int, needRepair bool) string {
 	if cut := clipRunes(win, w, ascii); len(cut) < len(win) || more {
 		return cut + "…"
 	}
-	return rep(s)
+	if needRepair {
+		return Repair(s)
+	}
+	return s
 }
 
 // cutWindow returns a prefix of s holding w+1 code points (after repair in
@@ -637,13 +615,6 @@ func firstNonPrintableASCII(s string) int {
 // printableASCIIPrefix reports whether the first n bytes of s (all of s
 // when it is shorter) are printable ASCII, 0x20 through 0x7e.
 func printableASCIIPrefix(s string, n int) bool {
-	if n > len(s) {
-		n = len(s)
-	}
-	for i := 0; i < n; i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return false
-		}
-	}
-	return true
+	n = min(n, len(s))
+	return firstNonPrintableASCII(s[:n]) == n
 }

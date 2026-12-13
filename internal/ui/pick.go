@@ -377,33 +377,18 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "ctrl+c":
 		return p, tea.Quit
-	case "q":
+	case "q", "esc":
 		// One press arms, so a slip of the finger does not throw away what
-		// was picked; a second one leaves. Any other key takes the arm back,
-		// which is what the footer and the status line say is happening.
+		// was picked; a second press of the same key leaves, while the other
+		// key takes the arm back (WCAG 3.3.4).
 		if p.quitArmed {
-			if p.quitKey == "q" {
+			if p.quitKey == key {
 				return p, tea.Quit
 			}
 			p.disarm()
 			return p, nil
 		}
-		p.arm("q")
-		return p, nil
-	case "esc":
-		if p.quitArmed {
-			// Only the key that asked confirms it. Esc answering a q's ask by
-			// taking it back is the same courtesy q shows an armed esc, and
-			// it is what keeps the pair from being two spellings of one
-			// destructive key: a press of the other one is a reader changing
-			// their mind, not a second one.
-			if p.quitKey == "esc" {
-				return p, tea.Quit
-			}
-			p.disarm()
-			return p, nil
-		}
-		if p.filter != "" {
+		if key == "esc" && p.filter != "" {
 			p.filter = ""
 			// Clearing a search restores the full tree. The cursor held a
 			// row of the narrowed view; clamp first, then put it on the
@@ -412,13 +397,7 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			p.clampReviewCursor()
 			return p, nil
 		}
-		// Nothing left for esc to go back from, so it asks the way q does
-		// rather than leaving on the first press. Esc is the key a keyboard
-		// user reaches for to back out of whatever they are in, and here the
-		// one thing it can reach is the whole composed run: a press meant to
-		// dismiss something, or a second press of a habit formed on the
-		// dashboard, threw the picking away with no way back (WCAG 3.3.4).
-		p.arm("esc")
+		p.arm(key)
 		return p, nil
 	case "?":
 		p.help = true
@@ -448,9 +427,9 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		p.launch = true
 		return p, tea.Quit
 	case "tab":
-		p.focus = (p.focus + 1) % paneCount
+		p.focus = p.sidePane(+1)
 	case "shift+tab":
-		p.focus = (p.focus + paneCount - 1) % paneCount
+		p.focus = p.sidePane(-1)
 	case "right", "l":
 		p.arrow(+1)
 	case "left", "h":
@@ -475,25 +454,21 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		p.toggleAll()
 	case "/":
 		p.typing, p.focus = true, paneReviews
-	case "+", "=":
-		if !p.stacked() {
+	case "+", "=", "-", "_":
+		if p.stacked() {
+			// Stacked PRs own the count, so the legend drops +/- and the
+			// row draws dim: a press anyway (the reviews pane taught it)
+			// must say whose it is instead of looking dead, the way the
+			// web jobs stepper names the same owner on its status line.
+			p.boundMsg = "concurrency is off with stacked PRs: turn those off to change it"
+		} else if key == "+" || key == "=" {
 			// The same ceiling every other key gives this row: past the
 			// machine's cpus the meter is full and the extra lane has
 			// nothing to run on, so + stops where the pane's own toggle
 			// stops.
 			p.stepConcurrency(+1)
 		} else {
-			// Stacked PRs own the count, so the legend drops +/- and the
-			// row draws dim: a press anyway (the reviews pane taught it)
-			// must say whose it is instead of looking dead, the way the
-			// web jobs stepper names the same owner on its status line.
-			p.boundMsg = "concurrency is off with stacked PRs: turn those off to change it"
-		}
-	case "-", "_":
-		if !p.stacked() {
 			p.stepConcurrency(-1)
-		} else {
-			p.boundMsg = "concurrency is off with stacked PRs: turn those off to change it"
 		}
 	}
 	// A key that is neither of the two the arm waits for takes it back, so an
@@ -545,11 +520,9 @@ func (p *picker) filterKey(msg tea.KeyMsg, key string) (tea.Model, tea.Cmd) {
 		p.typing = false // the filter stays, the keys go back to the panes
 		p.clampReviewCursor()
 	case "tab":
-		p.typing = false
-		p.focus = (p.focus + 1) % paneCount
+		p.typing, p.focus = false, p.sidePane(+1)
 	case "shift+tab":
-		p.typing = false
-		p.focus = (p.focus + paneCount - 1) % paneCount
+		p.typing, p.focus = false, p.sidePane(-1)
 	case "up", "down", "pgup", "pageup", "pgdown", "pagedown", "home", "end":
 		// The narrow fallback draws no pane, so the cursor these keys move
 		// is on no screen: pressing one there changed a row the reader

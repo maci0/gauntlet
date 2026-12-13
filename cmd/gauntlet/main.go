@@ -205,61 +205,19 @@ func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
 	}
-	var race, cover, asan, msan, coverPkg, coverMode, coverBindir bool
-	var coverProfile string
-	var tags, cgo, level, gcflags, asmflags, goos, goarch, linkmode, experiments, fips, compiler string
+	settings := make(map[string]string, len(bi.Settings))
+	level := ""
 	for _, s := range bi.Settings {
+		settings[s.Key] = s.Value
 		switch s.Key {
-		case "-race":
-			race = s.Value == "true"
-		case "-cover":
-			cover = s.Value == "true"
-		case "-asan":
-			asan = s.Value == "true"
-		case "-msan":
-			msan = s.Value == "true"
-		case "-compiler":
-			compiler = s.Value
-		case "-gcflags":
-			gcflags = s.Value
-		case "-asmflags":
-			asmflags = s.Value
-		case "-coverpkg":
-			coverPkg = s.Value != ""
-			cover = cover || s.Value != ""
-		case "-covermode":
-			coverMode = s.Value != ""
-			cover = cover || s.Value != ""
-		case "-coverbindir":
-			coverBindir = s.Value != ""
-		case "-coverprofile":
-			coverProfile = s.Value
-		case "-buildmode":
-			linkmode = s.Value
-		case "-tags":
-			tags = s.Value
-		case "CGO_ENABLED":
-			cgo = s.Value
-		case "GOOS":
-			goos = s.Value
-		case "GOARCH":
-			goarch = s.Value
 		case "GOAMD64":
 			level = "amd64=" + s.Value
 		case "GOARM64":
 			level = "arm64=" + s.Value
-		case "GOEXPERIMENT":
-			experiments = s.Value
-		case "GOFIPS140":
-			fips = s.Value
 		}
 	}
-	platform := goos
-	if goos != "" && goarch != "" {
-		platform = goos + "/" + goarch
-	} else if goarch != "" {
-		platform = goarch
-	}
+	race := settings["-race"] == "true"
+	cover := settings["-cover"] == "true" || settings["-coverpkg"] != "" || settings["-covermode"] != ""
 	var parts []string
 	switch {
 	case race && cover:
@@ -271,54 +229,50 @@ func buildMode(bi *debug.BuildInfo) string {
 	default:
 		parts = append(parts, "plain")
 	}
-	if tags != "" {
-		parts = append(parts, "tags="+tags)
+	if v := settings["-tags"]; v != "" {
+		parts = append(parts, "tags="+v)
 	}
-	if platform != "" {
-		parts = append(parts, platform)
+	goos, goarch := settings["GOOS"], settings["GOARCH"]
+	if goos != "" && goarch != "" {
+		parts = append(parts, goos+"/"+goarch)
+	} else if p := cmp.Or(goos, goarch); p != "" {
+		parts = append(parts, p)
 	}
-	switch cgo {
-	case "0", "1":
+	if cgo := settings["CGO_ENABLED"]; cgo == "0" || cgo == "1" {
 		parts = append(parts, "cgo="+cgo)
 	}
 	if level != "" {
 		parts = append(parts, level)
 	}
-	if gcflags != "" {
-		parts = append(parts, "gcflags="+gcflags)
+	for _, kv := range []struct{ key, prefix string }{
+		{"-gcflags", "gcflags="},
+		{"-asmflags", "asmflags="},
+		{"-coverpkg", "coverpkg"},
+		{"-covermode", "covermode"},
+		{"-coverbindir", "coverbindir"},
+		{"-coverprofile", "coverprofile"},
+		{"-buildmode", "buildmode="},
+		{"-asan", "asan"},
+		{"-msan", "msan"},
+		{"GOEXPERIMENT", "experiments="},
+		{"GOFIPS140", "fips140="},
+	} {
+		v := settings[kv.key]
+		switch {
+		case strings.HasSuffix(kv.prefix, "="):
+			if v != "" {
+				parts = append(parts, kv.prefix+v)
+			}
+		case kv.key == "-asan" || kv.key == "-msan":
+			if v == "true" {
+				parts = append(parts, kv.prefix)
+			}
+		case v != "":
+			parts = append(parts, kv.prefix)
+		}
 	}
-	if asmflags != "" {
-		parts = append(parts, "asmflags="+asmflags)
-	}
-	if coverPkg {
-		parts = append(parts, "coverpkg")
-	}
-	if coverMode {
-		parts = append(parts, "covermode")
-	}
-	if coverBindir {
-		parts = append(parts, "coverbindir")
-	}
-	if coverProfile != "" {
-		parts = append(parts, "coverprofile")
-	}
-	if linkmode != "" {
-		parts = append(parts, "buildmode="+linkmode)
-	}
-	if asan {
-		parts = append(parts, "asan")
-	}
-	if msan {
-		parts = append(parts, "msan")
-	}
-	if experiments != "" {
-		parts = append(parts, "experiments="+experiments)
-	}
-	if fips != "" {
-		parts = append(parts, "fips140="+fips)
-	}
-	if compiler != "" && compiler != "gc" {
-		parts = append(parts, "compiler="+compiler)
+	if c := settings["-compiler"]; c != "" && c != "gc" {
+		parts = append(parts, "compiler="+c)
 	}
 	return strings.Join(parts, "+")
 }
@@ -1285,6 +1239,12 @@ func run(argv []string) (code int) {
 	case logWriter != nil:
 		summaryErr = report.Summary(logWriter, report.Palette{}, reportDirs(runs), wall)
 	}
+	failWrite := func(msg string) {
+		fmt.Fprintln(os.Stderr, msg)
+		replaceExit("failed", msg, "")
+		setLastFailExit(msg)
+		code = exitFail
+	}
 	if summaryErr != nil {
 		// stdout is the console recorder below, and the log file is
 		// logRec's; a failure either already recorded would be named
@@ -1293,10 +1253,7 @@ func run(argv []string) (code int) {
 		// the summary, failed-review list included, did not land.
 		seen := console.firstErr() != nil || (logRec != nil && logRec.firstErr() != nil)
 		if !seen && lastFailExit() == "" {
-			msg := fmt.Sprintf("cannot write the run summary: %v", summaryErr)
-			fmt.Fprintln(os.Stderr, msg)
-			replaceExit("failed", msg, "")
-			setLastFailExit(msg)
+			failWrite(fmt.Sprintf("cannot write the run summary: %v", summaryErr))
 		}
 		code = exitFail
 	}
@@ -1318,22 +1275,14 @@ func run(argv []string) (code int) {
 	}
 	if logRec != nil {
 		if err := logRec.firstErr(); err != nil && lastFailExit() == "" {
-			msg := fmt.Sprintf("cannot write the run log %s: %v", opts.logFile, err)
-			fmt.Fprintln(os.Stderr, msg)
-			replaceExit("failed", msg, "")
-			setLastFailExit(msg)
-			code = exitFail
+			failWrite(fmt.Sprintf("cannot write the run log %s: %v", opts.logFile, err))
 		}
 	}
 	if err := console.firstErr(); err != nil && lastFailExit() == "" {
 		// The reporter and the summary above wrote unchecked, so this is
 		// the first signal that stdout died: name it once and fail on it
 		// rather than exiting on the reviews as though the report landed.
-		msg := fmt.Sprintf("cannot write the run report: %v", err)
-		fmt.Fprintln(os.Stderr, msg)
-		replaceExit("failed", msg, "")
-		setLastFailExit(msg)
-		code = exitFail
+		failWrite(fmt.Sprintf("cannot write the run report: %v", err))
 	}
 	writeSummary(jrnl, origin, runClock(), wall, dirs, agents, runs, code, opts.keepRuns)
 	// The run ended on its own and its index row is written: nothing is left
@@ -1402,22 +1351,15 @@ func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, jo
 			Argv:    argv, Cwd: cwd, PID: pid, Version: version, Updated: at,
 		}
 		if journalDrained != nil {
+			// Wait for the consumer to catch up, or for it to finish.
+			// Progress cannot close while a runner still publishes, and the
+			// only close path runs after the workers return, by which point
+			// every cited event is queued and the consumer signal follows.
 			select {
 			case <-journalDrained:
 			case <-journalDone:
 				// Consumer drained every queued event; the Flush
 				// below records what it handed the journal.
-			default:
-				// No signal yet: wait for the consumer to catch
-				// up, or for it to finish. Progress cannot close
-				// while a runner still publishes, and the only
-				// close path runs after the workers return, by
-				// which point every cited event is queued and
-				// the consumer signal follows.
-				select {
-				case <-journalDrained:
-				case <-journalDone:
-				}
 			}
 		}
 		if jrnl != nil {
@@ -1645,40 +1587,17 @@ func journaledEvent(ev runner.Event) runner.Event {
 		change.Value = redactControlText(change.Value)
 		ev.Control = &change
 	}
-	if ev.Text != "" {
-		ev.Text = redactJournalText(runx.RedactSecrets(ev.Text)) // secrets first: the email pass would eat a URL's host as a false address's domain
+	// Secrets first: the email pass would eat a URL's host as a false
+	// address's domain. Scalar Agent, Review, URL, Branch, and Base carry
+	// the same untrusted or account-identifying text as Text and Agents;
+	// Dir stays resolved so the run matches its own locks and index rows.
+	for _, field := range [...]*string{&ev.Text, &ev.Agent, &ev.Review, &ev.URL, &ev.Branch, &ev.Base} {
+		if *field != "" {
+			*field = redactJournalEntry(*field)
+		}
 	}
-	if ev.Agent != "" {
-		// The scalar Agent is the same tool:model@effort label Agents
-		// carries, so it takes the same pass: a gateway-pinned model id
-		// can carry an address RedactHome alone would leave standing.
-		ev.Agent = redactJournalText(runx.RedactSecrets(ev.Agent))
-	}
-	if ev.Review != "" {
-		// The review stem is a file name from the reviewed tree
-		// (alice@myhost-review.md): discovery keeps any printable stem,
-		// and the journal is the copy that leaves the machine — telemetry
-		// already shortens it at export (reviewName), so the on-disk
-		// copy takes the same pass or leaks what the export redacts.
-		ev.Review = redactJournalText(runx.RedactSecrets(ev.Review))
-	}
-	// Agents is the run list (tool:model@effort), URL the PR link, and
-	// Branch/Base the stack names: a model id or a branch cut from a
-	// commit subject can carry a home path or an address the scalar
-	// fields above never saw, and the journal is the copy that leaves
-	// the machine. Dir stays resolved: the run matches its own locks
-	// and index rows against it.
 	for i := range ev.Agents {
-		ev.Agents[i] = redactJournalText(runx.RedactSecrets(ev.Agents[i]))
-	}
-	if ev.URL != "" {
-		ev.URL = redactJournalText(runx.RedactSecrets(ev.URL))
-	}
-	if ev.Branch != "" {
-		ev.Branch = redactJournalText(runx.RedactSecrets(ev.Branch))
-	}
-	if ev.Base != "" {
-		ev.Base = redactJournalText(runx.RedactSecrets(ev.Base))
+		ev.Agents[i] = redactJournalEntry(ev.Agents[i])
 	}
 	return ev
 }
@@ -1687,7 +1606,7 @@ func redactControlText(target string) string {
 	// Display last would join a credential name or address it strips a
 	// control byte out of ("tok<US>en=...", "0@<DC2>0") only after the
 	// passes ran, persisting it whole; scrub the joined text again.
-	return redactJournalText(runx.RedactSecrets(normalize.Display(redactJournalText(runx.RedactSecrets(target)))))
+	return redactJournalEntry(normalize.Display(redactJournalEntry(target)))
 }
 
 // journaledArgs is the command line as the index keeps it, for the same
@@ -1720,9 +1639,15 @@ func journaledArgs(args []string) []string {
 		// shortens home and redacts emails, so an address a secret value
 		// carried is redacted once the secret itself is gone -- the shape
 		// the test pins (scheme, host, path).
-		out[i] = redactJournalText(runx.RedactSecrets(a))
+		out[i] = redactJournalEntry(a)
 	}
 	return out
+}
+
+// redactJournalEntry runs secret redaction before identity redaction so a URL
+// password or token is stripped before the email pass inspects the text.
+func redactJournalEntry(s string) string {
+	return redactJournalText(runx.RedactSecrets(s))
 }
 
 // redactJournalText applies the identity redactions shared by journaled text
@@ -1733,6 +1658,15 @@ func redactJournalText(s string) string {
 	return normalize.RedactEmails(runx.RedactUserinfo(normalize.RedactHome(s)))
 }
 
+// nonNil returns s when non-nil, else an empty non-nil slice so JSON encoders
+// emit [] rather than null.
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
 // writeSummary closes the journal with this run's index entry. end is the
 // run's last clock reading, so the entry's span and its elapsed come from one
 // clock rather than a wall-clock read beside them.
@@ -1741,7 +1675,7 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 
 	summaryAgents := agent.Labels(agents)
 	for i := range summaryAgents {
-		summaryAgents[i] = redactJournalText(runx.RedactSecrets(summaryAgents[i]))
+		summaryAgents[i] = redactJournalEntry(summaryAgents[i])
 	}
 	s := journal.Summary{
 		Version: version, Dirs: dirs, Agents: summaryAgents,

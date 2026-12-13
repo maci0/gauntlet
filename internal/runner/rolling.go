@@ -295,11 +295,10 @@ func (r *Runner) laneExitWidth() int {
 			width = max(width, saturatingMul(perLoop, *review.split))
 		}
 	}
-	for _, name := range r.live.next {
-		width = saturatingAdd(width, max(r.splitLocked(name), 1))
-	}
-	for _, name := range r.live.once {
-		width = saturatingAdd(width, max(r.splitLocked(name), 1))
+	for _, list := range [...][]string{r.live.next, r.live.once} {
+		for _, name := range list {
+			width = saturatingAdd(width, max(r.splitLocked(name), 1))
+		}
 	}
 	resumeWidth := 0
 	for _, name := range r.resume {
@@ -308,6 +307,11 @@ func (r *Runner) laneExitWidth() int {
 	width = max(width, resumeWidth)
 
 	return width
+}
+
+func (ro *rolling) signal() {
+	close(ro.wake)
+	ro.wake = make(chan struct{})
 }
 
 // putBack returns a taken item to its scheduled slot and wakes the lanes,
@@ -342,8 +346,7 @@ func (r *Runner) putBack(q laneItem) {
 		}
 	}
 	ro.queue = slices.Insert(ro.queue, at, q)
-	close(ro.wake)
-	ro.wake = make(chan struct{})
+	ro.signal()
 	r.pendingMu.Unlock()
 }
 
@@ -374,8 +377,7 @@ func (r *Runner) settle(q laneItem, res Result) {
 			ol.lines = true
 		}
 	}
-	close(ro.wake)
-	ro.wake = make(chan struct{})
+	ro.signal()
 	r.pendingMu.Unlock()
 	r.progress()
 }

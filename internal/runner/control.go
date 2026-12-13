@@ -202,17 +202,16 @@ func (r *Runner) scheduleControl(c ControlCommand) error {
 }
 
 func (r *Runner) changeReviewsLocked(c ControlCommand) error {
-	action := strings.TrimPrefix(c.Action, "review-")
+	action, isGroup := strings.CutPrefix(c.Action, "group-")
+	if !isGroup {
+		action = strings.TrimPrefix(c.Action, "review-")
+	}
 	if action == "skip" {
 		action = "skip-once"
 	}
 	names := []string{c.Target}
 	roster := r.reviewRosterLocked()
-	if groupAction, ok := strings.CutPrefix(c.Action, "group-"); ok {
-		action = groupAction
-		if action == "skip" {
-			action = "skip-once"
-		}
+	if isGroup {
 		switch action {
 		case "enable", "disable", "pause", "resume", "pause-for", "skip", "skip-once":
 		default:
@@ -562,8 +561,7 @@ func (r *Runner) wakeLanesLocked() {
 		r.live.wake = nil
 	}
 	if r.roll != nil {
-		close(r.roll.wake)
-		r.roll.wake = make(chan struct{})
+		r.roll.signal()
 	}
 }
 

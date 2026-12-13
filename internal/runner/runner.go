@@ -671,19 +671,7 @@ func (ro *rolling) oldestLocked() (running, queued []string) {
 // pendingQueue is what the current loop had not started when the runner stopped.
 // Handing it to a successor lets a hot reload finish the loop rather than
 // starting it over.
-func (r *Runner) pendingQueue() []string {
-	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-	if r.roll != nil {
-		_, queued := r.roll.oldestLocked()
-		return queued
-	}
-	out := make([]string, 0, len(r.pending))
-	for _, q := range r.pending {
-		out = append(out, q.review)
-	}
-	return out
-}
+func (r *Runner) pendingQueue() []string { return r.queueSnapshot(false) }
 
 // unfinished is what a crash at this moment would leave undone in the current
 // loop: the reviews running now, whose agents may survive a crash, then the
@@ -691,16 +679,27 @@ func (r *Runner) pendingQueue() []string {
 // never in it. Read it before the stats when the two must agree: a review
 // that finishes between the two reads then shows in both and runs again on
 // resume, rather than in neither and being lost.
-func (r *Runner) unfinished() []string {
+func (r *Runner) unfinished() []string { return r.queueSnapshot(true) }
+
+func (r *Runner) queueSnapshot(includeRunning bool) []string {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	if r.roll != nil {
 		running, queued := r.roll.oldestLocked()
-		return append(running, queued...)
+		if includeRunning {
+			return append(running, queued...)
+		}
+		return queued
 	}
-	out := make([]string, 0, len(r.taken)+len(r.pending))
-	for _, q := range r.taken {
-		out = append(out, q.review)
+	n := len(r.pending)
+	if includeRunning {
+		n += len(r.taken)
+	}
+	out := make([]string, 0, n)
+	if includeRunning {
+		for _, q := range r.taken {
+			out = append(out, q.review)
+		}
 	}
 	for _, q := range r.pending {
 		out = append(out, q.review)

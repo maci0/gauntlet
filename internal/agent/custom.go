@@ -124,14 +124,13 @@ func (c Custom) validate(name string) error {
 			return err
 		}
 	}
-	if err := validateFixedArgs(name, "stream", c.Stream); err != nil {
-		return err
-	}
-	if err := validateFixedArgs(name, "continue", c.Continue); err != nil {
-		return err
-	}
-	if err := validateFixedArgs(name, "acp", c.ACP); err != nil {
-		return err
+	for _, f := range [...]struct {
+		name string
+		args []string
+	}{{"stream", c.Stream}, {"continue", c.Continue}, {"acp", c.ACP}} {
+		if err := validateFixedArgs(name, f.name, f.args); err != nil {
+			return err
+		}
 	}
 	if c.Usage != nil {
 		if err := c.Usage.validate(name); err != nil {
@@ -680,14 +679,7 @@ func decodeBOM(data []byte) []byte {
 // decodeUTF16 decodes UTF-16 code units; a dangling trailing byte becomes
 // U+FFFD, as utf16.Decode already turns an unpaired half into it.
 func decodeUTF16(b []byte, bigEndian bool) string {
-	n := len(b) / 2
-	if n == 0 {
-		if len(b)%2 == 1 {
-			return "\ufffd"
-		}
-		return ""
-	}
-	u := make([]uint16, 0, n)
+	u := make([]uint16, 0, len(b)/2)
 	for i := 0; i+1 < len(b); i += 2 {
 		if bigEndian {
 			u = append(u, uint16(b[i])<<8|uint16(b[i+1]))
@@ -830,17 +822,18 @@ func LoadCustomFile(path string) error {
 	customMu.RLock()
 	for _, name := range names {
 		folded := foldName(name)
+		var clashName string
 		if prevName, dup := seen[folded]; dup {
+			clashName = fuzzy.NFC(prevName)
+		} else if existing, clash := lookupCustom(folded); clash && !prevFolded[foldName(existing)] {
+			clashName = existing
+		}
+		if clashName != "" {
 			customMu.RUnlock()
 			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
-				path, fuzzy.NFC(name), fuzzy.NFC(prevName))
+				path, fuzzy.NFC(name), clashName)
 		}
 		seen[folded] = name
-		if existing, clash := lookupCustom(folded); clash && !prevFolded[foldName(existing)] {
-			customMu.RUnlock()
-			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
-				path, fuzzy.NFC(name), existing)
-		}
 	}
 	customMu.RUnlock()
 	// The new content is valid in full; only now touch the registry.
