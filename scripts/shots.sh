@@ -49,7 +49,7 @@ export GOPRIVATE=
 export GONOPROXY=
 export GONOSUMDB=
 export GOINSECURE=
-export GOVCS='*:off'
+export GOVCS=*:off
 export CGO_ENABLED=0
 # The baseline the shots are built from, named here as the Makefile names it:
 # both are the go defaults, so pinning them only closes the ambient `go env`

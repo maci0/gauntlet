@@ -180,7 +180,8 @@ func TestControlsContextAndFeedback(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("dispatched %+v, want %+v", got, want)
 	}
-	view := m.View()
+	// Exclude only the dashboard cursor styling from the escape check.
+	view := strings.Replace(m.View(), renderPalette(paletteInfo, "cursor:> "), "", 1)
 	if !strings.Contains(view, "Error: cannot reset") || strings.ContainsAny(view, "\x1b\u202e") {
 		t.Fatalf("missing sanitized error: %q", view)
 	}
