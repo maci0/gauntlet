@@ -255,6 +255,25 @@ func TestBackupRecipeKeepsTheLastGoodArchive(t *testing.T) {
 		t.Fatalf("the first archive does not hold the journal it archived:\n%s", listed)
 	}
 
+	// A successful second run keeps the first archive beside the
+	// destination before the rename replaces it, so a verified archive of
+	// the wrong tree leaves one generation to restore from.
+	if out, err := runBackupRecipe(t, state); err != nil {
+		t.Fatalf("the second run of the recipe failed: %v\n%s", err, out)
+	}
+	prev, err := os.ReadFile(archive + ".prev")
+	if err != nil {
+		t.Fatalf("the second run kept no previous archive: %v", err)
+	}
+	if !bytes.Equal(prev, good) {
+		t.Fatalf("the kept previous archive is %d bytes, not the first good archive", len(prev))
+	}
+	// The failed-write leg below compares against the destination the
+	// second run left, so the first run's bytes are no longer the baseline.
+	if second, rerr := os.ReadFile(archive); rerr == nil {
+		good = second
+	}
+
 	// A state tree the next run cannot archive: the second job writes half an
 	// archive and fails, which is what a destination that filled up does.
 	makeBlob(t, state, filepath.Join("runs", "2026-08-25", "20260825T140000Z-b33f.jsonl"),

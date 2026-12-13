@@ -701,6 +701,15 @@ git bundle verify "$partial" >/dev/null
 # the probe falls back to a bare `sync`, which flushes every filesystem.
 record() { sync "$1" 2>/dev/null || sync -f "$1" 2>/dev/null || sync; }
 record "$partial" || exit 1
+# The previous bundle is kept beside the destination before the rename
+# replaces it: the rename alone makes this job's output the only copy the
+# instant it lands, so a verified-but-wrong bundle (a job pointed at the
+# wrong repository, or a logically corrupt capture) destroys the last good
+# copy before anyone reads it. `<bundle>.prev` gives the restore one
+# generation back; a credential that can write the destination can delete
+# it too, so it is a fat-finger guard, not a substitute for the
+# copy above that the backup credential cannot delete.
+if [ -f "$bundle" ]; then cp -f "$bundle" "$bundle.prev" || exit 1; record "$bundle.prev" || exit 1; fi
 mv -f "$partial" "$bundle" || exit 1
 # The rename is a directory entry. Until the directory that holds the bundle
 # records it, a power cut loses the copy this job just verified, with the
@@ -830,6 +839,15 @@ if [ "$#" -gt 0 ]; then
     # filesystem.
     record() { sync "$1" 2>/dev/null || sync -f "$1" 2>/dev/null || sync; }
     record "$partial" || exit 1
+    # The previous archive is kept beside the destination before the rename
+    # replaces it: the temp-then-rename shape keeps a failed write out of
+    # the destination, but a verified archive of the wrong tree (a job
+    # whose GAUNTLET_HOME resolved elsewhere) still lands whole and
+    # replaces the last good copy in one move. `<archive>.prev` gives the
+    # restore one generation back; a credential that can write the
+    # destination can delete it too, so it is a fat-finger guard, not a
+    # substitute for the copy the backup credential cannot delete.
+    if [ -f "$archive" ]; then cp -f "$archive" "$archive.prev" || exit 1; record "$archive.prev" || exit 1; fi
     mv -f "$partial" "$archive" || exit 1
     trap - EXIT HUP INT TERM
     # The rename is a directory entry. Until the directory that holds the
@@ -877,6 +895,12 @@ copy the backup credential cannot delete (versioning, object lock, or a
 separate account): both recipes rename over their destination, so a credential
 that can write there can overwrite the last good copy as readily as an attacker
 can, and a single overwrite destroys the only archive the restore below reads.
+Each recipe first copies the previous destination to `<destination>.prev`
+beside it, so a verified-but-wrong capture (the wrong tree, the wrong
+repository) leaves one generation to restore from; that copy shares the
+destination's credential and failure domain, so it covers a fat finger and
+a mistargeted job, never instance loss or malicious deletion — the
+separate copy above still carries those.
 Back up the `--log` file beside the state tree when its retention matters: the
 recipes above cover `GAUNTLET_HOME` and the repository, not an operator-chosen
 log path. The `dsh` cache under `$XDG_CACHE_HOME/gauntlet/dsh/` needs no copy;

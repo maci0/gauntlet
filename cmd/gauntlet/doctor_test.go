@@ -524,10 +524,23 @@ func TestDoctorReportsUnlandedReviewBranches(t *testing.T) {
 		t.Errorf("doctor did not say what keeps those commits:\n%s", out)
 	}
 
-	// A repository whose reviews all landed holds no lane branch, so the line
+	// A parked --jobs-target landing holds landed commits nowhere else
+	// while its branch stays checked out, so doctor names it too: a
+	// heads-only reading would call the tree safe while the landing sits
+	// only on the side ref.
+	run("update-ref", gitx.JobsTargetRef("main"), "HEAD")
+	buf.Reset()
+	doctor(&buf, report.Palette{}, nil, 80)
+	out = buf.String()
+	if !strings.Contains(out, gitx.JobsTargetRef("main")) {
+		t.Fatalf("doctor did not name the parked jobs-target landing:\n%s", out)
+	}
+
+	// A repository whose reviews all landed holds neither, so the line
 	// has nothing to say and stays off the report.
 	run("branch", "-D", gitx.LaneBranch("20260929T164112Z-3930d-l1-lane0-03", "security"))
 	run("branch", "-D", gitx.LaneBranch("20260929T164112Z-3930d-l1-lane1-07", "performance"))
+	run("update-ref", "-d", gitx.JobsTargetRef("main"))
 	buf.Reset()
 	doctor(&buf, report.Palette{}, nil, 80)
 	if out := buf.String(); strings.Contains(out, "Unlanded reviews") {

@@ -86,6 +86,15 @@ const (
 // keeps concurrent runs apart and the review's own slug.
 func LaneBranch(tag, slug string) string { return LaneBranchPrefix + tag + "/" + slug }
 
+// jobsTargetPattern selects the parked --jobs-target landings JobsTargetRef
+// holds. Derived from JobsTargetRef("x") rather than restated, so the
+// listing and the writer cannot drift apart: a side ref the pattern missed
+// would read as landed work that no backup carries.
+var jobsTargetPattern = func() string {
+	ref := JobsTargetRef("x")
+	return strings.TrimSuffix(ref, "x") + "*"
+}()
+
 // Branches lists local branch names, excluding gauntlet's own review
 // branches (a run's lane scratch space under gauntlet/ and stacked-PR layers
 // under review/), since neither is ever a merge target. A listing that fails
@@ -139,11 +148,34 @@ func (r *Repo) localRefNames(ctx context.Context, patterns ...string) ([]string,
 //
 // Stacked layers are not listed: a stacked run publishes each one as a pull
 // request, so the remote holds those commits.
+//
+// A parked --jobs-target landing is listed too, under its full ref name:
+// while the launch checkout still has the target branch checked out, landed
+// reviews sit only on refs/gauntlet/jobs-target/<branch> (JobsTargetRef),
+// so the branch pointer still names the pre-run tip and a bundle of
+// refs/heads alone loses exactly the commits the landing carried. The
+// journal records landed reviews against the target branch, never the side
+// ref, so nothing else names it either.
 func (r *Repo) LaneBranches(ctx context.Context) ([]string, error) {
 	if r == nil || !Available() {
 		return nil, nil
 	}
-	return r.localRefNames(ctx, "refs/heads/"+LaneBranchPrefix)
+	lanes, err := r.localRefNames(ctx, "refs/heads/"+LaneBranchPrefix)
+	if err != nil {
+		return nil, err
+	}
+	parked, err := r.localRefNames(ctx, jobsTargetPattern)
+	if err != nil {
+		return nil, err
+	}
+	// localRefNames prints short names, which drop the refs/gauntlet/
+	// prefix; restore the full ref so doctor names the side ref itself
+	// rather than a branch that reads as a lane under gauntlet/.
+	prefix := strings.TrimSuffix(JobsTargetRef("x"), "x")
+	for i, name := range parked {
+		parked[i] = prefix + strings.TrimPrefix(name, strings.TrimPrefix(prefix, "refs/"))
+	}
+	return append(lanes, parked...), nil
 }
 
 // Tip returns the commit the given ref points at.

@@ -189,10 +189,28 @@ func TestBundleRecipeRunsTwiceOverTheSamePaths(t *testing.T) {
 	run("checkout", "-q", "main")
 
 	bundle := filepath.Join(dir, "repo.bundle")
+	var first []byte
 	for i := range 2 {
 		recipe := bundleRecipeFor(t, repo, bundle, filepath.Join(dir, "restored-"+strconv.Itoa(i)))
 		if out, err := exec.CommandContext(t.Context(), "sh", "-c", recipe).CombinedOutput(); err != nil {
 			t.Fatalf("the documented bundle recipe failed on run %d: %v\n%s%s", i+1, err, out, recipe)
+		}
+		// The second run keeps the first bundle beside the destination
+		// before the rename replaces it, so a verified bundle of the
+		// wrong repository leaves one generation to restore from.
+		if i == 0 {
+			var err error
+			if first, err = os.ReadFile(bundle); err != nil {
+				t.Fatalf("the first bundle run wrote no bundle: %v", err)
+			}
+		} else {
+			prev, err := os.ReadFile(bundle + ".prev")
+			if err != nil {
+				t.Fatalf("the second bundle run kept no previous bundle: %v", err)
+			}
+			if string(prev) != string(first) {
+				t.Fatalf("the kept previous bundle is %d bytes, not the first bundle", len(prev))
+			}
 		}
 	}
 }

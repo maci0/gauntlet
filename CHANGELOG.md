@@ -38,17 +38,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
-### Changed
-
-- `runs --restore` refuses a run that still has a crash checkpoint
-  on disk: the listing no longer claims that run finished while
-  `resume` is about to continue it. Resume it, or drop the
-  checkpoint, then restore.
-
 ### Added
 
 - A release built with a `VERSION` carrying spaces, a slash, or a doubled dot now refuses before any artifact is written: `release-version` only refused `dev` and the empty default, so `VERSION='1.2.3 -s -w'` interpolated unquoted into `LDFLAGS` and `VERSION='1.2/x'` wrote asset names outside `dist/`. Values stay version-shaped (`0-9A-Za-z.+-`, no `..`, no leading/trailing dot, at most one `+`, and a dot, prerelease `-`, or the bare `ci` the CI dist leg builds), so `1.26.0-rc.1` and `1.44.0+build` still pass. The same pass sorts SBOM components by PURL inside the document constructor rather than relying on the caller, and runs the fetched `staticcheck`/`govulncheck` analyzers on the Makefile's pinned local toolchain (`GOTOOLCHAIN=local` with the pinned GOROOT) instead of downloading a second `go$(GO_VERSION)` toolchain for the analyzer alone.
 - `GAUNTLET_TUI` now turns off alternate-screen painting: `--tui` is refused with it named and `pick` exits naming the flags to compose instead, so a screen-reader user gets the plain linear path rather than a repainted grid; the web UI is unaffected. The web confirm and result dialogs also return focus to a live run control on close instead of the document top when their trigger was busy-disabled, the command preview is a named region, and pending review names in the dashboard grid render in the dim token that clears the text-contrast floor instead of the faint one.
+- `gauntlet doctor` now names a parked `--jobs-target` landing (`refs/gauntlet/jobs-target/<branch>`) beside the unlanded lane branches, in text and in the `unlanded` JSON list: landed commits sit only on that side ref while the target branch stays checked out, so a heads-only reading reported a tree safe to retire while the landing existed nowhere else. The state-tree and bundle recipes in `docs/RUNS.md` now also keep the previous destination as `<destination>.prev` before the rename replaces it, so a verified-but-wrong capture leaves one generation to restore from.
 - A hand-built agent spec and a UTF-16 prompt file now name the same agent and text as their folded spellings: `BuildCmd`, `Label`, `IsOptIn`, and `Binary` fold the tool as `ParseSpecs` does, so `CLAUDE` launches instead of reading as unknown, and prompt bodies decode a UTF-16LE/BE BOM instead of reaching Compose as interleaved NULs with no Summary.
 - `gauntlet runs` in text mode now flushes its buffered table before printing the journal directory to stderr, so the two streams keep their order when merged (`2>&1`): the `Journals:` line no longer prints ahead of the listing it belongs after.
 - Live controls no longer dispatch reset or agent-remove on the menu's first enter: both ask, name the confirming press (`reset: press enter again to confirm`), and cancel on any other key, and the controls status line speaks in the menu's action words instead of command slugs (`failure threshold applied`); a shortcut with no row to act on, or aimed at another tab's row, says so on the same line instead of answering nothing, and the launcher's +/- at the concurrency bound does the same.
@@ -69,6 +63,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- `runs --restore` refuses a run that still has a crash checkpoint
+  on disk: the listing no longer claims that run finished while
+  `resume` is about to continue it. Resume it, or drop the
+  checkpoint, then restore.
 - Every `go` fetch this tree runs now refuses direct version-control downloads (`GOVCS=*:off` in the Makefile, the analyzer recipes, the screenshot script, the SBOM listing, and the tests' nested builds): a module the proxy cannot serve fails instead of running git, hg, fossil, or svn from a server against this tree, closing the one download knob the other proxy and checksum pins left ambient.
 - The site's section heads now read in the wordmark's monospace at the Configure heads' size in sentence case instead of the uppercase letter-spaced micro-label no other surface uses, and its header links are monospace commands named for what they open rather than the filled-and-outline body-sans pair, so the marketing page and the web surface carry one head and one command voice.
 - The loopback metrics endpoint (`/metrics`) now requires a bearer token when `OTEL_PROMETHEUS_TOKEN` is set (unset keeps the open loopback scrape), and its `target_info` series no longer repeats operator-set `OTEL_RESOURCE_ATTRIBUTES` values a local scraper could read; they stay on the OTLP push. A `gauntlet web` server with an empty token now authorizes no credential, where an empty cookie previously compared equal to the empty configured token.

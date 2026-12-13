@@ -62,6 +62,19 @@ func TestLaneBranchesNamesOnlyUnlandedLaneWork(t *testing.T) {
 	if len(got) != 1 || got[0] != LaneBranch("20260929T164112Z-3930d-l1-lane0-03", "security") {
 		t.Fatalf("LaneBranches = %q, want only the lane branch", got)
 	}
+
+	// A parked --jobs-target landing is unlanded work too, under its full
+	// ref name: while the target branch stays checked out, landed commits
+	// sit only there, so a heads-only bundle loses them while the branch
+	// pointer reads as the pre-run tip.
+	gitIn(t, r.Dir, "update-ref", JobsTargetRef("main"), "HEAD")
+	got, err = r.LaneBranches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !slices.Contains(got, JobsTargetRef("main")) {
+		t.Fatalf("LaneBranches = %q, want the lane branch and the parked %s", got, JobsTargetRef("main"))
+	}
 }
 
 // A directory that is not a repository names no branches: there is no ref
