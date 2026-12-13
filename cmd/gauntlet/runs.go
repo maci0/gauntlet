@@ -848,7 +848,7 @@ func showTime(s string) string {
 }
 
 // showRedactKeys are the event fields cmdShow redacts per replayed event.
-var showRedactKeys = [...]string{"text", "agent", "url", "branch", "base"}
+var showRedactKeys = [...]string{"text", "agent", "url", "branch", "base", "review"}
 
 // cmdShow replays one run's journal. Text mode is a timestamp, the event
 // kind, and the remaining fields. JSON mode is one object per event,
@@ -872,7 +872,11 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		// /home/<account> names the operator in every one of them, so the
 		// rendered line says "~" where the field on disk stays resolved.
 		if dir, ok := ev["dir"].(string); ok {
-			ev["dir"] = normalize.RedactHome(dir)
+			// redactJournalText, not RedactHome alone: a reviewed tree
+			// under an address-shaped directory name (…/alice@myhost/…)
+			// or a URL-shaped dir carries the address/userinfo a bare
+			// home trim leaves standing in the pasted copy.
+			ev["dir"] = redactJournalText(runx.RedactSecrets(dir))
 		}
 		for _, k := range showRedactKeys {
 			if s, ok := ev[k].(string); ok {

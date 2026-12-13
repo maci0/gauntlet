@@ -98,6 +98,9 @@ func TestJournalRedactsIdentityFromAgentsAndURL(t *testing.T) {
 	if want := "review/[redacted]"; ev.Branch != want {
 		t.Fatalf("branch = %q, want %q", ev.Branch, want)
 	}
+	if got := journaledEvent(runner.Event{Kind: runner.EvReviewEnd, Review: "alice@myhost-review"}).Review; got != "[redacted]" {
+		t.Fatalf("review = %q, want %q", got, "[redacted]")
+	}
 	if ev.Base != "main" {
 		t.Fatalf("base = %q, want main", ev.Base)
 	}

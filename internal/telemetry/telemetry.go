@@ -302,7 +302,12 @@ func FromEnv(version string) (*Telemetry, error) {
 		tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{},
 	}
 	for _, k := range slices.Sorted(maps.Keys(attrs)) {
-		t.resource = append(t.resource, str(k, attrs[k]))
+		// Resource attributes leave the machine on the OTLP push and the
+		// loopback scrape, like the agent and review labels: an operator
+		// may mint one from their home path or address (user.home=
+		// $HOME/…, contact=alice@…), and the copy verbatim put the
+		// account name in every exported span and target_info series.
+		t.resource = append(t.resource, str(k, agentLabel(attrs[k])))
 	}
 	if trace, parent, ok := parseTraceparent(os.Getenv(envTraceparent)); ok {
 		t.traceID, t.parentID, t.traceState = trace, parent, strings.TrimSpace(os.Getenv(envTracestate))

@@ -1642,6 +1642,14 @@ func journaledEvent(ev runner.Event) runner.Event {
 		// can carry an address RedactHome alone would leave standing.
 		ev.Agent = redactJournalText(runx.RedactSecrets(ev.Agent))
 	}
+	if ev.Review != "" {
+		// The review stem is a file name from the reviewed tree
+		// (alice@myhost-review.md): discovery keeps any printable stem,
+		// and the journal is the copy that leaves the machine — telemetry
+		// already shortens it at export (reviewName), so the on-disk
+		// copy takes the same pass or leaks what the export redacts.
+		ev.Review = redactJournalText(runx.RedactSecrets(ev.Review))
+	}
 	// Agents is the run list (tool:model@effort), URL the PR link, and
 	// Branch/Base the stack names: a model id or a branch cut from a
 	// commit subject can carry a home path or an address the scalar

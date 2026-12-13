@@ -25,6 +25,19 @@ func TestAgentLabelStaysOutOfTelemetry(t *testing.T) {
 	if err != nil || tel == nil {
 		t.Fatalf("FromEnv = %v, %v", tel, err)
 	}
+	// Resource attributes leave the same way: FromEnv shortens them.
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "user.home="+home+"/x,contact=alice@myhost")
+	tel2, err := FromEnv("1.0")
+	if err != nil || tel2 == nil {
+		t.Fatalf("FromEnv with resource attributes = %v, %v", tel2, err)
+	}
+	defer tel2.Close()
+	for _, a := range tel2.resource {
+		if v := a.Value["stringValue"]; strings.Contains(v, home) || strings.Contains(v, "alice@myhost") {
+			t.Fatalf("resource attribute %s names the operator: %q", a.Key, v)
+		}
+	}
 	label := "tool:" + home + "/model alice@myhost"
 	review := "alice@myhost-review"
 	now := time.Now()
