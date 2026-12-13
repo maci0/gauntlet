@@ -482,10 +482,24 @@ func (s Set) Names() []string {
 
 // Get returns the review with this name. The query is normalized the same way
 // discovery normalized its keys, so a name typed in one Unicode form finds a
-// review stored under another.
+// review stored under another. Matching is case-insensitive as well: a
+// prompt file named SEC-review.md (a case-insensitive volume's spelling, or a
+// deliberate capital) is stored under that stem, and the lowercase name the
+// bundled set and every doc use must still find it. The exact spelling wins
+// first; the fold scan then runs in sorted name order, so a fold collision
+// (Foo-review and foo-review in one tree, possible on Linux) resolves the
+// same way on every call and never by map iteration.
 func (s Set) Get(name string) (Review, bool) {
-	r, ok := s.byName[fuzzy.NFC(name)]
-	return r, ok
+	if r, ok := s.byName[fuzzy.NFC(name)]; ok {
+		return r, true
+	}
+	key := fuzzy.FoldKey(name)
+	for _, n := range s.names { // sorted: first fold match is deterministic
+		if fuzzy.FoldKey(n) == key {
+			return s.byName[n], true
+		}
+	}
+	return Review{}, false
 }
 
 // Len returns how many reviews the set holds.

@@ -151,25 +151,28 @@ func (s Set) Expand(list, flag string, emptyOK bool) ([]string, error) {
 	for raw := range strings.SplitSeq(list, ",") {
 		// Names are identity and discovery stores them NFC-normalized; a
 		// decomposed spelling typed on the command line must find the same
-		// review (see fuzzy.NFC).
+		// review (see fuzzy.NFC). Lookup folds case too (see Set.Get):
+		// SEC-review on disk must answer to sec, and ALL/Quick must still
+		// name their sets.
 		name := fuzzy.NFC(strings.TrimSpace(raw))
 		if name == "" {
 			continue
 		}
-		_, dynamic := DynamicSets[name]
-		members, named := Sets[name]
+		key := fuzzy.FoldKey(name)
+		_, dynamic := DynamicSets[key]
+		members, named := Sets[key]
 		switch {
 		case dynamic || named:
 			var expanded []string
 			switch {
-			case name == "all":
+			case key == "all":
 				expanded = append(expanded, s.names...)
-			case name == "project":
+			case key == "project":
 				expanded = s.ProjectNames()
 			default:
 				for _, m := range members {
-					if _, ok := s.byName[m]; ok {
-						expanded = append(expanded, m)
+					if r, ok := s.Get(m); ok {
+						expanded = append(expanded, r.Name)
 					}
 				}
 			}
@@ -177,12 +180,14 @@ func (s Set) Expand(list, flag string, emptyOK bool) ([]string, error) {
 				emptySets = append(emptySets, name)
 			}
 			out = append(out, expanded...)
-		case s.byName[name].Name != "":
-			out = append(out, s.byName[name].Name)
-		case s.byName[name+"-review"].Name != "":
-			out = append(out, s.byName[name+"-review"].Name)
 		default:
-			unknown[name] = true
+			if r, ok := s.Get(name); ok {
+				out = append(out, r.Name)
+			} else if r, ok := s.Get(name + "-review"); ok {
+				out = append(out, r.Name)
+			} else {
+				unknown[name] = true
+			}
 		}
 	}
 

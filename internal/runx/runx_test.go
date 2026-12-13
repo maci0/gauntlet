@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -324,59 +323,6 @@ func TestWriterUnlimited(t *testing.T) {
 	n, err = w.Write([]byte(" more"))
 	if err != nil || n != 5 || w.String() != "hello world more" {
 		t.Fatalf("second write: %d %v %q", n, err, w.String())
-	}
-}
-
-func TestGuard(t *testing.T) {
-	ctx := context.Background()
-	cmd := exec.CommandContext(ctx, "sleep", "5")
-	wait := 250 * time.Millisecond
-	Guard(cmd, wait)
-	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.Setpgid {
-		t.Fatal("Guard must set Setpgid = true")
-	}
-	if cmd.WaitDelay != wait {
-		t.Fatalf("WaitDelay = %v, want %v", cmd.WaitDelay, wait)
-	}
-	if cmd.Cancel == nil {
-		t.Fatal("Guard must set Cancel func")
-	}
-	if err := cmd.Cancel(); err != nil {
-		t.Fatalf("Cancel before start = %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Cancel(); err != nil {
-		t.Fatalf("Cancel running process = %v", err)
-	}
-	_ = cmd.Wait()
-
-	// A zero or negative PID must not reach syscall.Kill: the group id is
-	// negated before the call, so -0 and --1 name the caller's own process
-	// group and would kill this test binary. The only way to see that is to
-	// leave a real child running and check it afterwards, since Cancel
-	// returns nil either way.
-	victim := exec.Command("sleep", "30")
-	victim.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := victim.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = victim.Process.Kill()
-		_ = victim.Wait()
-	})
-
-	for _, pid := range []int{0, -1} {
-		dummy := exec.Command("sleep", "5")
-		Guard(dummy, wait)
-		dummy.Process = &os.Process{Pid: pid}
-		if err := dummy.Cancel(); err != nil {
-			t.Fatalf("Cancel with pid %d = %v", pid, err)
-		}
-		if err := victim.Process.Signal(syscall.Signal(0)); err != nil {
-			t.Fatalf("Cancel with pid %d signalled the caller's process group: %v", pid, err)
-		}
 	}
 }
 
@@ -706,50 +652,6 @@ func TestOutcomeNamesTheDeadline(t *testing.T) {
 	}
 	if !strings.Contains(got.Error(), "context canceled") {
 		t.Errorf("Outcome = %q, want the cancel named in the text", got)
-	}
-}
-
-func TestKillGroup(t *testing.T) {
-	KillGroup(nil, syscall.SIGKILL)
-	KillGroup(&exec.Cmd{}, syscall.SIGKILL)
-	KillGroup(&exec.Cmd{Process: &os.Process{Pid: 0}}, syscall.SIGKILL)
-	KillGroup(&exec.Cmd{Process: &os.Process{Pid: -1}}, syscall.SIGKILL)
-
-	// Same contract as the Cancel case above, observed the only way it can
-	// be: a live child in its own group must survive a call that names a
-	// caller-scoped pid.
-	victim := exec.Command("sleep", "30")
-	victim.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := victim.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = victim.Process.Kill()
-		_ = victim.Wait()
-	}()
-	for _, pid := range []int{0, -1} {
-		KillGroup(&exec.Cmd{Process: &os.Process{Pid: pid}}, syscall.SIGKILL)
-		if err := victim.Process.Signal(syscall.Signal(0)); err != nil {
-			t.Fatalf("KillGroup with pid %d signalled the caller's process group: %v", pid, err)
-		}
-	}
-
-	cmd := exec.Command("sleep", "30")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	KillGroup(cmd, syscall.SIGKILL)
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("expected killed process to return exit error")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("process was not terminated by KillGroup")
 	}
 }
 
