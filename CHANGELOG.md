@@ -41,6 +41,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Fixed
 
 - Telemetry now links all four run series to their traces and journal: token counters carry exemplars to the attempt span that fed them, the `gauntlet run` root span closes ERROR when any counted review failed, and every span, metric point, and `target_info` series carries `gauntlet.run_id`, the journal run id `gauntlet show` replays.
+- Two dead `//nolint:gosec` suppressions in the journal partial-walk test are gone: `gosec` is not wired into `make check` or CI (see `docs/IDEAS.md`), so the directives silenced nothing the gate reads and would have hidden a future vet or staticcheck finding on those lines; the test cleanups now read plain, like every other `Chmod` cleanup in the tree.
 
 ### Changed
 

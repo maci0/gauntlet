@@ -38,7 +38,7 @@ func TestPruneAndRestoreRefuseAPartialWalk(t *testing.T) {
 	if err := os.Chmod(unreadable, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(unreadable, 0o755) //nolint:gosec // test cleanup
+	defer os.Chmod(unreadable, 0o755) // test cleanup
 	if os.Geteuid() == 0 {
 		t.Skip("root reads through mode 0000")
 	}
@@ -67,7 +67,7 @@ func TestPruneAndRestoreRefuseAPartialWalk(t *testing.T) {
 	if err := os.Chmod(qshard, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(qshard, 0o755) //nolint:gosec // test cleanup
+	defer os.Chmod(qshard, 0o755) // test cleanup
 	if err := Restore(ids[0]); err == nil {
 		t.Fatal("Restore over an unreadable quarantine shard succeeded; want a refusal, not ErrNotPruned or a partial move")
 	} else if errors.Is(err, ErrNotPruned) {
