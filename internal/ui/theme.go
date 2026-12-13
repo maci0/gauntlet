@@ -345,7 +345,7 @@ func renderPlainBold(fg lipgloss.TerminalColor, s string) string {
 		dark: lipgloss.DefaultRenderer().HasDarkBackground(), bold: true}
 	if t := plainFormats.Load(); t != nil {
 		if f, ok := (*t)[key]; ok {
-			if f.ok && !strings.ContainsAny(s, "\t\n\r") {
+			if f.ok && !hasTabOrNewline(s) {
 				return f.open + s + f.reset
 			}
 			// Non-plain format (f.ok false) or control text: Render, as
@@ -372,7 +372,7 @@ func renderPlainBold(fg lipgloss.TerminalColor, s string) string {
 		plainFormats.Store(&next)
 	}
 	plainFormatsMu.Unlock()
-	if f.ok && !strings.ContainsAny(s, "\t\n\r") {
+	if f.ok && !hasTabOrNewline(s) {
 		return f.open + s + f.reset
 	}
 	if !ok {
@@ -400,7 +400,7 @@ func renderPlain(st lipgloss.Style, s string) string {
 	// carries the bold and italic bits plainOf allows, so a bold style
 	// never takes a plain foreground's format.
 	f := plainFormatOf(styleBits{st: st})
-	if f.ok && !strings.ContainsAny(s, "\t\n\r") {
+	if f.ok && !hasTabOrNewline(s) {
 		return f.open + s + f.reset
 	}
 	return st.Render(s)
@@ -516,11 +516,32 @@ func paletteStyleOf(i paletteStyle) lipgloss.Style {
 	}
 }
 
+type paletteLastEntry struct {
+	key profileKey
+	fs  [paletteStyleCount]plainFormat
+}
+
+var paletteLast atomic.Pointer[paletteLastEntry]
+
+func hasTabOrNewline(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\t' || c == '\n' || c == '\r' {
+			return true
+		}
+	}
+	return false
+}
+
 func paletteFormat(i paletteStyle) plainFormat {
-	key := profileKey{prof: lipgloss.DefaultRenderer().ColorProfile(),
-		dark: lipgloss.DefaultRenderer().HasDarkBackground()}
+	r := lipgloss.DefaultRenderer()
+	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
+	if last := paletteLast.Load(); last != nil && last.key == key {
+		return last.fs[i]
+	}
 	if t := paletteFormats.Load(); t != nil {
 		if fs, ok := (*t)[key]; ok {
+			paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
 			return fs[i]
 		}
 	}
@@ -528,6 +549,7 @@ func paletteFormat(i paletteStyle) plainFormat {
 	t := paletteFormats.Load()
 	if t != nil {
 		if fs, ok := (*t)[key]; ok {
+			paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
 			paletteFormatsMu.Unlock()
 			return fs[i]
 		}
@@ -542,12 +564,13 @@ func paletteFormat(i paletteStyle) plainFormat {
 	}
 	next[key] = fs
 	paletteFormats.Store(&next)
+	paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
 	paletteFormatsMu.Unlock()
 	return fs[i]
 }
 
 func renderPalette(i paletteStyle, s string) string {
-	if f := paletteFormat(i); f.ok && !strings.ContainsAny(s, "\t\n\r") {
+	if f := paletteFormat(i); f.ok && !hasTabOrNewline(s) {
 		return f.open + s + f.reset
 	}
 	return paletteStyleOf(i).Render(s)
@@ -556,7 +579,7 @@ func renderPalette(i paletteStyle, s string) string {
 // writePalette writes renderPalette(i, s) directly into b without allocating
 // an intermediate concatenated string on the common single-line path.
 func writePalette(b *strings.Builder, i paletteStyle, s string) {
-	if f := paletteFormat(i); f.ok && !strings.ContainsAny(s, "\t\n\r") {
+	if f := paletteFormat(i); f.ok && !hasTabOrNewline(s) {
 		b.WriteString(f.open)
 		b.WriteString(s)
 		b.WriteString(f.reset)
@@ -580,7 +603,7 @@ func writePaletteBytes(b *strings.Builder, i paletteStyle, s []byte) {
 // writePaletteParts writes renderPalette(i, a+c) directly into b without
 // allocating the concatenated string on the common single-line path.
 func writePaletteParts(b *strings.Builder, i paletteStyle, a, c string) {
-	if f := paletteFormat(i); f.ok && !strings.ContainsAny(a, "\t\n\r") && !strings.ContainsAny(c, "\t\n\r") {
+	if f := paletteFormat(i); f.ok && !hasTabOrNewline(a) && !hasTabOrNewline(c) {
 		b.WriteString(f.open)
 		b.WriteString(a)
 		b.WriteString(c)
@@ -593,7 +616,7 @@ func writePaletteParts(b *strings.Builder, i paletteStyle, a, c string) {
 // writePaletteParts3 writes renderPalette(i, a+c+d) directly into b without
 // allocating the concatenated string on the common single-line path.
 func writePaletteParts3(b *strings.Builder, i paletteStyle, a, c, d string) {
-	if f := paletteFormat(i); f.ok && !strings.ContainsAny(a, "\t\n\r") && !strings.ContainsAny(c, "\t\n\r") && !strings.ContainsAny(d, "\t\n\r") {
+	if f := paletteFormat(i); f.ok && !hasTabOrNewline(a) && !hasTabOrNewline(c) && !hasTabOrNewline(d) {
 		b.WriteString(f.open)
 		b.WriteString(a)
 		b.WriteString(c)
@@ -671,7 +694,7 @@ func adaptiveStyledEntry(c lipgloss.AdaptiveColor) styledEntry {
 // allocating an intermediate string on the common single-line path.
 func writeStyledAdaptive(b *strings.Builder, c lipgloss.AdaptiveColor, s string) {
 	e := adaptiveStyledEntry(c)
-	if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
+	if e.format.ok && !hasTabOrNewline(s) {
 		b.WriteString(e.format.open)
 		b.WriteString(s)
 		b.WriteString(e.format.reset)
@@ -697,7 +720,7 @@ func writeStyledAdaptiveBytes(b *strings.Builder, c lipgloss.AdaptiveColor, s []
 // without allocating the padded or styled strings on the common path.
 func writeStyledAdaptivePadded(b *strings.Builder, c lipgloss.AdaptiveColor, s string, padN int) {
 	e := adaptiveStyledEntry(c)
-	if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
+	if e.format.ok && !hasTabOrNewline(s) {
 		b.WriteString(e.format.open)
 		b.WriteString(s)
 		if padN > 0 {
@@ -717,7 +740,7 @@ func styled(c lipgloss.TerminalColor, s string) string {
 	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
 	if t := styledStyles.Load(); t != nil {
 		if e, ok := (*t)[c]; ok && e.prof == key.prof && e.dark == key.dark {
-			if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
+			if e.format.ok && !hasTabOrNewline(s) {
 				return e.format.open + s + e.format.reset
 			}
 			return e.st.Render(s)
@@ -744,7 +767,7 @@ func styled(c lipgloss.TerminalColor, s string) string {
 		styledStyles.Store(&next)
 	}
 	styledStylesMu.Unlock()
-	if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
+	if e.format.ok && !hasTabOrNewline(s) {
 		return e.format.open + s + e.format.reset
 	}
 	return e.st.Render(s)

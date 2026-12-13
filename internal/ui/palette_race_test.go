@@ -34,6 +34,7 @@ func TestPaletteFormatConcurrent(t *testing.T) {
 					}
 				}
 				paletteFormats.Store(&next)
+				paletteLast.Store(nil)
 			}
 		}
 		paletteFormatsMu.Unlock()

@@ -240,9 +240,10 @@ func walkTokens(s string, fn func(string) bool) {
 			i = j
 			continue
 		}
-		// Fast-path known 1-cell dashboard glyphs when followed by ASCII or
-		// EOF (no combining mark or ZWJ can extend the cluster).
-		if n, ok := narrowAt(s, i); ok && (i+n == len(s) || s[i+n] < 0x80) {
+		// Fast-path known 1-cell dashboard glyphs when followed by ASCII, EOF,
+		// or another non-combining dashboard glyph (no combining mark or ZWJ
+		// can extend the cluster).
+		if n, ok := narrowAt(s, i); ok && nextIsSimpleBoundary(s, i+n) {
 			if !fn(s[i : i+n]) {
 				return
 			}
@@ -250,7 +251,7 @@ func walkTokens(s string, fn func(string) bool) {
 			continue
 		}
 		if ((s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0xb7) ||
-			(s[i] == 0xc3 && i+1 < len(s) && s[i+1] == 0x97)) && (i+2 == len(s) || s[i+2] < 0x80) {
+			(s[i] == 0xc3 && i+1 < len(s) && s[i+1] == 0x97)) && nextIsSimpleBoundary(s, i+2) {
 			if !fn(s[i : i+2]) {
 				return
 			}
@@ -263,4 +264,18 @@ func walkTokens(s string, fn func(string) bool) {
 		}
 		i = len(s) - len(rest)
 	}
+}
+
+// nextIsSimpleBoundary reports whether position j in s cannot extend a
+// preceding narrow dashboard glyph's grapheme cluster: EOF, any ASCII byte,
+// or the start of another known non-combining dashboard glyph.
+func nextIsSimpleBoundary(s string, j int) bool {
+	if j >= len(s) || s[j] < 0x80 {
+		return true
+	}
+	if _, ok := narrowAt(s, j); ok {
+		return true
+	}
+	return (s[j] == 0xc2 && j+1 < len(s) && s[j+1] == 0xb7) ||
+		(s[j] == 0xc3 && j+1 < len(s) && s[j+1] == 0x97)
 }
