@@ -152,10 +152,52 @@ func TestCellsMatchesUnisegStringWidth(t *testing.T) {
 		"tab\tand\nnewline\r\n\x1b[31mred\x07bell\x7fend\x00",
 		"x\x00\u0301y",
 		"\xff\xfe invalid utf8 a\xffb",
+		"em—dash ellipsis… dot·mul× check✓cross✗ bullet• box│─┌┐└┘",
+		"é\u0301日\u0301本\u200d語",
 	}
 	for _, s := range cases {
 		if got, want := Cells(s), uniseg.StringWidth(s); got != want {
 			t.Errorf("Cells(%q) = %d, want uniseg.StringWidth = %d", s, got, want)
+		}
+	}
+}
+
+// TestFastRuneWidthMatchesUniseg verifies exhaustively across all Unicode code
+// points that every rune accepted by fastRuneWidth is a standalone prAny rune
+// with the exact width uniseg assigns it and never joins adjacent clusters.
+func TestFastRuneWidthMatchesUniseg(t *testing.T) {
+	for r := rune(0); r <= utf8.MaxRune; r++ {
+		if !utf8.ValidRune(r) {
+			continue
+		}
+		w := fastRuneWidth(r)
+		if w == 0 {
+			continue
+		}
+		rs := string(r)
+		// Standalone width and not prPrepend/prCR (must break before 'a').
+		if c, rest, gw, _ := uniseg.FirstGraphemeClusterInString(rs+"a", -1); c != rs || rest != "a" || gw != w {
+			t.Fatalf("U+%04X: fastRuneWidth=%d, uniseg(%q+\"a\")=(%q,%q,%d)", r, w, rs, c, rest, gw)
+		}
+		// Not prExtend/prZWJ/prSpacingMark (must break after 'a').
+		if c, rest, _, _ := uniseg.FirstGraphemeClusterInString("a"+rs, -1); c != "a" || rest != rs {
+			t.Fatalf("U+%04X: joined preceding 'a': (%q,%q)", r, c, rest)
+		}
+		// Not prRegionalIndicator/prL/prV/prT (must break between two copies).
+		if c, rest, _, _ := uniseg.FirstGraphemeClusterInString(rs+rs, -1); c != rs || rest != rs {
+			t.Fatalf("U+%04X: joined self: (%q,%q)", r, c, rest)
+		}
+		// Not prExtendedPictographic (ZWJ + emoji must not glue into one cluster,
+		// and VS16 must not alter width).
+		if c, rest, gw, _ := uniseg.FirstGraphemeClusterInString(rs+"\u200d\U0001f4bb", -1); c != rs+"\u200d" || rest != "\U0001f4bb" || gw != w {
+			t.Fatalf("U+%04X: ZWJ sequence mismatch: (%q,%q,%d), want width %d", r, c, rest, gw, w)
+		}
+		if _, _, gw, _ := uniseg.FirstGraphemeClusterInString(rs+"\ufe0f", -1); gw != w {
+			t.Fatalf("U+%04X: VS16 altered width to %d, want %d", r, gw, w)
+		}
+		// Not Hangul Jamo L/V/T/LV/LVT (must break after U+1100 Hangul Choseong).
+		if c, _, _, _ := uniseg.FirstGraphemeClusterInString("\u1100"+rs, -1); c != "\u1100" {
+			t.Fatalf("U+%04X: joined Hangul L: %q", r, c)
 		}
 	}
 }

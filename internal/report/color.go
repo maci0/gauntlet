@@ -17,41 +17,50 @@ import (
 // of codes: this is a log, and the dashboard is where color does real work.
 type Palette struct{ On bool }
 
-func (p Palette) wrap(code, s string) string {
+const (
+	ansiBold   = "\x1b[1m"
+	ansiThink  = "\x1b[2;3m"
+	ansiDim    = "\x1b[2m"
+	ansiRed    = "\x1b[31m"
+	ansiGreen  = "\x1b[32m"
+	ansiYellow = "\x1b[33m"
+	ansiBlue   = "\x1b[34m"
+	ansiReset  = "\x1b[0m"
+)
+
+func (p Palette) wrapPrefix(prefix, s string) string {
 	if !p.On {
 		return s
 	}
-	return "\x1b[" + code + "m" + s + "\x1b[0m"
-}
-
-func (p Palette) wrap2(code, a, b string) string {
-	if !p.On {
-		return a + b
-	}
-	return "\x1b[" + code + "m" + a + b + "\x1b[0m"
+	var b strings.Builder
+	b.Grow(len(prefix) + len(s) + len(ansiReset))
+	b.WriteString(prefix)
+	b.WriteString(s)
+	b.WriteString(ansiReset)
+	return b.String()
 }
 
 // Bold wraps s in the bold code.
-func (p Palette) Bold(s string) string { return p.wrap("1", s) }
+func (p Palette) Bold(s string) string { return p.wrapPrefix(ansiBold, s) }
 
 // Think renders reasoning: dim and italic, so it stays legible but visibly
 // subordinate to what the agent actually wrote.
-func (p Palette) Think(s string) string { return p.wrap("2;3", s) }
+func (p Palette) Think(s string) string { return p.wrapPrefix(ansiThink, s) }
 
 // Dim wraps s in the dim code.
-func (p Palette) Dim(s string) string { return p.wrap("2", s) }
+func (p Palette) Dim(s string) string { return p.wrapPrefix(ansiDim, s) }
 
 // Red wraps s in the red code.
-func (p Palette) Red(s string) string { return p.wrap("31", s) }
+func (p Palette) Red(s string) string { return p.wrapPrefix(ansiRed, s) }
 
 // Green wraps s in the green code.
-func (p Palette) Green(s string) string { return p.wrap("32", s) }
+func (p Palette) Green(s string) string { return p.wrapPrefix(ansiGreen, s) }
 
 // Yellow wraps s in the yellow code.
-func (p Palette) Yellow(s string) string { return p.wrap("33", s) }
+func (p Palette) Yellow(s string) string { return p.wrapPrefix(ansiYellow, s) }
 
 // Blue wraps s in the blue code.
-func (p Palette) Blue(s string) string { return p.wrap("34", s) }
+func (p Palette) Blue(s string) string { return p.wrapPrefix(ansiBlue, s) }
 
 // Consumer-facing environment variables this package reads. One definition,
 // so the help screen's environment section (helpEnvVars in help.go) cannot

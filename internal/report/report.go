@@ -127,20 +127,16 @@ type Reporter struct {
 	// A map hit renews touched, so eviction drops the least recently
 	// measured entry, not the oldest inserted; the counter is the
 	// existing touched seq, no extra per-hit state.
-	memoMu    sync.Mutex
-	lastKey   outputKey
-	lastVal   string
-	lastOK    bool
-	tags      map[tagKey]string
-	tagSeq    uint64
-	touched   map[tagKey]uint64
-	prefixes  map[prefixKey]string
-	prefixSeq uint64
-	touchedP  map[prefixKey]uint64
-	Out       io.Writer
-	Pal       Palette
-	MultiDir  bool
-	Quiet     bool
+	memoMu   sync.Mutex
+	lastKey  outputKey
+	lastVal  string
+	lastOK   bool
+	tags     []tagEntry
+	prefixes []prefixEntry
+	Out      io.Writer
+	Pal      Palette
+	MultiDir bool
+	Quiet    bool
 	// now stamps a line whose event carried no timestamp of its own. Nil
 	// means time.Now; the run's own clock is passed in so a line written
 	// outside the event stream reads the same clock the events do.
@@ -202,6 +198,16 @@ func (r *Reporter) Consume(events <-chan runner.Event) {
 
 type tagKey struct{ dir string }
 
+type tagEntry struct {
+	key tagKey
+	val string
+}
+
+type prefixEntry struct {
+	key prefixKey
+	val string
+}
+
 const memoMaxEntries = 16
 
 func (r *Reporter) tagFor(dir string) string {
@@ -213,39 +219,39 @@ func (r *Reporter) tagFor(dir string) string {
 // tagLocked builds or reads a directory tag; memoMu held.
 func (r *Reporter) tagLocked(dir string) string {
 	k := tagKey{dir}
-	if r.tags == nil {
-		r.tags = make(map[tagKey]string, 4)
-		r.touched = make(map[tagKey]uint64, 4)
-	}
-	if v, ok := r.tags[k]; ok {
-		// Renew on hit: eviction below picks the smallest touched seq, so
-		// a hot directory must not be evicted as the oldest inserted.
-		r.tagSeq++
-		r.touched[k] = r.tagSeq
-		return v
-	}
-	v := "[" + normalize.Sanitize(filepath.Base(dir)) + "] "
-	if len(r.tags) >= memoMaxEntries {
-		var oldK tagKey
-		oldSeq := ^uint64(0)
-		for kk, seq := range r.touched {
-			if seq < oldSeq {
-				oldSeq, oldK = seq, kk
+	for i := range r.tags {
+		if r.tags[i].key == k {
+			v := r.tags[i].val
+			if i > 0 {
+				e := r.tags[i]
+				copy(r.tags[1:i+1], r.tags[:i])
+				r.tags[0] = e
 			}
+			return v
 		}
-		delete(r.tags, oldK)
-		delete(r.touched, oldK)
 	}
-	r.tags[k] = v
-	r.tagSeq++
-	r.touched[k] = r.tagSeq
+	clean := normalize.Sanitize(filepath.Base(dir))
+	var b strings.Builder
+	b.Grow(len(clean) + 3)
+	b.WriteByte('[')
+	b.WriteString(clean)
+	b.WriteString("] ")
+	v := b.String()
+	if len(r.tags) < memoMaxEntries {
+		if r.tags == nil {
+			r.tags = make([]tagEntry, 0, memoMaxEntries)
+		}
+		r.tags = append(r.tags, tagEntry{})
+	}
+	copy(r.tags[1:], r.tags[:len(r.tags)-1])
+	r.tags[0] = tagEntry{key: k, val: v}
 	return v
 }
 
 // outputPrefix resolves an EvOutput prefix under one lock. The last-key
-// slot serves a burst from one lane with no map lookup; an alternating
-// lane falls through to the bounded map, keeping the interleaved hits a
-// one-slot memo lost. Tag and review are the map key's inputs, so a hit
+// slot serves a burst from one lane with no lookup; an alternating
+// lane falls through to the bounded MRU slice, keeping the interleaved hits
+// a one-slot memo lost. Tag and review are the key's inputs, so a hit
 // returns the prefix built from exactly them.
 func (r *Reporter) outputPrefix(ev runner.Event) string {
 	dir := ""
@@ -254,9 +260,10 @@ func (r *Reporter) outputPrefix(ev runner.Event) string {
 	}
 	k := outputKey{dir: dir, review: ev.Review}
 	r.memoMu.Lock()
-	defer r.memoMu.Unlock()
 	if r.lastOK && r.lastKey == k {
-		return r.lastVal
+		v := r.lastVal
+		r.memoMu.Unlock()
+		return v
 	}
 	tag := ""
 	if dir != "" {
@@ -264,36 +271,62 @@ func (r *Reporter) outputPrefix(ev runner.Event) string {
 	}
 	v := r.prefixLocked(ev.Review, tag)
 	r.lastKey, r.lastVal, r.lastOK = k, v, true
+	r.memoMu.Unlock()
 	return v
+}
+
+// lookupPrefix checks whether k is currently cached in the prefix memo.
+func (r *Reporter) lookupPrefix(k prefixKey) (string, bool) {
+	r.memoMu.Lock()
+	defer r.memoMu.Unlock()
+	for i := range r.prefixes {
+		if r.prefixes[i].key == k {
+			return r.prefixes[i].val, true
+		}
+	}
+	return "", false
 }
 
 // prefixLocked resolves a review prefix; memoMu held.
 func (r *Reporter) prefixLocked(review, tag string) string {
 	k := prefixKey{review, tag}
-	if r.prefixes == nil {
-		r.prefixes = make(map[prefixKey]string, 4)
-		r.touchedP = make(map[prefixKey]uint64, 4)
-	}
-	if v, ok := r.prefixes[k]; ok {
-		r.prefixSeq++
-		r.touchedP[k] = r.prefixSeq
-		return v
-	}
-	v := r.Pal.Dim(tag + normalize.Sanitize(review) + " │ ")
-	if len(r.prefixes) >= memoMaxEntries {
-		var oldK prefixKey
-		oldSeq := ^uint64(0)
-		for kk, seq := range r.touchedP {
-			if seq < oldSeq {
-				oldSeq, oldK = seq, kk
+	for i := range r.prefixes {
+		if r.prefixes[i].key == k {
+			v := r.prefixes[i].val
+			if i > 0 {
+				e := r.prefixes[i]
+				copy(r.prefixes[1:i+1], r.prefixes[:i])
+				r.prefixes[0] = e
 			}
+			return v
 		}
-		delete(r.prefixes, oldK)
-		delete(r.touchedP, oldK)
 	}
-	r.prefixes[k] = v
-	r.prefixSeq++
-	r.touchedP[k] = r.prefixSeq
+	clean := normalize.Sanitize(review)
+	const sep = " │ "
+	n := len(tag) + len(clean) + len(sep)
+	if r.Pal.On {
+		n += len(ansiDim) + len(ansiReset)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	if r.Pal.On {
+		b.WriteString(ansiDim)
+	}
+	b.WriteString(tag)
+	b.WriteString(clean)
+	b.WriteString(sep)
+	if r.Pal.On {
+		b.WriteString(ansiReset)
+	}
+	v := b.String()
+	if len(r.prefixes) < memoMaxEntries {
+		if r.prefixes == nil {
+			r.prefixes = make([]prefixEntry, 0, memoMaxEntries)
+		}
+		r.prefixes = append(r.prefixes, prefixEntry{})
+	}
+	copy(r.prefixes[1:], r.prefixes[:len(r.prefixes)-1])
+	r.prefixes[0] = prefixEntry{key: k, val: v}
 	return v
 }
 
@@ -329,11 +362,6 @@ func (r *Reporter) handle(ev runner.Event) {
 	case runner.EvLog:
 		r.Logf(ev.Time, "%s%s", r.dirTag(ev), ev.Text)
 	case runner.EvOutput:
-		line := r.paint(ev.LineKind, ev.Text)
-		suffix := ""
-		if ev.Repeat > 1 {
-			suffix = " " + r.Pal.Dim("(x"+strconv.Itoa(ev.Repeat)+")")
-		}
 		// The review name is a project prompt's file stem, so it is untrusted
 		// the same way the directory is, and this line bypasses Logf's
 		// sanitize: sanitize it here or a stem holding an escape sequence
@@ -346,12 +374,25 @@ func (r *Reporter) handle(ev runner.Event) {
 		prefix := r.outputPrefix(ev)
 		// Assemble into a reusable buffer under r.mu instead of string
 		// concatenation: EvOutput is the high-volume kind, and writing the
-		// assembled bytes directly avoids a per-line heap allocation.
+		// assembled bytes directly avoids per-line heap allocations even
+		// when colored or carrying a repeat suffix.
 		r.mu.Lock()
 		r.outBuf.Reset()
 		r.outBuf.WriteString(prefix)
-		r.outBuf.WriteString(line)
-		r.outBuf.WriteString(suffix)
+		r.writePainted(&r.outBuf, ev.LineKind, ev.Text)
+		if ev.Repeat > 1 {
+			r.outBuf.WriteByte(' ')
+			if r.Pal.On {
+				r.outBuf.WriteString(ansiDim)
+			}
+			r.outBuf.WriteString("(x")
+			var numBuf [24]byte
+			r.outBuf.Write(strconv.AppendInt(numBuf[:0], int64(ev.Repeat), 10))
+			r.outBuf.WriteByte(')')
+			if r.Pal.On {
+				r.outBuf.WriteString(ansiReset)
+			}
+		}
 		r.outBuf.WriteByte('\n')
 		_, _ = r.Out.Write(r.outBuf.Bytes())
 		if r.outBuf.Cap() > 64*1024 {
@@ -392,6 +433,36 @@ func (r *Reporter) dirTag(ev runner.Event) string {
 	return ""
 }
 
+// writePainted appends paint(k, text) directly to buf without allocating.
+func (r *Reporter) writePainted(buf *bytes.Buffer, k normalize.Kind, text string) {
+	if !r.Pal.On {
+		if k == normalize.Error {
+			buf.WriteByte('!')
+		}
+		buf.WriteString(text)
+		return
+	}
+	var prefix string
+	switch k {
+	case normalize.DiffAdd:
+		prefix = ansiGreen
+	case normalize.DiffDel:
+		prefix = ansiRed
+	case normalize.DiffMeta:
+		prefix = ansiBold
+	case normalize.Thinking:
+		prefix = ansiThink
+	case normalize.Error:
+		prefix = "\x1b[31m!"
+	default:
+		buf.WriteString(text)
+		return
+	}
+	buf.WriteString(prefix)
+	buf.WriteString(text)
+	buf.WriteString(ansiReset)
+}
+
 // paint colors one agent output line by what it is. Diffs are the case that
 // matters: a pasted patch is unreadable without the signs standing out.
 func (r *Reporter) paint(k normalize.Kind, text string) string {
@@ -400,7 +471,11 @@ func (r *Reporter) paint(k normalize.Kind, text string) string {
 	// per line to reach the same default.
 	if !r.Pal.On {
 		if k == normalize.Error {
-			return "!" + text
+			var b strings.Builder
+			b.Grow(1 + len(text))
+			b.WriteByte('!')
+			b.WriteString(text)
+			return b.String()
 		}
 		return text
 	}
@@ -428,7 +503,7 @@ func (r *Reporter) paint(k normalize.Kind, text string) string {
 		// exists to surface read as ordinary narration (SC 1.4.1). This is the
 		// path a screen reader and a monochrome terminal actually read, so the
 		// mark cannot live only on the dashboard.
-		return r.Pal.wrap2("31", "!", text)
+		return r.Pal.wrapPrefix("\x1b[31m!", text)
 	default:
 		return text
 	}

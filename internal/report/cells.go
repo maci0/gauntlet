@@ -5,9 +5,35 @@ package report
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 )
+
+// fastRuneWidth returns the terminal cell width (1 or 2) for common
+// standalone runes whose uniseg grapheme property is prAny (never combines
+// with adjacent runes, never extends, never starts a multi-rune cluster)
+// and whose width is constant when uniseg.EastAsianAmbiguousWidth == 1.
+// Returns 0 for everything else so the caller falls back to uniseg.
+func fastRuneWidth(r rune) int {
+	switch {
+	case r >= 0x20 && r <= 0x7e:
+		return 1
+	case r >= 0x00c0 && r <= 0x024f:
+		return 1
+	case r >= 0x4e00 && r <= 0x9fff:
+		return 2
+	case (r >= 0x3041 && r <= 0x3096) || (r >= 0x309b && r <= 0x30ff):
+		return 2
+	case r >= 0x2500 && r <= 0x257f:
+		return 1
+	case r >= 0x2010 && r <= 0x2027:
+		return 1
+	case r == '·' || r == '✓' || r == '✗':
+		return 1
+	}
+	return 0
+}
 
 // Cells is how many terminal columns s occupies.
 //
@@ -17,11 +43,13 @@ import (
 // dashboard already measures this way; these listings are the same text on
 // the same terminal, and were the last place still counting something else.
 func Cells(s string) int {
-	// Printable ASCII (0x20..0x7e) followed by ASCII or end of string is
-	// its own 1-column grapheme cluster under uniseg's table, so runs of
-	// it skip the grapheme walk. A byte before a non-ASCII byte is left
-	// to uniseg because a combining mark, variation selector, or ZWJ may
-	// attach to it; state is threaded across consecutive uniseg calls.
+	// Printable ASCII (0x20..0x7e) and common standalone non-ASCII runes
+	// (fastRuneWidth > 0, when EastAsianAmbiguousWidth == 1) are each their
+	// own grapheme cluster when followed by end-of-string, any ASCII byte,
+	// or another fast-path rune. A rune followed by any other non-ASCII
+	// rune (combining mark, variation selector, ZWJ, etc.) is left to
+	// uniseg; state is threaded across consecutive uniseg calls.
+	ambig1 := uniseg.EastAsianAmbiguousWidth == 1
 	width := 0
 	state := -1
 	for len(s) > 0 {
@@ -30,16 +58,59 @@ func Cells(s string) int {
 			i++
 		}
 		if i > 0 {
-			if i < len(s) && s[i] >= 0x80 {
-				i--
+			if i == len(s) {
+				return width + i
 			}
-			if i > 0 {
+			if s[i] < 0x80 {
 				width += i
 				s = s[i:]
-				if len(s) == 0 {
-					return width
-				}
 				state = -1
+			} else {
+				var nextFast bool
+				if ambig1 {
+					r, _ := utf8.DecodeRuneInString(s[i:])
+					nextFast = fastRuneWidth(r) > 0
+				}
+				if !nextFast {
+					i--
+				}
+				if i > 0 {
+					width += i
+					s = s[i:]
+					state = -1
+				}
+			}
+		}
+		if ambig1 && s[0] >= 0x80 {
+			r, sz := utf8.DecodeRuneInString(s)
+			if w := fastRuneWidth(r); w > 0 {
+				advanced := false
+				for {
+					if len(s) == sz {
+						return width + w
+					}
+					if s[sz] < 0x80 {
+						width += w
+						s = s[sz:]
+						advanced = true
+						break
+					}
+					nr, nsz := utf8.DecodeRuneInString(s[sz:])
+					nw := fastRuneWidth(nr)
+					if nw == 0 {
+						break
+					}
+					width += w
+					s = s[sz:]
+					advanced = true
+					r, sz, w = nr, nsz, nw
+				}
+				if advanced {
+					state = -1
+					if s[0] >= 0x20 && s[0] <= 0x7e {
+						continue
+					}
+				}
 			}
 		}
 		var w int
@@ -118,6 +189,7 @@ func TrimCells(s string, w int) string {
 	// consecutive uniseg calls.
 	// cut is where the text ends if it needs the ellipsis: the last cluster
 	// boundary within w-1 columns. Text of exactly w columns stays whole.
+	ambig1 := uniseg.EastAsianAmbiguousWidth == 1
 	used, cut := 0, -1
 	rest := s
 	state := -1
@@ -129,7 +201,14 @@ func TrimCells(s string, w int) string {
 		}
 		if i > 0 {
 			if i < len(rest) && rest[i] >= 0x80 {
-				i--
+				var nextFast bool
+				if ambig1 {
+					r, _ := utf8.DecodeRuneInString(rest[i:])
+					nextFast = fastRuneWidth(r) > 0
+				}
+				if !nextFast {
+					i--
+				}
 			}
 			if i > 0 {
 				if cut < 0 && used+i > w-1 {
@@ -144,6 +223,46 @@ func TrimCells(s string, w int) string {
 					return s
 				}
 				state = -1
+			}
+		}
+		if ambig1 && rest[0] >= 0x80 {
+			r, sz := utf8.DecodeRuneInString(rest)
+			if cw := fastRuneWidth(r); cw > 0 {
+				advanced := false
+				for {
+					nextASCII := len(rest) == sz || rest[sz] < 0x80
+					var nr rune
+					var nsz, ncw int
+					if !nextASCII {
+						nr, nsz = utf8.DecodeRuneInString(rest[sz:])
+						ncw = fastRuneWidth(nr)
+						if ncw == 0 {
+							break
+						}
+					}
+					if cut < 0 && used+cw > w-1 {
+						cut = len(s) - len(rest)
+					}
+					used += cw
+					if used > w {
+						return strings.TrimRight(s[:cut], " ") + "…"
+					}
+					rest = rest[sz:]
+					advanced = true
+					if len(rest) == 0 {
+						return s
+					}
+					if nextASCII {
+						break
+					}
+					sz, cw = nsz, ncw
+				}
+				if advanced {
+					state = -1
+					if rest[0] >= 0x20 && rest[0] <= 0x7e {
+						continue
+					}
+				}
 			}
 		}
 		var cw int

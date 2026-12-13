@@ -705,6 +705,20 @@ func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainForm
 	b.WriteString(paletteStyleOf(i).Render(string(s)))
 }
 
+func writePaletteBytesPlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
+	if f := pal[i]; f.ok {
+		if f.open != "" {
+			b.WriteString(f.open)
+		}
+		b.Write(s)
+		if f.reset != "" {
+			b.WriteString(f.reset)
+		}
+		return
+	}
+	b.WriteString(paletteStyleOf(i).Render(string(s)))
+}
+
 func writePalettePartsWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, a, c string) {
 	if f := pal[i]; f.ok && !hasTabOrNewline(a) && !hasTabOrNewline(c) {
 		if f.open != "" {
@@ -890,8 +904,8 @@ func writeStyledEntryPlain(b *strings.Builder, e *styledEntry, s string) {
 	b.WriteString(e.st.Render(s))
 }
 
-func writeStyledEntryBytes(b *strings.Builder, e *styledEntry, s []byte) {
-	if e.format.ok && !bytesHasControlWS(s) {
+func writeStyledEntryBytesPlain(b *strings.Builder, e *styledEntry, s []byte) {
+	if e.format.ok {
 		if e.format.open != "" {
 			b.WriteString(e.format.open)
 		}

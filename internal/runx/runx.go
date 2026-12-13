@@ -345,7 +345,56 @@ type secretHints struct {
 	prefix bool // sk-/gh?_*/git/glp/xox/aki: the fixed-prefix pass can match (case-sensitive ASCII)
 }
 
+// secretTrigScan scans s branchlessly for the 16 hint trigrams and non-ASCII
+// bytes using one 2 KB table lookup per byte. Returned bits 0..15 are the
+// matched trigrams and bit 16 indicates any non-ASCII byte in s.
+func secretTrigScan(s string) uint32 {
+	if len(s) < 3 {
+		var nonASCII uint64
+		for i := range len(s) {
+			nonASCII |= secretTrigTbl[s[i]]
+		}
+		return uint32((nonASCII >> 32) & 0x10000)
+	}
+	v0 := secretTrigTbl[s[0]]
+	v1 := secretTrigTbl[s[1]]
+	var hits uint64
+	nonASCII := v0 | v1
+	for len(s) >= 6 {
+		v2 := secretTrigTbl[s[2]]
+		v3 := secretTrigTbl[s[3]]
+		v4 := secretTrigTbl[s[4]]
+		v5 := secretTrigTbl[s[5]]
+		hits |= (v0 & (v1 >> 16) & (v2 >> 32)) |
+			(v1 & (v2 >> 16) & (v3 >> 32)) |
+			(v2 & (v3 >> 16) & (v4 >> 32)) |
+			(v3 & (v4 >> 16) & (v5 >> 32))
+		nonASCII |= v2 | v3 | v4 | v5
+		v0, v1 = v4, v5
+		s = s[4:]
+	}
+	for len(s) >= 3 {
+		v2 := secretTrigTbl[s[2]]
+		hits |= v0 & (v1 >> 16) & (v2 >> 32)
+		nonASCII |= v2
+		v0, v1 = v1, v2
+		s = s[1:]
+	}
+	return uint32(hits&0xFFFF) | uint32((nonASCII>>32)&0x10000)
+}
+
 func secretHintsOf(s string) secretHints {
+	hits := secretTrigScan(s)
+	if hits == 0 {
+		return secretHints{}
+	}
+	if hits&^secretTrigPrefixMask == 0 {
+		return secretHints{prefix: true}
+	}
+	return secretHintsSlow(s)
+}
+
+func secretHintsSlow(s string) secretHints {
 	var h secretHints
 	n := len(s)
 	// Each gated pattern needs a separator after its name that the
@@ -487,13 +536,67 @@ func secretHintsOf(s string) secretHints {
 	return h
 }
 
+// secretTrigTbl packs the 16 hint trigram position masks and a non-ASCII bit
+// per byte:
+//   - bits  0..15: trigrams whose 1st byte is b
+//   - bits 16..31: trigrams whose 2nd byte is b
+//   - bits 32..47: trigrams whose 3rd byte is b
+//   - bit      48: b >= 0x80 (non-ASCII)
+const (
+	secretTrigURLMask    uint32 = 1 << 0
+	secretTrigNonASCII   uint32 = 1 << 16
+	secretTrigPrefixMask uint32 = 0b1111_1100_0000_0000
+	secretTrigAuthMask   uint32 = (1 << 7) | secretTrigNonASCII
+	secretTrigAssignMask uint32 = 0b0000_0000_0111_1110 | secretTrigNonASCII
+	secretTrigFlagMask   uint32 = 0b0000_0011_1111_1110 | secretTrigNonASCII
+)
+
+var secretTrigTbl = func() [256]uint64 {
+	var t [256]uint64
+	add := func(bit uint, c0, c1, c2 string) {
+		m0 := uint64(1) << bit
+		m1 := m0 << 16
+		m2 := m0 << 32
+		for i := range len(c0) {
+			t[c0[i]] |= m0
+		}
+		for i := range len(c1) {
+			t[c1[i]] |= m1
+		}
+		for i := range len(c2) {
+			t[c2[i]] |= m2
+		}
+	}
+	add(0, ":", "/", "/")
+	add(1, "kK", "eE", "yY")
+	add(2, "sS", "eE", "cC")
+	add(3, "tT", "oO", "kK")
+	add(4, "pP", "aA", "sS")
+	add(5, "cC", "rR", "eE")
+	add(6, "aA", "pP", "iI")
+	add(7, "aA", "uU", "tT")
+	add(8, "bB", "eE", "aA")
+	add(9, "bB", "oO", "tT")
+	// Bits 10..15 match secretTrigPrefixMask.
+	add(10, "sS", "kK", "-")
+	add(11, "aA", "kK", "iI")
+	add(12, "gG", "hH", "pPoOuUsSrR")
+	add(13, "gG", "iI", "tT")
+	add(14, "gG", "lL", "pP")
+	add(15, "xX", "oO", "xX")
+	for b := 0x80; b < 256; b++ {
+		t[b] = 1 << 48
+	}
+	return t
+}()
+
 const (
 	secretClsTrig     = 1 << 0
 	secretClsSep      = 1 << 1
 	secretClsNonASCII = 1 << 2
 )
 
-// secretByteCls classifies each byte for secretHintsOf so normal ASCII bytes
+// secretByteCls classifies each byte for secretHintsSlow so normal ASCII bytes
 // that are neither separators nor trigram starts skip in a single table lookup.
 var secretByteCls = func() [256]uint8 {
 	var t [256]uint8
@@ -527,8 +630,8 @@ func mayCarrySecret(s string) bool {
 // operator. RedactUserinfo covers the one shape git prints, and cannot see
 // this one.
 func RedactSecrets(s string) string {
-	h := secretHintsOf(s)
-	if h == (secretHints{}) {
+	hits := secretTrigScan(s)
+	if hits == 0 {
 		return s
 	}
 	// A URL carrying a password is a credential whoever wrote the line, and the
@@ -537,44 +640,35 @@ func RedactSecrets(s string) string {
 	// userinfo runs to the closing "@", so the scheme, the host, and the path
 	// around it are kept and only the part that authenticates is not.
 	//
-	// Each pass runs only when its hint bit is set. When a pass modifies s,
-	// recomputing secretHintsOf(s) gives exact updated hints for the remaining
-	// passes (preserving the guarantee that a rewrite joining bytes on either
-	// side of a removed span can never bypass a later pass) while skipping
-	// un-hinted regex passes.
-	// Each regex pass walks the matches once with FindAllStringSubmatchIndex and
-	// rebuilds from the indices it already has, so a credential is not
-	// matched twice: ReplaceAllStringFunc hands the closure only the matched
-	// substring, and re-running FindStringSubmatchIndex inside it executed
-	// the same regex a second time per credential on the per-line sink.
-	// Indices are into s; the value is group 1 (g[4]:g[5]) in each pattern.
-	// The flag name, the colon/equals, and any quotes are kept, so the line
-	// reads as the command or header it was rather than losing its shape.
-	if h.url {
+	// Each pass runs only when its trigram bit (or non-ASCII for (?i) passes)
+	// is set. When a pass modifies s, rescanning with secretTrigScan preserves
+	// the guarantee that a rewrite joining bytes on either side of a removed
+	// span can never bypass a later pass while skipping un-hinted passes.
+	if hits&secretTrigURLMask != 0 {
 		if next := redactUserinfo(s); next != s {
 			s = next
-			h = secretHintsOf(s)
+			hits = secretTrigScan(s)
 		}
 	}
-	if h.flag {
-		if next := replaceSubmatch(s, secretFlagRe); next != s {
+	if hits&secretTrigFlagMask != 0 {
+		if next := redactFlag(s); next != s {
 			s = next
-			h = secretHintsOf(s)
+			hits = secretTrigScan(s)
 		}
 	}
-	if h.assign {
-		if next := replaceAssign(s); next != s {
+	if hits&secretTrigAssignMask != 0 {
+		if next := redactAssign(s); next != s {
 			s = next
-			h = secretHintsOf(s)
+			hits = secretTrigScan(s)
 		}
 	}
-	if h.auth {
-		if next := replaceSubmatch(s, secretAuthRe); next != s {
+	if hits&secretTrigAuthMask != 0 {
+		if next := redactAuth(s); next != s {
 			s = next
-			h = secretHintsOf(s)
+			hits = secretTrigScan(s)
 		}
 	}
-	if h.prefix {
+	if hits&secretTrigPrefixMask != 0 {
 		s = redactSecretPrefix(s)
 	}
 	return s
@@ -702,6 +796,9 @@ func redactSecretPrefix(s string) string {
 		}
 		if end > 0 {
 			if !redacted {
+				if i == 0 && end == n {
+					return Redacted
+				}
 				b.Grow(n)
 				redacted = true
 			}
@@ -710,6 +807,415 @@ func redactSecretPrefix(s string) string {
 			last = end
 			i = end - 1
 		}
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isRE2Space(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+}
+
+func isFlagValStop(c byte) bool {
+	return isRE2Space(c) || c == '"' || c == '\''
+}
+
+func isAssignValStop(c byte) bool {
+	return isRE2Space(c) || c == '"' || c == ',' || c == ';' || c == '\''
+}
+
+func isAuthSchemeFirst(c byte) bool {
+	lc := c | 32
+	return lc >= 'a' && lc <= 'z'
+}
+
+func isAuthSchemeCont(c byte) bool {
+	return prefixCharTbl[c]&pfxClsWord != 0 || c == '+' || c == '.' || c == '-'
+}
+
+// eqFoldCheckASCII compares s[pos:pos+len(lower)] to lower (pure ASCII a-z).
+// If any inspected byte is non-ASCII, nonASCII is true so callers can fall back
+// to the RE2 engine for Unicode case folding ('ſ', 'K').
+func eqFoldCheckASCII(s string, pos int, lower string) (matched, nonASCII bool) {
+	if pos+len(lower) > len(s) {
+		return false, false
+	}
+	for i := range len(lower) {
+		c := s[pos+i]
+		if c >= 0x80 {
+			return false, true
+		}
+		if c|32 != lower[i] {
+			return false, false
+		}
+	}
+	return true, false
+}
+
+// matchFlagKeyword matches secretFlagRe's flag-name alternation at s[k:] when
+// immediately followed by RE2 whitespace, returning the whitespace index or -1.
+func matchFlagKeyword(s string, k int) (end int, nonASCII bool) {
+	n := len(s)
+	c := s[k]
+	if c >= 0x80 {
+		return -1, true
+	}
+	matchOptSepToken := func(j int) (int, bool) {
+		if j < n && (s[j] == '-' || s[j] == '_') {
+			j++
+		}
+		ok, na := eqFoldCheckASCII(s, j, "token")
+		if na {
+			return -1, true
+		}
+		if ok && j+5 < n && isRE2Space(s[j+5]) {
+			return j + 5, false
+		}
+		return -1, false
+	}
+	switch c | 32 {
+	case 'a':
+		if ok, na := eqFoldCheckASCII(s, k, "api"); na {
+			return -1, true
+		} else if ok {
+			j := k + 3
+			if j < n && (s[j] == '-' || s[j] == '_') {
+				j++
+			}
+			if ok2, na2 := eqFoldCheckASCII(s, j, "key"); na2 {
+				return -1, true
+			} else if ok2 && j+3 < n && isRE2Space(s[j+3]) {
+				return j + 3, false
+			}
+			return -1, false
+		}
+		if ok, na := eqFoldCheckASCII(s, k, "auth"); na {
+			return -1, true
+		} else if ok {
+			j := k + 4
+			if j < n && isRE2Space(s[j]) {
+				return j, false
+			}
+			return matchOptSepToken(j)
+		}
+		if ok, na := eqFoldCheckASCII(s, k, "access"); na {
+			return -1, true
+		} else if ok {
+			return matchOptSepToken(k + 6)
+		}
+	case 'b':
+		if ok, na := eqFoldCheckASCII(s, k, "bearer"); na {
+			return -1, true
+		} else if ok {
+			return matchOptSepToken(k + 6)
+		}
+		if ok, na := eqFoldCheckASCII(s, k, "bot"); na {
+			return -1, true
+		} else if ok {
+			return matchOptSepToken(k + 3)
+		}
+	case 'c':
+		if ok, na := eqFoldCheckASCII(s, k, "credential"); na {
+			return -1, true
+		} else if ok {
+			j := k + 10
+			if j < n && isRE2Space(s[j]) {
+				return j, false
+			}
+			if j < n && s[j] >= 0x80 {
+				return -1, true
+			}
+			if j+1 < n && (s[j] == 's' || s[j] == 'S') && isRE2Space(s[j+1]) {
+				return j + 1, false
+			}
+		}
+	case 'p':
+		if ok, na := eqFoldCheckASCII(s, k, "pass"); na {
+			return -1, true
+		} else if ok {
+			if ok2, na2 := eqFoldCheckASCII(s, k+4, "word"); na2 {
+				return -1, true
+			} else if ok2 && k+8 < n && isRE2Space(s[k+8]) {
+				return k + 8, false
+			}
+			if ok2, na2 := eqFoldCheckASCII(s, k+4, "wd"); na2 {
+				return -1, true
+			} else if ok2 && k+6 < n && isRE2Space(s[k+6]) {
+				return k + 6, false
+			}
+		}
+	case 's':
+		if ok, na := eqFoldCheckASCII(s, k, "secret"); na {
+			return -1, true
+		} else if ok && k+6 < n && isRE2Space(s[k+6]) {
+			return k + 6, false
+		}
+	case 't':
+		if ok, na := eqFoldCheckASCII(s, k, "token"); na {
+			return -1, true
+		} else if ok && k+5 < n && isRE2Space(s[k+5]) {
+			return k + 5, false
+		}
+	}
+	return -1, false
+}
+
+// redactFlag is an exact ASCII byte-scanner equivalent of
+// replaceSubmatch(s, secretFlagRe), falling back to secretFlagRe only when
+// non-ASCII bytes appear where a flag keyword could fold ('ſ', 'K').
+func redactFlag(s string) string {
+	n := len(s)
+	var b strings.Builder
+	last := 0
+	pos := 0
+	redacted := false
+	for pos < n {
+		rel := strings.IndexByte(s[pos:], '-')
+		if rel < 0 {
+			break
+		}
+		i := pos + rel
+		k := i + 1
+		if k < n && s[k] == '-' {
+			k++
+		}
+		if k >= n {
+			break
+		}
+		if s[k] == '-' {
+			pos = i + 1
+			continue
+		}
+		kwEnd, nonASCII := matchFlagKeyword(s, k)
+		if nonASCII {
+			return replaceSubmatch(s, secretFlagRe)
+		}
+		if kwEnd < 0 {
+			pos = k
+			continue
+		}
+		j := kwEnd + 1
+		for j < n && isRE2Space(s[j]) {
+			j++
+		}
+		valStart := j
+		for j < n && !isFlagValStop(s[j]) {
+			j++
+		}
+		valEnd := j
+		if valEnd == valStart {
+			pos = kwEnd
+			continue
+		}
+		if valEnd-valStart >= secretValueMin {
+			if !redacted {
+				b.Grow(n + len(Redacted) - secretValueMin)
+				redacted = true
+			}
+			b.WriteString(s[last:valStart])
+			b.WriteString(Redacted)
+			last = valEnd
+		}
+		pos = valEnd
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func hasAssignKeyword(word string) bool {
+	n := len(word)
+	for i := 0; i <= n-5; i++ {
+		switch word[i] | 32 {
+		case 't':
+			if eqFoldASCII(word[i:i+5], "token") {
+				return true
+			}
+		case 'a':
+			if i+6 <= n && eqFoldASCII(word[i:i+6], "apikey") {
+				return true
+			}
+			if i+7 <= n && word[i+3] == '_' && eqFoldASCII(word[i:i+3], "api") && eqFoldASCII(word[i+4:i+7], "key") {
+				return true
+			}
+		case 's':
+			if i+6 <= n && eqFoldASCII(word[i:i+6], "secret") {
+				return true
+			}
+		case 'p':
+			if i+6 <= n && eqFoldASCII(word[i:i+6], "passwd") {
+				return true
+			}
+			if i+8 <= n && eqFoldASCII(word[i:i+8], "password") {
+				return true
+			}
+		case 'c':
+			if i+10 <= n && eqFoldASCII(word[i:i+10], "credential") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// redactAssign is an exact ASCII byte-scanner equivalent of replaceAssign(s),
+// falling back to secretAssignRe only when non-ASCII bytes appear in a name.
+func redactAssign(s string) string {
+	n := len(s)
+	var b strings.Builder
+	last := 0
+	pos := 0
+	redacted := false
+	for pos < n {
+		sep := pos
+		for sep < n && s[sep] != ':' && s[sep] != '=' {
+			sep++
+		}
+		if sep >= n {
+			break
+		}
+		j := sep - 1
+		for j >= pos && isRE2Space(s[j]) {
+			j--
+		}
+		if j >= pos && s[j] == '"' {
+			j--
+		}
+		wordEnd := j + 1
+		for j >= pos && isWordByte(s[j]) {
+			j--
+		}
+		if j >= pos && s[j] >= 0x80 {
+			return replaceAssign(s)
+		}
+		wordStart := j + 1
+		if wordEnd-wordStart < 5 || !hasAssignKeyword(s[wordStart:wordEnd]) {
+			pos = sep + 1
+			continue
+		}
+		k := sep + 1
+		for k < n && isRE2Space(s[k]) {
+			k++
+		}
+		if k < n && s[k] == '"' {
+			k++
+		}
+		valStart := k
+		for k < n && !isAssignValStop(s[k]) {
+			k++
+		}
+		valEnd := k
+		if valEnd == valStart {
+			pos = sep + 1
+			continue
+		}
+		matchEnd := valEnd
+		if matchEnd < n && s[matchEnd] == '"' {
+			matchEnd++
+		}
+		if valEnd-valStart >= secretValueMin {
+			if !redacted {
+				b.Grow(n + len(Redacted) - secretValueMin)
+				redacted = true
+			}
+			b.WriteString(s[last:valStart])
+			b.WriteString(Redacted)
+			last = valEnd
+		}
+		pos = matchEnd
+	}
+	if !redacted {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// redactAuth is an exact ASCII byte-scanner equivalent of
+// replaceSubmatch(s, secretAuthRe), falling back to secretAuthRe only when
+// non-ASCII bytes appear in the scheme.
+func redactAuth(s string) string {
+	n := len(s)
+	if n < 17 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	pos := 0
+	redacted := false
+	for pos <= n-17 {
+		i := pos
+		for i <= n-17 && s[i] != 'a' && s[i] != 'A' {
+			i++
+		}
+		if i > n-17 {
+			break
+		}
+		if (i > 0 && isWordByte(s[i-1])) || !eqFoldASCII(s[i:i+13], "authorization") {
+			pos = i + 1
+			continue
+		}
+		j := i + 13
+		for j < n && isRE2Space(s[j]) {
+			j++
+		}
+		if j >= n || (s[j] != ':' && s[j] != '=') {
+			pos = i + 13
+			continue
+		}
+		j++
+		for j < n && isRE2Space(s[j]) {
+			j++
+		}
+		if j >= n {
+			break
+		}
+		if s[j] >= 0x80 {
+			return replaceSubmatch(s, secretAuthRe)
+		}
+		if !isAuthSchemeFirst(s[j]) {
+			pos = j
+			continue
+		}
+		j++
+		schemeEnd := min(n, j+15)
+		for j < schemeEnd && isAuthSchemeCont(s[j]) {
+			j++
+		}
+		if j < n && s[j] >= 0x80 {
+			return replaceSubmatch(s, secretAuthRe)
+		}
+		if j >= n || !isRE2Space(s[j]) {
+			pos = i + 13
+			continue
+		}
+		for j < n && isRE2Space(s[j]) {
+			j++
+		}
+		valStart := j
+		for j < n && !isAssignValStop(s[j]) {
+			j++
+		}
+		valEnd := j
+		if valEnd == valStart {
+			pos = i + 13
+			continue
+		}
+		if valEnd-valStart >= secretValueMin {
+			if !redacted {
+				b.Grow(n + len(Redacted) - secretValueMin)
+				redacted = true
+			}
+			b.WriteString(s[last:valStart])
+			b.WriteString(Redacted)
+			last = valEnd
+		}
+		pos = valEnd
 	}
 	if !redacted {
 		return s

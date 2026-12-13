@@ -259,7 +259,13 @@ func (m *model) reviewCellWidth() int {
 		if _, ok := m.cellWidths[n]; ok {
 			continue
 		}
-		w := uniseg.StringWidth(reviewShort(n))
+		short := reviewShort(n)
+		var w int
+		if visibleASCII(short) {
+			w = len(short)
+		} else {
+			w = uniseg.StringWidth(short)
+		}
 		if m.cellWidths == nil {
 			m.cellWidths = map[string]int{}
 		}
@@ -597,7 +603,7 @@ func laneColumns(w, dirs int) (nameW, revW, meterW, elapsedW, statsW int) {
 }
 
 func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel string, hueEntry *styledEntry, pal *[paletteStyleCount]plainFormat, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, w int, timeoutSecs float64, still bool, durBuf, doneBuf []byte) int {
-	if visibleASCII(cleanLabel) && len(cleanLabel) <= nameW {
+	if l.labelASCII && len(cleanLabel) <= nameW {
 		writeStyledEntryPlain(out, hueEntry, cleanLabel)
 		if gap := nameW - len(cleanLabel); gap > 0 {
 			out.WriteString(spaces(gap))
@@ -645,7 +651,7 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 		out.WriteByte(' ')
 		durBytes := humanize.AppendDuration(durBuf[:0], elapsed)
 		if len(durBytes) <= elapsedW {
-			writePaletteBytesWith(out, pal, paletteDim, durBytes)
+			writePaletteBytesPlain(out, pal, paletteDim, durBytes)
 			if gap := elapsedW - len(durBytes); gap > 0 {
 				out.WriteString(spaces(gap))
 			}
@@ -751,7 +757,7 @@ func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *h
 		cleanLabel := l.label
 		if l.labelRaw != label {
 			cleanLabel = normalize.Sanitize(label)
-			l.label, l.labelRaw = cleanLabel, label
+			l.label, l.labelRaw, l.labelASCII = cleanLabel, label, visibleASCII(cleanLabel)
 		}
 		if prefixW <= innerW && !hasTabOrNewline(l.review) {
 			out.WriteString(f.left)
@@ -772,12 +778,12 @@ func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *h
 		moreBytes := append(strconv.AppendInt(append(doneBuf[:0], '+'), int64(hiddenLanes), 10), " more agents"...)
 		out.WriteString(f.left)
 		if len(moreBytes) <= innerW {
-			writePaletteBytesWith(out, pal, paletteFaint, moreBytes)
+			writePaletteBytesPlain(out, pal, paletteFaint, moreBytes)
 			if gap := innerW - len(moreBytes); gap > 0 {
 				out.WriteString(spaces(gap))
 			}
 		} else {
-			writePaletteBytesWith(out, pal, paletteFaint, moreBytes[:innerW])
+			writePaletteBytesPlain(out, pal, paletteFaint, moreBytes[:innerW])
 		}
 		out.WriteString(f.right)
 		out.WriteByte('\n')
@@ -832,7 +838,7 @@ func (m *model) renderLanes(w, h int) string {
 		cleanLabel := l.label
 		if l.labelRaw != label {
 			cleanLabel = normalize.Sanitize(label)
-			l.label, l.labelRaw = cleanLabel, label
+			l.label, l.labelRaw, l.labelASCII = cleanLabel, label, visibleASCII(cleanLabel)
 		}
 		if w > 0 {
 			if prefixW <= w {
@@ -854,7 +860,7 @@ func (m *model) renderLanes(w, h int) string {
 			if len(moreBytes) > w {
 				moreBytes = moreBytes[:w]
 			}
-			writePaletteBytesWith(&out, &pal, paletteFaint, moreBytes)
+			writePaletteBytesPlain(&out, &pal, paletteFaint, moreBytes)
 		}
 	}
 	return out.String()
@@ -880,7 +886,7 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 	if l.failed > 0 {
 		failStyle = paletteBad
 	}
-	writePaletteBytesWith(b, pal, paletteValue, doneBytes)
+	writePaletteBytesPlain(b, pal, paletteValue, doneBytes)
 	writePalettePlain(b, pal, paletteDim, " done")
 	outW := len(doneBytes) + len(" done")
 
@@ -891,7 +897,7 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 		return outW, true
 	}
 	b.WriteString("  ")
-	writePaletteBytesWith(b, pal, failStyle, failBytes)
+	writePaletteBytesPlain(b, pal, failStyle, failBytes)
 	writePalettePlain(b, pal, paletteDim, " fail")
 	outW += 2 + failW
 
@@ -906,7 +912,7 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 			return outW, true
 		}
 		b.WriteString("  ")
-		writePaletteBytesWith(b, pal, paletteDim, tokBytes)
+		writePaletteBytesPlain(b, pal, paletteDim, tokBytes)
 		writePalettePlain(b, pal, paletteDim, " tok")
 		outW += 2 + segW
 	}
@@ -917,7 +923,7 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 			return outW, true
 		}
 		b.WriteString("  ")
-		writeStyledEntryBytes(b, hueEntry, rb)
+		writeStyledEntryBytesPlain(b, hueEntry, rb)
 		outW += 2 + segW
 	}
 	// The sparkline drawn past these counters is the lane's output rate as a
@@ -932,7 +938,7 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 			return outW, true
 		}
 		b.WriteString("  ")
-		writePaletteBytesWith(b, pal, paletteDim, lb)
+		writePaletteBytesPlain(b, pal, paletteDim, lb)
 		outW += 2 + segW
 	}
 	// Reasoning: the share of output the model spent before writing anything,
@@ -949,7 +955,7 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 			return outW, true
 		}
 		b.WriteString("  ")
-		writePaletteBytesWith(b, pal, paletteThink, tb)
+		writePaletteBytesPlain(b, pal, paletteThink, tb)
 		outW += 2 + segW
 	}
 	return outW, false
@@ -1265,7 +1271,7 @@ func (m *model) writeGridCell(out *strings.Builder, name string, cellW int, hues
 		writePaletteWith(out, pal, colStyle, short)
 	}
 	if countBytes != nil {
-		writePaletteBytesWith(out, pal, paletteFaint, countBytes)
+		writePaletteBytesPlain(out, pal, paletteFaint, countBytes)
 	}
 	visW := 2 + nameW + countW
 	if gap := cellW - visW; gap > 0 {
@@ -1286,7 +1292,7 @@ func writeGridMoreCell(out *strings.Builder, hidden, cellW int, pal *[paletteSty
 		return 0
 	}
 	if len(moreBytes) <= maxW {
-		writePaletteBytesWith(out, pal, paletteFaint, moreBytes)
+		writePaletteBytesPlain(out, pal, paletteFaint, moreBytes)
 		if gap := cellW - len(moreBytes); gap > 0 {
 			out.WriteString(spaces(gap))
 			return cellW
@@ -1477,46 +1483,48 @@ func (m *model) visibleFeed() []feedLine {
 		// except for appended lines (pushFeed extends in place, so this
 		// only covers feeds assigned directly): scan just the tail.
 		src := m.feed
+		dst := m.feedView
 		if m.feedLane == 0 {
-			filter := m.filter
 			for i := m.feedViewSeen; i < len(src); i++ {
-				if filter.keepKind(src[i].kind) {
-					m.feedView = append(m.feedView, src[i])
+				if isSignalKind(src[i].kind) {
+					dst = append(dst, src[i])
 				}
 			}
 		} else {
 			for i := m.feedViewSeen; i < len(src); i++ {
 				if m.keepFeedLinePtr(&src[i]) {
-					m.feedView = append(m.feedView, src[i])
+					dst = append(dst, src[i])
 				}
 			}
 		}
+		m.feedView = dst
 		m.feedViewSeen = len(m.feed)
-		feed = m.feedView
+		feed = dst
 	} else {
+		var dst []feedLine
 		if cap(m.feedViewBuf) > 0 {
-			m.feedView = m.feedViewBuf[:0]
+			dst = m.feedViewBuf[:0]
 		} else {
-			m.feedView = m.feedView[:0]
+			dst = m.feedView[:0]
 		}
 		src := m.feed
 		if m.feedLane == 0 {
-			filter := m.filter
 			for i := range src {
-				if filter.keepKind(src[i].kind) {
-					m.feedView = append(m.feedView, src[i])
+				if isSignalKind(src[i].kind) {
+					dst = append(dst, src[i])
 				}
 			}
 		} else {
 			for i := range src {
 				if m.keepFeedLinePtr(&src[i]) {
-					m.feedView = append(m.feedView, src[i])
+					dst = append(dst, src[i])
 				}
 			}
 		}
+		m.feedView = dst
 		m.feedDirty = false
 		m.feedViewSeen = len(m.feed)
-		feed = m.feedView
+		feed = dst
 	}
 	if maxBack := len(feed) - 1; m.scroll > maxBack {
 		m.scroll = max(maxBack, 0)

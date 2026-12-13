@@ -155,15 +155,15 @@ func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 	}
 	send(4)
 	send(20)
-	if _, ok := r.prefixes[key(5)]; ok {
+	if _, ok := r.lookupPrefix(key(5)); ok {
 		t.Fatal("least recently used key df survived, want it evicted for u")
 	}
-	if _, ok := r.prefixes[key(4)]; !ok {
+	if _, ok := r.lookupPrefix(key(4)); !ok {
 		t.Fatal("renewed key de was evicted, want only the least recently used key evicted")
 	}
 	// Key a was evicted by the first fill; asking again recomputes it.
 	send(0)
-	if _, ok := r.prefixes[key(0)]; !ok {
+	if _, ok := r.lookupPrefix(key(0)); !ok {
 		t.Fatal("evicted key da was not recomputed and re-memoized")
 	}
 	want := map[string]int{}
