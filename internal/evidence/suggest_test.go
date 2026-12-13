@@ -2402,6 +2402,60 @@ func writeHistory(t *testing.T, home, dir, review string, n, changed int) {
 	}
 }
 
+// The content peek reads at most peekMaxFiles heads, so which files those
+// are is part of the suggestion: the git listing's order and a filesystem
+// walk's order name different first files for one tree, and a seeded
+// replay on a second machine must not propose a different set for the
+// same tree and seed. peek sorts once, so the budget is spent on the
+// same files whichever listing answered.
+func TestScanPeekBudgetSpendsOnSortedPaths(t *testing.T) {
+	dir := t.TempDir()
+	// More admissible heads than the budget, named so collation order puts
+	// the HTTP file first (a-http.go) and the budget files last (z*.go):
+	// spending the budget in listing order -- reversed here by creation
+	// order on a walk -- reads only z* files and misses it.
+	for i := range peekMaxFiles {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("z%04d.go", i)), []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a-http.go"), []byte("package x\nhttp.HandleFunc(\"/\", handler)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := scan(dir, nil, func() time.Time { return frozenClock })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.mark["http"] == 0 {
+		t.Fatal("peek budget missed the collation-first HTTP file")
+	}
+}
+
+func TestPeekBudgetSpendsOnSortedPaths(t *testing.T) {
+	dir := t.TempDir()
+	for i := range peekMaxFiles {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("z%04d.go", i)), []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a-http.go"), []byte("package x\nhttp.HandleFunc(\"/\", handler)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Budget spent in input order: a-http.go last, past peekMaxFiles.
+	paths := make([]string, 0, peekMaxFiles+1)
+	for i := range peekMaxFiles {
+		paths = append(paths, fmt.Sprintf("z%04d.go", i))
+	}
+	paths = append(paths, "a-http.go")
+	in := signals{mark: map[string]int{}}
+	if err := peek(dir, paths, &in, nil); err != nil {
+		t.Fatal(err)
+	}
+	if in.mark["http"] == 0 {
+		t.Fatal("peek budget missed the collation-first HTTP file when fed reversed order")
+	}
+}
+
 // peek reads heads from the reviewed tree. A symlink, a FIFO, or a path that
 // walks out of it must not contribute marks, and must not block the scan.
 func TestPeekStaysInsideTheTree(t *testing.T) {

@@ -1703,6 +1703,14 @@ func asciiFold(dst, b []byte) []byte {
 // rooted at the reviewed tree, so a FIFO or escaping path is skipped.
 // Imports and package fields share the same file/head budget as literal marks.
 func peek(root string, paths []string, s *signals, declared []string) error {
+	// One canonical order for the head budget: the git listing's order
+	// and a walk's order name different first files, and spending
+	// peekMaxFiles in listing order reads different heads for one tree,
+	// so a seeded replay proposed a different set on a second machine.
+	// Collation, as every reader-facing name list orders (fuzzy.Sort).
+	// paths is scan's own listing (listTree builds it), so sorting in
+	// place spends no copy.
+	fuzzy.Sort(paths)
 	dir, err := os.OpenRoot(root)
 	if err != nil {
 		// A root the process cannot open turns every content rule off, so the
