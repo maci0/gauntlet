@@ -187,6 +187,19 @@ func FromEnv(version string) (*Telemetry, error) {
 	// as unset, as for every other variable here: a template copied from
 	// .env.example leaves such names present-but-empty, and refusing
 	// presence alone made the template itself a startup error.
+	//
+	// The signal-specific knobs are refused for the same reason: a
+	// collector deployment that sets, say, OTEL_TRACES_SAMPLER or
+	// OTEL_BSP_SCHEDULE_DELAY means to change the span export gauntlet
+	// makes, and counting the fixed defaults instead would take spans on
+	// a schedule the operator never asked for, with nothing said. The
+	// logs family keeps its exemption, as above: gauntlet exports no
+	// logs, so OTEL_LOGS_* and OTEL_EXPORTER_OTLP_LOGS_* change nothing
+	// of its own and reach the agents, which may read them for their own
+	// telemetry. OTEL_PROPAGATORS likewise only names how a traceparent
+	// is read, and every OTEL_* variable in any case reaches the agents
+	// unchanged, so a refusal here must never name a variable an agent
+	// may legitimately be handed for its own export.
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
 		if strings.TrimSpace(value) == "" {
@@ -195,6 +208,9 @@ func FromEnv(version string) (*Telemetry, error) {
 		if strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_") && !strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_LOGS_") &&
 			name != envEndpoint && name != envHeaders && name != envProtocol {
 			return nil, fmt.Errorf("%s is not supported; gauntlet reads %s, %s, and %s", name, envEndpoint, envHeaders, envProtocol)
+		}
+		if unsupportedSignalVar(name) {
+			return nil, fmt.Errorf("%s is not supported; gauntlet does not read it and would export with its fixed defaults instead", name)
 		}
 	}
 	// The metrics endpoint listens on 127.0.0.1 only, so the one value
@@ -313,6 +329,39 @@ func FromEnv(version string) (*Telemetry, error) {
 		t.traceID, t.parentID, t.traceState = trace, parent, strings.TrimSpace(os.Getenv(envTracestate))
 	}
 	return t, nil
+}
+
+// unsupportedSignalVar reports whether name is a standard OTel variable
+// that would change the traces or metrics export FromEnv makes, but that
+// this package does not read. Refusing it at startup, like the
+// OTEL_EXPORTER_OTLP_* family above, keeps a value carried in from a
+// collector deployment from silently doing nothing while spans or metrics
+// go out on the fixed defaults.
+//
+// The variables read here (endpoint, headers, protocol, exporters,
+// interval, service name, resource attributes, the Prometheus host and
+// port) are named in docs/CLI.md's environment table and never match, and
+// the logs family (OTEL_LOGS_EXPORTER, OTEL_BLRP_*, OTEL_EXPORTER_OTLP_LOGS_*)
+// is exempt because gauntlet exports no logs and agents inherit every
+// OTEL_* variable for their own telemetry. OTEL_PROPAGATORS is exempt for
+// the same reason: it names how context is read, not how this export
+// behaves, and an agent handed it for its own propagation must not be
+// refused on the operator's behalf.
+func unsupportedSignalVar(name string) bool {
+	switch {
+	case strings.HasPrefix(name, "OTEL_BSP_"), // span batch processor tuning
+		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort,
+		name == "OTEL_TRACES_SAMPLER", name == "OTEL_TRACES_SAMPLER_ARG",
+		name == "OTEL_METRICS_EXPORT_INTERVAL", // plural: the read name is OTEL_METRIC_EXPORT_INTERVAL (singular)
+		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_METRICS_"),
+		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_TRACES_"),
+		strings.HasPrefix(name, "OTEL_SPAN_"),
+		name == "OTEL_METRIC_TEMPORALITY_PREFERENCE",
+		name == "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+		name == "OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_BOUNDARIES":
+		return true
+	}
+	return false
 }
 
 // sdkDisabled reads OTEL_SDK_DISABLED. Only "true" (any case, trimmed)

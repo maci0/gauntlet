@@ -238,7 +238,7 @@ var helpEnvVars = []helpEnvVar{
 	{"GITHUB_TOKEN", "used for GitHub release lookups and downloads", true},
 	{"GH_TOKEN", "same as GITHUB_TOKEN; wins when both carry a token, an empty one is ignored", true},
 	{"GIT_SSH_COMMAND", "command git uses for SSH; defaults to ssh, so repository-local config cannot replace it", false},
-	{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTLP/HTTP base URL; set, the run pushes spans and metrics to its /v1/traces and /v1/metrics (unset: no push). Other OTEL_EXPORTER_OTLP_* variables are refused at startup, except the _LOGS_ ones, which only agents read", false},
+	{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTLP/HTTP base URL; set, the run pushes spans and metrics to its /v1/traces and /v1/metrics (unset: no push). Other OTEL_EXPORTER_OTLP_* variables and the unread OTEL_TRACES_SAMPLER/OTEL_BSP_*/OTEL_METRICS_EXPORT_INTERVAL knobs are refused at startup, except the _LOGS_ ones and OTEL_PROPAGATORS, which only agents read", false},
 	{"OTEL_EXPORTER_OTLP_HEADERS", "comma-separated key=value request headers, values percent-decoded; never printed, and refused with a plain http endpoint that is not loopback", true},
 	{"OTEL_EXPORTER_OTLP_PROTOCOL", "only http/json is accepted; any other value is refused at startup", false},
 	{"OTEL_SERVICE_NAME", "resource service.name (default gauntlet)", false},
