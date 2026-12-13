@@ -218,19 +218,28 @@ type Config struct {
 // person offer the commit step rather than stopping.
 var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 
-// maxRetriesReruns bounds same-agent reruns however the Config was built
+// MaxRetriesReruns bounds same-agent reruns however the Config was built
 // (see the Retries field): the flag refuses past it, and New clamps to
 // it, so no caller can multiply the launches one review gets past it.
-const maxRetriesReruns = 5
+// Exported so the CLI flag cap derives from the same constant instead
+// of restating 5: two literals for one ceiling drift independently, and
+// the drift surfaces only when a live setting refuses a value the flag
+// accepted (or the reverse).
+const MaxRetriesReruns = 5
 
-// defaultReviewTimeout bounds one review when a Config built in code
+const maxRetriesReruns = MaxRetriesReruns
+
+// DefaultReviewTimeout bounds one review when a Config built in code
 // leaves Timeout unset. It is the CLI's --timeout default (30m): long
 // enough for a real review of a large tree, short enough that a wedged
 // agent does not hold a loop for an hour. The launch layer reads zero
 // as no bound, so without this an omitted Timeout is an unbounded
 // launch, which no token budget catches when the provider reports no
-// usage.
-const defaultReviewTimeout = 30 * time.Minute
+// usage. Exported so the CLI flag default derives from the same
+// constant instead of restating 30m.
+const DefaultReviewTimeout = 30 * time.Minute
+
+const defaultReviewTimeout = DefaultReviewTimeout
 
 // pendingMu guards the queues, live schedule, and dispatch decisions.
 type pendingMu = sync.Mutex

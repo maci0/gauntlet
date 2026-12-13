@@ -348,8 +348,10 @@ func parseUsageLimit(v string) (float64, error) {
 const (
 	// defaultTimeout bounds one review, and the suggest step that precedes
 	// it: long enough for a real review of a large tree, short enough that a
-	// wedged agent does not hold a loop for an hour.
-	defaultTimeout = 30 * time.Minute
+	// wedged agent does not hold a loop for an hour. Derived from
+	// runner.DefaultReviewTimeout so the flag default and the runner's
+	// zero-Config bound cannot drift apart.
+	defaultTimeout = runner.DefaultReviewTimeout
 	// defaultRetries reruns a review whose agent failed to launch or exited
 	// nonzero, before falling back to another agent.
 	defaultRetries = 2
@@ -367,7 +369,10 @@ const (
 	// the same model, so past a handful the count is a spend multiplier.
 	// Timeout retries are barred already, and the agent fallback still
 	// runs after the retries.
-	maxRetries, maxJobs = 5, 64 // --jobs ceiling: a lane sizes a slice entry, a goroutine, and an agent process
+	// Derived from the runner's caps so flag and live-control ceilings
+	// share one literal: restating 5/64 here let the two drift until a
+	// value the parser accepted was refused live (or the reverse).
+	maxRetries, maxJobs = runner.MaxRetriesReruns, runner.MaxLiveJobs
 	// minTerminalWidth is the narrowest terminal the help screen is laid out
 	// for; narrower than that, and the default below, is the assumed width.
 	minTerminalWidth = 60

@@ -13,7 +13,14 @@ import (
 	"github.com/maci0/gauntlet/internal/normalize"
 )
 
-const maxLiveJobs = 64
+// MaxLiveJobs caps live lanes per directory however the count arrives
+// (flag, live worker control, or handoff): a lane sizes a slice entry, a
+// goroutine, and an agent process. Exported so the CLI --jobs ceiling
+// derives from the same constant instead of restating 64, for the same
+// drift reason as MaxRetriesReruns.
+const MaxLiveJobs = 64
+
+const maxLiveJobs = MaxLiveJobs
 
 // liveWorkers is guarded by pendingMu, so worker commands and queue claims
 // have the same ordering. Worker IDs are stable slice positions.
