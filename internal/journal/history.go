@@ -30,8 +30,10 @@ import (
 // consumer prints one line at a time anyway. Lines that do not parse are
 // skipped, matching the index reader's tolerance for a killed process.
 func Events(runID string, visit func(map[string]any)) error {
+	var r bytes.Reader
 	return events(runID, nil, func(line []byte) {
-		dec := json.NewDecoder(bytes.NewReader(line))
+		r.Reset(line)
+		dec := json.NewDecoder(&r)
 		dec.UseNumber()
 		var m map[string]any
 		if err := dec.Decode(&m); err != nil {

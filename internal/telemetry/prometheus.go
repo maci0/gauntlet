@@ -111,7 +111,13 @@ func (t *Telemetry) serveMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (t *Telemetry) exposition() string {
+	// Formatted after snapshotSeries drops the lock, as exportMetrics
+	// does: a scrape otherwise holds the lock Consume takes per review
+	// for the whole exposition build.
+	tokens, reviews, durations, lastSpan, inFlight := t.snapshotSeries()
+
 	var b strings.Builder
+	b.Grow(512 + len(tokens)*160 + len(reviews)*160 + len(durations)*(len(durationBounds)+3)*120)
 	family := func(name, kind, help string) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
 	}
@@ -135,14 +141,10 @@ func (t *Telemetry) exposition() string {
 		if a.Key != "service.name" && a.Key != "service.version" && a.Key != "gauntlet.run_id" {
 			continue
 		}
-		info = append(info, labelName(a.Key)+`="`+labelValue.Replace(a.Value["stringValue"])+`"`)
+		info = append(info, labelName(a.Key)+`="`+labelValue.Replace(a.Value.StringValue)+`"`)
 	}
 	fmt.Fprintf(&b, "target_info{%s} 1\n", strings.Join(info, ","))
 
-	// Formatted after snapshotSeries drops the lock, as exportMetrics
-	// does: a scrape otherwise holds the lock Consume takes per review
-	// for the whole exposition build.
-	tokens, reviews, durations, lastSpan, inFlight := t.snapshotSeries()
 	// Exemplars link a series to its trace when spans are exported; a
 	// metrics-only run names no span its backend holds, so none is emitted.
 	withExemplars := t.Tracing()
