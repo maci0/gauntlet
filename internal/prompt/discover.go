@@ -102,12 +102,25 @@ func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string
 	ignored := repo.CheckIgnore(ctx, candidates)
 	warnings = append(warnings, addProjectPrompts(byName, candidates, ignored)...)
 
+	return buildSet(byName), warnings, nil
+}
+
+// buildSet sorts the discovered review names and builds the fold index in
+// sorted order so the first fold match wins deterministically in O(1) at Get.
+func buildSet(byName map[string]Review) Set {
 	names := make([]string, 0, len(byName))
 	for n := range byName {
 		names = append(names, n)
 	}
 	fuzzy.Sort(names)
-	return Set{names: names, byName: byName}, warnings, nil
+	byFold := make(map[string]Review, len(names))
+	for _, n := range names {
+		key := fuzzy.FoldKey(n)
+		if _, exists := byFold[key]; !exists {
+			byFold[key] = byName[n]
+		}
+	}
+	return Set{names: names, byName: byName, byFold: byFold}
 }
 
 // seedSet builds the starting set: an explicit --prompt-dir's files, or
@@ -134,12 +147,7 @@ func DiscoverBundled(promptDir string) (Set, []string, error) {
 	if err != nil {
 		return Set{}, warnings, err
 	}
-	names := make([]string, 0, len(byName))
-	for n := range byName {
-		names = append(names, n)
-	}
-	fuzzy.Sort(names)
-	return Set{names: names, byName: byName}, warnings, nil
+	return buildSet(byName), warnings, nil
 }
 
 // promptsFromDir reads an explicit --prompt-dir into a fresh set. It fails

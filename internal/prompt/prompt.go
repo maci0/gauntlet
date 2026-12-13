@@ -205,22 +205,31 @@ func (r Review) Metadata() (desc, summary string, signals []string) {
 	if m, ok := r.cachedMetadata(); ok {
 		return m.desc, m.summary, append([]string(nil), m.signals...)
 	}
-	if r.deriveMetadata() {
-		m := r.cachedMetadataValue()
+	if m, ok := r.deriveMetadata(); ok {
 		return m.desc, m.summary, append([]string(nil), m.signals...)
 	}
 	body, err := r.Body()
 	if err != nil {
 		return unreadablePrompt, unreadablePrompt, nil
 	}
-	return descFromBody(body), summaryFromBody(body), signalsFromBody(body)
+	summary, desc = summaryAndDescFromBody(body)
+	return desc, summary, signalsFromBody(body)
 }
 
 // Desc is the prompt's first "Your goal" line, stripped to its predicate. It
 // is display text from a possibly untrusted file, so it is sanitized.
 func (r Review) Desc() string {
-	desc, _, _ := r.Metadata()
-	return desc
+	if m, ok := r.cachedMetadata(); ok {
+		return m.desc
+	}
+	if m, ok := r.deriveMetadata(); ok {
+		return m.desc
+	}
+	body, err := r.Body()
+	if err != nil {
+		return unreadablePrompt
+	}
+	return descFromBody(body)
 }
 
 // deriveMetadata derives and memoizes the triple for a bundled review, so a
@@ -228,21 +237,17 @@ func (r Review) Desc() string {
 // it. It reports false for a non-bundled review or an unreadable body, whose
 // callers derive from Body directly. Bundled bytes are immutable for the
 // process life, so a store here never serves a stale triple.
-func (r Review) deriveMetadata() bool {
+func (r Review) deriveMetadata() (metadata, bool) {
 	if r.Origin != Bundled {
-		return false
+		return metadata{}, false
 	}
 	body, err := r.Body()
 	if err != nil {
-		return false
+		return metadata{}, false
 	}
-	bundledMetadataCache.Store(r.Name, metadataFromBody(body))
-	return true
-}
-
-func (r Review) cachedMetadataValue() metadata {
-	v, _ := bundledMetadataCache.Load(r.Name)
-	return v.(metadata)
+	m := metadataFromBody(body)
+	bundledMetadataCache.Store(r.Name, m)
+	return m, true
 }
 
 // metadataFromBody derives desc, summary, and signals from one body. Desc and
@@ -267,7 +272,7 @@ func (r Review) cachedMetadata() (metadata, bool) {
 	if !ok {
 		return metadata{}, false
 	}
-	return v.(metadata), true // invariant: only Summary stores here
+	return v.(metadata), true // invariant: only deriveMetadata stores here
 }
 
 // summaryPrefix introduces the short form of a review's subject, for the
@@ -294,8 +299,17 @@ const (
 // It is display text from a possibly untrusted file, so it is sanitized and
 // bounded like every other value read out of one.
 func (r Review) Summary() string {
-	_, summary, _ := r.Metadata()
-	return summary
+	if m, ok := r.cachedMetadata(); ok {
+		return m.summary
+	}
+	if m, ok := r.deriveMetadata(); ok {
+		return m.summary
+	}
+	body, err := r.Body()
+	if err != nil {
+		return unreadablePrompt
+	}
+	return summaryFromBody(body)
 }
 
 // summaryFromBody reads the Summary: line out of a body, falling back to the
@@ -415,8 +429,8 @@ func (r Review) Signals() []string {
 		// another's view (see Names).
 		return append([]string(nil), m.signals...)
 	}
-	if r.deriveMetadata() {
-		return append([]string(nil), r.cachedMetadataValue().signals...)
+	if m, ok := r.deriveMetadata(); ok {
+		return append([]string(nil), m.signals...)
 	}
 	body, err := r.Body()
 	if err != nil {
@@ -471,6 +485,7 @@ func signalsFromBody(body string) []string {
 type Set struct {
 	names  []string // sorted
 	byName map[string]Review
+	byFold map[string]Review // folded key -> first sorted match, populated by Discover/DiscoverBundled
 }
 
 // Names is the sorted review names, as a copy: the slice is the identity
@@ -486,14 +501,17 @@ func (s Set) Names() []string {
 // prompt file named SEC-review.md (a case-insensitive volume's spelling, or a
 // deliberate capital) is stored under that stem, and the lowercase name the
 // bundled set and every doc use must still find it. The exact spelling wins
-// first; the fold scan then runs in sorted name order, so a fold collision
-// (Foo-review and foo-review in one tree, possible on Linux) resolves the
-// same way on every call and never by map iteration.
+// first; the fold lookup then uses the pre-built index (built in sorted name
+// order so a fold collision resolves deterministically).
 func (s Set) Get(name string) (Review, bool) {
 	if r, ok := s.byName[fuzzy.NFC(name)]; ok {
 		return r, true
 	}
 	key := fuzzy.FoldKey(name)
+	if s.byFold != nil {
+		r, ok := s.byFold[key]
+		return r, ok
+	}
 	for _, n := range s.names { // sorted: first fold match is deterministic
 		if fuzzy.FoldKey(n) == key {
 			return s.byName[n], true
