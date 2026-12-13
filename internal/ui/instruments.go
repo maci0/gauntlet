@@ -36,14 +36,6 @@ var brailleSuffix = func() (t [5]int) {
 	return t
 }()
 
-// dot is one rendered chart cell: the step of the ramp it was drawn in and the
-// glyph that step produces. A cell holding no step is the one thing that means
-// "not drawn yet".
-type dot struct {
-	step  int
-	glyph string
-}
-
 // chart renders a series as a braille dot matrix. Every cell is a 2x4 dot
 // grid, and every pattern it draws sets both columns (brailleSuffix), so
 // the extra resolution is vertical: a w by h chart draws w columns by h*4
@@ -55,11 +47,51 @@ func chart(vals []float64, w, h int) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
-	// The tail window tailCols materializes, taken inline: the column
-	// loop below reads off+index directly instead of calling tailWindow's
-	// closure once per column (chart runs per lane plus the activity
-	// strip every frame). Zero padding and cleanSample are verbatim:
-	// cx < off is the closure's 0, and cleanSample(0) is 0.
+	if h == 1 {
+		vs := vals
+		if len(vs) > w {
+			vs = vs[len(vs)-w:]
+		}
+		peak := 0.0
+		for _, v := range vs {
+			if v > peak && !math.IsInf(v, 0) {
+				peak = v
+			}
+		}
+		if peak <= 0 {
+			peak = 1
+		}
+		off := w - len(vs)
+		glyphs := chartGlyphTable()
+		cellBytes := max(len(glyphs[0][1]), 1)
+		var row strings.Builder
+		row.Grow(w * cellBytes)
+		for cx := range w {
+			sample := 0.0
+			if cx >= off {
+				sample = cleanSample(vs[cx-off])
+			}
+			frac := clamp01(sample / peak)
+			level := frac * 4.0
+			lit := 4 - clampi(int(math.Ceil(4.0-level)), 0, 4)
+			cellStep := heatIndex(frac)
+			if lit == 0 {
+				lit = 1
+				cellStep = len(heatSteps)
+			}
+			row.WriteString(glyphs[cellStep][lit])
+		}
+		return row.String()
+	}
+	return strings.Join(chartRows(vals, w, h), "\n")
+}
+
+// chartRows is chart's rows before joining with newlines, so View frames
+// them directly without a join-and-split round trip.
+func chartRows(vals []float64, w, h int) []string {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
 	vs := vals
 	if len(vs) > w {
 		vs = vs[len(vs)-w:]
@@ -75,26 +107,13 @@ func chart(vals []float64, w, h int) string {
 	}
 	off := w - len(vs)
 	dotH := h * 4
-	// One lookup of the glyph table for the whole chart, not one per cell.
 	glyphs := chartGlyphTable()
+	cellBytes := max(len(glyphs[0][1]), 1)
 
-	// A braille cell is eight dots, so a rendered glyph for one is fixed once
-	// the color is known. The table is a local array rather than a map: chart
-	// runs once per lane plus once for the activity strip on every frame, and
-	// a map keyed by the formatted color would allocate and hash a string for
-	// each of its cells.
-	// A data cell's step repeats below the first lit cell of its column, and
-	// the baseline is drawn only in the last row, so one slot per lit count
-	// is shared state: a cold column (step 0) serving the baseline slot
-	// (step len(heatSteps)) overwrites a glyph the previous column may
-	// still need. One slot per step instead, keyed by the same pair the
-	// glyph table is indexed by, so a hit needs no step check at all.
-	var cache [len(heatSteps) + 1][len(brailleSuffix)]dot
 	rows := make([]strings.Builder, h)
-	// The column's fraction, level, and drawn step are the same for every row
-	// of that column, so the walk is column by column and derives them once.
-	// The activity strip is the frame's widest chart, and asking for them per
-	// cell asked h times for the same division and the same ramp step.
+	for i := range rows {
+		rows[i].Grow(w * cellBytes)
+	}
 	for cx := range w {
 		sample := 0.0
 		if cx >= off {
@@ -102,47 +121,28 @@ func chart(vals []float64, w, h int) string {
 		}
 		frac := clamp01(sample / peak)
 		level := frac * float64(dotH)
-		// step is the index of the color a data cell of this column is drawn
-		// in: the heat ramp's for data, the track for the unlit baseline.
 		step := heatIndex(frac)
-		// rowBase is dotH-cy*4, stepped down by four per row as the row
-		// descends, so the inner loop carries it instead of recomputing the
-		// descent. Set beside lit, before any continue, so an unlit cell
-		// cannot strand it.
 		rowBase := dotH
 		for cy := range h {
-			// Sub-row sr lights when dotH-(cy*4+sr) <= level, that is when
-			// sr >= dotH-cy*4-level, so the lit run is the sub-rows from
-			// that bound to the cell's last.
 			lit := 4 - clampi(int(math.Ceil(float64(rowBase)-level)), 0, 4)
 			rowBase -= 4
-			pattern := brailleSuffix[lit]
 			cellStep := step
-			if pattern == 0 {
+			if lit == 0 {
 				if cy != h-1 {
 					rows[cy].WriteByte(' ')
 					continue
 				}
-				// Unlit baseline grid: dim, several times fainter than data,
-				// but still a readable stroke (3:1), not near-invisible.
-				pattern, lit = brailleSuffix[1], 1
+				lit = 1
 				cellStep = len(heatSteps)
 			}
-			d := &cache[cellStep][lit]
-			if d.glyph == "" {
-				// Keyed by step and lit count, so an empty glyph is the
-				// only miss: every pattern the table holds renders to a
-				// non-empty string.
-				*d = dot{step: cellStep, glyph: glyphs[cellStep][pattern]}
-			}
-			rows[cy].WriteString(d.glyph)
+			rows[cy].WriteString(glyphs[cellStep][lit])
 		}
 	}
 	out := make([]string, h)
 	for i := range rows {
 		out[i] = rows[i].String()
 	}
-	return strings.Join(out, "\n")
+	return out
 }
 
 // cleanSample folds one series value to its drawn form: non-finite and

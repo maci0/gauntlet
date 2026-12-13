@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"maps"
 	"math"
 	"os"
 	"strconv"
@@ -239,6 +240,15 @@ func dirLabel(dir string, w int) string {
 			dir = "~" + string(os.PathSeparator) + rest
 		}
 	}
+	if visibleASCII(dir) {
+		if len(dir) <= w {
+			return dir
+		}
+		if w == 1 {
+			return "…"
+		}
+		return "…" + dir[len(dir)-(w-1):]
+	}
 	if uniseg.StringWidth(dir) <= w {
 		return dir
 	}
@@ -334,13 +344,10 @@ func renderPlainBold(fg lipgloss.TerminalColor, s string) string {
 	key := colorKey{c: fg, prof: lipgloss.DefaultRenderer().ColorProfile(),
 		dark: lipgloss.DefaultRenderer().HasDarkBackground(), bold: true}
 	if t := plainFormats.Load(); t != nil {
-		plainFormatsMu.RLock()
-		f, ok := (*t)[key]
-		plainFormatsMu.RUnlock()
-		if ok && f.ok && !strings.ContainsAny(s, "\t\n\r") {
-			return f.open + s + f.reset
-		}
-		if ok {
+		if f, ok := (*t)[key]; ok {
+			if f.ok && !strings.ContainsAny(s, "\t\n\r") {
+				return f.open + s + f.reset
+			}
 			// Non-plain format (f.ok false) or control text: Render, as
 			// renderPlain would, building the style only on this cold path.
 			return lipgloss.NewStyle().Bold(true).Foreground(fg).Render(s)
@@ -348,22 +355,37 @@ func renderPlainBold(fg lipgloss.TerminalColor, s string) string {
 	}
 	plainFormatsMu.Lock()
 	t := plainFormats.Load()
-	if t == nil {
-		m := map[colorKey]plainFormat{}
-		t = &m
-		plainFormats.Store(t)
+	var f plainFormat
+	var ok bool
+	if t != nil {
+		f, ok = (*t)[key]
 	}
-	f, ok := (*t)[key]
-	st := lipgloss.NewStyle().Bold(true).Foreground(fg)
+	var st lipgloss.Style
 	if !ok {
+		st = lipgloss.NewStyle().Bold(true).Foreground(fg)
 		f = plainOf(st)
-		(*t)[key] = f
+		next := make(map[colorKey]plainFormat, lenMap(t)+1)
+		if t != nil {
+			maps.Copy(next, *t)
+		}
+		next[key] = f
+		plainFormats.Store(&next)
 	}
 	plainFormatsMu.Unlock()
 	if f.ok && !strings.ContainsAny(s, "\t\n\r") {
 		return f.open + s + f.reset
 	}
-	return st.Render(s)
+	if !ok {
+		return st.Render(s)
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(fg).Render(s)
+}
+
+func lenMap[K comparable, V any](p *map[K]V) int {
+	if p == nil {
+		return 0
+	}
+	return len(*p)
 }
 
 // renderPlain renders s in st's format when st is a plain style: text with
@@ -389,10 +411,10 @@ func renderPlain(st lipgloss.Style, s string) string {
 // resolved against (an adaptive color picks its light or dark tone by
 // background), so a cache keyed on the color alone would serve TrueColor
 // escapes under Ascii, or a dark tone on a light terminal, after a change
-// the cache was not told about. SetMonochrome drops the table with the
-// other per-profile ones.
+// the cache was not told about. Published as immutable snapshots so readers
+// are lock-free; SetMonochrome drops the table with the other per-profile ones.
 var plainFormats atomic.Pointer[map[colorKey]plainFormat]
-var plainFormatsMu sync.RWMutex
+var plainFormatsMu sync.Mutex
 
 type colorKey struct {
 	c    lipgloss.TerminalColor
@@ -409,25 +431,25 @@ func plainFormatOf(b styleBits) plainFormat {
 		dark: lipgloss.DefaultRenderer().HasDarkBackground(),
 		bold: b.st.GetBold(), ital: b.st.GetItalic()}
 	if t := plainFormats.Load(); t != nil {
-		plainFormatsMu.RLock()
-		f, ok := (*t)[key]
-		plainFormatsMu.RUnlock()
-		if ok {
+		if f, ok := (*t)[key]; ok {
 			return f
 		}
 	}
 	plainFormatsMu.Lock()
 	t := plainFormats.Load()
-	if t == nil {
-		m := map[colorKey]plainFormat{}
-		t = &m
-		plainFormats.Store(t)
+	if t != nil {
+		if f, ok := (*t)[key]; ok {
+			plainFormatsMu.Unlock()
+			return f
+		}
 	}
-	f, ok := (*t)[key]
-	if !ok {
-		f = plainOf(b.st)
-		(*t)[key] = f
+	f := plainOf(b.st)
+	next := make(map[colorKey]plainFormat, lenMap(t)+1)
+	if t != nil {
+		maps.Copy(next, *t)
 	}
+	next[key] = f
+	plainFormats.Store(&next)
 	plainFormatsMu.Unlock()
 	return f
 }
@@ -436,10 +458,11 @@ func plainFormatOf(b styleBits) plainFormat {
 // against the profile and background in force. Resolved lazily per pair
 // rather than at init: the profile is only settled when the renderer is,
 // and an init-time table would freeze the detection-time escapes for the
-// life of the process. A style whose format cannot be derived (ok false)
-// renders through lipgloss every time, as before.
+// life of the process. Published as immutable snapshots so hot-path reads
+// are lock-free; a style whose format cannot be derived (ok false) renders
+// through lipgloss every time, as before.
 var paletteFormats atomic.Pointer[map[profileKey][paletteStyleCount]plainFormat]
-var paletteFormatsMu sync.RWMutex
+var paletteFormatsMu sync.Mutex
 
 type profileKey struct {
 	prof termenv.Profile
@@ -496,31 +519,29 @@ func paletteStyleOf(i paletteStyle) lipgloss.Style {
 func paletteFormat(i paletteStyle) plainFormat {
 	key := profileKey{prof: lipgloss.DefaultRenderer().ColorProfile(),
 		dark: lipgloss.DefaultRenderer().HasDarkBackground()}
-	// A hit reads under the read lock, as plainFormats and styledStyles do:
-	// the map is published empty and then mutated in place under the write
-	// lock, so a lock-free read races the insert that follows a miss.
 	if t := paletteFormats.Load(); t != nil {
-		paletteFormatsMu.RLock()
-		fs, ok := (*t)[key]
-		paletteFormatsMu.RUnlock()
-		if ok {
+		if fs, ok := (*t)[key]; ok {
 			return fs[i]
 		}
 	}
 	paletteFormatsMu.Lock()
 	t := paletteFormats.Load()
-	if t == nil {
-		m := map[profileKey][paletteStyleCount]plainFormat{}
-		t = &m
-		paletteFormats.Store(t)
-	}
-	fs, ok := (*t)[key]
-	if !ok {
-		for j := range paletteStyleCount {
-			fs[j] = plainOf(paletteStyleOf(j))
+	if t != nil {
+		if fs, ok := (*t)[key]; ok {
+			paletteFormatsMu.Unlock()
+			return fs[i]
 		}
-		(*t)[key] = fs
 	}
+	var fs [paletteStyleCount]plainFormat
+	for j := range paletteStyleCount {
+		fs[j] = plainOf(paletteStyleOf(j))
+	}
+	next := make(map[profileKey][paletteStyleCount]plainFormat, lenMap(t)+1)
+	if t != nil {
+		maps.Copy(next, *t)
+	}
+	next[key] = fs
+	paletteFormats.Store(&next)
 	paletteFormatsMu.Unlock()
 	return fs[i]
 }
@@ -535,12 +556,10 @@ func renderPalette(i paletteStyle, s string) string {
 // styledStyles caches one entry per color: the Style built from it and the
 // plainFormat profile renders it under, resolved beside it. The dashboard
 // calls styled per grid cell, lane prefix, and feed prefix on every frame;
-// routing each through renderPlain re-resolved the color and profile and a
-// second locked map in plainFormats, when the format is a per-color,
-// per-profile constant. One locked read now serves both. The format is
-// stored with the profile it was resolved under and re-resolved when that
-// changes, so a format built under TrueColor is never served under Ascii.
-// Dropped by SetMonochrome with the other per-profile tables, as before.
+// published as immutable snapshots so hot-path reads are lock-free. The
+// format is stored with the profile it was resolved under and re-resolved
+// when that changes, so a format built under TrueColor is never served under
+// Ascii. Dropped by SetMonochrome with the other per-profile tables, as before.
 type styledEntry struct {
 	st     lipgloss.Style
 	format plainFormat
@@ -549,16 +568,13 @@ type styledEntry struct {
 }
 
 var styledStyles atomic.Pointer[map[lipgloss.TerminalColor]styledEntry]
-var styledStylesMu sync.RWMutex
+var styledStylesMu sync.Mutex
 
 func styled(c lipgloss.TerminalColor, s string) string {
 	r := lipgloss.DefaultRenderer()
 	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
 	if t := styledStyles.Load(); t != nil {
-		styledStylesMu.RLock()
-		e, ok := (*t)[c]
-		styledStylesMu.RUnlock()
-		if ok && e.prof == key.prof && e.dark == key.dark {
+		if e, ok := (*t)[c]; ok && e.prof == key.prof && e.dark == key.dark {
 			if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
 				return e.format.open + s + e.format.reset
 			}
@@ -567,18 +583,24 @@ func styled(c lipgloss.TerminalColor, s string) string {
 	}
 	styledStylesMu.Lock()
 	t := styledStyles.Load()
-	if t == nil {
-		m := map[lipgloss.TerminalColor]styledEntry{}
-		t = &m
-		styledStyles.Store(t)
+	var e styledEntry
+	var ok bool
+	if t != nil {
+		e, ok = (*t)[c]
 	}
-	e, ok := (*t)[c]
-	if !ok {
-		e.st = lipgloss.NewStyle().Foreground(c)
+	if !ok || e.prof != key.prof || e.dark != key.dark {
+		if !ok {
+			e.st = lipgloss.NewStyle().Foreground(c)
+		}
+		e.format = plainOf(e.st)
+		e.prof, e.dark = key.prof, key.dark
+		next := make(map[lipgloss.TerminalColor]styledEntry, lenMap(t)+1)
+		if t != nil {
+			maps.Copy(next, *t)
+		}
+		next[c] = e
+		styledStyles.Store(&next)
 	}
-	e.format = plainOf(e.st)
-	e.prof, e.dark = key.prof, key.dark
-	(*t)[c] = e
 	styledStylesMu.Unlock()
 	if e.format.ok && !strings.ContainsAny(s, "\t\n\r") {
 		return e.format.open + s + e.format.reset
@@ -743,6 +765,65 @@ func panelLines(f *frameParts, content string, innerW, innerH int) []string {
 	return rows
 }
 
+// panelLinesFromRows frames pre-split rows without the Join-and-Split round
+// trip of panelLines. When exactWidth is true and innerW > 0, each row in
+// lines is guaranteed to be innerW cells wide with no \n, \r, or \t (for
+// example chartRows), so width measurement and padding are skipped.
+func panelLinesFromRows(f *frameParts, lines []string, innerW, innerH int, exactWidth bool) []string {
+	if innerH < 0 {
+		innerH = 0
+	}
+	if exactWidth && innerW > 0 {
+		if len(lines) > innerH {
+			lines = lines[:innerH]
+		}
+		for i, ln := range lines {
+			lines[i] = frameRow(f, ln)
+		}
+		if n := innerH - len(lines); n > 0 {
+			blank := frameRow(f, spaces(innerW))
+			for range n {
+				lines = append(lines, blank)
+			}
+		}
+		return lines
+	}
+	for _, ln := range lines {
+		if strings.IndexByte(ln, '\n') >= 0 {
+			return panelLines(f, strings.Join(lines, "\n"), innerW, innerH)
+		}
+	}
+	if len(lines) > innerH {
+		lines = lines[:innerH]
+	}
+	for i, ln := range lines {
+		if strings.IndexByte(ln, '\t') >= 0 {
+			ln = strings.ReplaceAll(ln, "\t", strings.Repeat(" ", tabCells))
+		}
+		if strings.IndexByte(ln, '\r') >= 0 {
+			ln = strings.TrimRight(ln, "\r")
+		}
+		w := cellWidthUpTo(ln, innerW)
+		switch {
+		case innerW <= 0:
+			ln, w = "", 0
+		case w > innerW:
+			ln, w = clipNarrowW(ln, innerW)
+		}
+		if gap := innerW - w; gap > 0 {
+			ln += spaces(gap)
+		}
+		lines[i] = frameRow(f, ln)
+	}
+	if n := innerH - len(lines); n > 0 {
+		blank := frameRow(f, spaces(innerW))
+		for range n {
+			lines = append(lines, blank)
+		}
+	}
+	return lines
+}
+
 // panelTitleRow is panel's title row, built straight from the title.
 func panelTitleRow(title string, innerW int) string {
 	return clipEllipsis(renderPalette(paletteTitle, title), innerW+panelBorderColumns)
@@ -866,69 +947,64 @@ func heatColor(f float64) lipgloss.TerminalColor {
 // The table is dropped whenever the profile under it changes, which is what
 // SetMonochrome does: a table rendered in color and reused after --no-color
 // would leave a dashboard with color the operator asked to be rid of.
-var chartGlyphs atomic.Pointer[[len(heatSteps) + 1]map[int]string]
+var chartGlyphs atomic.Pointer[[len(heatSteps) + 1][len(brailleSuffix)]string]
 var chartGlyphsMu sync.Mutex
 
 // chartGlyphTable is the glyph table for the profile in force, built on first
 // use. Lipgloss detects the terminal's profile once and caches it, so for
 // every run but the one that changed it, this returns the same table.
-func chartGlyphTable() [len(heatSteps) + 1]map[int]string {
+func chartGlyphTable() *[len(heatSteps) + 1][len(brailleSuffix)]string {
 	if t := chartGlyphs.Load(); t != nil {
-		return *t
+		return t
 	}
 	// Serialize builders, as frameTable does: two concurrent builds Store
 	// over each other and hand out two tables for one profile.
 	chartGlyphsMu.Lock()
 	defer chartGlyphsMu.Unlock()
 	if t := chartGlyphs.Load(); t != nil {
-		return *t
+		return t
 	}
-	var t [len(heatSteps) + 1]map[int]string
+	var t [len(heatSteps) + 1][len(brailleSuffix)]string
 	for i, c := range heatSteps {
-		row := make(map[int]string, len(brailleSuffix))
-		for _, pattern := range brailleSuffix {
-			row[pattern] = styled(c, string(rune(0x2800+pattern)))
+		for lit, pattern := range brailleSuffix {
+			t[i][lit] = styled(c, string(rune(0x2800+pattern)))
 		}
-		t[i] = row
 	}
 	t[len(heatSteps)] = t[0] // the unlit baseline is the track, the ramp's cold end
 	chartGlyphs.Store(&t)
-	return t
+	return &t
 }
 
 // wordmarkGlyphs caches the rendered wordmark per color profile: it is drawn
 // once per frame on each screen, and building a Style re-resolves the color
-// against the profile each time. Keyed by profile because the profile is
-// read from the renderer at render time and a test (or SetMonochrome) can
-// change it under a cached glyph: the key is what keeps a TrueColor glyph
-// from being served under Ascii, and SetMonochrome drops the whole table for
-// the same reason it drops the other per-profile tables.
+// against the profile each time. Published as immutable snapshots so hot-path
+// reads are lock-free; SetMonochrome drops the whole table with the others.
 var wordmarkGlyphs atomic.Pointer[map[termenv.Profile]string]
-var wordmarkGlyphsMu sync.RWMutex
+var wordmarkGlyphsMu sync.Mutex
 
 // wordmark is the name in the path-arrow teal of assets/mark.svg, one hue.
 func wordmark() string {
 	prof := lipgloss.DefaultRenderer().ColorProfile()
 	if t := wordmarkGlyphs.Load(); t != nil {
-		wordmarkGlyphsMu.RLock()
-		g, ok := (*t)[prof]
-		wordmarkGlyphsMu.RUnlock()
-		if ok {
+		if g, ok := (*t)[prof]; ok {
 			return g
 		}
 	}
 	wordmarkGlyphsMu.Lock()
 	t := wordmarkGlyphs.Load()
-	if t == nil {
-		m := map[termenv.Profile]string{}
-		t = &m
-		wordmarkGlyphs.Store(t)
+	if t != nil {
+		if g, ok := (*t)[prof]; ok {
+			wordmarkGlyphsMu.Unlock()
+			return g
+		}
 	}
-	g, ok := (*t)[prof]
-	if !ok {
-		g = lipgloss.NewStyle().Bold(true).Foreground(cMark).Render("GAUNTLET")
-		(*t)[prof] = g
+	g := lipgloss.NewStyle().Bold(true).Foreground(cMark).Render("GAUNTLET")
+	next := make(map[termenv.Profile]string, lenMap(t)+1)
+	if t != nil {
+		maps.Copy(next, *t)
 	}
+	next[prof] = g
+	wordmarkGlyphs.Store(&next)
 	wordmarkGlyphsMu.Unlock()
 	return g
 }

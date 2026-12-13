@@ -156,21 +156,29 @@ func WrapIndent(s string, width, indent int) string {
 	}
 	// The hanging indent is built on the first wrap, not per wrapped
 	// line and not when nothing wraps.
-	indentStr := ""
+	const nlSpaces = "\n                                " // '\n' + 32 spaces
+	nlIndent := ""
 	var b strings.Builder
+	// width-indent >= 20 is guaranteed above; estimate wraps conservatively so
+	// the builder allocates once in the common case.
+	b.Grow(len(s) + (len(s)/(width-indent)+1)*indent)
 	col := indent
 	first := true
 	for word := range strings.SplitSeq(s, " ") {
 		n := Cells(word)
 		if !first {
 			if col+n+1 > width {
-				if indentStr == "" {
-					indentStr = strings.Repeat(" ", indent)
+				if nlIndent == "" {
+					if indent < len(nlSpaces) {
+						nlIndent = nlSpaces[:1+indent]
+					} else {
+						nlIndent = "\n" + strings.Repeat(" ", indent)
+					}
 				}
-				b.WriteString("\n" + indentStr)
+				b.WriteString(nlIndent)
 				col = indent
 			} else {
-				b.WriteString(" ")
+				b.WriteByte(' ')
 				col++
 			}
 		}

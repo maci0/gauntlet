@@ -75,27 +75,28 @@ func (m *model) View() string {
 	// four times a frame for the same bytes.
 	f := frameTable()
 	edge := frameEdge(f, max(inner+2, 1))
-	for _, block := range []struct {
+	topEdge := f.topStart + edge + f.topEnd
+	botEdge := f.bottomStart + edge + f.bottomEnd
+	for _, block := range [4]struct {
 		title          string
-		content        string
+		rows           []string
 		innerW, innerH int
+		exactWidth     bool
 	}{
-		{m.activityTitle(), chart(m.activity, inner, actH), inner, actH},
-		{m.lanesTitle(inner), m.renderLanes(inner, laneH), inner, laneH},
-		{m.gridTitle(inner), m.renderGrid(inner, gridH), inner, gridH},
-		{m.feedTitle(inner), m.renderFeed(inner, feedH), inner, feedH},
+		{m.activityTitle(), chartRows(m.activity, inner, actH), inner, actH, true},
+		{m.lanesTitle(inner), m.renderLanesRows(inner, laneH), inner, laneH, false},
+		{m.gridTitle(inner), m.renderGridRows(inner, gridH), inner, gridH, false},
+		{m.feedTitle(inner), m.renderFeedRows(inner, feedH), inner, feedH, false},
 	} {
 		// A panel's title is the text and nothing else, and the two pickers'
 		// panes read it as such, so panel leaves a short one short. Here every
 		// other row is the pane's width, and the join was what filled a title
 		// out to it, so the four titles are filled where the width is known.
-		// The rows are built directly: splitting panel's joined string here
-		// allocated a slice per panel per frame only to re-join it below.
-		body := panelLines(f, block.content, block.innerW, block.innerH)
-		b = append(b, pad(panelTitleRow(block.title, block.innerW), m.w),
-			f.topStart+edge+f.topEnd)
+		// The rows are framed directly without joining and re-splitting.
+		body := panelLinesFromRows(f, block.rows, block.innerW, block.innerH, block.exactWidth)
+		b = append(b, pad(panelTitleRow(block.title, block.innerW), m.w), topEdge)
 		b = append(b, body...)
-		b = append(b, f.bottomStart+edge+f.bottomEnd)
+		b = append(b, botEdge)
 	}
 	content := max(m.h-1, 1)
 	// The frame is exactly h rows: the footer owns the last one, and content
@@ -415,8 +416,12 @@ func (m *model) lanesTitle(w int) string {
 // doing it, and its recent output rate. Columns are fixed so the eye learns
 // where each number lives.
 func (m *model) renderLanes(w, h int) string {
+	return strings.Join(m.renderLanesRows(w, h), "\n")
+}
+
+func (m *model) renderLanesRows(w, h int) []string {
 	if h <= 0 {
-		return ""
+		return nil
 	}
 	nameW := 16
 	if len(m.cfg.Dirs) > 1 {
@@ -559,7 +564,7 @@ func (m *model) renderLanes(w, h int) string {
 	if hiddenLanes > 0 {
 		rows = append(rows, clip(renderPalette(paletteFaint, "+"+itoa(hiddenLanes)+" more agents"), w))
 	}
-	return strings.Join(rows, "\n")
+	return rows
 }
 
 // laneStats is one lane's counters, most important first: what finished, what
@@ -677,7 +682,7 @@ const (
 // copy here is one that answers differently the moment one of them is edited.
 // motionEnvs is the read order motionOff consults, fixed for the process
 // life: building the slice per call allocated it on every tick lookup.
-var motionEnvs = []string{envNoAnimation, envNoMotion, envReducedMotion}
+var motionEnvs = [3]string{envNoAnimation, envNoMotion, envReducedMotion}
 
 // envNoTUI is the opt-out for the alternate-screen interfaces. A screen
 // reader reads a terminal linearly: a repainted alt-screen grid is a stream
@@ -698,11 +703,11 @@ func motionOff() bool {
 	// ambient REDUCED_MOTION, and an explicit false in NO_MOTION outranks
 	// REDUCED_MOTION. A blank value states nothing and defers, as an unset
 	// variable in a template does.
-	values := make([]string, len(motionEnvs))
+	var values [len(motionEnvs)]string
 	for i, env := range motionEnvs {
 		values[i], _ = os.LookupEnv(env)
 	}
-	on, _ := envx.Resolve(values...)
+	on, _ := envx.Resolve(values[:]...)
 	return on
 }
 
@@ -861,12 +866,16 @@ func fitTitle(segs []string, w int) string {
 // for the whole set announces how many cells it dropped: a review missing
 // without a word reads as one that was never scheduled.
 func (m *model) renderGrid(w, h int) string {
+	return strings.Join(m.renderGridRows(w, h), "\n")
+}
+
+func (m *model) renderGridRows(w, h int) []string {
 	cellW := m.reviewCellWidth()
 	cols := max(w/cellW, 1)
 	names := m.sortedOrder()
 
 	if h <= 0 {
-		return ""
+		return nil
 	}
 	capacity, hidden := cols*h, 0
 	if extra := len(names) - capacity; extra > 0 {
@@ -876,10 +885,16 @@ func (m *model) renderGrid(w, h int) string {
 		hidden = extra + 1
 	}
 
-	var rows []string
+	rows := make([]string, 0, h)
 	var cur strings.Builder
+	pf := paletteFormat(paletteDim)
+	escPerCell := 2*(len(pf.open)+len(pf.reset)) + 4
+	rowCap := cols * (cellW + escPerCell)
 	inRow := 0
 	for _, name := range names {
+		if inRow == 0 {
+			cur.Grow(rowCap)
+		}
 		r := m.reviews[name]
 		status := r.gridStatus()
 		glyph, col := statusGlyph(status)
@@ -908,33 +923,38 @@ func (m *model) renderGrid(w, h int) string {
 			short = trim(shortName, cellW-3-countW)
 			cached = false
 		}
-		cell := styled(col, glyph) + " "
+		var nameStyled string
 		switch status {
 		case statusRunning:
-			cell += styled(m.hues.get(r.agentLbl), short)
+			nameStyled = styled(m.hues.get(r.agentLbl), short)
 		case statusPending:
 			// Faint alone is a low-contrast dim (SC 1.4.3): pending cells
 			// read in the dim token, which clears 4.5:1 on the base, and the
 			// glyph already carries the state, so no new text is needed.
-			cell += renderPalette(paletteDim, short)
+			nameStyled = renderPalette(paletteDim, short)
 		default:
-			cell += styled(col, short)
+			nameStyled = styled(col, short)
 		}
 		// With the name cached and untrimmed, the cell's width is its
 		// pieces': every status glyph is one cell, then the space, the
-		// measured name, and the finish count. padW then pads without the
-		// measurement walk pad pays per cell per frame. A trimmed or
-		// unmeasured name keeps pad's measurement.
-		//
-		// The count carries its own faint style only when it is non-empty:
-		// renderPalette would wrap "" in open+reset escapes, allocating a
-		// styled-empty string per uncounted cell per frame.
-		if count != "" {
-			cell += renderPalette(paletteFaint, count)
-		}
+		// measured name, and the finish count. Writing each segment
+		// straight into cur skips intermediate string concatenations and
+		// pad's measurement walk. A trimmed or unmeasured name keeps pad.
 		if cached {
-			cur.WriteString(padW(cell, cellW, 1+1+nameW+countW))
+			cur.WriteString(styled(col, glyph))
+			cur.WriteByte(' ')
+			cur.WriteString(nameStyled)
+			if count != "" {
+				cur.WriteString(renderPalette(paletteFaint, count))
+			}
+			if gap := cellW - (1 + 1 + nameW + countW); gap > 0 {
+				cur.WriteString(spaces(gap))
+			}
 		} else {
+			cell := styled(col, glyph) + " " + nameStyled
+			if count != "" {
+				cell += renderPalette(paletteFaint, count)
+			}
 			cur.WriteString(pad(cell, cellW))
 		}
 		inRow++
@@ -945,6 +965,9 @@ func (m *model) renderGrid(w, h int) string {
 		}
 	}
 	if hidden > 0 {
+		if inRow == 0 {
+			cur.Grow(rowCap)
+		}
 		more := renderPalette(paletteFaint, trim("+"+itoa(hidden)+" more", cellW-2))
 		cur.WriteString(pad(more, cellW))
 		inRow++
@@ -957,7 +980,7 @@ func (m *model) renderGrid(w, h int) string {
 	if inRow > 0 {
 		rows = append(rows, cur.String())
 	}
-	return strings.Join(rows, "\n")
+	return rows
 }
 
 // visibleFeed is the feed as the current filter leaves it. The filter never
@@ -988,7 +1011,11 @@ func (m *model) visibleFeed() []feedLine {
 		m.feedViewSeen = len(m.feed)
 		feed = m.feedView
 	} else {
-		m.feedView = m.feedView[:0]
+		if cap(m.feedViewBuf) > 0 {
+			m.feedView = m.feedViewBuf[:0]
+		} else {
+			m.feedView = m.feedView[:0]
+		}
 		for _, l := range m.feed {
 			if m.keepFeedLine(l) {
 				m.feedView = append(m.feedView, l)
@@ -1069,19 +1096,23 @@ func (m *model) feedTitle(w int) string {
 }
 
 func (m *model) renderFeed(w, h int) string {
+	return strings.Join(m.renderFeedRows(w, h), "\n")
+}
+
+func (m *model) renderFeedRows(w, h int) []string {
 	feed := m.visibleFeed()
 	if len(feed) == 0 {
 		if m.feedLane != 0 {
-			return renderPalette(paletteFaint, "no matching output for "+m.feedLaneLabel()+" (esc clears)")
+			return []string{renderPalette(paletteFaint, "no matching output for "+m.feedLaneLabel()+" (esc clears)")}
 		}
 		if len(m.feed) > 0 {
 			// A run that has ended will print nothing more, so "yet" would
 			// promise arrivals next to a DONE header; widening still works
 			// on the history that is retained.
 			if m.done {
-				return renderPalette(paletteFaint, "nothing matches this filter (f to widen it)")
+				return []string{renderPalette(paletteFaint, "nothing matches this filter (f to widen it)")}
 			}
-			return renderPalette(paletteFaint, "nothing matches this filter yet (f to widen it)")
+			return []string{renderPalette(paletteFaint, "nothing matches this filter yet (f to widen it)")}
 		}
 		// Once the run is over nothing can arrive, so a feed still calling
 		// itself waiting promises output that will never come, next to a
@@ -1089,9 +1120,9 @@ func (m *model) renderFeed(w, h int) string {
 		// ever launched, every agent refused to start) has to say so here:
 		// this panel is where a reader looks for what happened.
 		if m.done {
-			return renderPalette(paletteFaint, "no agent output this run")
+			return []string{renderPalette(paletteFaint, "no agent output this run")}
 		}
-		return renderPalette(paletteFaint, "waiting for agent output…")
+		return []string{renderPalette(paletteFaint, "waiting for agent output…")}
 	}
 	end := len(feed) - m.scroll
 	end = clampi(end, 1, len(feed))
@@ -1099,11 +1130,32 @@ func (m *model) renderFeed(w, h int) string {
 	visible := feed[start:end]
 
 	rows := make([]string, 0, len(visible))
+	bar := renderPalette(paletteFaint, " │ ")
+	type feedPrefixKey struct{ agent, review string }
+	var lastKey feedPrefixKey
+	var lastPrefix string
+	var prefixes map[feedPrefixKey]string
 	for _, l := range visible {
 		prefix := ""
 		prefixW := 0
 		if l.review != "" {
-			prefix = styled(m.hues.get(l.agent), pad(trim(reviewShort(l.review), 16), 16)) + renderPalette(paletteFaint, " │ ")
+			k := feedPrefixKey{agent: l.agent, review: l.review}
+			if k == lastKey && lastPrefix != "" {
+				prefix = lastPrefix
+			} else if p, ok := prefixes[k]; ok {
+				prefix = p
+				lastKey, lastPrefix = k, p
+			} else {
+				prefix = styled(m.hues.get(l.agent), pad(trim(reviewShort(l.review), 16), 16)) + bar
+				if lastPrefix != "" {
+					if prefixes == nil {
+						prefixes = make(map[feedPrefixKey]string, 4)
+					}
+					prefixes[lastKey] = lastPrefix
+					prefixes[k] = prefix
+				}
+				lastKey, lastPrefix = k, prefix
+			}
 			// trim holds the name to sixteen cells and pad fills it there,
 			// so the prefix column is sixteen cells whatever the name held.
 			prefixW = 16 + 3 // name column plus " │ "
@@ -1131,7 +1183,7 @@ func (m *model) renderFeed(w, h int) string {
 			rows = append(rows, clip(row, w))
 		}
 	}
-	return strings.Join(rows, "\n")
+	return rows
 }
 
 func renderKind(k normalize.Kind, s string) string {
@@ -1923,7 +1975,11 @@ func narrowAt(s string, i int) (int, bool) {
 			return 3, true
 		}
 	case 0x86:
-		if s[i+2] >= 0x90 && s[i+2] <= 0x93 {
+		if (s[i+2] >= 0x90 && s[i+2] <= 0x93) || s[i+2] == 0xbb {
+			return 3, true
+		}
+	case 0x8a:
+		if s[i+2] == 0x98 {
 			return 3, true
 		}
 	case 0x8f:
@@ -1947,7 +2003,7 @@ func narrowAt(s string, i int) (int, bool) {
 			return 3, true
 		}
 	case 0x97:
-		if s[i+2] == 0x86 || s[i+2] == 0x8c || s[i+2] == 0x8f || (s[i+2] >= 0x90 && s[i+2] <= 0x93) {
+		if s[i+2] == 0x86 || s[i+2] == 0x8b || s[i+2] == 0x8c || s[i+2] == 0x8f || (s[i+2] >= 0x90 && s[i+2] <= 0x93) {
 			return 3, true
 		}
 	case 0x9a:
@@ -1955,7 +2011,7 @@ func narrowAt(s string, i int) (int, bool) {
 			return 3, true
 		}
 	case 0x9c:
-		if s[i+2] == 0x93 {
+		if s[i+2] == 0x93 || s[i+2] == 0x97 {
 			return 3, true
 		}
 	case 0x9d:
@@ -1990,6 +2046,20 @@ func cellWidth(s string) int {
 		case c >= 0x20 && c <= 0x7e:
 			w++
 			i++
+		case c == 0xc2:
+			if i+1 < len(s) && s[i+1] == 0xb7 { // '·'
+				w++
+				i += 2
+				continue
+			}
+			return lipgloss.Width(s)
+		case c == 0xc3:
+			if i+1 < len(s) && s[i+1] == 0x97 { // '×'
+				w++
+				i += 2
+				continue
+			}
+			return lipgloss.Width(s)
 		case c == 0xe2:
 			if n, ok := narrowAt(s, i); ok {
 				w++
@@ -2028,6 +2098,26 @@ func cellWidthUpTo(s string, w int) int {
 			if n > w {
 				return w + 1
 			}
+		case c == 0xc2 && n <= w:
+			if i+1 < len(s) && s[i+1] == 0xb7 { // '·'
+				n++
+				i += 2
+				if n > w {
+					return w + 1
+				}
+				continue
+			}
+			return lipgloss.Width(s)
+		case c == 0xc3 && n <= w:
+			if i+1 < len(s) && s[i+1] == 0x97 { // '×'
+				n++
+				i += 2
+				if n > w {
+					return w + 1
+				}
+				continue
+			}
+			return lipgloss.Width(s)
 		case c == 0xe2 && n <= w:
 			if nb, ok := narrowAt(s, i); ok {
 				n++

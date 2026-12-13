@@ -12,6 +12,7 @@
 package report
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -40,6 +41,14 @@ func (s *Serialized) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.W.Write(p)
+}
+
+// WriteString locks, writes str as one unit without allocating a byte copy
+// when the underlying writer implements io.StringWriter, and unlocks.
+func (s *Serialized) WriteString(str string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return io.WriteString(s.W, str)
 }
 
 // LogWriters returns the --log destination and the console stream that tees to
@@ -106,7 +115,8 @@ func (e *ErrWriter) Println(args ...any) {
 // handle memo below carries its own lock: memoMu guards the tag/prefix
 // maps, never held across a write.
 type Reporter struct {
-	mu sync.Mutex
+	mu     sync.Mutex
+	outBuf bytes.Buffer // scratch line buffer guarded by mu
 	// prefixes memoizes the sanitized prefix handle rebuilds per output
 	// line, keyed by the resolved (tag, review), bounded
 	// (memoMaxEntries) so alternating lanes keep hits a one-slot memo
@@ -323,9 +333,20 @@ func (r *Reporter) handle(ev runner.Event) {
 		// MultiDir and non-empty-Dir tests still decide whether a tag
 		// exists at all, and a miss on either memo recomputes verbatim.
 		prefix := r.outputPrefix(ev)
-		// Concatenation, not Sprintf: EvOutput is the high-volume kind and
-		// a format parse per streamed line bought nothing.
-		r.write(prefix + line + suffix + "\n")
+		// Assemble into a reusable buffer under r.mu instead of string
+		// concatenation: EvOutput is the high-volume kind, and writing the
+		// assembled bytes directly avoids a per-line heap allocation.
+		r.mu.Lock()
+		r.outBuf.Reset()
+		r.outBuf.WriteString(prefix)
+		r.outBuf.WriteString(line)
+		r.outBuf.WriteString(suffix)
+		r.outBuf.WriteByte('\n')
+		_, _ = r.Out.Write(r.outBuf.Bytes())
+		if r.outBuf.Cap() > 64*1024 {
+			r.outBuf = bytes.Buffer{}
+		}
+		r.mu.Unlock()
 	case runner.EvMerge:
 		if ev.Status == runner.StatusConflict {
 			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", r.dirTag(ev), ev.Review, ev.Branch)
