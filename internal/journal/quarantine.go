@@ -130,19 +130,25 @@ func removeQuarantineDuplicate(path string) error {
 // copiesByID groups every journal file under root by run id, in walk order
 // (top of root, then shards in ReadDir order). Callers with many ids to look
 // up walk once here rather than re-walking the tree per id: a prune that
-// evicts past the window paid a full tree read per run. A walk error leaves
-// the batch it read; callers fall back to the copy they already hold.
-func copiesByID(root string) map[string][]namedJournal {
-	all, _ := walkShards(root, journalsInDir)
+// evicts past the window paid a full tree read per run. A partial walk
+// returns the batch it read beside the error: acting on it as though it were
+// the whole tree drops copies the walk never reached (a prune unlinks them
+// as strays, a restore leaves one behind), so callers must refuse on error.
+func copiesByID(root string) (map[string][]namedJournal, error) {
+	all, err := walkShards(root, journalsInDir)
 	byID := make(map[string][]namedJournal, len(all))
 	for _, j := range all {
 		byID[j.id] = append(byID[j.id], j)
 	}
-	return byID
+	return byID, err
 }
 
 func quarantineCopies(runID string) ([]namedJournal, error) {
-	return copiesByID(prunedDir())[runID], nil
+	byID, err := copiesByID(prunedDir())
+	if err != nil {
+		return nil, err
+	}
+	return byID[runID], nil
 }
 
 // trimQuarantine deletes the quarantines a keep no longer covers, oldest

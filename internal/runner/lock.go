@@ -100,9 +100,15 @@ func Acquire(path string) (*Lock, error) {
 	}
 	// O_CREAT's mode applies only to a file this call creates, so a lock left
 	// behind by an older run keeps whatever mode it was made with. Tighten it
-	// on the descriptor, and best effort: a file this account does not own
-	// will not chmod, and the flock below still governs who gets the run.
-	_ = syscall.Fchmod(fd, 0o600)
+	// on the descriptor, and refuse the lock when it cannot be tightened: a
+	// lock file this account could not chmod is one it does not own, and the
+	// note written into it would stay world-readable to every other local
+	// account. The flock below governs who gets the run; the mode governs
+	// who can read the note, and neither failure covers the other's.
+	if err := syscall.Fchmod(fd, 0o600); err != nil {
+		syscall.Close(fd)
+		return nil, fmt.Errorf("cannot restrict lock file %s to its owner: %w", path, err)
+	}
 	key := gitx.RealPath(path)
 	if hold(key) {
 		defer syscall.Close(fd)

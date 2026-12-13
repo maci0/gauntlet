@@ -573,7 +573,16 @@ func tightenCheckout(dir string) error {
 func (r *Repo) reclaimEmptyBranch(ctx context.Context, branch, base string) error {
 	tip, err := r.Tip(ctx, "refs/heads/"+branch)
 	if err != nil {
-		return nil
+		// A branch that does not exist is the ordinary case: nothing to
+		// reclaim. Git answers it with "unknown revision" at exit 128.
+		// Anything else -- a timed-out or cancelled read, a broken ref
+		// store, not-a-repository -- is not evidence the branch is
+		// absent, and a worktree add over a branch it never read would
+		// fail later with words that blame the add instead of the read.
+		if exitsWith(err, 128) && (strings.Contains(err.Error(), "unknown revision") || strings.Contains(err.Error(), "Needed a single revision")) {
+			return nil
+		}
+		return fmt.Errorf("cannot tell whether branch %s exists: %w", branch, err)
 	}
 	if tip != base {
 		return fmt.Errorf("branch %s already exists at %s, not base %s; merge or delete it first",

@@ -124,7 +124,7 @@ func (r *Repo) localRefNames(ctx context.Context, patterns ...string) ([]string,
 		"for-each-ref", "--format=%(refname:short)",
 	}, patterns...)...)
 	if err != nil {
-		return nil, err
+		return nil, classifyNotRepo(err)
 	}
 	return refNames(out), nil
 }

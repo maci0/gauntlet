@@ -215,7 +215,15 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// re-read the whole runs/ tree per run, so a prune past the window cost
 	// O(moved * tree) directory reads. The walk runs under the index lock,
 	// so no Close appends a copy mid-pass.
-	straysByID := copiesByID(runsDir())
+	straysByID, walkErr := copiesByID(runsDir())
+	if walkErr != nil {
+		// A partial walk names fewer copies than the tree holds: moving a
+		// run it under-counts unlinks the listed copy and strands the rest
+		// past the bound, and a copy it missed is never probed for a live
+		// writer. Refuse the pass rather than prune over a tree it did not
+		// fully read.
+		return PruneResult{}, fmt.Errorf("cannot walk %s to prune it: %w", runsDir(), walkErr)
+	}
 	releaseRun := func(j namedJournal) {
 		releaseHold(j.path)
 		for _, stray := range straysByID[j.id] {
