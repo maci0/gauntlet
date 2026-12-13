@@ -770,11 +770,29 @@ func TestReleasePublicationClassification(t *testing.T) {
 	if !ok {
 		t.Fatal("Publish step has no shell body")
 	}
-	// The other release shells set this; Publish is the one that uploads.
-	// Without it a failed `gh release upload` falls through and the next
-	// command publishes the release anyway, over assets that never landed.
-	if !strings.HasPrefix(body, "          set -eu -o pipefail\n") {
-		t.Fatal("Publish must start with `set -eu -o pipefail`; a failed upload otherwise publishes anyway")
+	// Publish is stamped like the other release shells, but its `set -e`
+	// is folded by hand: every `gh` after the view folds into rc and runs
+	// only while rc is still 0, so a failed `gh release upload` cannot fall
+	// through and publish the release anyway over assets that never landed,
+	// and the already-published refusal sets rc rather than exiting before
+	// the elapsed line. The stamp is part of the stamped-step shape
+	// testStampedStepsFailClosed counts, so this body must carry exactly
+	// one stamp and one `exit "$rc"`.
+	if !strings.Contains(body, "          set +e\n          started=$(date +%s)\n          rc=0\n") {
+		t.Fatal("Publish must stamp its start and fold its statuses into rc before any gh call; under plain `set -e` its refusal and a failed upload printed no elapsed")
+	}
+	if !strings.Contains(body, "release publish: wall") || !strings.Contains(body, `exit "$rc"`) {
+		t.Fatal("Publish must print its elapsed line and exit the captured status like the other stamped release steps")
+	}
+	for _, want := range []string{
+		`gh release upload "$GITHUB_REF_NAME" --clobber \` + "\n" + `              dist/gauntlet_* dist/checksums.txt dist/sbom.json dist/LICENSE || rc=$?`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Publish upload must fold into rc (%q), or under `set +e` a failed upload publishes anyway", want)
+		}
+	}
+	if !strings.Contains(body, `if [ "$rc" -eq 0 ]; then`+"\n"+"              gh release edit") {
+		t.Error("Publish must run its publish edit only while rc is still 0, so a failed upload never publishes")
 	}
 	var script strings.Builder
 	script.WriteString(`gh() {
@@ -1734,9 +1752,12 @@ func TestScriptsStepsAreStampedLikeTheGoGate(t *testing.T) {
 // The release job is a gate too: its extraction, tag-guard, build, and
 // smoke steps ran unstamped (one-line `make release`, bare `exit 1` under
 // `set -e`), so a failed or slow tag kept no start/wall record for the
-// steps the ci.yml gate already stamps. Every gate step now leaves a
-// start/wall line on failure as well as on success, beside the
-// `make release` suite's own kept log.
+// steps the ci.yml gate already stamps. Publish was the one left: it ran
+// under `set -eu -o pipefail`, so its already-published refusal and a
+// failed upload stopped the body before any elapsed line, and the step
+// that ends the job kept no time beside the stamps before it. Every gate
+// step now leaves a start/wall line on failure as well as on success,
+// beside the `make release` suite's own kept log.
 func TestReleaseStepsAreStampedLikeTheGoGate(t *testing.T) {
 	text := workflowText(t, "release.yml")
 	for _, want := range []string{
@@ -1745,6 +1766,7 @@ func TestReleaseStepsAreStampedLikeTheGoGate(t *testing.T) {
 		"release build: wall",
 		"release smoke: wall",
 		"release install image tools: wall",
+		"release publish: wall",
 		"make release VERSION=",
 	} {
 		if n := strings.Count(text, want); n != 1 {

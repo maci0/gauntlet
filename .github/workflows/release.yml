@@ -340,7 +340,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          set -eu -o pipefail
+          # Stamped like the other release steps: under `set -e` this body
+          # stopped on the already-published refusal and on a failed upload
+          # alike, before any elapsed line, so the step that ends the job
+          # kept no time. `set +e` makes the capture manual: every `gh` call
+          # below folds into rc and later calls run only while rc is still
+          # 0, so a failed upload still cannot fall through to the publish
+          # edit over assets that never landed.
+          set +e
+          started=$(date +%s)
+          rc=0
           prerelease=false
           case "${GITHUB_REF_NAME%%+*}" in
             *-*) prerelease=true ;;
@@ -357,12 +366,14 @@ jobs:
           # operators compare strings identically here.
           if [ "$draft" == false ]; then
             echo "release $GITHUB_REF_NAME is already published" >&2
-            exit 1
+            rc=1
           elif [ "$draft" == true ]; then
             gh release upload "$GITHUB_REF_NAME" --clobber \
-              dist/gauntlet_* dist/checksums.txt dist/sbom.json dist/LICENSE
-            gh release edit "$GITHUB_REF_NAME" --notes-file dist/notes.md \
-              --prerelease="$prerelease" --draft=false
+              dist/gauntlet_* dist/checksums.txt dist/sbom.json dist/LICENSE || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file dist/notes.md \
+                --prerelease="$prerelease" --draft=false || rc=$?
+            fi
           else
             # Draft first, assets second, publish last: `gh release create
             # --draft` with the assets attached uploads and publishes in the
@@ -378,8 +389,15 @@ jobs:
             # asset has landed. The notes ride the create, as before, so the
             # draft already carries them when a retry repairs it.
             gh release create "$GITHUB_REF_NAME" --draft --notes-file dist/notes.md \
-              --prerelease="$prerelease" --title="$GITHUB_REF_NAME"
-            gh release upload "$GITHUB_REF_NAME" --clobber \
-              dist/gauntlet_* dist/checksums.txt dist/sbom.json dist/LICENSE
-            gh release edit "$GITHUB_REF_NAME" --prerelease="$prerelease" --draft=false
+              --prerelease="$prerelease" --title="$GITHUB_REF_NAME" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              gh release upload "$GITHUB_REF_NAME" --clobber \
+                dist/gauntlet_* dist/checksums.txt dist/sbom.json dist/LICENSE || rc=$?
+            fi
+            if [ "$rc" -eq 0 ]; then
+              gh release edit "$GITHUB_REF_NAME" --prerelease="$prerelease" --draft=false || rc=$?
+            fi
           fi
+          elapsed=$(( $(date +%s) - started ))
+          echo "release publish: wall ${elapsed}s started ${started}"
+          exit "$rc"

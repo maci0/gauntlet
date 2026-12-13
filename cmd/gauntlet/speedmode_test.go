@@ -656,6 +656,21 @@ func TestMakefileSpeedFiguresRunInShippedMode(t *testing.T) {
 	if got := dryRun("bench", "PKG=./internal/streamjson"); !strings.Contains(got, "listpat='^Benchmark.*$'") {
 		t.Fatalf("make bench with no RUN must list every Benchmark root for the missing check, not the one-character names '^.$' names:\n%s", got)
 	}
+	// The listing and its comparison must fail closed: the listing once
+	// ran under `|| true` with stderr dropped and the comparison awk
+	// under `2>/dev/null`, so a listing that failed (a broken build
+	// config, an unreadable scratch file) read as an empty root set and
+	// the missing check passed over nothing beside a kept sibling's
+	// figure — the vacuous-pass shape the anchored listing above exists
+	// to close, by a second door. An unreadable listing or a failed
+	// comparison now refuses by name instead of reading as no roots.
+	benchExp := dryRun("bench", "PKG=./internal/streamjson", "RUN=BenchmarkParse")
+	if strings.Contains(benchExp, `> "$listed" 2>/dev/null || true`) || strings.Contains(benchExp, `"$$listed" "$$log" 2>/dev/null`) {
+		t.Fatalf("make bench swallows a failed benchmark listing or comparison, so the missing check passes vacuously over an unread listing:\n%s", benchExp)
+	}
+	if !strings.Contains(benchExp, "listing the benchmarks") || !strings.Contains(benchExp, "comparing the listed roots") {
+		t.Fatalf("make bench must refuse by name when its listing or its comparison fails, not read either as no roots timed nothing:\n%s", benchExp)
+	}
 
 	// The instrumented gates keep their instrumentation; the guard above
 	// forbids only speed figures under it.

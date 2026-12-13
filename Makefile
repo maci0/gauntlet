@@ -784,7 +784,10 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 	echo "bench: elapsed $$(( $$(date +%s) - started ))s started $${started} (package $(PKG) TAGS='$(TAGS)' RUN='$(RUN)')" >>"$$log" 2>/dev/null || true; \
 	rootpat="$$pat"; case "$$rootpat" in */*) rootpat=$${rootpat%%/*} ;; esac; \
 	case "$$rootpat" in .|'') listpat='^Benchmark.*$$' ;; *) listpat="^($$rootpat)$$" ;; esac; \
-	CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -list "$$listpat" $(PKG) >"$$listed" 2>/dev/null || true; \
+	CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -list "$$listpat" $(PKG) >"$$listed" || { \
+		echo "bench: listing the benchmarks RUN='$(RUN)' names in $(PKG) failed, so which roots timed nothing cannot be checked; a dropped case beside a kept sibling would pass over an unread listing" >&2; \
+		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \
+		rm -f "$$log" "$$log.status" "$$listed"; exit 1; }; \
 	rc=$$(cat "$$log.status" 2>/dev/null) || rc=""; \
 	case "$$rc" in \
 		''|*[!0-9]*) \
@@ -800,7 +803,8 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 	fi; \
 	missing=$$(awk -v pat="$$pat" 'FNR == NR { if ($$0 ~ /^Benchmark/) listed[$$0] = 1; next } \
 		/^Benchmark/ { name = $$1; sub(/-[0-9]+$$/, "", name); ranline[name] = 1; split(name, parts, "/"); ranroot[parts[1]] = 1 } \
-		END { slash = index(pat, "/"); for (r in listed) { if (slash) { prefix = r "/"; subpat = substr(pat, slash + 1); re = "^(" subpat ")$$"; ok = 0; for (k in ranline) if (index(k, prefix) == 1 && substr(k, length(prefix) + 1) ~ re) { ok = 1; break } if (!ok) print r } else if (!(r in ranroot)) print r } }' "$$listed" "$$log" 2>/dev/null); \
+		END { slash = index(pat, "/"); for (r in listed) { if (slash) { prefix = r "/"; subpat = substr(pat, slash + 1); re = "^(" subpat ")$$"; ok = 0; for (k in ranline) if (index(k, prefix) == 1 && substr(k, length(prefix) + 1) ~ re) { ok = 1; break } if (!ok) print r } else if (!(r in ranroot)) print r } }' "$$listed" "$$log") || \
+		{ echo "bench: comparing the listed roots against the timed lines failed, so a dropped case cannot be told from a kept one" >&2; rm -f "$$log" "$$log.status" "$$listed"; exit 1; }; \
 	if [ -n "$$missing" ]; then \
 		echo "bench: benchmark(s) matched RUN='$(RUN)' produced no result line in $(PKG) (missing: $$missing); go test reports success when a selected benchmark registers no timed case" >&2; \
 		echo "bench: list the candidates with: go test $(GOTAGS) -list 'Benchmark.*' $(PKG)" >&2; \
