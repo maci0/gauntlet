@@ -70,6 +70,8 @@ Review the following:
 - Reversed decisions or failed plans still read as current
 
 8. Scaling and reproducibility
+- Check that the harness keeps reusable profiling scripts and exact commands beside the fixtures. During authorized profiling, have it automatically render interactive, self-contained SVG or HTML from workload aggregates. Include paired on-CPU and off-CPU flamegraphs and their before/after differences, syscall latency histograms, scheduler delay heatmaps, I/O latency and throughput, memory pressure and faults, lock contention and resource timelines.
+- At each scale align relevant CPU, kernel and device metrics with completed work. Show p50, p90, p95, p99 and p99.9 with sample counts. Mark unsupported tails unavailable. Identify where the limiting resource changes. Record probe overhead and event losses. Use separate uninstrumented trials for the verdict.
 - For scaling claims, check the relevant function, subsystem and end-to-end path. For authorized runs, sweep one dimension at a time (input size, operation count, concurrency, batch or working set) over meaningful powers of ten from 10^0 through 10^11. Set time and resource ceilings first. Stop before exceeding either or a supported limit.
 - At each size compare elapsed time, throughput, latency distribution, instructions and cycles per operation, peak memory, allocated bytes and counts, and relevant hardware and I/O counters. Use adjacent ratios to estimate time and space growth. Locate cache boundaries, saturation, nonlinear jumps and regressions.
 - Label each value measured (M), projected (P) or unavailable (N/A). Require measured support, assumptions, fit and uncertainty for projections. Never project past a functional limit or use an estimate to pass a gate.

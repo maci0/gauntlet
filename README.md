@@ -209,7 +209,7 @@ plus the discovered `all` and `project`), or any list you like.
 | `gfxassets-review` | textures, mips, model limits, glyph caches, frame I/O |
 | `gitops-review` | Argo CD / Flux delivery: pinning, sync, drift, secrets |
 | `gpubench-review` | pinned GPU clocks, A/A noise floor, calibrated counters |
-| `gpuperf-review` | per-frame GPU work: passes, pixels, shaders, uploads |
+| `gpuperf-review` | GPU passes, compute kernels, memory and transfers |
 | `helm-review` | chart templating, values contract, hooks, CRDs |
 | `hotpath-review` | per-frame and per-pixel loops: less work, same output |
 | `i18n-review` | translations, locale formatting, layout in other scripts |

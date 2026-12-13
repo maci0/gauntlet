@@ -40,7 +40,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
-- Performance reviews now check scaling evidence, memory traffic, CPU profiles, I/O and worker limits, and distinguish measured gains from projections.
+- Performance reviews cover workload-scoped eBPF profiling, memory traffic, I/O, worker limits, GPU compute kernels and host/device timelines. Scaling checks distinguish measurements from projections.
 
 ## 1.66.0
 

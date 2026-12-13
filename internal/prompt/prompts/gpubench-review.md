@@ -56,6 +56,8 @@ Review the following:
 - A pass's gain promised as frame rate without showing the frame is GPU-bound
 
 6. Hardware counters
+- For each kernel, pass and whole workload, compare achieved operations per byte with measured compute and bandwidth ceilings for that precision and device. Distinguish idle queues, transfer limits, cache misses, execution stalls and synchronization. Account for overlapping engines without adding concurrent durations.
+- For scaling claims, vary one meaningful dimension at a time (elements, pixels, batch, transfers, working set or concurrent submissions) across powers of ten from 10^0 through 10^11 within device, memory and time limits. Separate cold compilation and allocation from steady state. Record completed units per second, device and end-to-end latency, peak resident memory, transfer volume, bandwidth and saturation points. Label measured (M), supported projections (P, with fit and uncertainty) and unavailable (N/A) separately. Never project beyond supported sizes.
 - A counter of work used in a verdict without calibration on that device and driver: a kernel of known work at several loop counts and dispatch sizes, identical repeats agreeing; the reading per unit of work must be a whole number that grows by a whole number per loop iteration, exactly, at every loop count; a counter that reads zero everywhere is refused under its own reason, not under the rule that refuses a partial count
 - Cache hit ratios or byte counts deciding a verdict; they cannot be calibrated and only explain
 - Counter queries inside the pass timestamps, or a counter run's GPU time compared with a time run's
@@ -79,6 +81,8 @@ Review the following:
 - A route claimed to keep others out (isolation, priority, a separate device) adopted without a measurement beside a reproducible, self-paced load; a load that catches up after a stall or reports a share it did not measure
 
 8. Profilers and diagnostics
+- For an authorized run, detect available device tools, driver support and permissions. Prefer native GPU timestamps and vendor profilers for device work. Host probes explain submission and waiting only. Keep collection scoped to the workload. Never change security settings to expose counters.
+- Check that profiling scripts produce a self-contained interactive SVG or HTML timeline linking host submissions, queue waits, transfers, dispatches, barriers and completion by correlation ID and calibrated clocks. Compare per-stage distributions and counter deltas across matched runs. Report replay passes, dropped samples and profiler overhead. Re-profile after each significant change and verify on uncaptured runs.
 - A timing from a capture, traced run or counter run used as a gate input, or as the baseline of a run made without it; captures can hold clocks and change power state. A calibrated counter's own reading, judged as section 6 asks, is not this
 - A profiler adopted without checking it sees the program's submission path (a compute profiler on a graphics program, an overlay needing a present in an offscreen run); an empty trace read as an idle GPU
 - A capture wrapper that treats a missing output file as success

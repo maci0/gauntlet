@@ -97,9 +97,17 @@ Review the following:
 - Large assets that could be compressed or lazy-loaded
 - Duplicate dependencies with overlapping functionality
 
+11. System profiling
+- For an authorized profiling run, detect kernel features, available probes, tools and permissions. Automatically use available eBPF tooling (bpftrace, BCC or libbpf) where permitted. Fall back to native sampling and tracing on other platforms or when access is restricted. Never elevate privileges or weaken security settings. Mark missing evidence unavailable.
+- Limit collection to the representative workload and its processes or container. Aggregate counts, latency distributions, cumulative time and resource use by operation. Correlate userspace samples, uprobes or USDT spans with kernel tracepoints on the same timeline. Exclude unrelated activity and payloads. If attribution fails, leave the cost unassigned.
+- Separate on-CPU work, runnable delay and blocked time. Compare run queue saturation, per-thread utilization and imbalance, context switches, migrations, preemption, throttling, interrupts and softirqs. Check NUMA placement before blaming a busy core.
+- Rank syscalls by count, total cost and tail latency. Trace redundant transitions through filesystem and block queues. Compare request sizes, queue depth, read/write amplification, device latency, sync, flushes and deferred writeback against completed work.
+- Separate connection setup and teardown from socket latency and throughput. Check TCP round trips, retransmissions, drops, queue saturation, backpressure, protocol processing and CPU per byte.
+- Re-profile after each significant change. Run instrumented and plain trials separately, quantify probe overhead and dropped events, then validate gains without instrumentation.
+
 Instructions:
 - Before editing, trace representative workloads across subsystems. Audit independent paths read-only in parallel where possible. Rank by measured cost, frequency, growth, risk and implementation complexity. Prefer eliminating a whole stage to tuning its inner loop.
-- For an authorized profiling run, pair sampling with deterministic instruction counts and native counters where available. Compare self and inclusive costs, call counts, allocator and library frames, and time blocked on I/O or locks. Capture comparable before/after stacks as self-contained interactive SVG flamegraphs when supported. Keep raw captures out of source control.
+- For an authorized profiling run, pair sampling with deterministic instruction counts and native counters where available. Compare self and inclusive costs, call counts, allocator and library frames, and time blocked on I/O or locks. Use the benchmark harness to generate matched on-CPU, off-CPU and differential flamegraphs as self-contained interactive SVG or HTML. Keep raw captures out of source control.
 - For compute kernels, compare operations per byte with sustainable bandwidth and compute throughput using a roofline model. Check cache residency and dependent-load latency before attributing a gap to bandwidth.
 - State a measurable hypothesis against the baseline. Plan changes in dependency order, starting with shared algorithms and data structures, callers and redundant implementations, subsystem and target specializations, then tuning. Give independent changes disjoint ownership. Keep each permitted fix small and avoid speculative dependencies.
 - When runs are authorized, repeat identical measurements after each change. Reject gains within noise, unjustified complexity and regressions elsewhere. Use updated profiles to find the next limit. Stop when further gains lack evidence, exceed scope or violate project constraints.

@@ -180,9 +180,9 @@ var semanticTerms = map[string]semanticEntry{
 		Layman:   "This review checks whether GPU speed numbers are trustworthy — same pinned clocks, same device, and noise checks — so a benchmark gate doesn't pass a real slowdown or fail a fair change.",
 	},
 	"gpuperf": {
-		Keywords: []string{"gpu performance", "render passes", "shaders", "fragment shader", "draw calls", "uploads", "staging buffer", "overdraw", "full-screen pass", "shader registers", "divergence", "occupancy", "pixels shaded", "command buffers"},
-		Phrases:  []string{"optimize our render passes per frame, GPU work is wasted", "full-screen post process shades pixels it throws away", "buffers rebuilt and uploaded to the GPU every frame", "shader register pressure and divergence making frames slow", "we sped up a shader but the picture changed slightly", "too many submits and staging buffers per frame", "skinned meshes uploaded per vertex instead of shader blending", "frames between physics steps redraw everything unchanged"},
-		Layman:   "This review checks the GPU work done each frame — passes, shaders, pixels and uploads — to cut wasted effort without accidentally changing what the picture looks like.",
+		Keywords: []string{"gpu performance", "compute kernels", "coalescing", "device memory", "render passes", "shaders", "fragment shader", "draw calls", "uploads", "staging buffer", "overdraw", "full-screen pass", "shader registers", "divergence", "occupancy", "pixels shaded", "command buffers"},
+		Phrases:  []string{"GPU compute kernels stall on memory transfers", "optimize our render passes per frame, GPU work is wasted", "full-screen post process shades pixels it throws away", "buffers rebuilt and uploaded to the GPU every frame", "shader register pressure and divergence making frames slow", "we sped up a shader but the picture changed slightly", "too many submits and staging buffers per frame", "skinned meshes uploaded per vertex instead of shader blending", "frames between physics steps redraw everything unchanged"},
+		Layman:   "This review finds wasted work in GPU rendering, compute kernels and transfers while preserving the output.",
 	},
 	"helm": {
 		Keywords: []string{"helm", "chart", "values", "chart.yaml", "templates", "hooks", "crds", "subcharts", "schema", "checksum", "kubeversion", "library chart", "nindent"},
@@ -255,7 +255,7 @@ var semanticTerms = map[string]semanticEntry{
 		Layman:   "This review checks whether logs, metrics, traces, error reports, and alerts connect well enough to understand and fix production problems.",
 	},
 	"perf": {
-		Keywords: []string{"performance", "slow", "bottleneck", "o(n^2)", "n+1 query", "memory", "allocations", "caching", "hot path", "startup time", "latency", "throughput", "profiling", "unbounded growth"},
+		Keywords: []string{"performance", "ebpf", "bpftrace", "off-cpu", "scheduler latency", "slow", "bottleneck", "o(n^2)", "n+1 query", "memory", "allocations", "caching", "hot path", "startup time", "latency", "throughput", "profiling", "unbounded growth"},
 		Phrases:  []string{"why is this code slow and where is the real bottleneck?", "are we doing quadratic loops or repeated work over large collections?", "do we have N+1 database queries or fetching far more data than needed?", "is memory growing without bound or are we allocating huge objects repeatedly?", "why does startup take so long on initialization?", "what should be cached, batched, pooled, or paginated to make this faster?", "is expensive work, regex compilation, or serialization happening in a hot loop?", "which changes would measurably improve latency or throughput without guessing?"},
 		Layman:   "This review finds the real causes of slowness or wasted resources, like bad algorithms, unbounded growth, and repeated database work, based on evidence rather than guessing.",
 	},
