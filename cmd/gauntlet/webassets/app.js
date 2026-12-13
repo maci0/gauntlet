@@ -2402,12 +2402,20 @@
     }
   }
 
+  // Rows already built, keyed by review name, as the feed keeps its
+  // rows: a render every 150ms while a run streams updates each shown
+  // row in place instead of destroying and recreating every node, so
+  // focus or selection on a row survives and no layout pass reflows a
+  // fresh list. A row hidden by the tab filter leaves the DOM but
+  // keeps its nodes for when its tab shows it again; resetLiveUi
+  // clears the cache with the list it empties.
+  var liveReviewRows = new Map();
+
   function renderLiveReviews() {
     if (!live) {
       return;
     }
-    // The list is rebuilt in full on every render (every 150ms while a
-    // run streams): spending that while the Run panel is hidden behind
+    // Spending a render while the Run panel is hidden behind
     // Configure paints nothing anyone can see. State alone drives the
     // next visible render, so skipping here loses no update.
     if (currentSection !== "live") {
@@ -2415,7 +2423,7 @@
     }
     var tally = { all: 0, running: 0, failed: 0, ok: 0 };
     var shown = 0;
-    liveReviewListEl.textContent = "";
+    var wanted = new Set();
     for (var r = 0; r < live.reviewOrd.length; r++) {
       var name = live.reviewOrd[r];
       var rev = live.reviews[name];
@@ -2427,29 +2435,52 @@
       if (live.tab !== "all" && live.tab !== bucket) {
         continue;
       }
-      var li = document.createElement("li");
-      li.setAttribute("data-s", rev.status || "");
-      if (bucket === "failed") {
-        li.className = "bad";
+      wanted.add(name);
+      var row = liveReviewRows.get(name);
+      if (!row) {
+        var li = document.createElement("li");
+        var st = document.createElement("span");
+        st.className = "st";
+        var nm = document.createElement("span");
+        nm.className = "nm";
+        nm.title = name;
+        var by = document.createElement("span");
+        by.className = "by";
+        li.appendChild(st);
+        li.appendChild(nm);
+        li.appendChild(by);
+        row = { li: li, st: st, nm: nm, by: by };
+        liveReviewRows.set(name, row);
       }
-      var st = document.createElement("span");
-      st.className = "st";
-      st.textContent = Object.hasOwn(STATUS_TEXT, rev.status)
-        ? STATUS_TEXT[rev.status]
-        : rev.status || "n/a";
-      var nm = document.createElement("span");
-      nm.className = "nm";
-      nm.textContent = name;
-      nm.title = name;
-      var by = document.createElement("span");
-      by.className = "by";
-      by.textContent = (rev.agent || "") + (rev.runs > 1 ? ` ×${fmtCount(rev.runs)}` : "");
-      by.title = by.textContent;
-      li.appendChild(st);
-      li.appendChild(nm);
-      li.appendChild(by);
-      liveReviewListEl.appendChild(li);
+      row.li.setAttribute("data-s", rev.status || "");
+      row.li.className = bucket === "failed" ? "bad" : "";
+      setText(
+        row.st,
+        Object.hasOwn(STATUS_TEXT, rev.status)
+          ? STATUS_TEXT[rev.status]
+          : rev.status || "n/a",
+      );
+      setText(row.nm, name);
+      var byText = (rev.agent || "") + (rev.runs > 1 ? ` ×${fmtCount(rev.runs)}` : "");
+      setText(row.by, byText);
+      row.by.title = byText;
+      // Append in review order: appending an already-connected row
+      // moves it, so the list stays in reviewOrd order across renders
+      // and tab switches without rebuilding any node.
+      liveReviewListEl.appendChild(row.li);
       shown++;
+    }
+    // Rows the tab now hides leave the DOM here; their nodes stay
+    // cached above for the tab that shows them again. Dropping the
+    // hidden rows keeps the visible list exactly the shown set.
+    var wantedNodes = new Set();
+    for (var wName of wanted) {
+      wantedNodes.add(liveReviewRows.get(wName).li);
+    }
+    for (var child of Array.from(liveReviewListEl.children)) {
+      if (!wantedNodes.has(child)) {
+        child.remove();
+      }
     }
     // A tab that matches nothing leaves the list blank under a heading that
     // says the run has reviews: name the tab and the way back to All on the
@@ -2518,6 +2549,7 @@
   function resetLiveUi() {
     liveAgentsBodyEl.textContent = "";
     liveReviewListEl.textContent = "";
+    liveReviewRows.clear();
     liveFeedEl.textContent = "";
     liveFeedRows.clear();
     liveFeedKey = "";

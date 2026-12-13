@@ -815,8 +815,8 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(html), `<script src="logos.js" async></script>`) {
-		t.Error("logos.js is not async, so it queues ahead of the module script while only filling marks for a later config fetch")
+	if !strings.Contains(string(html), `<script src="logos.js" async fetchpriority="low"></script>`) {
+		t.Error("logos.js is not async at low priority, so it queues ahead of the module script while only filling marks for a later config fetch")
 	}
 	js, err := webAssets.ReadFile("webassets/app.js")
 	if err != nil {
