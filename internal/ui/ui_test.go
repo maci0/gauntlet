@@ -2140,6 +2140,16 @@ func TestThinkGlyphFreezesUnderNoAnimation(t *testing.T) {
 		}
 	}
 
+	// An explicit false in NO_MOTION outranks REDUCED_MOTION, as
+	// GAUNTLET_NO_ANIMATION's false outranks both: the names are read in
+	// order and the first non-blank one decides.
+	t.Setenv("GAUNTLET_NO_ANIMATION", "")
+	t.Setenv("NO_MOTION", "0")
+	t.Setenv("REDUCED_MOTION", "1")
+	if thinkGlyph(now, last) == motionStill {
+		t.Fatal("NO_MOTION=0 should outrank REDUCED_MOTION=1")
+	}
+
 	// The freeze must not touch the states that are already still.
 	if got := thinkGlyph(now, time.Time{}); got != "◌" {
 		t.Fatalf("a never-thinking lane reads %q, want the resting glyph", got)

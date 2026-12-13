@@ -478,6 +478,8 @@ func TestColorEnabledPrecedence(t *testing.T) {
 		{"TERM=DUMB is the same answer", []string{"TERM=DUMB", "CLICOLOR_FORCE=1"}, false},
 		{"a padded TERM=dumb is too", []string{"TERM= dumb ", "CLICOLOR_FORCE=1"}, false},
 		{"TERM=xterm-256color is not dumb", []string{"TERM=xterm-256color", "CLICOLOR_FORCE=1"}, true},
+		{"CLICOLOR_FORCE false outranks FORCE_COLOR", []string{"CLICOLOR_FORCE=0", "FORCE_COLOR=1"}, false},
+		{"a blank CLICOLOR_FORCE defers to FORCE_COLOR", []string{"CLICOLOR_FORCE=", "FORCE_COLOR=1"}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

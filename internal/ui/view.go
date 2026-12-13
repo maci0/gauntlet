@@ -647,7 +647,8 @@ const feedMarkError = "!"
 // The names the motion accommodation is read from, in the order they are
 // consulted. Project-specific first: it is the one a user of this tool sets
 // deliberately, and an explicit false there has to be able to overrule a
-// REDUCED_MOTION inherited from a desktop session.
+// REDUCED_MOTION inherited from a desktop session. The same order gives
+// NO_MOTION its explicit false over REDUCED_MOTION.
 const (
 	envNoAnimation   = "GAUNTLET_NO_ANIMATION"
 	envNoMotion      = "NO_MOTION"
@@ -687,22 +688,17 @@ func NoTUI() bool {
 }
 
 func motionOff() bool {
-	for _, env := range motionEnvs {
-		v, set := os.LookupEnv(env)
-		if !set {
-			continue
-		}
-		if envx.On(v) {
-			return true
-		}
-		// An explicit false on the project-specific name wins over the two
-		// standard ones. An empty value states nothing and defers to them,
-		// which is what an unset variable in a template means.
-		if env == envNoAnimation && strings.TrimSpace(v) != "" {
-			return false
-		}
+	// Resolve is the documented precedence: the first non-blank name
+	// decides, so an explicit false in GAUNTLET_NO_ANIMATION outranks an
+	// ambient REDUCED_MOTION, and an explicit false in NO_MOTION outranks
+	// REDUCED_MOTION. A blank value states nothing and defers, as an unset
+	// variable in a template does.
+	values := make([]string, len(motionEnvs))
+	for i, env := range motionEnvs {
+		values[i], _ = os.LookupEnv(env)
 	}
-	return false
+	on, _ := envx.Resolve(values...)
+	return on
 }
 
 // motionHelpLine is the help overlay's one line on the motion accommodation.

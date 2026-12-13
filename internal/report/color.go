@@ -79,10 +79,11 @@ func ColorEnabled(f *os.File) bool {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv(EnvTerm)), termDumb) {
 		return false
 	}
-	for _, name := range []string{EnvCLIColorForce, EnvForceColor} {
-		if envx.On(os.Getenv(name)) {
-			return true
-		}
+	// CLICOLOR_FORCE outranks FORCE_COLOR: an explicit false in the first
+	// turns color off even when a CI exports FORCE_COLOR=1, and a blank one
+	// defers. Resolve is that precedence, shared with the motion names.
+	if forced, decided := envx.Resolve(os.Getenv(EnvCLIColorForce), os.Getenv(EnvForceColor)); decided {
+		return forced
 	}
 	fi, err := f.Stat()
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0

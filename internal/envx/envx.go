@@ -79,3 +79,19 @@ func isASCII(s string) bool {
 func On(value string) bool {
 	return !off(value)
 }
+
+// Resolve reads a family of names for one switch in precedence order: the
+// first non-blank value decides, and a blank one (unset, or a template's
+// present-but-empty) defers to the next name. decided is false when every
+// value is blank, so the caller falls through to its own default. An
+// explicit false in an earlier name therefore outranks an ambient true in a
+// later one, the same precedence GH_TOKEN holds over GITHUB_TOKEN.
+func Resolve(values ...string) (on, decided bool) {
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		return On(value), true
+	}
+	return false, false
+}
