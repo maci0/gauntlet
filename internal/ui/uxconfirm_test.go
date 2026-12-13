@@ -137,6 +137,30 @@ func TestControlsDeadShortcutsSayWhy(t *testing.T) {
 	}
 }
 
+// [/] switch directories, so on a one-directory run they fire
+// switchControlDir for a switch that cannot happen and answered nothing,
+// indistinguishable from a dead key. Each press now says why on the status
+// line, the way the dead shortcuts above do.
+func TestControlsDirectoryKeysOnOneDirectorySayWhy(t *testing.T) {
+	for _, key := range []string{"[", "]"} {
+		m := newModel(Config{
+			Dirs: []string{"/one/project"},
+			Controls: controlTestRead(func() runner.ControlSnapshot {
+				return runner.ControlSnapshot{Reviews: []runner.ControlRow{{ID: "review"}}}
+			}),
+		})
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
+		controlApply(t, m, controlPress(m, "c"))
+		controlPress(m, key)
+		if !strings.Contains(m.controls.feedback, "one directory") {
+			t.Fatalf("key %q on a one-directory run: feedback %q", key, m.controls.feedback)
+		}
+		if !m.controls.open {
+			t.Fatalf("key %q closed the controls it could not switch within", key)
+		}
+	}
+}
+
 // +/- at the concurrency bound answered nothing: the meter was already
 // full and the press looked dead. It now says which bound stopped it.
 func TestPickConcurrencyAtBoundSaysWhy(t *testing.T) {

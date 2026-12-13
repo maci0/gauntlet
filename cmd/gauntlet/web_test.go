@@ -1060,6 +1060,33 @@ func TestWebShellStaysWithinBudget(t *testing.T) {
 	}
 }
 
+// Reset and remove-agent discard operator state. The dashboard asks before
+// acting (TestControlsDestructiveActionsAskFirst), and this form dispatched
+// the same two actions on the one Apply click that every harmless action
+// takes, so one stray click discarded the run's controls with no way back.
+// Pin the ask, its disarm on editing, and the button restore.
+func TestWebControlsDestructiveActionsAskFirst(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`cmd.action === "reset" || cmd.action === "agent-remove"`,
+		"confirming.action !== cmd.action",
+		"confirming.target !== cmd.target",
+		"confirming.value !== cmd.value",
+		`apply.textContent = "Click again to confirm"`,
+		`apply.classList.add("unsafe")`,
+		"press Apply again to confirm, or change the action to cancel",
+		"disarmControlConfirm();",
+		`apply.textContent = "Apply";`,
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: the web controls must ask before reset/remove-agent, as the dashboard does", want)
+		}
+	}
+}
+
 // The dashboard's lists and numbers are reader-facing formatting, so they
 // follow the browser's locale the way the CLI's lists follow root
 // collation: byte-order sorting puts "Zebra" before "apple" and every

@@ -118,6 +118,14 @@ func (m *model) controlDir() string {
 func (m *model) switchControlDir(step int) tea.Cmd {
 	count := len(m.cfg.Dirs)
 	if count < 2 {
+		// One directory: the [/] keys the title and footer promise switch
+		// nothing, so the press answered like a dead key. Say so on the same
+		// status line every other refusal uses.
+		key := "]"
+		if step < 0 {
+			key = "["
+		}
+		m.controls.feedback = key + " switches directory: this run has one directory"
 		return nil
 	}
 	old := m.controls

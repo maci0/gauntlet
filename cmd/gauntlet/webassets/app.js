@@ -2752,13 +2752,33 @@
   var section = "Reviews",
     menuState = null,
     revision = 0,
-    sending = false;
+    sending = false,
+    // The action a first Apply click armed for confirmation, or null. Reset
+    // and agent-remove discard operator state, so the TUI asks before acting
+    // (controlConfirmable); this form asked nothing and dispatched on the
+    // one click, like the live Stop button used to before it armed.
+    confirming = null;
 
   function controlSection() {
     return section === "Reviews" && $("controlSets").checked ? "Review sets" : section;
   }
 
+  // disarmControlConfirm takes an armed destructive ask back: the second
+  // click is the confirmation, so any change of row, action, or value
+  // between the ask and the click means the reader is composing something
+  // else and the ask must not carry over onto it. Restores the button the
+  // way renderLive restores Stop's label.
+  function disarmControlConfirm() {
+    if (!confirming) {
+      return;
+    }
+    confirming = null;
+    apply.textContent = "Apply";
+    apply.classList.remove("unsafe");
+  }
+
   function editAction() {
+    disarmControlConfirm();
     var choice = menuState && (menuState.menu.Actions || [])[action.selectedIndex];
     apply.disabled = !choice || sending || menuState.finished;
     target.parentElement.hidden = !choice?.TargetPrompt;
@@ -2868,6 +2888,14 @@
     refreshControls(true);
   });
   action.addEventListener("change", editAction);
+  // Editing the target or value after the ask changes what the second
+  // click would send, so it takes the ask back the way changing the
+  // action does; the status line keeps the words until the next apply.
+  $("controlForm").addEventListener("input", (event) => {
+    if (event.target === target || event.target === value) {
+      disarmControlConfirm();
+    }
+  });
   $("controlForm").addEventListener("submit", (event) => {
     event.preventDefault();
     if (apply.disabled || !menuState || sending) {
@@ -2881,6 +2909,29 @@
       target: choice.TargetPrompt ? target.value : choice.Target,
       value: value.value,
     };
+    // Reset and remove-agent discard operator state, so the first click
+    // only asks, on the button and on the status line the TUI fills with
+    // the same words; a second click within the same form state acts.
+    // Changing the action, row, or value disarms (editAction above and
+    // the input listener below), so the confirmation can never land on a
+    // command the reader has since edited.
+    if (
+      (cmd.action === "reset" || cmd.action === "agent-remove") &&
+      (!confirming ||
+        confirming.action !== cmd.action ||
+        confirming.target !== cmd.target ||
+        confirming.value !== cmd.value)
+    ) {
+      confirming = cmd;
+      apply.textContent = "Click again to confirm";
+      apply.classList.add("unsafe");
+      controlStatus.textContent =
+        `${choice.Label}: press Apply again to confirm, or change the action to cancel.`;
+      return;
+    }
+    confirming = null;
+    apply.textContent = "Apply";
+    apply.classList.remove("unsafe");
     revision++;
     sending = true;
     // The submit button holds focus on this path; disabling it in place

@@ -3323,10 +3323,13 @@ func TestPickerCursorWordAndMotionStop(t *testing.T) {
 	if !strings.Contains(got, "cursor:") {
 		t.Fatalf("the launcher cursor bar lost its word:\n%s", got)
 	}
-	// The help names the stop the main screen offers.
+	// The help names the stop the main screen offers, and says plainly
+	// that the glyph it stills lives on the dashboard, not in this
+	// repaint-on-key screen: the old line promised a glyph here that
+	// nothing here draws, so pressing m looked like it did nothing.
 	p.help = true
-	if !strings.Contains(stripANSI(p.View()), "hold the reasoning glyph still") {
-		t.Fatalf("the launcher help lost the motion stop:\n%s", stripANSI(p.View()))
+	if help := stripANSI(p.View()); !strings.Contains(help, "dashboard's reasoning glyph") || strings.Contains(help, "hold the reasoning glyph still") {
+		t.Fatalf("the launcher help mislocates the motion stop:\n%s", help)
 	}
 	p.help = false
 	// m on the launcher toggles the same session override the dashboard does.

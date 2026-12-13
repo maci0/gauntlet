@@ -723,7 +723,7 @@ func (p *picker) helpLines() []string {
 		"",
 		"  tab / shift+tab reviews, agents, and run options",
 		"  ↑ / ↓, j / k move within a pane",
-		"  m            hold the reasoning glyph still",
+		"  m            still the dashboard's reasoning glyph (its repaint runs there, not here)",
 		"  pgup / pgdn  move by page",
 		"  home / end first / last row in this pane; g / G the same, not while filtering",
 		"  space        toggle a review, a set, an agent, or a switch",
