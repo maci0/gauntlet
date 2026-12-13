@@ -140,10 +140,10 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	if !strings.Contains(text, "CGO_ENABLED=0 GOOS= GOARCH= $(GO) build") {
 		t.Fatal("make build must clear GOOS and GOARCH in its own command line, because a command-line GOOS=... beats the unexport above and would stamp a foreign binary under the host name")
 	}
-	if !strings.Contains(text, "env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)") {
+	if !strings.Contains(text, "env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=$(GO111MODULE_PINNED_GOROOT) GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)") {
 		t.Fatal("make vuln must close the proxy/checksum ambient state, clear GOFLAGS, name the pinned toolchain, and use the pinned govulncheck version")
 	}
-	if !strings.Contains(text, "env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)") {
+	if !strings.Contains(text, "env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=$(GO111MODULE_PINNED_GOROOT) GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)") {
 		t.Fatal("make staticcheck must close the proxy/checksum ambient state, clear GOFLAGS, name the pinned toolchain, and use the pinned staticcheck version")
 	}
 	if !strings.Contains(text, `mkdir -p "$(TMPDIR)"`) {
@@ -543,7 +543,7 @@ func TestMakefileVulnScansSelectedTags(t *testing.T) {
 			// refuses to start without) are not part of this contract.
 			printed := strings.Split(strings.TrimSpace(string(out)), "\n")
 			got := strings.Join(strings.Fields(printed[len(printed)-1]), " ")
-			want := "env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=go" + goPin + " GOFLAGS= GO111MODULE=on GOROOT= GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 " + tc.want
+			want := "env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=" + pinnedGOROOT(t) + " GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off go run golang.org/x/vuln/cmd/govulncheck@v1.7.0 " + tc.want
 			if got != want {
 				t.Fatalf("scan command:\n%s\nwant:\n%s", got, want)
 			}
@@ -591,7 +591,7 @@ func TestMakefileStaticcheckIsPinnedAndScansSelectedTags(t *testing.T) {
 			// refuses to start without) is not part of this contract.
 			printed := strings.Split(strings.TrimSpace(string(out)), "\n")
 			got := strings.Join(strings.Fields(printed[len(printed)-1]), " ")
-			want := "env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=go" + goPinFromMakefile(makefileText(t)) + " GOFLAGS= GO111MODULE=on GOROOT= GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off go run honnef.co/go/tools/cmd/staticcheck@" + pin + " " + tc.want
+			want := "env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=" + pinnedGOROOT(t) + " GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off go run honnef.co/go/tools/cmd/staticcheck@" + pin + " " + tc.want
 			if got != want {
 				t.Fatalf("analysis command:\n%s\nwant:\n%s", got, want)
 			}
@@ -613,6 +613,30 @@ func toolchainGofmt(t *testing.T) string {
 		t.Fatalf("go env GOROOT: %v", err)
 	}
 	return filepath.Join(strings.TrimSpace(string(out)), "bin", "gofmt")
+}
+
+// pinnedGOROOT is the root the Makefile exports for a recipe: the running
+// toolchain's own root (`go env GOROOT`), queried the guarded way the header
+// queries it so an ambient GOROOT cannot move the answer.
+func pinnedGOROOT(t *testing.T) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
+	env := []string{"GOENV=off", "GOTOOLCHAIN=local"}
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if k == "GOROOT" || k == "GO111MODULE" || k == "GOEXPERIMENT" || k == "GOFIPS140" || k == "GOENV" || k == "GOTOOLCHAIN" {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go env GOROOT: %v", err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func TestMakefileFmtWithSpacedToolchainPath(t *testing.T) {
@@ -1357,8 +1381,14 @@ func TestReleaseRefusesTheDefaultVersion(t *testing.T) {
 	}{
 		{version: "", wantErr: true},
 		{version: "dev", wantErr: true},
+		// VERSION lands unquoted in LDFLAGS and in asset names, so a value
+		// carrying flags or a path separator must refuse rather than build.
+		{version: "1.2.3 -s -w", wantErr: true},
+		{version: "1.2/x", wantErr: true},
+		{version: "1.2.3..4", wantErr: true},
 		{version: "1.26.0"},
 		{version: "1.26.0-rc.1"},
+		{version: "1.44.0+build"},
 		{version: "ci"},
 	} {
 		t.Run(tc.version, func(t *testing.T) {

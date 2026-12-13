@@ -57,7 +57,12 @@ func TestDocumentIsCycloneDX(t *testing.T) {
 	if len(got.Components) != 3 {
 		t.Fatalf("document has %d components, want 3", len(got.Components))
 	}
-	major := got.Components[1]
+	// New sorts components by PURL; look them up by name rather than index.
+	byName := make(map[string]Component)
+	for _, c := range got.Components {
+		byName[c.Name] = c
+	}
+	major := byName["go-osc52"]
 	if major.Name != "go-osc52" || major.Group != "github.com/aymanbagabas" {
 		t.Errorf("a /v2 module is named %q in %q; the major version belongs to the path, not the name", major.Name, major.Group)
 	}
@@ -67,7 +72,7 @@ func TestDocumentIsCycloneDX(t *testing.T) {
 	if major.Properties != nil {
 		t.Errorf("a module with no recorded hash carries %+v; an invented one would be a false claim", major.Properties)
 	}
-	first := got.Components[0]
+	first := byName["uniseg"]
 	if first.Name != "uniseg" || first.Group != "github.com/rivo" {
 		t.Errorf("component name/group is %q/%q, want uniseg/github.com/rivo", first.Name, first.Group)
 	}
@@ -99,6 +104,55 @@ func TestDocumentIsReproducible(t *testing.T) {
 	if bumped.SerialNumber == first.SerialNumber {
 		t.Error("a different module version produced the same serial number")
 	}
+	// Component order must not depend on the caller's slice order: Merge
+	// sorts, but New is the byte-producing boundary, so an unsorted hand
+	// to it still writes the sorted document (and serial) Merge would.
+	reversed := New("gauntlet", "github.com/maci0/gauntlet", "1.2.3", []Module{
+		{Path: "golang.org/x/text", Version: "v0.42.0", Sum: "h1:a="},
+		{Path: "github.com/rivo/uniseg", Version: "v0.4.7", Sum: "h1:b="},
+	})
+	forward := New("gauntlet", "github.com/maci0/gauntlet", "1.2.3", slices.Clone(reversedComponents(reversed)))
+	if reversed.SerialNumber != forward.SerialNumber {
+		t.Errorf("component order changed the serial: %s vs %s", reversed.SerialNumber, forward.SerialNumber)
+	}
+	var rb, fb bytes.Buffer
+	if err := reversed.Write(&rb); err != nil {
+		t.Fatal(err)
+	}
+	if err := forward.Write(&fb); err != nil {
+		t.Fatal(err)
+	}
+	if rb.String() != fb.String() {
+		t.Errorf("component order changed the bytes:\n%s\nvs\n%s", rb.String(), fb.String())
+	}
+}
+
+func reversedComponents(d *Document) []Module {
+	mods := make([]Module, 0, len(d.Components))
+	for i := len(d.Components) - 1; i >= 0; i-- {
+		mods = append(mods, Module{Path: purlModulePath(d.Components[i].PURL), Version: purlVersion(d.Components[i].PURL), Sum: sumOf(d.Components[i])})
+	}
+	return mods
+}
+
+func purlModulePath(purl string) string {
+	s := strings.TrimPrefix(purl, "pkg:golang/")
+	path, _, _ := strings.Cut(s, "@")
+	return path
+}
+
+func purlVersion(purl string) string {
+	_, v, _ := strings.Cut(purl, "@")
+	return v
+}
+
+func sumOf(c Component) string {
+	for _, p := range c.Properties {
+		if p.Name == sumProperty {
+			return p.Value
+		}
+	}
+	return ""
 }
 
 // The release ships one inventory for every platform it builds, so a module

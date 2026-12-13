@@ -1003,10 +1003,12 @@ vet: ## run go vet
 # the gate, and the version a run uses is the one this Makefile records
 # instead of whatever is on PATH. GOFLAGS is cleared for the same reason
 # govulncheck clears it: -mod=readonly is this module's build flag, and the
-# analyzer is a separate module resolved by the proxy. GOTOOLCHAIN names
-# the pinned release explicitly: the analyzer's module graph names a
-# toolchain too, and a local toolchain newer than the pin would run checks
-# that pin never ran.
+# analyzer is a separate module resolved by the proxy. GOTOOLCHAIN is
+# local, the same pin every other recipe carries, and GOROOT is the pinned
+# root the header resolves: naming `go$(GO_VERSION)` here fetched a second
+# toolchain over the network for the analyzer alone (and re-derived its
+# root), so the gate ran under a compiler no other recipe used and a
+# machine with only the pinned local release still paid a download.
 #
 # The tag set is the caller's, the same variable vet reads, so one of the
 # three shipped configurations can be checked on its own.
@@ -1036,7 +1038,7 @@ staticcheck: ## run every staticcheck check under $(TAGS)
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
+	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=$(GO111MODULE_PINNED_GOROOT) GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -checks=all $(GOTAGS) ./...
 
 # go.mod carries the supply chain and go.sum the hashes, and nothing else
 # reads either: -mod=readonly stops a build from rewriting them, and the
@@ -1412,8 +1414,8 @@ shots: ## regenerate the README screenshots with scripts/shots.sh
 
 # Advisory scan of the dependency graph, the same invocation vulnscan.yml
 # runs on pull requests that touch go.mod or go.sum. The executable is pinned
-# for reproducibility, and GOTOOLCHAIN names the pinned release for it, the
-# same way `make staticcheck` names it for the analyzer; it still reads the
+# for reproducibility, and GOTOOLCHAIN is local with the pinned GOROOT for it,
+# the same way `make staticcheck` runs its analyzer; it still reads the
 # current advisory database. One of three network targets, with
 # check-scripts and the first go command.
 .PHONY: vuln
@@ -1427,7 +1429,7 @@ vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs
 			exit 1; \
 		fi; \
 		rm -f "$$probe"
-	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=go$(GO_VERSION) GOFLAGS= GO111MODULE=on GOROOT= GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
+	env -u GOPRIVATE -u GONOPROXY -u GONOSUMDB -u GOINSECURE GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on GOROOT=$(GO111MODULE_PINNED_GOROOT) GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOEXPERIMENT= GOFIPS140=off $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(GOTAGS) ./...
 
 # The published site is the one deploy this tree ships, and it had no
 # make target at all: a maintainer ran an unpinned wrangler from PATH with
@@ -1883,7 +1885,14 @@ repro: ## verify reproducibility: build twice from different paths/locale/TZ, co
 # `make smoke VERSION=dev` that passes, because it compares the stamp against
 # the same placeholder it was handed. The pull-request dist job is not
 # affected: it builds `VERSION=ci`, which is a version like any other and ships
-# nothing.
+# nothing. `ci` stays allowed for that leg only; every other accepted value
+# must be version-shaped (a dot, a prerelease `-`, or the bare `ci`), because
+# VERSION is interpolated unquoted into `LDFLAGS` (`-X main.version=$(VERSION)`)
+# and into release asset names: `VERSION='1.2.3 -s -w'` would inject linker
+# flags into a release build, and `VERSION='1.2/x'` would write assets outside
+# `dist/`. The character closure (`0-9A-Za-z.+-`, no `..`, no leading/trailing
+# dot, at most one `+`) is what keeps either spelling out while admitting
+# `1.26.0-rc.1`, `1.44.0+build`, and a `v`-prefixed tag.
 #
 # Order-only where `release` names it, so the refusal comes before the suite
 # and the four cross-compiles rather than after them, and so it sits below
@@ -1894,7 +1903,15 @@ release-version:
 		""|dev) \
 			echo "release-version: VERSION='$(VERSION)' is the local default; a release is built from a tag: 'make release VERSION=x.y.z'" >&2; \
 			exit 1;; \
-	esac
+	esac; \
+	case "$(VERSION)" in \
+		*[!0-9A-Za-z.+-]*|*..*|.*|*.|*+*+*|*-*+*) \
+			echo "release-version: VERSION='$(VERSION)' is not a version; a release is built from a tag: 'make release VERSION=x.y.z'" >&2; \
+			exit 1;; \
+	esac; \
+	rest="$(VERSION)"; \
+	case "$$rest" in *+*) rest=$${rest%%+*} ;; esac; \
+	case "$$rest" in *-*|*.*|ci) ;; *) echo "release-version: VERSION='$(VERSION)' is not a version; a release is built from a tag: 'make release VERSION=x.y.z'" >&2; exit 1 ;; esac
 
 # The first command a contributor runs on a new machine answers the whole
 # "what is missing" question in one run: without it the Go minimum is caught

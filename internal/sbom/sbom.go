@@ -176,7 +176,10 @@ func Merge(perBinary [][]Module) ([]Module, error) {
 // the modules and would have nothing to say about for the subject. The
 // serial number is derived from the contents, not drawn at random, so two
 // runs over the same binaries write the same bytes and a rebuilt release
-// produces a comparable inventory.
+// produces a comparable inventory. Components are sorted by PURL here, not
+// left to the caller: Merge sorts, but a caller handing New a differently
+// ordered slice (a future path that skips Merge) would otherwise write a
+// different document -- and a different serial -- for the same module set.
 func New(name, modulePath, version string, mods []Module) *Document {
 	subjectPURL := purlOf(modulePath, version)
 	subject := Component{
@@ -215,6 +218,7 @@ func New(name, modulePath, version string, mods []Module) *Document {
 		}
 		components = append(components, c)
 	}
+	slices.SortFunc(components, func(a, b Component) int { return strings.Compare(a.PURL, b.PURL) })
 	doc := &Document{
 		BOMFormat:   "CycloneDX",
 		SpecVersion: specVersion,

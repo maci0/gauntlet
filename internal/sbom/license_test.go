@@ -58,11 +58,16 @@ func TestDocumentOmitsAnUnresolvedLicense(t *testing.T) {
 		{Path: "github.com/rivo/uniseg", Version: "v0.4.7", License: "MIT"},
 		{Path: "github.com/only-owner/thing", Version: "v1.0.0"},
 	})
-	if len(doc.Components[0].Licenses) != 1 || doc.Components[0].Licenses[0].License.ID != "MIT" {
-		t.Errorf("a resolved license is %+v, want one MIT entry", doc.Components[0].Licenses)
+	// New sorts by PURL, so look components up by name rather than index.
+	byName := make(map[string]Component)
+	for _, c := range doc.Components {
+		byName[c.Name] = c
 	}
-	if doc.Components[1].Licenses != nil {
-		t.Errorf("an unresolved license is %+v; the component must claim none", doc.Components[1].Licenses)
+	if c := byName["uniseg"]; len(c.Licenses) != 1 || c.Licenses[0].License.ID != "MIT" {
+		t.Errorf("a resolved license is %+v, want one MIT entry", c.Licenses)
+	}
+	if c := byName["thing"]; c.Licenses != nil {
+		t.Errorf("an unresolved license is %+v; the component must claim none", c.Licenses)
 	}
 }
 
