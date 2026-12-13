@@ -1304,11 +1304,7 @@ func TestNonASCIINameNormalizationRoundTrip(t *testing.T) {
 	}
 }
 
-// A --prompt-dir holding both spellings of one stem (NFC and NFD files
-// side by side, as a macOS volume can hand out) stores one identity. The
-// map key is the NFC stem, so the second file used to overwrite the first
-// silently; now the first in directory order wins and a divergent second
-// copy is named in a warning, matching addProjectPrompts.
+// Distinct spellings conflict only when the volume stores both files.
 func TestPromptsFromDirNFCNFDDuplicateWarnsAndKeepsFirst(t *testing.T) {
 	dir := t.TempDir()
 	nfcStem := "café-review"
@@ -1334,8 +1330,20 @@ func TestPromptsFromDirNFCNFDDuplicateWarnsAndKeepsFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body != "Your goal is the NFC copy.\n" && body != "Your goal is the NFD copy, different.\n" {
-		t.Fatalf("surviving body %q is neither file whole", body)
+	// NFD sorts first by byte order. On a normalization-insensitive
+	// volume the second write replaces the contents of the sole file.
+	if body != "Your goal is the NFD copy, different.\n" {
+		t.Fatalf("unexpected prompt body %q", body)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 1 {
+		if len(warnings) != 0 {
+			t.Fatalf("one file produced warnings: %v", warnings)
+		}
+		return
 	}
 	found := false
 	for _, w := range warnings {
