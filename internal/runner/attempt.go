@@ -644,14 +644,6 @@ type usageWatch struct {
 // span while it is still the most recent open. Journal replay has no
 // SpanID (it is not journaled), so those pair on attempt, which the
 // journal does carry.
-// watchUsage is watchUsageAttempt with no attempt identity: the one caller
-// outside a launch (a test driving the watcher directly) has no attempt
-// pair to stamp, and its ticks pair by base key as they always did.
-func (r *Runner) watchUsage(ctx context.Context, spec agent.Spec, dir, review string,
-	loopNo, laneIdx int, since time.Time, onProvider func(tokens int)) *usageWatch {
-	return r.watchUsageAttempt(ctx, spec, dir, review, loopNo, laneIdx, since, onProvider, 0, "")
-}
-
 func (r *Runner) watchUsageAttempt(ctx context.Context, spec agent.Spec, dir, review string,
 	loopNo, laneIdx int, since time.Time, onProvider func(tokens int), attempt int, spanID string) *usageWatch {
 

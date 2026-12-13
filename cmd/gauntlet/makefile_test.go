@@ -485,6 +485,34 @@ func TestAgentsMdDocumentsTheThreeTagSets(t *testing.T) {
 	}
 }
 
+// AGENTS.md is loaded into every agent session and is the first description
+// of CI a contributor reads. Two claims here drifted once each: the dist job
+// read as Linux-only beside a `repro-macos` job that also runs `artifacts`
+// and `smoke`, and `make check-scripts`' wrangler dry run read as prose
+// beside the `site-check` target that `TestSiteCheckRunsInCIScriptsJobAnd-
+// CheckScripts` holds. Pin the corrected spellings so the next workflow or
+// Makefile rename fails here, naming the rules file, not only in CI.
+func TestAgentsMdDocumentsCIAndCheckScripts(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	for _, tc := range []struct {
+		want string
+		msg  string
+	}{
+		{"repro-macos", "AGENTS.md must name repro-macos (the dist job's macOS leg runs artifacts, smoke, and repro)"},
+		{"`make site-check`", "AGENTS.md must name `make site-check` as part of make check-scripts"},
+		{"`-checks=all`", "AGENTS.md must name staticcheck's -checks=all (make check runs every check, not the default set)"},
+		{"shellcheck stays warn-only", "AGENTS.md must say shellcheck stays warn-only in CI (only the node pin fails there)"},
+	} {
+		if !strings.Contains(text, tc.want) {
+			t.Error(tc.msg)
+		}
+	}
+}
+
 // CLAUDE.md is the same rules file for a different host, and a copy of it
 // would be loaded and edited separately: the two drift, and every session pays
 // for both. The link is the whole mechanism, so it is what the test holds.

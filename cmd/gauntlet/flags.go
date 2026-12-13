@@ -1303,7 +1303,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	}
 	if o.tui && ui.NoTUI() {
 		return nil, flaggedError{
-			error: errors.New("--tui was asked for, but GAUNTLET_TUI turns the alt-screen dashboard off: a screen reader reads a repainted grid as fragments, not a document. Drop --tui (or unset GAUNTLET_TUI) for plain log output."),
+			error: errors.New("--tui was asked for, but GAUNTLET_TUI turns the alt-screen dashboard off: a screen reader reads a repainted grid as fragments, not a document. Drop --tui (or unset GAUNTLET_TUI) for plain log output"),
 			kind:  "tty_required",
 			hint:  "Drop --tui for plain log output, or unset GAUNTLET_TUI.",
 		}

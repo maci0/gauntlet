@@ -129,8 +129,8 @@ func TestDocumentIsReproducible(t *testing.T) {
 
 func reversedComponents(d *Document) []Module {
 	mods := make([]Module, 0, len(d.Components))
-	for i := len(d.Components) - 1; i >= 0; i-- {
-		mods = append(mods, Module{Path: purlModulePath(d.Components[i].PURL), Version: purlVersion(d.Components[i].PURL), Sum: sumOf(d.Components[i])})
+	for _, v := range slices.Backward(d.Components) {
+		mods = append(mods, Module{Path: purlModulePath(v.PURL), Version: purlVersion(v.PURL), Sum: sumOf(v)})
 	}
 	return mods
 }

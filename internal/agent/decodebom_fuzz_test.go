@@ -41,7 +41,7 @@ func FuzzDecodeBOM(f *testing.F) {
 		[]byte("\xfe\xff\xd8\x3d\xdc\x00"),
 		[]byte("\xff"),
 		[]byte("\xef\xbb"),
-		[]byte{0, 1, 2, 3},
+		{0, 1, 2, 3},
 	} {
 		f.Add(s, "café \U0001f600 agents")
 	}

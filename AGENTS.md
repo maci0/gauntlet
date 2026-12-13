@@ -41,8 +41,8 @@ coding agents, which apply fixes to the working tree. `TAGS` selects the tag set
   the automation behind it. Write "the CLI", "the dashboard", or the package.
   `internal/prompt/rules/commit.md` states it for agents,
   `internal/runner/subject.go` drops an agent subject that credits a model
-  and writes one from the changed files instead,
-  `internal/runner/subject_test.go` pins that, and it holds for commits
+  and writes one from the changed files (`internal/runner/subject_test.go`
+  pins that); it holds for commits
   written by hand here too. Two exceptions. A literal identifier the message is
   about: `GAUNTLET_HOME`, `gauntlet pick`, `.gauntlet.lock`. And the refs the
   runner cuts for itself (`AddWorktree`, `AddStackWorktree`, and the
@@ -58,7 +58,7 @@ coding agents, which apply fixes to the working tree. `TAGS` selects the tag set
   a noisy failure.
 - **Never lower a gate to pass it.** `COVER_MIN`, a lint or vet rule, a test,
   or a pinned tool version in the Makefile is not a knob for a change that
-  fails it: fix the code the gate rejects. The one sanctioned pin change is
+  fails it: fix the code the gate rejects. Only sanctioned pin change:
   raising `COVER_MIN` when CI supports it.
 
 ## Build and test
@@ -72,30 +72,32 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the release workflow.
   name it in the `doctor` recipe in the same change;
   `TestMakefileDoctorPreflightsEveryPrerequisite` holds the recipe to its items.
 - `make check` requires an empty `go mod tidy -diff`, checks formatting without
-  rewriting, then runs `go fix -diff`, `go vet`, and staticcheck under
-  `sqlite`, bare, and `notoktop` tags. Use `make fmt` (`gofmt -s -w`) for
+  rewriting, then runs `go fix -diff`, `go vet`, and staticcheck (`-checks=all`)
+  under `sqlite`, bare, and `notoktop` tags. Use `make fmt` (`gofmt -s -w`) for
   formatting; apply Go fixes under the tag set that reported them. Staticcheck
   runs with `go run` at `STATICCHECK_VERSION`, pinned only in the Makefile.
 - `make ci` runs `make check` (all three tag sets) and `make test` for the
   selected `TAGS` (default `sqlite`) — the Go half of a PR. CI also tests all
-  three tag sets on Linux and macOS, plus `make cover` (Linux/sqlite), the
-  scripts lint (`make check-scripts`), and the dist job (`make artifacts`,
-  `make smoke`, `make repro`, each of the first two also on macOS; `dist`
-  itself runs inside `artifacts`); local `make ci` runs none of those.
+  three tag sets on Linux and macOS, enforces the coverage floor (`make
+  cover`, Linux/sqlite only), runs the scripts lint (`make check-scripts`),
+  and runs the dist job (`make artifacts`, `make smoke`, `make repro`) on
+  both OSes (`dist` itself runs inside `artifacts` on each; macOS adds
+  `repro-macos`); local `make ci` runs none of those.
 - `make verify` must pass before you push: `make check`, `make check-scripts`,
   and tests under all three tag sets. It excludes coverage and the release
   checks. `make ci` alone does not run the scripts lint or the bare/notoktop
   suites.
 - `make check-scripts` runs version-pinned ruff, `ty check` (with rich's
   type information, every rule at error), and yamllint `--strict` through
-  uvx, plus shellcheck and `node --check` from PATH, the pinned wrangler's
-  site dry run, and pinned Biome (`make check-web`, through npx). Rules
-  live in `pyproject.toml` and `.yamllint`. `make check-workflow-shell`
-  (folded `>` `run:` bodies refused by name) and `make check-readme-shell`
-  are part of it, so a new workflow step or README `sh` block needs no
-  Makefile change. Locally, shellcheck and node version drift warn rather
-  than fail; CI fails on a node pin mismatch. `make fmt-scripts` applies
-  ruff formatting and `make fmt-web` (Biome).
+  uvx, plus shellcheck and `node --check` from PATH, `make site-check`
+  (the pinned wrangler's site dry run), and pinned Biome (`make check-web`,
+  through npx). Rules live in `pyproject.toml` and `.yamllint`.
+  `make check-workflow-shell` (folded `>` `run:` bodies refused by name)
+  and `make check-readme-shell` are part of it, so a new workflow step or
+  README `sh` block needs no Makefile change. Locally, shellcheck and node
+  version drift only warn (`make check-scripts` notes the mismatch); in
+  CI the node pin fails the job, shellcheck stays warn-only. `make
+  fmt-scripts` applies ruff formatting and `make fmt-web` (Biome).
 - `make vuln` scans dependencies for reachable vulnerabilities with the
   pinned `GOVULNCHECK_VERSION`; run it when a change touches `go.mod`,
   `go.sum`, a Go or assembly source file, `internal/prompt/prompts/*.md`,
@@ -160,7 +162,7 @@ back, so no cell is transcribed by hand.
   TestLinkedModuleLicenses`).
 - `CLAUDE.md` is a symlink to `AGENTS.md`, not a copy: edit `AGENTS.md` and
   leave the link alone, or every Claude session reads whatever the copy last
-  said. `TestClaudeMdLinksToAgentsMd` holds it.
+  said (`TestClaudeMdLinksToAgentsMd`).
 
 ## Docs
 

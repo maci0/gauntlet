@@ -35,7 +35,7 @@ func TestTokenSeriesCarriesExemplar(t *testing.T) {
 	close(events)
 	tel.Consume(events)
 	body := tel.exposition()
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		if strings.HasPrefix(line, "gauntlet_tokens_total{") {
 			if !strings.Contains(line, `# {trace_id="4bf92f3577b34da6a3ce929d0e0e4736",span_id="aaaaaaaaaaaaaaaa"}`) {
 				t.Errorf("token exemplar missing on line %q", line)

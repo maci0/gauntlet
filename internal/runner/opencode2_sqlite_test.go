@@ -18,6 +18,15 @@ import (
 	"github.com/maci0/toktop/agentusage"
 )
 
+// watchUsage is watchUsageAttempt with no attempt identity: this test drives
+// the watcher directly with no attempt pair to stamp, so its ticks pair by
+// base key as they always did. It lives beside its one caller so a bare or
+// notoktop build, which excludes this file, does not carry dead code.
+func (r *Runner) watchUsage(ctx context.Context, spec agent.Spec, dir, review string,
+	loopNo, laneIdx int, since time.Time, onProvider func(tokens int)) *usageWatch {
+	return r.watchUsageAttempt(ctx, spec, dir, review, loopNo, laneIdx, since, onProvider, 0, "")
+}
+
 func TestOpenCode2TranscriptUsage(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(t.TempDir(), "opencode.db")
