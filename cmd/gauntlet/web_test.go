@@ -126,6 +126,39 @@ func TestWebMetaNeedsAuth(t *testing.T) {
 	}
 }
 
+// A server whose token was never minted must not authorize anyone: two
+// empty values compare equal, so without the empty-token refusal an
+// empty cookie (or bearer) is operator equivalence for /api/v1/meta and
+// every other fenced route. Fail closed on the zero value.
+func TestWebEmptyTokenAuthorizesNothing(t *testing.T) {
+	srv := &webServer{bindIP: "127.0.0.1", defaultDir: t.TempDir()}
+	ts := httptest.NewServer(srv.routes())
+	t.Cleanup(ts.Close)
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.port, _ = strconv.Atoi(u.Port())
+	for name, set := range map[string]func(*http.Request){
+		"empty cookie":  func(r *http.Request) { r.Header.Set("Cookie", webCookieName+"=") },
+		"empty bearer":  func(r *http.Request) { r.Header.Set("Authorization", "Bearer ") },
+		"no credential": func(r *http.Request) {},
+	} {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/meta", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s against zero-token server = %d, want 401", name, resp.StatusCode)
+		}
+	}
+}
 func TestWebHostFence(t *testing.T) {
 	base, token, _ := startWebTestServer(t, t.TempDir())
 	u, _ := url.Parse(base)

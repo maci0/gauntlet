@@ -4,6 +4,7 @@
 package telemetry
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"io"
 	"net"
@@ -40,7 +41,27 @@ func (t *Telemetry) serveMetricsHostFenced(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "host not allowed", http.StatusForbidden)
 		return
 	}
+	if t.promToken != "" && !promTokenAuthorized(r, t.promToken) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet metrics"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	t.serveMetrics(w, r)
+}
+
+// promTokenAuthorized reports whether r carries the configured scrape
+// bearer token. Constant-time, and an empty presented token never matches:
+// two empties compare equal under ConstantTimeCompare, which would turn
+// a tokenless scrape into authorization on a tokenless endpoint.
+func promTokenAuthorized(r *http.Request, token string) bool {
+	if token == "" {
+		return false
+	}
+	after, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || after == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(after), []byte(token)) == 1
 }
 
 // loopbackAuthority reports whether authority names listenAddr (host:port):
@@ -88,7 +109,15 @@ func (t *Telemetry) exposition() string {
 
 	family("target_info", "gauge", "Target metadata")
 	var info []string
+	// The scrape is readable by any local process on the loopback port, so
+	// it carries only the identity labels a scraper needs: operator-set
+	// resource attributes (which stay on the OTLP push to the operator's
+	// own collector) are not repeated here. The run id stays, as the pivot
+	// between a scrape and the journal.
 	for _, a := range t.resource {
+		if a.Key != "service.name" && a.Key != "service.version" && a.Key != "gauntlet.run_id" {
+			continue
+		}
 		info = append(info, labelName(a.Key)+`="`+labelValue.Replace(a.Value["stringValue"])+`"`)
 	}
 	fmt.Fprintf(&b, "target_info{%s} 1\n", strings.Join(info, ","))

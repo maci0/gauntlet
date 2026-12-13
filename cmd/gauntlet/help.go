@@ -248,6 +248,7 @@ var helpEnvVars = []helpEnvVar{
 	{"OTEL_TRACES_EXPORTER", "otlp (default) pushes spans to the endpoint; none turns spans and the agents' TRACEPARENT off. Anything else is refused", false},
 	{"OTEL_EXPORTER_PROMETHEUS_PORT", "loopback port of the metrics endpoint, 1 to 65535 (default 9464); one already taken is a warning and the run goes on without it. Agents inherit it, so an agent serving Prometheus itself needs its own port", false},
 	{"OTEL_EXPORTER_PROMETHEUS_HOST", "127.0.0.1 only: that value (or empty) is accepted, any other non-empty value is refused at startup", false},
+	{"OTEL_PROMETHEUS_TOKEN", "bearer token the metrics endpoint requires from a scraper (Authorization: Bearer …); unset, the loopback endpoint needs none. Never printed", true},
 	{"OTEL_METRIC_EXPORT_INTERVAL", "milliseconds between metric exports (default 60000)", false},
 	{"TRACEPARENT", "W3C trace context: a valid value parents the run span; invalid is ignored. Each review agent gets its own, naming its review span", false},
 	{"TRACESTATE", "W3C trace state, kept with a valid TRACEPARENT and passed to review agents", false},

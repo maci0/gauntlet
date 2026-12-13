@@ -577,18 +577,25 @@ func (s *webServer) waitForRunEnd(timeout time.Duration) bool {
 }
 
 func (s *webServer) authorized(r *http.Request) bool {
-	if c, err := r.Cookie(webCookieName); err == nil && webTokenEqual(c.Value, s.token) {
+	// An empty configured token authorizes nothing: ConstantTimeCompare
+	// reports two empty values equal, so a zero-value server (a failed
+	// startup path, a future constructor that forgets to mint) would
+	// otherwise accept an empty cookie as operator equivalence.
+	if s.token == "" {
+		return false
+	}
+	if c, err := r.Cookie(webCookieName); err == nil && c.Value != "" && webTokenEqual(c.Value, s.token) {
 		return true
 	}
 	auth := r.Header.Get("Authorization")
-	if after, ok := strings.CutPrefix(auth, "Bearer "); ok {
+	if after, ok := strings.CutPrefix(auth, "Bearer "); ok && after != "" {
 		return webTokenEqual(after, s.token)
 	}
 	return false
 }
 
 func webTokenEqual(a, b string) bool {
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 // handleWebNotFound answers an unregistered /api/ path. routes() wraps

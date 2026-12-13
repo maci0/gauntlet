@@ -43,7 +43,7 @@ func get(t *testing.T, url string) (*http.Response, string) {
 
 const wantScrape = `# HELP target_info Target metadata
 # TYPE target_info gauge
-target_info{key_2x="y",deployment_environment="c\"i\\",service_name="gauntlet",service_version="1.2.3"} 1
+target_info{service_name="gauntlet",service_version="1.2.3"} 1
 # HELP gauntlet_tokens_total Tokens agents reported; thinking is part of output.
 # TYPE gauntlet_tokens_total counter
 gauntlet_tokens_total{gen_ai_agent_name="claude",gauntlet_review="sec-review",gauntlet_token_type="output"} 30
@@ -147,6 +147,52 @@ func TestScrapeRendersTheInstruments(t *testing.T) {
 	}
 	if resp, _ := get(t, base+"/metrics/x"); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("GET /metrics/x = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestPromTokenGate(t *testing.T) {
+	clearEnv(t)
+	port := freePort(t)
+	t.Setenv(envPromPort, port)
+	t.Setenv(envPromToken, "s3cret-scrape-token")
+	tel, err := FromEnv("1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tel.Start(time.Now, func(s string) { t.Errorf("warned: %s", s) })
+	defer tel.Close()
+	base := "http://127.0.0.1:" + port + "/metrics"
+	for name, hdr := range map[string]string{
+		"none":         "",
+		"empty":        "Bearer ",
+		"wrong":        "Bearer nope",
+		"basic-prefix": "Basic s3cret-scrape-token",
+	} {
+		req, _ := http.NewRequest(http.MethodGet, base, nil)
+		if hdr != "" {
+			req.Header.Set("Authorization", hdr)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s scrape = %d, want 401", name, resp.StatusCode)
+		}
+		if resp.Header.Get("WWW-Authenticate") == "" {
+			t.Fatalf("%s scrape 401 lacks WWW-Authenticate", name)
+		}
+	}
+	req2, _ := http.NewRequest(http.MethodGet, base, nil)
+	req2.Header.Set("Authorization", "Bearer s3cret-scrape-token")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("authorized scrape = %d, want 200", resp2.StatusCode)
 	}
 }
 

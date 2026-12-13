@@ -46,6 +46,7 @@ const (
 	envTracesExport   = "OTEL_TRACES_EXPORTER"
 	envPromPort       = "OTEL_EXPORTER_PROMETHEUS_PORT"
 	envPromHost       = "OTEL_EXPORTER_PROMETHEUS_HOST"
+	envPromToken      = "OTEL_PROMETHEUS_TOKEN"
 	envTraceparent    = "TRACEPARENT"
 	envTracestate     = "TRACESTATE"
 )
@@ -84,6 +85,7 @@ type Telemetry struct {
 	scope                 map[string]string
 	client                *http.Client
 	promAddr              string // loopback scrape address, empty when off
+	promToken             string // optional bearer token for the scrape route; empty is unauthenticated (loopback only)
 	server                *http.Server
 
 	traceID    string
@@ -332,7 +334,7 @@ func FromEnv(version string) (*Telemetry, error) {
 	attrs["service.name"] = cmp.Or(strings.TrimSpace(os.Getenv(envServiceName)), attrs["service.name"], "gauntlet")
 	attrs["service.version"] = version
 	t := &Telemetry{
-		tracesURL: tracesURL, metricsURL: metricsURL, promAddr: promAddr,
+		tracesURL: tracesURL, metricsURL: metricsURL, promAddr: promAddr, promToken: strings.TrimSpace(os.Getenv(envPromToken)),
 		headers: headers, interval: interval,
 		scope:   map[string]string{"name": "gauntlet", "version": version},
 		client:  &http.Client{Timeout: exportTimeout, CheckRedirect: refuseRedirect},
@@ -374,7 +376,7 @@ func FromEnv(version string) (*Telemetry, error) {
 func unsupportedSignalVar(name string) bool {
 	switch {
 	case strings.HasPrefix(name, "OTEL_BSP_"), // span batch processor tuning
-		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort,
+		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort && name != envPromToken,
 		name == "OTEL_TRACES_SAMPLER", name == "OTEL_TRACES_SAMPLER_ARG",
 		name == "OTEL_METRICS_EXPORT_INTERVAL", // plural: the read name is OTEL_METRIC_EXPORT_INTERVAL (singular)
 		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_METRICS_"),

@@ -362,10 +362,11 @@ Metrics, cumulative. The first three carry `gen_ai.agent.name` and
 | `gauntlet.review.duration` | `gauntlet_review_duration_seconds` | histogram, OTel default bounds | `s` | |
 | `gauntlet.reviews.in_flight` | `gauntlet_reviews_in_flight` | gauge (OTLP: non-monotonic sum), no labels | `{review}` | |
 
-The scrape also carries `target_info` 1, labelled with the resource:
-`service_name`, `service_version`, `gauntlet_run_id`, and each
-`OTEL_RESOURCE_ATTRIBUTES` key with
-characters outside `[a-zA-Z0-9_]` turned to `_`. A series exists once it has a
+The scrape also carries `target_info` 1, labelled with `service_name`,
+`service_version`, and `gauntlet_run_id` only: operator-set
+`OTEL_RESOURCE_ATTRIBUTES` keys stay on the OTLP push, not on the loopback
+scrape any local process can read. Set `OTEL_PROMETHEUS_TOKEN` to require a
+bearer token from the scraper. A series exists once it has a
 measurement: no tokens series before an agent reports one, no review series
 before a review ends. When spans are exported, token, review, and duration
 series carry exemplars naming the span that produced the sample, so a latency
