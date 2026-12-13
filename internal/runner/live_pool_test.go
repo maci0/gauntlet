@@ -434,6 +434,34 @@ func TestLivePoolProviderRetryAfter(t *testing.T) {
 	}
 }
 
+// An HTTP-date Retry-After names a wall instant: with the wall clock
+// stepped 30m ahead of the run clock, a retry time 10m past the wall
+// reading is a 10m remainder, stored 10m out on the run clock the
+// cooldown is judged on. Measured against the run clock the remainder
+// would read 40m and retry half an hour past the provider's instant.
+func TestLivePoolRetryAfterDateMeasuredOnWallClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+		bus := NewBus()
+		bus.SetClock(func() time.Time { return base })
+		r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "claude"}}}, bus: bus,
+			wallClock: func() time.Time { return base.Add(30 * time.Minute) }}
+		lease, err := r.acquireAgent(t.Context(), "commit", nil, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pr := procResult{ExitCode: 1, Note: "HTTP 429, Retry-After: " +
+			base.Add(40*time.Minute).UTC().Format(http.TimeFormat)}
+		r.releaseAgent(&lease, pr, 0, false)
+		p := r.lockPool()
+		got := p.agents["claude"].cooldown
+		p.mu.Unlock()
+		if want := base.Add(10 * time.Minute); !got.Equal(want) {
+			t.Fatalf("cooldown = %v, want %v (10m past the stepped wall reading, on the run clock)", got, want)
+		}
+	})
+}
+
 func TestLivePoolDisabledReviewWaitsForOperator(t *testing.T) {
 	for _, stop := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {

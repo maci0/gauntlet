@@ -400,6 +400,23 @@ func (r *Runner) logReview(loopNo, laneIdx int, review, format string, args ...a
 // now is the runner's clock: the bus's injected Now, or wall time.
 func (r *Runner) now() time.Time { return r.bus.now() }
 
+// wallNow is the wall clock, kept apart from now: the run clock is
+// anchored on the start instant and advanced by the monotonic reading so
+// an NTP step cannot move a budget, which makes it the wrong reader for
+// the two instants that are wall schedules in their own right. A
+// resume-at timestamp and an HTTP-date Retry-After name a wall instant;
+// judged on the run clock, a step forward delays the resume by the step
+// and a step back fires it early by the step, the same error the reload
+// handoff already refuses by keeping resume-at untranslated. Durations
+// measured against the wall reading are still stored on the run clock:
+// only the remainder crosses over, never the instant.
+func (r *Runner) wallNow() time.Time {
+	if r.wallClock != nil {
+		return r.wallClock()
+	}
+	return time.Now()
+}
+
 // sleep is the runner's wait: the bus's injected Sleep, or a real timer.
 func (r *Runner) sleep(ctx context.Context, d time.Duration) bool { return r.bus.sleep(ctx, d) }
 

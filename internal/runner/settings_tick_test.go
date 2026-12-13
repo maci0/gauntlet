@@ -11,12 +11,14 @@ import (
 )
 
 // TestSettingsTickUsesBusTimer pins the determinism seam: timedActions
-// decides jobs-for expiry / resume-at from the run bus clock (r.now()), so
+// decides jobs-for expiry from the run bus clock (r.now()), so
 // the 250ms poll that calls it must be armed on the same bus timer. A real
 // time.Ticker here fired decisions on host speed while the clock they read
 // was frozen in a replay: two seeded runs could restore jobs at different
 // simulated instants depending on machine speed. The fake After records
-// every arm and fires only when the test advances simulated time.
+// every arm and fires only when the test advances simulated time. The
+// resume-at half reads the wall clock; only its poll cadence is pinned
+// here.
 func TestSettingsTickUsesBusTimer(t *testing.T) {
 	var now atomic.Value
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)

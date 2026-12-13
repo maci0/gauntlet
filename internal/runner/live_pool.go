@@ -616,7 +616,11 @@ func (r *Runner) releaseAgent(lease *agentLease, pr procResult, tokens int, over
 		a.failed = saturatingAdd(a.failed, 1)
 		a.streak = saturatingAdd(a.streak, 1)
 		now := r.now()
-		if delay, ok := r.agentCooldown(pr, lease.route, now); ok {
+		// An HTTP-date Retry-After names a wall instant, so its remainder
+		// is measured against the wall clock; the cooldown itself is
+		// stored on the run clock below, which carries the remainder
+		// across an NTP step unchanged.
+		if delay, ok := r.agentCooldown(pr, lease.route, r.wallNow()); ok {
 			until := now.Add(delay)
 			if until.After(a.cooldown) {
 				a.cooldown = until

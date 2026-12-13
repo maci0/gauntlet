@@ -23,13 +23,15 @@ func applySetting(t *testing.T, r *Runner, action, value string) {
 }
 
 // TestLiveTimedResumeWhileRunPaused drives the scheduled resume on the
-// bus clock, not the wall clock: resume-at at base+500ms, the tick armed
-// on the bus timer, and the clock stepped past the instant. The old form
+// simulated clocks: resume-at at base+500ms, the tick armed on the bus
+// timer, and the clocks stepped past the instant. Both the run clock and
+// the wall clock read the same simulated instant here; the wall-step test
+// in settings_test.go pulls them apart. The tick cadence still follows
+// the bus timer, which is what keeps this off real sleeps: the old form
 // slept a real 500ms of wall time inside Run, so a loaded host either
-// timed out at 5s or passed on a resume the wall clock granted before
-// timedActions ever read the bus clock. Here the review can only run
-// after the simulated instant passes, and the not-yet-resumed state is
-// asserted before the step.
+// timed out at 5s or passed on a resume granted before the step. The
+// review can only run after the simulated instant passes, and the
+// not-yet-resumed state is asserted before the step.
 func TestLiveTimedResumeWhileRunPaused(t *testing.T) {
 	base := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	var nowMu sync.Mutex
@@ -53,6 +55,7 @@ func TestLiveTimedResumeWhileRunPaused(t *testing.T) {
 	var r *Runner
 	cfg.OnProgress = func() { r.ControlHandoff(false) }
 	r = settingsRunner(t, cfg, bus)
+	r.wallClock = func() time.Time { return nowTime(&nowMu, &now) }
 	applySetting(t, r, "pause", "")
 	applySetting(t, r, "resume-at", base.Add(500*time.Millisecond).Format(time.RFC3339Nano))
 
@@ -62,7 +65,7 @@ func TestLiveTimedResumeWhileRunPaused(t *testing.T) {
 	if got := r.Stats().Counts().OK; got != 0 {
 		t.Fatalf("paused run completed %d reviews before the scheduled resume", got)
 	}
-	if resume, _ := r.settings.timedActions(nowTime(&nowMu, &now), r.workerJobs(), false, false); resume {
+	if resume, _ := r.settings.timedActions(nowTime(&nowMu, &now), nowTime(&nowMu, &now), r.workerJobs(), false, false); resume {
 		t.Fatal("timedActions resumed before the scheduled instant")
 	}
 
@@ -70,7 +73,7 @@ func TestLiveTimedResumeWhileRunPaused(t *testing.T) {
 	// run that was paused completes its one review.
 	advance(600 * time.Millisecond)
 	r.settingTick(r.workerJobs())
-	if resume, _ := r.settings.timedActions(nowTime(&nowMu, &now), r.workerJobs(), false, false); resume {
+	if resume, _ := r.settings.timedActions(nowTime(&nowMu, &now), nowTime(&nowMu, &now), r.workerJobs(), false, false); resume {
 		t.Fatal("scheduled resume fired twice: resume-at was not cleared")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

@@ -1514,6 +1514,33 @@ func TestChangedSinceRespectsTheInjectedClock(t *testing.T) {
 
 // commitTime is the committer date of HEAD, which is what --since compares
 // against.
+// A fractional cutoff keeps the documented boundary: git timestamps
+// carry whole seconds and git truncates a fractional --since to the
+// second, so without the ceiling in ChangedSince a cutoff half a second
+// after the only commit still matched it (the formatted since named the
+// commit's own second). Half a second before it matches, half after
+// does not.
+func TestChangedSinceFractionalCutoff(t *testing.T) {
+	r := newRepo(t)
+	ctx := context.Background()
+	commit := commitTime(t, r)
+
+	inside, err := r.ChangedSince(ctx, commit.Add(-500*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(inside, "main.go") {
+		t.Fatalf("a cutoff half a second before the commit missed it: %v", inside)
+	}
+	outside, err := r.ChangedSince(ctx, commit.Add(500*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outside) != 0 {
+		t.Fatalf("a cutoff half a second after the commit reported %v", outside)
+	}
+}
+
 func commitTime(t *testing.T, r *Repo) time.Time {
 	t.Helper()
 	out, err := r.run(context.Background(), gitQuick, "log", "-1", "--format=%cI")

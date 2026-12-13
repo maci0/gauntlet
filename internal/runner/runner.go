@@ -250,6 +250,10 @@ type Runner struct {
 	cfg Config
 	bus *Bus
 	st  *Stats
+	// wallClock, when set, is the wall-clock reading wallNow returns
+	// instead of time.Now; tests that step the bus clock set it to the
+	// same simulated instant unless the step itself is under test.
+	wallClock func() time.Time
 
 	live     liveControl // guarded by pendingMu
 	pool     livePool

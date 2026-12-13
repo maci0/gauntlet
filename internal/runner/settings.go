@@ -118,7 +118,11 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			return nil
 		}
 		at, err := time.Parse(time.RFC3339, value)
-		if err != nil || !at.After(now) {
+		// A wall schedule is future against the wall clock, not the run
+		// clock: after an NTP step the two disagree by the step, and the
+		// run clock would refuse a wall-future instant or accept a
+		// wall-past one.
+		if err != nil || !at.After(r.wallNow()) {
 			return fmt.Errorf("resume-at requires a future RFC3339 timestamp or 0")
 		}
 		s.resumeAt = at
@@ -250,10 +254,13 @@ func (r *Runner) settingRows() []ControlRow {
 
 // timedActions retains one baseline across overlapping limits. A jobs edit
 // supersedes the baseline when it differs from the last limit we applied.
-func (s *liveSettings) timedActions(now time.Time, jobs int, low, known bool) (resume bool, next int) {
+// now is the run clock the jobs window is measured on; wallNow is the wall
+// clock resume-at is judged on, because it names a wall instant and the
+// run clock does not move when the wall clock steps.
+func (s *liveSettings) timedActions(now, wallNow time.Time, jobs int, low, known bool) (resume bool, next int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	resume = !s.resumeAt.IsZero() && !now.Before(s.resumeAt)
+	resume = !s.resumeAt.IsZero() && !wallNow.Before(s.resumeAt)
 	if resume {
 		s.resumeAt = time.Time{}
 	}

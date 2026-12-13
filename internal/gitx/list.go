@@ -83,7 +83,19 @@ func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, er
 	if r == nil || !Available() {
 		return nil, errGitUnavailable
 	}
-	since := cutoff.UTC().Format(time.RFC3339)
+	// Git commit timestamps carry whole seconds and git truncates a
+	// fractional --since to the second (verified against git: since
+	// ...00.500Z still matches the ...00 commit). Formatting the cutoff
+	// as RFC3339 therefore asked about the second containing it, so a
+	// commit in that second but before a fractional cutoff was reported
+	// as at or after it. Ceiling the cutoff to the next whole second
+	// keeps the documented boundary: a commit at or after the instant
+	// is in, one before it is out, at the resolution git can express.
+	cutoff = cutoff.UTC()
+	if ns := cutoff.Nanosecond(); ns > 0 {
+		cutoff = cutoff.Truncate(time.Second).Add(time.Second)
+	}
+	since := cutoff.Format(time.RFC3339)
 	out, err := r.run(ctx, gitSlow, "log", "--since="+since,
 		"--max-count="+strconv.Itoa(changedSinceMax), "--name-only",
 		"--no-renames", "--pretty=format:", "-z")

@@ -99,7 +99,7 @@ func TestLiveTimedActionsComposeAndRestoreLimits(t *testing.T) {
 	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	bus := NewBus()
 	bus.SetClock(func() time.Time { return now })
-	r := &Runner{bus: bus}
+	r := &Runner{bus: bus, wallClock: func() time.Time { return now }}
 	setLive(t, r, "resume-at", now.Add(time.Minute).Format(time.RFC3339))
 	setLive(t, r, "jobs-for", "3@2m")
 	setLive(t, r, "memory-pressure", "on")
@@ -108,7 +108,7 @@ func TestLiveTimedActionsComposeAndRestoreLimits(t *testing.T) {
 	check := func(advance time.Duration, low, known, wantResume bool, wantJobs int) {
 		t.Helper()
 		now = now.Add(advance)
-		resume, next := r.settings.timedActions(now, jobs, low, known)
+		resume, next := r.settings.timedActions(now, now, jobs, low, known)
 		if resume != wantResume || next != wantJobs {
 			t.Fatalf("at %s got resume=%v jobs=%d, want %v/%d", now, resume, next, wantResume, wantJobs)
 		}
@@ -121,6 +121,51 @@ func TestLiveTimedActionsComposeAndRestoreLimits(t *testing.T) {
 	check(time.Minute, true, true, true, 2)
 	check(time.Minute, false, false, false, 2)
 	check(time.Second, false, true, false, 4)
+}
+
+// TestResumeAtFollowsTheWallClockNotTheRunClock pins the split between
+// the two clocks: resume-at names a wall instant, so an NTP step carries
+// it even though the run clock (anchored start plus monotonic elapsed)
+// does not move. Judged on the run clock, the forward step below would
+// delay the resume by two hours and the backward step would fire it two
+// hours before its wall instant. The jobs-for window in the same runner
+// stays on the run clock either way.
+func TestResumeAtFollowsTheWallClockNotTheRunClock(t *testing.T) {
+	base := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	runNow, wallNow := base, base
+	bus := NewBus()
+	bus.SetClock(func() time.Time { return runNow })
+	r := &Runner{bus: bus, wallClock: func() time.Time { return wallNow }}
+	setLive(t, r, "resume-at", base.Add(time.Hour).Format(time.RFC3339))
+
+	// The wall clock steps two hours forward (past the instant) while the
+	// run clock has only reached half an hour: the resume is due.
+	wallNow = base.Add(2 * time.Hour)
+	runNow = base.Add(30 * time.Minute)
+	if resume, _ := r.settings.timedActions(runNow, wallNow, 4, false, false); !resume {
+		t.Fatal("resume-at did not fire on a wall clock stepped past it")
+	}
+	// Rearm with both clocks back at base, then step the wall clock back
+	// behind the instant while the run clock runs past it: not due yet.
+	wallNow, runNow = base, base
+	setLive(t, r, "resume-at", base.Add(time.Hour).Format(time.RFC3339))
+	wallNow = base.Add(30 * time.Minute)
+	runNow = base.Add(2 * time.Hour)
+	if resume, _ := r.settings.timedActions(runNow, wallNow, 4, false, false); resume {
+		t.Fatal("resume-at fired on the run clock while the wall clock was still behind it")
+	}
+	// Intake judges futurity on the wall clock too: with the wall two
+	// hours ahead of the run clock, an instant the run clock still calls
+	// future is wall-past and refused; with the wall behind, an instant
+	// the run clock calls past is wall-future and accepted.
+	wallNow = base.Add(2 * time.Hour)
+	runNow = base
+	if err := r.settingControl(ControlCommand{Action: "resume-at", Value: base.Add(time.Hour).Format(time.RFC3339)}); err == nil {
+		t.Fatal("resume-at accepted an instant the wall clock has already passed")
+	}
+	wallNow = base
+	runNow = base.Add(2 * time.Hour)
+	setLive(t, r, "resume-at", base.Add(time.Hour).Format(time.RFC3339))
 }
 
 func TestLiveAdaptivePoliciesUseRecordedTreeChanges(t *testing.T) {
@@ -244,7 +289,7 @@ func TestLiveResetRestoresLaunchSettingsAndKeepsConsumption(t *testing.T) {
 	bus := NewBus()
 	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	bus.SetClock(func() time.Time { return now })
-	r := &Runner{bus: bus, cfg: Config{Jobs: 4, Timeout: time.Minute, TokenBudget: 100}, st: NewStats(now, nil)}
+	r := &Runner{bus: bus, wallClock: func() time.Time { return now }, cfg: Config{Jobs: 4, Timeout: time.Minute, TokenBudget: 100}, st: NewStats(now, nil)}
 	launch := r.liveLimits()
 	for action, value := range map[string]string{
 		"timeout": "30s", "cost-budget": "1", "token-budget": "40", "jobs-for": "2@1h",
@@ -273,7 +318,7 @@ func TestLiveResetRestoresLaunchSettingsAndKeepsConsumption(t *testing.T) {
 	if s.adaptive || s.frequency || s.skipPaths || s.memory || s.stopUnchanged != 0 || s.unchanged != 0 || len(s.reviews) != 0 {
 		t.Fatal("reset retained adaptive policies")
 	}
-	if resume, next := s.timedActions(now.Add(time.Minute), 2, false, false); resume || next != 4 {
+	if resume, next := s.timedActions(now.Add(time.Minute), now.Add(time.Minute), 2, false, false); resume || next != 4 {
 		t.Fatalf("reset left scheduled actions: resume=%v, next jobs=%d", resume, next)
 	}
 }

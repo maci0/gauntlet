@@ -21,7 +21,7 @@ func (r *Runner) settingTick(jobs int) {
 	if memoryEnabled && jobs > 0 {
 		low, known = hostMemoryPressure()
 	}
-	resume, next := s.timedActions(r.now(), jobs, low, known)
+	resume, next := s.timedActions(r.now(), r.wallNow(), jobs, low, known)
 	if next != jobs {
 		if err := r.Control(ControlCommand{Action: "jobs", Value: strconv.Itoa(next)}); err != nil {
 			r.log("Temporary jobs limit: %v", err)
@@ -53,11 +53,13 @@ func (r *Runner) startSettingTicks(ctx context.Context) func() {
 				r.settingTick(r.workerJobs())
 			}
 			// Poll on the run bus's timer, not a real ticker: timedActions
-			// decides resume/jobs expiry from r.now() (the bus clock), so a
+			// decides jobs expiry from r.now() (the bus clock), so a
 			// real 250ms ticker would fire the decision on host speed while
 			// the clock it reads is frozen or stepped in a replay. Bus.timer
 			// is the same seam launch timeouts use; under a pinned clock the
 			// tick waits for simulated time, under wall time it is a timer.
+			// The resume-at half reads the wall clock instead: its instant
+			// is a wall schedule, so only the poll cadence follows the bus.
 			tick, stop := r.bus.timer(250 * time.Millisecond)
 			select {
 			case <-ctx.Done():
