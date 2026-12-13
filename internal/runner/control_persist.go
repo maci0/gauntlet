@@ -36,7 +36,12 @@ type controlJournal struct {
 const controlHistoryLimit = 64
 
 func controlText(s string) string {
-	s = normalize.Display(normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s))))
+	// Display first: it strips the control bytes that separate an
+	// address, so "0@\x120" cleans to "0@0" -- and only the second
+	// pass, below Display, sees that joined text as the email it now
+	// is. RedactEmails before Display missed it, and the journaled
+	// row then redacted a second time on restore.
+	s = normalize.RedactEmails(normalize.Display(normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s)))))
 	// The cap is in code points, as every other text cap in this tree
 	// (conflictPathMax, subjectMax): a byte count dropped 600 CJK
 	// characters (1800 bytes) that this limit meant to admit.
