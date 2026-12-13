@@ -1248,6 +1248,8 @@
     selectedEntry = null;
     for (var i = 0; i < reviewEntries.length; i++) {
       reviewEntries[i].rowEl.classList.remove("selected");
+      reviewEntries[i].rowEl.removeAttribute("aria-current");
+      reviewEntries[i].nameEl.removeAttribute("aria-current");
     }
     syncDetail();
   }
@@ -1255,7 +1257,19 @@
   function selectReview(entry) {
     selectedEntry = entry;
     for (var i = 0; i < reviewEntries.length; i++) {
-      reviewEntries[i].rowEl.classList.toggle("selected", reviewEntries[i] === entry);
+      var isSelected = reviewEntries[i] === entry;
+      reviewEntries[i].rowEl.classList.toggle("selected", isSelected);
+      // The selected row was carried by the inset bar and background
+      // alone: a screen reader heard a row that looked chosen with no
+      // chosen state (SC 4.1.2, 1.4.1). Expose it on the row and on its
+      // name button, the control that moves focus into the detail.
+      if (isSelected) {
+        reviewEntries[i].rowEl.setAttribute("aria-current", "true");
+        reviewEntries[i].nameEl.setAttribute("aria-current", "true");
+      } else {
+        reviewEntries[i].rowEl.removeAttribute("aria-current");
+        reviewEntries[i].nameEl.removeAttribute("aria-current");
+      }
     }
     var review = entry.review || {};
     detailNameEl.textContent = review.name ? String(review.name) : "n/a";
@@ -1370,14 +1384,25 @@
       nameBtn.title = reviewName;
       rowEl.appendChild(nameBtn);
 
-      var summaryEl = document.createElement("span");
+      // The summary is a real button, not a span with a click handler:
+      // the row's click area already opened the detail for a pointer, but
+      // a span gave a keyboard reader no way in from the text they were
+      // reading (SC 2.1.1). A native button carries Enter/Space, focus,
+      // and its name for free; the click opens the detail the row click
+      // does. The visible text stays pure — wrapping it in when it is
+      // truncated would clip the ellipsis line the grid budgets for —
+      // and the accessible name names the action and the full summary
+      // (SC 4.1.2), which is also the full text, no hover required
+      // (SC 1.4.13).
+      var summaryEl = document.createElement("button");
+      summaryEl.type = "button";
       summaryEl.className = "r-sum";
       summaryEl.textContent = review.summary ? String(review.summary) : "n/a";
-      // The one-line summary truncates on desktop; the name button already
-      // carries its full name as a title, so the summary owes the same:
-      // hover shows it whole, and clicking the row opens the detail where
-      // it is read in full.
       summaryEl.title = summaryEl.textContent;
+      summaryEl.setAttribute(
+        "aria-label",
+        `Show details for ${reviewName}: ${summaryEl.textContent}`,
+      );
       rowEl.appendChild(summaryEl);
 
       var haystack = [
@@ -1393,6 +1418,7 @@
       entry.toggleEl = toggleEl;
       entry.rowEl = rowEl;
       entry.nameEl = nameBtn;
+      entry.summaryEl = summaryEl;
       entry.searchFold = fold(haystack);
       entry.phraseFolds = (review.phrases || []).map((ph) => fold(String(ph)));
 
@@ -1405,7 +1431,10 @@
           selectReview(en);
           // The detail sits after the whole list in tab order; the name
           // button takes the reader there, and Close brings them back.
-          if (ev.target === en.nameEl) {
+          // The summary is the same door: it moves focus to the detail
+          // heading too, so a pointer click on the summary lands the
+          // keyboard reader where the name button would have.
+          if (ev.target === en.nameEl || ev.target === en.summaryEl) {
             detailNameEl.focus();
           }
         })(entry),
@@ -2616,6 +2645,14 @@
     value.parentElement.hidden = !choice?.Prompt;
     $("targetLabel").textContent = choice ? choice.TargetPrompt : "";
     $("valueLabel").textContent = choice ? choice.Prompt : "";
+    // The visible label is server prose; the field's accessible name
+    // stays stable so a re-render never renames the focused control
+    // under the reader (SC 4.1.2, 3.3.2).
+    target.setAttribute(
+      "aria-label",
+      choice?.TargetPrompt ? `Target — ${choice.TargetPrompt}` : "Target",
+    );
+    value.setAttribute("aria-label", choice?.Prompt ? `Value — ${choice.Prompt}` : "Value");
     target.value = "";
     value.value = choice ? choice.Value : "";
     commandBox.hidden = true;

@@ -1267,6 +1267,37 @@ func TestWebTargetsFocusAndNames(t *testing.T) {
 	}
 }
 
+// The selected review was carried by the inset bar and background alone:
+// a screen reader heard a row that looked chosen with no chosen state
+// (SC 4.1.2, 1.4.1). The summary text was part of the row's pointer
+// click area but held no keyboard path in — only the name button
+// reached the detail, so a reader tabbing through the summary could
+// not open what they read (SC 2.1.1), and its full text lived only in a
+// hover title (SC 1.4.13). The summary is now a native button whose
+// accessible name carries the full text, and the selection is exposed
+// as aria-current on the row and its name button.
+func TestWebReviewSelectionAndSummaryAreOperable(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`document.createElement("button")`,
+		"Show details for ${reviewName}: ${summaryEl.textContent}",
+		`rowEl.setAttribute("aria-current", "true")`,
+		`nameEl.setAttribute("aria-current", "true")`,
+		"ev.target === en.summaryEl",
+		"entry.summaryEl = summaryEl",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: the review summary must be a keyboard-operable button naming its full text, and the selected row must expose its state (SC 2.1.1, 4.1.2)", want)
+		}
+	}
+	if strings.Contains(string(js), `summaryEl.setAttribute("role", "button")`) {
+		t.Error("app.js re-implements the summary as a span with role=button: use a native button (SC 4.1.2)")
+	}
+}
+
 // Pause and Resume are live controls like Finish and Stop, which say
 // "Finishing…" / "Stopping…" before their POST returns: a pause that said
 // nothing until the server replied read as a dead click on a slow round
