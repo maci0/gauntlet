@@ -662,7 +662,11 @@ func TestEveryJobClearsTheTokenItsProcessesInherit(t *testing.T) {
 // SHELLCHECK_OPTS and NODE_OPTIONS are emptied alongside them, matching
 // the Makefile close, so an ambient --exclude cannot silence the direct
 // shellcheck lint and an ambient --require cannot inject into the direct
-// `node --check`.
+// `node --check`. The same job also reaches the pinned wrangler and
+// Biome fetches through `make site-check check-web`, so it carries the
+// Makefile's npm registry close too: without npm_config_registry named
+// outright, an ambient registry serves those pinned versions from
+// elsewhere under their pins' names.
 func TestScriptsJobPinsTheIndexItsToolsResolveFrom(t *testing.T) {
 	jobs := workflowJobs(workflowText(t, "ci.yml"))
 	block, ok := jobs["scripts"]
@@ -677,6 +681,7 @@ func TestScriptsJobPinsTheIndexItsToolsResolveFrom(t *testing.T) {
 		"UV_INDEX_STRATEGY: \"first-index\"",
 		"SHELLCHECK_OPTS: \"\"",
 		"NODE_OPTIONS: \"\"",
+		"npm_config_registry: \"https://registry.npmjs.org/\"",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("scripts job must carry %s; an ambient index would choose where its pinned uvx tools resolve from", want)

@@ -253,7 +253,12 @@ jobs:
       # and NODE_OPTIONS are empty for the same reason the Makefile closes
       # them: shellcheck appends SHELLCHECK_OPTS to the direct lint below,
       # so an ambient --exclude would silence it, and node reads
-      # NODE_OPTIONS before `node --check` runs.
+      # NODE_OPTIONS before `node --check` runs. npm_config_registry
+      # names the npm registry outright, as the Makefile does, because
+      # this job reaches the same pinned wrangler and Biome fetches
+      # through `make site-check check-web` below: without it an ambient
+      # registry on the runner image would choose where those pinned
+      # versions resolve from, under their pins' names.
       UV_INDEX_URL: "https://pypi.org/simple"
       UV_DEFAULT_INDEX: ""
       PIP_INDEX_URL: ""
@@ -261,6 +266,7 @@ jobs:
       UV_INDEX_STRATEGY: "first-index"
       SHELLCHECK_OPTS: ""
       NODE_OPTIONS: ""
+      npm_config_registry: "https://registry.npmjs.org/"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
