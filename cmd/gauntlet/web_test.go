@@ -1549,6 +1549,31 @@ func TestOpenBrowserArgvSeparatesTheURL(t *testing.T) {
 	}
 }
 
+func TestOpenBrowserRefusesRelativePATHOpener(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the browser opener is linux/darwin only")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "pwned")
+	name := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		name = "open"
+	}
+	script := "#!/bin/sh\nprintf x > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	// Relative-only PATH: AbsPATH may fall back to system dirs, which
+	// proves only that it does not find the planted entry; the marker
+	// decides.
+	t.Setenv("PATH", ".")
+	_ = openBrowser("http://127.0.0.1/")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("relative-PATH opener ran (marker err=%v); want it never exec'd", err)
+	}
+}
+
 // TestOpenBrowserDeadline asserts the browser helper's lifecycle: it
 // survives openBrowser's return (the context is owned by the reap
 // goroutine, not deferred in the spawner), and its whole process group —

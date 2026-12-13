@@ -309,13 +309,22 @@ func setBrowserOpenTimeout(d time.Duration) {
 // Argv exec only, no shell; best-effort — the caller reports failure and
 // the server keeps serving. The URL is separated with `--` so a value
 // beginning with `-` cannot be read as an opener flag by either tool.
+// The opener is resolved through runx.LookPath (absolute PATH entries
+// only) before exec, never by exec's ambient-PATH lookup: a reviewed
+// tree's environment must not plant an `open`/`xdg-open` that runs
+// unsandboxed at web startup, the same rule every agent launch follows.
 func openBrowser(url string) error {
 	bin, args := browserArgv(runtime.GOOS, url)
 	if bin == "" {
 		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
 	}
+	resolved := runx.LookPath(bin)
+	if resolved == "" {
+		return fmt.Errorf("%s not found on PATH", bin)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), getBrowserOpenTimeout())
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, resolved, args...)
+	cmd.Env = runx.AbsPATHEnv()
 	runx.Guard(cmd, runx.WaitGrace)
 	if err := cmd.Start(); err != nil {
 		cancel()
