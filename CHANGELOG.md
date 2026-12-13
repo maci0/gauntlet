@@ -64,6 +64,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The README status badges load lazily, so their two third-party requests no longer compete with the header on first paint.
 - The `gauntlet web` shell loads its agent-logo table asynchronously instead of queued ahead of the app script, so the app starts without waiting for marks it only paints after the config fetch (marks drawn before the table lands show the drawn fallback and swap to the vendor SVG when it arrives, and a failed table leaves the fallback), and the Run panel's review list no longer rebuilds in full on every render tick while the panel is hidden behind Configure.
 - The `gauntlet web` shell serves its four text assets comment-free: the embedded source keeps its comments for readers and lint, and the server drops them once at startup before hashing and gzipping, so every session downloads about 10 KB less gzipped shell (app.js 29,901 to 21,256 bytes at BestCompression) with identical behavior.
+- The `gauntlet web` shell gzips its 700-byte brand mark (356 bytes gzipped at BestCompression, kept only because gzip shrinks it) and skips repainting the Run panel's feed and lane rows while Configure is showing, repainting them on entry to Run as the review list already did: less wire bytes on every session and no hidden-panel rendering during a run.
 
 ### Fixed
 - `make test` and `make cover` no longer exit on their empty-package refusal before counting skipped tests, so a run that both skipped tests and selected none in a package names both instead of only the second.

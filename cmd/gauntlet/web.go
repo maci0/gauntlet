@@ -677,8 +677,13 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 // webGzipMinBytes is the floor below which gzip overhead and CPU buy
-// nothing: mark.svg (700 bytes) gains little and is requested once.
-const webGzipMinBytes = 1024
+// nothing. It sits below the smallest shipped asset: mark.svg is 700
+// bytes identity against 356 gzipped at BestCompression, a halving on
+// the favicon/brand every session requests, so the old 1024 floor
+// serving it as identity spent more wire bytes than compressing it
+// costs. webGzipped still keeps a body only when gzip shrinks it, so
+// a small incompressible asset under the floor serves identity.
+const webGzipMinBytes = 512
 
 // webGzipped returns the BestCompression bytes for one embedded asset,
 // computed once per name for the life of the process. The assets change

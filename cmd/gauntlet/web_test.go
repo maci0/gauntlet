@@ -835,6 +835,19 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	if !strings.Contains(string(js), "document.hidden") {
 		t.Error("app.js lost the document.hidden guard: the live timers must skip a hidden tab")
 	}
+	// Hidden-panel renders paint nothing: the feed (up to 300 rows every
+	// 120ms) and the lane rows (every 1s tick) skip while Configure is
+	// showing, and renderSection repaints all three on entry to Run, so
+	// the skip loses no update. Dropping a guard repaints hidden chrome;
+	// dropping a repaint leaves the Run panel stale on return.
+	for _, want := range []string{
+		`currentSection !== "live"`,
+		"renderLiveFeed();\n      renderLiveAgents();",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost the hidden-panel live render guard/repaint (%q)", want)
+		}
+	}
 	if strings.Contains(string(js), "setInterval(syncLiveState, 2000)") {
 		t.Error("app.js polls syncLiveState on a bare interval that fires in a hidden tab")
 	}
@@ -1010,8 +1023,8 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 // and only a failing test names the growth. The caps sit a step above
 // the last measurement of the shipped (comment-free) bytes (app.js
 // 21,256, app.css 5,096, logos.js 4,392 gzipped at BestCompression, the
-// level serveWebFile sends, and mark.svg 700 sent as identity below
-// webGzipMinBytes), so legitimate growth passes and accretion fails by
+// level serveWebFile sends, and mark.svg 356 gzipped at
+// BestCompression), so legitimate growth passes and accretion fails by
 // file and byte. An empty member ships about twenty bytes and passes
 // its cap, so each file must also be non-empty.
 func TestWebShellStaysWithinBudget(t *testing.T) {
@@ -1023,7 +1036,7 @@ func TestWebShellStaysWithinBudget(t *testing.T) {
 		{"app.css", 5632},
 		{"app.js", 23552},
 		{"logos.js", 4864},
-		{"mark.svg", 1024},
+		{"mark.svg", 512},
 	}
 	for _, tc := range caps {
 		f, ok := webFiles[tc.name]
@@ -1033,9 +1046,9 @@ func TestWebShellStaysWithinBudget(t *testing.T) {
 		if len(f.identity) == 0 {
 			t.Fatalf("webassets/%s is empty, so the shell budget timed no work for it", tc.name)
 		}
-		// The shipped size, not a fresh compression: mark.svg sits
-		// below webGzipMinBytes and goes out as identity, so counting
-		// its gzip form would understate the wire bytes.
+		// The shipped size, not a fresh compression: an asset gzip
+		// cannot shrink ships identity (nil gzipped), so counting
+		// a fresh compression would understate the wire bytes.
 		shipped := len(f.identity)
 		if len(f.gzipped) > 0 {
 			shipped = len(f.gzipped)

@@ -1959,6 +1959,15 @@
     if (!live || live.feedPaused) {
       return;
     }
+    // The feed is Run-panel list chrome: painting up to 300 rows
+    // (every 120ms while a run streams) behind Configure paints
+    // nothing anyone can see. State alone drives the next visible
+    // render, which renderSection supplies on entry to Run — the
+    // same skip renderLiveReviews already takes. Rows keep their
+    // nodes across a hidden stretch, so focus/selection survives it.
+    if (currentSection !== "live") {
+      return;
+    }
     // A changed filter or worker, or a reset feed, is a new list: rebuild
     // it. An ordinary render only appends.
     var key = `${String(live.feedFilter)}|${String(live.worker || 0)}`;
@@ -2291,6 +2300,18 @@
 
   function renderLiveAgents() {
     if (!live) {
+      return;
+    }
+    // Lane rows are Run-panel chrome too (ticked every second):
+    // behind Configure they paint nothing, and state alone drives
+    // the visible repaint renderSection makes on entry to Run.
+    // The first build is exempt — it creates the lane.ui records
+    // that repaint updates — so the skip needs an existing row.
+    if (
+      currentSection !== "live" &&
+      live.laneOrd.length > 0 &&
+      live.lanes[live.laneOrd[0]]?.ui
+    ) {
       return;
     }
     for (var i = 0; i < live.laneOrd.length; i++) {
@@ -3068,10 +3089,13 @@
     for (var j = 0; j < panels.length; j++) {
       panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
     }
-    // Returning to Run repaints the review list from state: renders that
-    // fired while it was hidden were skipped (renderLiveReviews).
+    // Returning to Run repaints from state: renders that fired while
+    // it was hidden were skipped (renderLiveReviews, renderLiveFeed,
+    // renderLiveAgents).
     if (name === "live" && live) {
       renderLiveReviews();
+      renderLiveFeed();
+      renderLiveAgents();
     }
     syncDetail();
     // The heading of the panel just shown takes focus when the switch was the
