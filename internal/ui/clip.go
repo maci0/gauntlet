@@ -137,7 +137,7 @@ func clipNarrowW(s string, w int) (string, int) {
 		if tok[0] >= 0x20 && tok[0] <= 0x7e {
 			cw = len(tok)
 		} else {
-			cw = uniseg.StringWidth(tok)
+			cw = cellWidth(tok)
 		}
 		if visible+cw > w {
 			// A token past the budget is one cluster (or one ASCII run)
@@ -151,10 +151,10 @@ func clipNarrowW(s string, w int) (string, int) {
 					visible += keep
 				}
 			}
-			out = b.String()
 			if styled {
-				out += "\x1b[0m"
+				b.WriteString("\x1b[0m")
 			}
+			out = b.String()
 			done = true
 			return false
 		}
@@ -238,6 +238,23 @@ func walkTokens(s string, fn func(string) bool) {
 				return
 			}
 			i = j
+			continue
+		}
+		// Fast-path known 1-cell dashboard glyphs when followed by ASCII or
+		// EOF (no combining mark or ZWJ can extend the cluster).
+		if n, ok := narrowAt(s, i); ok && (i+n == len(s) || s[i+n] < 0x80) {
+			if !fn(s[i : i+n]) {
+				return
+			}
+			i += n
+			continue
+		}
+		if ((s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0xb7) ||
+			(s[i] == 0xc3 && i+1 < len(s) && s[i+1] == 0x97)) && (i+2 == len(s) || s[i+2] < 0x80) {
+			if !fn(s[i : i+2]) {
+				return
+			}
+			i += 2
 			continue
 		}
 		cluster, rest, _, _ := uniseg.FirstGraphemeClusterInString(s[i:], -1)
