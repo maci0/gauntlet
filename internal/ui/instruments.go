@@ -52,7 +52,104 @@ func chart(vals []float64, w, h int) string {
 		writeChart1(&row, vals, w)
 		return row.String()
 	}
-	return strings.Join(chartRows(vals, w, h), "\n")
+	glyphs := chartGlyphTable()
+	cellBytes := max(len(glyphs[0][1]), 1)
+	var b strings.Builder
+	b.Grow(h*(w*cellBytes+1) - 1)
+	var levelsBuf [256]float64
+	var stepsBuf [256]uint8
+	levels, steps := prepareChartCols(vals, w, h, levelsBuf[:], stepsBuf[:])
+	dotH := h * 4
+	for cy := range h {
+		if cy > 0 {
+			b.WriteByte('\n')
+		}
+		writeChartRow(&b, glyphs, levels, steps, w, float64(dotH-cy*4), cy == h-1)
+	}
+	return b.String()
+}
+
+func prepareChartCols(vals []float64, w, h int, levelsBuf []float64, stepsBuf []uint8) ([]float64, []uint8) {
+	vs := vals
+	if len(vs) > w {
+		vs = vs[len(vs)-w:]
+	}
+	peak := 0.0
+	for _, v := range vs {
+		if v > peak && !math.IsInf(v, 0) {
+			peak = v
+		}
+	}
+	if peak <= 0 {
+		peak = 1
+	}
+	var levels []float64
+	var steps []uint8
+	if w <= len(levelsBuf) {
+		levels = levelsBuf[:w]
+		steps = stepsBuf[:w]
+		clear(levels)
+		clear(steps)
+	} else {
+		levels = make([]float64, w)
+		steps = make([]uint8, w)
+	}
+	off := w - len(vs)
+	dotH := float64(h * 4)
+	for cx := off; cx < w; cx++ {
+		sample := cleanSample(vs[cx-off])
+		frac := clamp01(sample / peak)
+		levels[cx] = frac * dotH
+		steps[cx] = uint8(heatIndex(frac))
+	}
+	return levels, steps
+}
+
+func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][5]string, levels []float64, steps []uint8, w int, rowBase float64, isBottom bool) {
+	for cx := range w {
+		lit := 4 - clampi(int(math.Ceil(rowBase-levels[cx])), 0, 4)
+		if lit == 0 {
+			if !isBottom {
+				out.WriteByte(' ')
+				continue
+			}
+			out.WriteString(glyphs[len(heatSteps)][1])
+			continue
+		}
+		out.WriteString(glyphs[steps[cx]][lit])
+	}
+}
+
+// writeChartPanelRows writes up to min(innerH, maxRows) framed activity chart
+// rows directly into out, each terminated by '\n', avoiding intermediate row
+// strings and slice allocations on every dashboard frame.
+func writeChartPanelRows(out *strings.Builder, f *frameParts, vals []float64, innerW, innerH, maxRows int) int {
+	if innerH < 0 {
+		innerH = 0
+	}
+	limit := min(innerH, maxRows)
+	if limit <= 0 {
+		return 0
+	}
+	if innerW <= 0 {
+		for range limit {
+			writeFrameRow(out, f, "", 0)
+			out.WriteByte('\n')
+		}
+		return limit
+	}
+	glyphs := chartGlyphTable()
+	var levelsBuf [256]float64
+	var stepsBuf [256]uint8
+	levels, steps := prepareChartCols(vals, innerW, innerH, levelsBuf[:], stepsBuf[:])
+	dotH := innerH * 4
+	for cy := range limit {
+		out.WriteString(f.left)
+		writeChartRow(out, glyphs, levels, steps, innerW, float64(dotH-cy*4), cy == innerH-1)
+		out.WriteString(f.right)
+		out.WriteByte('\n')
+	}
+	return limit
 }
 
 // writeChart1 writes a single-row sparkline directly into b without allocating
@@ -93,65 +190,6 @@ func writeChart1(b *strings.Builder, vals []float64, w int) {
 		}
 		b.WriteString(glyphs[cellStep][lit])
 	}
-}
-
-// chartRows is chart's rows before joining with newlines, so View frames
-// them directly without a join-and-split round trip.
-func chartRows(vals []float64, w, h int) []string {
-	if w <= 0 || h <= 0 {
-		return nil
-	}
-	vs := vals
-	if len(vs) > w {
-		vs = vs[len(vs)-w:]
-	}
-	peak := 0.0
-	for _, v := range vs {
-		if v > peak && !math.IsInf(v, 0) {
-			peak = v
-		}
-	}
-	if peak <= 0 {
-		peak = 1
-	}
-	off := w - len(vs)
-	dotH := h * 4
-	glyphs := chartGlyphTable()
-	cellBytes := max(len(glyphs[0][1]), 1)
-
-	rows := make([]strings.Builder, h)
-	for i := range rows {
-		rows[i].Grow(w * cellBytes)
-	}
-	for cx := range w {
-		sample := 0.0
-		if cx >= off {
-			sample = cleanSample(vs[cx-off])
-		}
-		frac := clamp01(sample / peak)
-		level := frac * float64(dotH)
-		step := heatIndex(frac)
-		rowBase := dotH
-		for cy := range h {
-			lit := 4 - clampi(int(math.Ceil(float64(rowBase)-level)), 0, 4)
-			rowBase -= 4
-			cellStep := step
-			if lit == 0 {
-				if cy != h-1 {
-					rows[cy].WriteByte(' ')
-					continue
-				}
-				lit = 1
-				cellStep = len(heatSteps)
-			}
-			rows[cy].WriteString(glyphs[cellStep][lit])
-		}
-	}
-	out := make([]string, h)
-	for i := range rows {
-		out[i] = rows[i].String()
-	}
-	return out
 }
 
 // cleanSample folds one series value to its drawn form: non-finite and
@@ -246,9 +284,7 @@ func meter(frac float64, w int, on lipgloss.TerminalColor) string {
 	return styled(on, meterFillRun(filled)) + renderPalette(paletteTrack, meterTrackRun(w-filled))
 }
 
-// writeMeterAdaptive writes meter(frac, w, on) directly into b without boxing
-// on or allocating intermediate strings.
-func writeMeterAdaptive(b *strings.Builder, frac float64, w int, on lipgloss.AdaptiveColor) {
+func writeMeterEntry(b *strings.Builder, pal *[paletteStyleCount]plainFormat, frac float64, w int, on styledEntry) {
 	if w < 3 {
 		w = 3
 	}
@@ -256,15 +292,15 @@ func writeMeterAdaptive(b *strings.Builder, frac float64, w int, on lipgloss.Ada
 	filled := int(frac*float64(w) + 0.5)
 	filled = max(0, min(filled, w))
 	if filled == 0 {
-		writePalette(b, paletteTrack, meterTrackRun(w))
+		writePaletteWith(b, pal, paletteTrack, meterTrackRun(w))
 		return
 	}
 	if filled == w {
-		writeStyledAdaptive(b, on, meterFillRun(w))
+		writeStyledEntry(b, on, meterFillRun(w))
 		return
 	}
-	writeStyledAdaptive(b, on, meterFillRun(filled))
-	writePalette(b, paletteTrack, meterTrackRun(w-filled))
+	writeStyledEntry(b, on, meterFillRun(filled))
+	writePaletteWith(b, pal, paletteTrack, meterTrackRun(w-filled))
 }
 
 // meterFillRun and meterTrackRun are the two segment runs a meter draws,
