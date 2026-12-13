@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -15,6 +16,7 @@ import (
 // on a loaded host a fixed sleep can expire before the first review
 // even started, and the held assertions below would then hold vacuously.
 type pauseTracker struct {
+	mu     sync.Mutex
 	starts []string
 	ends   []string
 }
@@ -22,6 +24,8 @@ type pauseTracker struct {
 // observe records one event and reports whether it was the first start,
 // mirroring onFirstEvent's fire-once contract for the pause tests.
 func (p *pauseTracker) observe(ev Event) (firstStart bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	switch ev.Kind {
 	case EvReviewStart:
 		firstStart = len(p.starts) == 0
@@ -33,6 +37,8 @@ func (p *pauseTracker) observe(ev Event) (firstStart bool) {
 }
 
 func (p *pauseTracker) snapshot() (starts, ends []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return slices.Clone(p.starts), slices.Clone(p.ends)
 }
 
