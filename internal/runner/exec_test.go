@@ -688,6 +688,48 @@ func TestScanLinesCarriageReturn(t *testing.T) {
 	}
 }
 
+func TestScanLinesLineSplitter(t *testing.T) {
+	t.Run("chunks and crlf", func(t *testing.T) {
+		var got []string
+		ls := newLineSplitter(func(line string) { got = append(got, line) })
+		for _, chunk := range []string{"hel", "lo\r", "\nworld\n", "\nlast\r"} {
+			ls.WriteString(chunk)
+		}
+		ls.Flush()
+		want := []string{"hello", "world", "", "last"}
+		if len(got) != len(want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("line %d: got %q, want %q", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("maxLineBytes utf8 boundary and exact limit", func(t *testing.T) {
+		var got []string
+		ls := &lineSplitter{
+			limit:  5,
+			handle: func(line string) { got = append(got, line) },
+		}
+		// "abc日" is 6 bytes (3 ASCII + 3-byte rune); limit=5 must split before "日".
+		ls.WriteString("abc日\n")
+		// Exact limit followed by newline must not emit an extra empty line.
+		ls.WriteString("12345\n")
+		ls.Flush()
+		want := []string{"abc", "日", "12345"}
+		if len(got) != len(want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("line %d: got %q, want %q", i, got[i], want[i])
+			}
+		}
+	})
+}
+
 func TestSinkSerializedAcrossStdoutAndStderr(t *testing.T) {
 	// A subprocess writing concurrently to stdout and stderr must not trigger
 	// data races on unsynchronized sink callbacks.
