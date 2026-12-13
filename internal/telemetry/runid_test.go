@@ -46,7 +46,7 @@ func TestRunIDOnSpansResourceAndScrape(t *testing.T) {
 	for _, s := range tel.spans {
 		found := false
 		for _, a := range s.Attributes {
-			if a.Key == "gauntlet.run_id" && a.Value["stringValue"] == "20261212T190000Z-abc123" {
+			if a.Key == "gauntlet.run_id" && a.Value.StringValue == "20261212T190000Z-abc123" {
 				found = true
 			}
 		}
