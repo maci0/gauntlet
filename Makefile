@@ -545,6 +545,10 @@ TEST_TIMEOUT ?= 60m
 #
 # Nested test targets share DIST. Check each private log before atomically
 # replacing the CI upload path with the last completed run.
+#
+# The skip tally runs before the empty-package refusal exits, so a run that
+# both skipped tests and selected none in a package names both instead of
+# exiting on the first.
 define RUN_TESTS
 	@speed=""; other=""; \
 	for w in $(TESTFLAGS); do \
@@ -584,8 +588,10 @@ define RUN_TESTS
 	if [ "$$rc" -ne 0 ]; then echo "test: kept per-package times in $$kept_log (elapsed $${elapsed}s)" >&2; exit "$$rc"; fi; \
 	notests=$$(grep -c '^ok.*\[no tests to run\]' "$$log" 2>/dev/null || true); \
 	rantests=$$(grep -c '^ok' "$$log" 2>/dev/null || true); \
+	empty=""; \
 	if [ -n "$(RUN)" ] && [ "$$notests" -lt "$$rantests" ]; then :; \
-	elif grep -Eq 'no tests to run|no test files' "$$log"; then \
+	elif grep -Eq 'no tests to run|no test files' "$$log"; then empty=1; fi; \
+	if [ -n "$$empty" ]; then \
 		echo "test: a package selected no tests under this build, so it passed over nothing:" >&2; \
 		grep -E 'no tests to run|no test files' "$$log" >&2; \
 		if [ -n "$(RUN)" ]; then \
@@ -594,13 +600,13 @@ define RUN_TESTS
 		else \
 			echo "test: list the tests this build selects with: go test $(GOTAGS) -list '.*' $(1)" >&2; \
 		fi; \
-		echo "test: kept per-package times in $$kept_log (elapsed $${elapsed}s)" >&2; exit 1; \
 	fi; \
 	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "test: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
 		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
+	if [ -n "$$empty" ]; then echo "test: kept per-package times in $$kept_log (elapsed $${elapsed}s)" >&2; exit 1; fi; \
 	echo "test: kept per-package times in $$kept_log (elapsed $${elapsed}s)"
 endef
 
@@ -870,17 +876,19 @@ cover: ## test coverage summary, gated by COVER_MIN
 			rm -f "$$log" "$$log.status"; exit 1 ;; \
 	esac; \
 	if [ "$$rc" -ne 0 ]; then echo "cover: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit "$$rc"; fi; \
-	if grep -Eq 'no tests to run|no test files' "$$log"; then \
+	empty=""; \
+	if grep -Eq 'no tests to run|no test files' "$$log"; then empty=1; fi; \
+	if [ -n "$$empty" ]; then \
 		echo "cover: a package selected no tests under this build, so it passed over nothing:" >&2; \
 		grep -E 'no tests to run|no test files' "$$log" >&2; \
 		echo "cover: list the tests this build selects with: go test $(GOTAGS) -list '.*' ./..." >&2; \
-		echo "cover: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit 1; \
 	fi; \
 	skipped=$$(awk '/^[[:space:]]*--- SKIP:/ { n++ } END { print n + 0 }' "$$log"); \
 	if [ "$$skipped" -ne 0 ]; then \
 		echo "cover: $$skipped test(s) skipped in this run (--- SKIP:): a gate that passed over them is not evidence they pass" >&2; \
 		grep -E '^[[:space:]]*--- SKIP:' "$$log" >&2 || true; \
 	fi; \
+	if [ -n "$$empty" ]; then echo "cover: kept per-package times in $$log (elapsed $${elapsed}s)" >&2; rm -f "$$log.status"; exit 1; fi; \
 	echo "cover: kept per-package times in $(DIST)/coverage.log (elapsed $${elapsed}s; $(DIST)/coverage.out holds the profile)"; \
 	rm -f "$$log.status"
 	@total=$$($(GO) tool cover -func="$(DIST)/coverage.out" | awk '/^total:/ {print $$3}'); \

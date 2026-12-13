@@ -3033,6 +3033,18 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 		if !strings.Contains(string(dout), fail) {
 			t.Errorf("make %v deletes its kept log on a failing exit instead of naming it:\n%s", target, dout)
 		}
+		// The empty-package refusal must not exit before the skip tally, so
+		// a run that skipped tests and selected none in a package names
+		// both instead of only the second.
+		if target[0] == "cover" {
+			if i, j := strings.Index(string(dout), "skipped=$(awk"), strings.Index(string(dout), `if [ -n "$empty" ]; then echo "cover: kept`); i < 0 || j < 0 || i > j {
+				t.Errorf("make cover exits on its empty-package refusal before its skip tally, so a run that did both named only the empty package")
+			}
+		} else {
+			if i, j := strings.Index(string(dout), "skipped=$(awk"), strings.Index(string(dout), `if [ -n "$empty" ]; then echo "test: kept`); i < 0 || j < 0 || i > j {
+				t.Errorf("make %v exits on its empty-package refusal before its skip tally, so a run that did both named only the empty package", target)
+			}
+		}
 	}
 	coverDry := exec.CommandContext(ctx, "make", "--no-print-directory", "--dry-run", "cover")
 	coverDry.Dir = moduleRoot(t)
@@ -3072,6 +3084,12 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	}
 	if !strings.Contains(string(cout), "elapsed ${elapsed}s started ${started}") {
 		t.Errorf("make cover stamps no elapsed time and start onto its kept log, so its times cannot be compared across runs:\n%s", cout)
+	}
+	// The empty-package refusal must not exit before the skip tally: a run
+	// that skipped tests in one package and selected none in another named
+	// only the second. The refusal fires after the tally now, so both print.
+	if i, j := strings.Index(string(cout), "skipped=$(awk"), strings.Index(string(cout), `if [ -n "$empty" ]; then echo "cover: kept`); i < 0 || j < 0 || i > j {
+		t.Errorf("make cover exits on its empty-package refusal before its skip tally, so a run that did both named only the empty package:\n%s", cout)
 	}
 	pkgCmd := exec.CommandContext(ctx, "make", "--no-print-directory", "cover", "PKG=./internal/prompt")
 	pkgCmd.Dir = moduleRoot(t)
