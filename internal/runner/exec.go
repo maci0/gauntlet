@@ -574,7 +574,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	var sinkMu sync.Mutex
 	var streamCost streamBilling // owned by the stdout pump
 	var acpCost billingReport    // owned by the ACP goroutine
-	pump := func(name string, r io.Reader) {
+	newStreamSink := func(name string) (handle func(line string), flush func()) {
 		var norm *normalize.Normalizer
 		if o.Sink != nil {
 			norm = normalize.New(normalize.Config{
@@ -599,10 +599,10 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			sinkMu.Unlock()
 			callbacks.Done()
 		}
-		// A stream may deliver its text as fragments, so each pump keeps the
+		// A stream may deliver its text as fragments, so each stream keeps the
 		// decoder that joins them into lines for its own stream.
 		var dec streamjson.Decoder
-		handle := func(line string) {
+		handle = func(line string) {
 			if name == "stdout" && o.Stream && o.ACPPrompt == nil && o.settleCost != nil {
 				streamCost.read(o.Tool, line)
 			}
@@ -656,28 +656,33 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				emit(l)
 			}
 		}
+		flush = func() {
+			// A fragmented stream can end on a piece with no line break after it.
+			if ev := dec.Flush(); ev.Text != "" || ev.Thinking != "" {
+				if ev.Text != "" {
+					tail.WriteLine(ev.Text)
+				}
+				if norm != nil {
+					emitStream(ev, norm, emit)
+				}
+			}
+			if norm != nil {
+				for _, l := range norm.Flush() {
+					emit(l)
+				}
+			}
+		}
+		return handle, flush
+	}
+	pump := func(name string, r io.Reader) {
+		handle, flush := newStreamSink(name)
 		if err := scanLines(r, handle); err != nil {
 			recordStreamErr(fmt.Errorf("reading %s of %s: %w", name, o.Argv[0], err))
 		}
-		// A fragmented stream can end on a piece with no line break after it.
-		if ev := dec.Flush(); ev.Text != "" || ev.Thinking != "" {
-			if ev.Text != "" {
-				tail.WriteLine(ev.Text)
-			}
-			if norm != nil {
-				emitStream(ev, norm, emit)
-			}
-		}
-		if norm != nil {
-			for _, l := range norm.Flush() {
-				emit(l)
-			}
-		}
+		flush()
 	}
 	var acpDone <-chan error
 	if o.ACPPrompt != nil {
-		textR, textW := io.Pipe()
-		defer textR.Close()
 		finished := make(chan error, 1)
 		acpDone = finished
 		wg.Go(func() {
@@ -694,7 +699,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					deliver(func() { sinkMu.Lock(); defer sinkMu.Unlock(); o.Sink(line) })
 				}
 			}
-			err := acpSessionWithBilling(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, func(s string) { _, _ = io.WriteString(textW, s) }, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
+			handle, flushText := newStreamSink("stdout")
+			splitter := newLineSplitter(handle)
+			err := acpSessionWithBilling(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			if norm != nil {
 				for _, line := range norm.Flush() {
 					line.Kind = normalize.Tool
@@ -702,7 +709,8 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				}
 			}
 			acpIn.Close()
-			textW.Close()
+			splitter.Flush()
+			flushText()
 			if err != nil {
 				recordStreamErr(fmt.Errorf("ACP session: %w", err))
 				if errors.Is(err, errACPProtocolUnsupported) || errors.Is(err, errACPAgentUnsupported) || errors.Is(err, errACPConfigUnsupported) || errors.Is(err, errACPInvalidModel) || errors.Is(err, errACPResumeUnsupported) || errors.Is(err, errACPAuthenticationRequired) {
@@ -711,7 +719,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			}
 			finished <- err
 		})
-		wg.Go(func() { pump("stdout", textR) })
 	} else {
 		wg.Go(func() { pump("stdout", outR) })
 	}
@@ -958,6 +965,94 @@ func scanLines(r io.Reader, handle func(line string)) error {
 				return nil
 			}
 			return err
+		}
+	}
+}
+
+// lineSplitter splits streamed text chunks on '\n' and hands each line to
+// handle, applying the same maxLineBytes cap, UTF-8 rune-boundary chunking,
+// and trailing '\r' strip as scanLines without an io.Pipe or extra goroutine.
+type lineSplitter struct {
+	limit  int
+	handle func(string)
+	buf    []byte
+}
+
+func newLineSplitter(handle func(string)) *lineSplitter {
+	return &lineSplitter{
+		limit:  getMaxLineBytes(),
+		handle: handle,
+	}
+}
+
+func (ls *lineSplitter) WriteString(s string) {
+	for len(s) > 0 {
+		nl := strings.IndexByte(s, '\n')
+		if nl >= 0 {
+			seg := s[:nl]
+			s = s[nl+1:]
+			if len(seg) > 0 && seg[len(seg)-1] == '\r' {
+				seg = seg[:len(seg)-1]
+			} else if len(seg) == 0 && len(ls.buf) > 0 && ls.buf[len(ls.buf)-1] == '\r' {
+				ls.buf = ls.buf[:len(ls.buf)-1]
+			}
+			if len(ls.buf) == 0 && len(seg) < ls.limit {
+				ls.handle(seg)
+				continue
+			}
+			ls.buf = append(ls.buf, seg...)
+			drained := ls.drainOverLimit()
+			if len(ls.buf) > 0 || !drained {
+				ls.handle(string(ls.buf))
+			}
+			if cap(ls.buf) > 64<<10 {
+				ls.buf = nil
+			} else {
+				ls.buf = ls.buf[:0]
+			}
+			continue
+		}
+		ls.buf = append(ls.buf, s...)
+		s = ""
+		ls.drainOverLimit()
+	}
+}
+
+func (ls *lineSplitter) drainOverLimit() bool {
+	drained := false
+	for len(ls.buf) >= ls.limit {
+		cut := ls.limit
+		if r, size := utf8.DecodeLastRune(ls.buf[:cut]); r == utf8.RuneError && size == 1 {
+			p := cut - 1
+			for p > 0 && cut-p < utf8.UTFMax && !utf8.RuneStart(ls.buf[p]) {
+				p--
+			}
+			if p > 0 && utf8.RuneStart(ls.buf[p]) && !utf8.FullRune(ls.buf[p:cut]) {
+				cut = p
+			}
+		}
+		chunk := ls.buf[:cut]
+		if len(chunk) > 0 && chunk[len(chunk)-1] == '\r' {
+			chunk = chunk[:len(chunk)-1]
+		}
+		ls.handle(string(chunk))
+		ls.buf = append(ls.buf[:0], ls.buf[cut:]...)
+		drained = true
+	}
+	return drained
+}
+
+func (ls *lineSplitter) Flush() {
+	if len(ls.buf) > 0 {
+		b := ls.buf
+		if b[len(b)-1] == '\r' {
+			b = b[:len(b)-1]
+		}
+		ls.handle(string(b))
+		if cap(ls.buf) > 64<<10 {
+			ls.buf = nil
+		} else {
+			ls.buf = ls.buf[:0]
 		}
 	}
 }
