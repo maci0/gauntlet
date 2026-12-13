@@ -444,6 +444,9 @@ func webComboBlocked(st webState, jobs int) string {
 			return "--bin " + b + ": " + err.Error()
 		}
 	}
+	// One copy for the loop: AllNames rebuilds and re-sorts the registry
+	// per call, and this preview runs per form change.
+	allNames := agent.AllNames()
 	for _, c := range st.AgentCmds {
 		if c == "" {
 			continue
@@ -452,7 +455,7 @@ func webComboBlocked(st webState, jobs int) string {
 		if err != nil {
 			return "--agent-cmd " + c + ": " + err.Error()
 		}
-		if slices.Contains(agent.AllNames(), name) {
+		if slices.Contains(allNames, name) {
 			return "--agent-cmd " + c + ": " + name + " is a built-in agent and cannot be redefined"
 		}
 	}

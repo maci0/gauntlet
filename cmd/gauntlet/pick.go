@@ -182,6 +182,18 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 // the launcher over a tree that never had git state to read. A detached
 // HEAD likewise reaches the caller as ("", nil): branchless, not an error.
 func treeState(ctx context.Context, dir string) (branch string, targets []string, dirty bool, err error) {
+	branch, targets, dirty, _, err = treeStateRepo(ctx, dir)
+	return branch, targets, dirty, err
+}
+
+// treeStateRepo is treeState plus the repository verdict CurrentBranch
+// already reached: the web config preview needs it to choose the bundled
+// set for a non-repository directory, and asking git a second time for the
+// same answer cost one sequential git startup per config, prompt-preview,
+// and argv-preview request. isRepo is false only on the not-a-repository
+// answer treeState folds to ("", nil, false, nil); a detached HEAD is a
+// repository with an empty branch, so it stays true.
+func treeStateRepo(ctx context.Context, dir string) (branch string, targets []string, dirty bool, isRepo bool, err error) {
 	repo := gitx.Open(dir)
 	// The three probes are independent reads of one tree and pay three
 	// git startups; run them together instead of in sequence. Repo
@@ -211,23 +223,23 @@ func treeState(ctx context.Context, dir string) (branch string, targets []string
 	<-statusDone
 	if err != nil {
 		if gitx.IsNotRepository(err) {
-			return "", nil, false, nil
+			return "", nil, false, false, nil
 		}
-		return "", nil, false, err
+		return "", nil, false, false, err
 	}
 	// Branches and Status read the same tree CurrentBranch just proved
 	// is a repository; their errors are genuine failures, not the
 	// not-a-repository case handled above.
 	if branchesErr != nil {
-		return "", nil, false, branchesErr
+		return "", nil, false, true, branchesErr
 	}
 	if statusErr != nil {
-		return "", nil, false, statusErr
+		return "", nil, false, true, statusErr
 	}
 	for _, b := range branches {
 		if b != branch {
 			targets = append(targets, b)
 		}
 	}
-	return branch, targets, len(ch.Tracked) > 0, nil
+	return branch, targets, len(ch.Tracked) > 0, true, nil
 }
