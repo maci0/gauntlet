@@ -25,7 +25,6 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 	w.Println(pal.Dim(strings.Repeat(" ", 4) + WrapIndent(
 		"✓ scheduled   ○ available, not selected   xN selected with repeated weight   "+
 			"[project] discovered in the reviewed tree", width, 4)))
-	nameCol := 0
 	markCol := 2
 	room := -1
 	// One copy for both passes: Names() copies the slice, so calling it
@@ -34,10 +33,8 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 	// again inside PadCells when its row is padded: one Cells call per
 	// name, not two.
 	reviewNames := set.Names()
-	nameCells := make([]int, len(reviewNames))
-	for i, n := range reviewNames {
-		nameCells[i] = Cells(n)
-		nameCol = max(nameCol, nameCells[i])
+	nameCells, nameCol := measureCol(reviewNames)
+	for _, n := range reviewNames {
 		// "x10" is three columns where every other mark is two, and PadCells
 		// only pads, so a mark wider than its column would push the rest of
 		// that row out of line with the rows around it. The mark's width
@@ -84,12 +81,7 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 	w.Println()
 	names := prompt.SetNames()
 	w.Printf("Sets usable with --reviews/--exclude (%d):\n", len(names))
-	setCol := 0
-	setCells := make([]int, len(names))
-	for i, n := range names {
-		setCells[i] = Cells(n)
-		setCol = max(setCol, setCells[i])
-	}
+	setCells, setCol := measureCol(names)
 	setCol++
 	for i, name := range names {
 		if desc, dynamic := prompt.DynamicSets[name]; dynamic {
@@ -113,6 +105,16 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		w.Printf("  %s %s\n", padCellsWidth(name, setCol, setCells[i]), WrapIndent(body, width, setCol+3))
 	}
 	return w.FirstErr()
+}
+
+func measureCol(names []string) ([]int, int) {
+	cells := make([]int, len(names))
+	col := 0
+	for i, n := range names {
+		cells[i] = Cells(n)
+		col = max(col, cells[i])
+	}
+	return cells, col
 }
 
 // padCellsWidth is PadCells with the cell's Cells(s) already taken: the

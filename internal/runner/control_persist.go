@@ -231,29 +231,8 @@ func (r *Runner) ControlHandoff(includeRunning bool) (int, []string, ControlHand
 		h.Reviews[name] = reviewHandoff{review.disabled, review.paused, review.until,
 			review.weight, review.split, slices.Clone(review.paths), review.skip}
 	}
-	var queue []string
-	appendItem := func(q queued) {
-		if r.cfg.StackedPRs && q.skip {
-			h.StackSkips = append(h.StackSkips, len(queue))
-		}
-		queue = append(queue, q.review)
-	}
-	if r.roll != nil {
-		running, pending := r.roll.oldestLocked()
-		if includeRunning {
-			queue = append(queue, running...)
-		}
-		queue = append(queue, pending...)
-	} else {
-		if includeRunning {
-			for _, q := range r.taken {
-				appendItem(q)
-			}
-		}
-		for _, q := range r.pending {
-			appendItem(q)
-		}
-	}
+	queue, stackSkips := r.queueSnapshotLocked(includeRunning)
+	h.StackSkips = stackSkips
 	if len(queue) == 0 {
 		queue = slices.Clone(r.resume)
 		h.StackSkips = slices.Clone(r.resumeStackSkips)
@@ -317,10 +296,7 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 		if !r.allowedControlReview(name) {
 			continue
 		}
-		review := liveReview{disabled: saved.Disabled, paused: saved.Paused, skip: saved.Skip}
-		if until := r.restoreDeadline(h, saved.Until); !until.IsZero() {
-			review.until = until
-		}
+		review := liveReview{disabled: saved.Disabled, paused: saved.Paused, skip: saved.Skip, until: r.restoreDeadline(h, saved.Until)}
 		if !r.cfg.StackedPRs && saved.Weight != nil && *saved.Weight >= 0 && *saved.Weight <= 1000 {
 			review.weight = new(*saved.Weight)
 		}
@@ -341,13 +317,11 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 		r.live.reviews[name] = review
 	}
 	if r.cfg.StackedPRs && len(h.StackSkips) != 0 {
-		start := len(r.cfg.Reviews) - len(r.resume)
-		if start < 0 || !slices.Equal(r.cfg.Reviews[start:], r.resume) {
-			h.StackSkips = nil
-		}
-		for _, i := range h.StackSkips {
-			if i >= 0 && i < len(r.resume) {
-				r.resumeStackSkips = append(r.resumeStackSkips, i)
+		if start := len(r.cfg.Reviews) - len(r.resume); start >= 0 && slices.Equal(r.cfg.Reviews[start:], r.resume) {
+			for _, i := range h.StackSkips {
+				if i >= 0 && i < len(r.resume) {
+					r.resumeStackSkips = append(r.resumeStackSkips, i)
+				}
 			}
 		}
 	} else if !r.cfg.StackedPRs {

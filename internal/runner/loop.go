@@ -170,17 +170,7 @@ func (r *Runner) orderLocked(loopNo int) []string {
 	// fresh string per Fisher-Yates step (and the append above is the one
 	// allocation the shuffle needs); the key bytes fed to drawIndex are
 	// identical, so a seeded run replays exactly.
-	keyPrefix := "shuffle\x00" + strconv.Itoa(r.stackPass(loopNo)) + "\x00"
-	// A reused scratch buffer sized for prefix plus the longest index:
-	// append reuses it across steps instead of allocating per step, and
-	// the string conversion is the one allocation drawIndex's string key
-	// needs (fmt.Sprintf also boxed both ints through its format engine).
-	keyBuf := make([]byte, 0, len(keyPrefix)+20)
-	for i := len(order) - 1; i > 0; i-- {
-		key := string(strconv.AppendInt(append(keyBuf[:0], keyPrefix...), int64(i), 10))
-		j := drawIndex(r.seed, key, i+1)
-		order[i], order[j] = order[j], order[i]
-	}
+	shuffleSeeded(order, r.seed, "shuffle\x00"+strconv.Itoa(r.stackPass(loopNo))+"\x00")
 	// The cap cuts after the shuffle, which always draws over the full list:
 	// capping first would change the draw keys and break seeded replay, and
 	// cutting here is what makes different loops sample different reviews.

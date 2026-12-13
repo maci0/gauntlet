@@ -498,9 +498,7 @@ func maybeProgress(s, start string) bool {
 var maxProgressRunes = func() int {
 	n := 0
 	for _, w := range progressWords {
-		if l := utf8.RuneCountInString(w); l > n {
-			n = l
-		}
+		n = max(n, utf8.RuneCountInString(w))
 	}
 	return n
 }()

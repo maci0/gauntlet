@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -190,25 +191,21 @@ func kindForCode(code int) string {
 	}
 }
 
+var defaultExitMessages = map[string]string{
+	"usage":                 "usage error",
+	"failed":                "command failed",
+	"locked":                "another instance holds the lock",
+	"interrupted":           "interrupted",
+	"tty_required":          "a terminal is required",
+	"confirmation_required": "confirmation required",
+	"internal":              "internal error",
+}
+
 func defaultExitMessage(kind string, code int) string {
-	switch kind {
-	case "usage":
-		return "usage error"
-	case "failed":
-		return "command failed"
-	case "locked":
-		return "another instance holds the lock"
-	case "interrupted":
-		return "interrupted"
-	case "tty_required":
-		return "a terminal is required"
-	case "confirmation_required":
-		return "confirmation required"
-	case "internal":
-		return "internal error"
-	default:
-		return fmt.Sprintf("exit %d", code)
+	if msg, ok := defaultExitMessages[kind]; ok {
+		return msg
 	}
+	return fmt.Sprintf("exit %d", code)
 }
 
 // writeExitEnvelope appends the structured error as the last line of stderr
@@ -694,8 +691,6 @@ func schemaFieldFor(name string, t reflect.Type) schemaField {
 		f.Type = "integer"
 	case reflect.Float32, reflect.Float64:
 		f.Type = "number"
-	case reflect.String:
-		f.Type = "string"
 	case reflect.Slice:
 		f.Type = "array"
 		elem := schemaFieldFor("", t.Elem())
@@ -735,11 +730,7 @@ func reviewArgs() []schemaArg {
 }
 
 func argsByName(names []string) []schemaArg {
-	want := make(map[string]bool, len(names))
-	for _, n := range names {
-		want[n] = true
-	}
-	return collectSchemaArgs(func(name string) bool { return want[name] })
+	return collectSchemaArgs(func(name string) bool { return slices.Contains(names, name) })
 }
 
 func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {

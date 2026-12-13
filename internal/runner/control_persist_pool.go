@@ -105,12 +105,9 @@ func (r *Runner) restorePool(ch ControlHandoff) {
 		}
 		a.mode = saved.Mode
 		if a.mode == "paused" {
-			if until := r.restoreDeadline(ch, saved.PauseUntil); !until.IsZero() {
-				a.pauseUntil = until
-			} else if !saved.PauseUntil.IsZero() {
+			a.pauseUntil = r.restoreDeadline(ch, saved.PauseUntil)
+			if !saved.PauseUntil.IsZero() && a.pauseUntil.IsZero() {
 				a.mode = ""
-			} else {
-				a.pauseUntil = saved.PauseUntil
 			}
 		}
 		a.cooldown = r.restoreDeadline(ch, saved.Cooldown)

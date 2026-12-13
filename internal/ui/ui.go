@@ -40,12 +40,8 @@ func SetMonochrome() {
 	// Hold each builder's lock across the drop: a Store(nil) racing a builder
 	// that already passed its nil check re-stores a colored table after
 	// this call returns, so the drop has to wait the builders out.
-	chartGlyphsMu.Lock()
-	chartGlyphs.Store(nil)
-	chartGlyphsMu.Unlock()
-	frameGlyphsMu.Lock()
-	frameGlyphs.Store(nil)
-	frameGlyphsMu.Unlock()
+	chartGlyphs.reset()
+	frameGlyphs.reset()
 	styledStyles.reset()
 	wordmarkGlyphs.reset()
 	plainFormats.reset()
@@ -420,15 +416,12 @@ func newModel(cfg Config) *model {
 	// review starts. The keys must match laneKey, or the first event opens a
 	// second row for the same agent.
 	for _, a := range cfg.Agents {
-		keys := []string{a}
 		if len(cfg.Dirs) > 1 {
-			keys = keys[:0]
 			for _, d := range cfg.Dirs {
-				keys = append(keys, m.laneKey(runner.Event{Dir: d, Agent: a}))
+				m.lane(m.laneKey(runner.Event{Dir: d, Agent: a}))
 			}
-		}
-		for _, k := range keys {
-			m.lane(k)
+		} else {
+			m.lane(a)
 		}
 	}
 	m.orderDirty = len(m.order) > 0 // pre-seeded rows are not in sorted yet
@@ -1133,6 +1126,18 @@ func (m *model) lane(label string) *laneState {
 	return l
 }
 
+func compactFeed(src []feedLine, buf *[]feedLine, minCap int, l feedLine) []feedLine {
+	need := max(minCap, 2*(len(src)+1))
+	if cap(*buf) < need {
+		*buf = make([]feedLine, need)
+	}
+	out := (*buf)[:len(src)+1]
+	copy(out, src)
+	out[len(src)] = l
+	clear((*buf)[len(src)+1:])
+	return out
+}
+
 func (m *model) pushFeed(l feedLine) {
 	// The feed mixes pre-normalized agent output with log lines that carry
 	// fragments of a possibly hostile repository (git stderr, merge output,
@@ -1140,26 +1145,17 @@ func (m *model) pushFeed(l feedLine) {
 	// the terminal able to drive it; visible text is untouched.
 	l.text = normalize.Sanitize(l.text)
 	var evicted feedLine
-	trimmed := false
-	if len(m.feed) >= feedMax {
-		n := len(m.feed)
+	trimmed := len(m.feed) >= feedMax
+	if trimmed {
 		evicted = m.feed[0]
-		trimmed = true
-		if cap(m.feed) > n {
+		if cap(m.feed) > len(m.feed) {
 			// Advance the window in O(1) inside the 2*feedMax backing array;
 			// clear the vacated slot so evicted strings are collectable.
 			m.feed[0] = feedLine{}
 			m.feed = append(m.feed[1:], l)
 		} else {
 			// Compact once every feedMax pushes: amortized O(1).
-			if cap(m.feedBuf) < 2*n {
-				m.feedBuf = make([]feedLine, 2*n)
-			}
-			buf := m.feedBuf[:n]
-			copy(buf, m.feed[1:])
-			buf[n-1] = l
-			clear(m.feedBuf[n:])
-			m.feed = buf
+			m.feed = compactFeed(m.feed[1:], &m.feedBuf, 2*len(m.feed), l)
 		}
 	} else {
 		m.feed = append(m.feed, l)
@@ -1169,64 +1165,41 @@ func (m *model) pushFeed(l feedLine) {
 	// line when full) replaces invalidating the cache and rescanning all
 	// feedMax lines on the next frame.
 	keepNew := m.keepFeedLine(l)
-	if trimmed {
-		if !m.feedDirty && m.feedViewSeen == len(m.feed) && (m.filter != feedAll || m.feedLane != 0) {
-			ok := true
-			if m.keepFeedLine(evicted) {
-				if len(m.feedView) > 0 && m.feedView[0] == evicted {
-					m.feedView[0] = feedLine{}
-					m.feedView = m.feedView[1:]
-				} else {
-					ok = false
-				}
+	switch {
+	case trimmed && !m.feedDirty && m.feedViewSeen == len(m.feed) && (m.filter != feedAll || m.feedLane != 0):
+		if m.keepFeedLine(evicted) {
+			if len(m.feedView) == 0 || m.feedView[0] != evicted {
+				m.feedDirty, m.feedViewSeen = true, 0
+				break
 			}
-			if ok {
-				if keepNew {
-					if cap(m.feedView) == len(m.feedView) && len(m.feedView) > 0 {
-						vn := len(m.feedView)
-						need := max(2*feedMax, 2*(vn+1))
-						if cap(m.feedViewBuf) < need {
-							m.feedViewBuf = make([]feedLine, need)
-						}
-						vbuf := m.feedViewBuf[:vn+1]
-						copy(vbuf, m.feedView)
-						vbuf[vn] = l
-						clear(m.feedViewBuf[vn+1:])
-						m.feedView = vbuf
-					} else {
-						m.feedView = append(m.feedView, l)
-					}
-				}
-			} else {
-				m.feedDirty = true
-				m.feedViewSeen = 0
-			}
-		} else {
-			m.feedDirty = true
-			m.feedViewSeen = 0
+			m.feedView[0] = feedLine{}
+			m.feedView = m.feedView[1:]
 		}
-	} else if !m.feedDirty && m.feedViewSeen == len(m.feed)-1 {
+		if keepNew {
+			if cap(m.feedView) == len(m.feedView) && len(m.feedView) > 0 {
+				m.feedView = compactFeed(m.feedView, &m.feedViewBuf, 2*feedMax, l)
+			} else {
+				m.feedView = append(m.feedView, l)
+			}
+		}
+	case trimmed:
+		m.feedDirty, m.feedViewSeen = true, 0
+	case !m.feedDirty && m.feedViewSeen == len(m.feed)-1:
 		if keepNew {
 			m.feedView = append(m.feedView, l)
 		}
 		m.feedViewSeen = len(m.feed)
-	} else {
+	default:
 		m.feedDirty = true
 	}
 	// A paused or scrolled-back reader holds their place: the viewport stays
 	// anchored to the lines it shows while history grows underneath, and
 	// nothing printed during a pause is discarded.
-	if m.paused || m.scroll > 0 {
-		if keepNew {
-			m.scroll++
-			// A length, not the view: feedViewLen is feedTitle's own
-			// count (len(feed) under feedAll, the cached filtered view
-			// otherwise), so this and the scroll keys read only the
-			// number they need instead of materializing the slice.
-			maxBack := m.feedViewLen() - 1
-			if m.scroll > maxBack {
-				m.scroll = max(maxBack, 0)
-			}
-		}
+	if (m.paused || m.scroll > 0) && keepNew {
+		// A length, not the view: feedViewLen is feedTitle's own count
+		// (len(feed) under feedAll, the cached filtered view otherwise), so
+		// this and the scroll keys read only the number they need instead of
+		// materializing the slice.
+		m.scroll = min(m.scroll+1, max(m.feedViewLen()-1, 0))
 	}
 }

@@ -500,21 +500,9 @@ func appendLinesLocked(lines ...[]byte) (err error) {
 // for. An existing file takes the plain append path, which is the one this
 // replaces.
 func openIndexForAppend() (*os.File, bool, error) {
-	path := indexPath()
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
-	if err == nil {
-		return f, true, nil
-	}
-	if !errors.Is(err, os.ErrExist) {
-		return nil, false, err
-	}
 	// RDWR, not WRONLY: appendIndexLocked reads the last byte back to spot
 	// a fragment a killed append left unterminated, before it writes.
-	f, err = openNoFollow(path, os.O_RDWR|os.O_APPEND)
-	if err != nil {
-		return nil, false, err
-	}
-	return f, false, nil
+	return openOrCreateAppend(indexPath(), os.O_RDWR|os.O_APPEND)
 }
 
 // indexNamesRun reports whether the index already holds a row for runID. A
@@ -923,15 +911,9 @@ func (j *Journal) closeFileLocked() {
 	}
 	j.closed = true
 	forgetStream(j.path)
-	if err := j.w.Flush(); err != nil && j.err == nil {
-		j.err = err
-	}
-	if err := j.f.Sync(); err != nil && j.err == nil {
-		j.err = err
-	}
-	if err := j.f.Close(); err != nil && j.err == nil {
-		j.err = err
-	}
+	j.recordErrLocked(j.w.Flush())
+	j.recordErrLocked(j.f.Sync())
+	j.recordErrLocked(j.f.Close())
 }
 
 // Recent returns the last n runs from the index, newest first. The index is
@@ -1107,27 +1089,10 @@ func walkIndexBackward(f *os.File, start, size int64, visit func(Summary) bool) 
 		// Lines in data run from its head to the first newline; every
 		// line after a newline is complete. Walk them newest first,
 		// leaving the head fragment (before the first newline) as the
-		// new tail when the window continues older.
-		pos := len(data)
-		for pos > 0 {
-			lineStart := 0
-			if i := bytes.LastIndexByte(data[:pos], '\n'); i >= 0 {
-				lineStart = i + 1
-			}
-			if lineStart > 0 || from == 0 {
-				if line := bytes.TrimSpace(data[lineStart:pos]); len(line) > 0 {
-					if s, ok := decodeSummary(line); ok && !visit(s) {
-						return true, nil
-					}
-				}
-			}
-			// At from == start > 0 with lineStart == 0 the head
-			// fragment is a line cut at the window's head: parseTail
-			// drops it, and so does this walk.
-			if lineStart == 0 {
-				break
-			}
-			pos = lineStart - 1
+		// new tail when the window continues older. At from == start > 0,
+		// dropFirst=true drops a head fragment cut at the window's head.
+		if walkTailLines(data, from != 0, visit) {
+			return true, nil
 		}
 		if from == start {
 			break
@@ -1198,11 +1163,15 @@ func indexStateFrom(all []namedJournal) (journalID, indexedID string, err error)
 	if len(all) == 0 {
 		return "", "", nil
 	}
+	return indexStateFor(all[0].id)
+}
+
+func indexStateFor(journalID string) (string, string, error) {
 	newest, err := readIndex(1)
 	if err != nil || len(newest) == 0 {
-		return all[0].id, "", err
+		return journalID, "", err
 	}
-	return all[0].id, newest[0].RunID, nil
+	return journalID, newest[0].RunID, nil
 }
 
 // newestFirstN walks root's journals once and returns the newest n, one entry
@@ -1409,11 +1378,7 @@ func indexState() (journalID, indexedID string, err error) {
 	if err != nil || !ok {
 		return "", "", err
 	}
-	newest, err := readIndex(1)
-	if err != nil || len(newest) == 0 {
-		return journalID, "", err
-	}
-	return journalID, newest[0].RunID, nil
+	return indexStateFor(journalID)
 }
 
 // indexLookup is the newest index row for each of want, newest-first so a
@@ -1421,13 +1386,6 @@ func indexState() (journalID, indexedID string, err error) {
 // the healthy path (every wanted id is there) does not widen the read.
 func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, error) {
 	lookup := make(map[string]Summary, len(want))
-	for _, s := range listed {
-		if s.RunID != "" {
-			if _, ok := lookup[s.RunID]; !ok {
-				lookup[s.RunID] = s
-			}
-		}
-	}
 	// wantSet counts the still-missing ids in O(1) per row instead of a
 	// rescan of want per widening read: the read is newest-first, so the
 	// first occurrence of each still-missing id is its row, and a widen
@@ -1436,22 +1394,7 @@ func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, err
 	for _, j := range want {
 		wantSet[j.id] = struct{}{}
 	}
-	for id := range wantSet {
-		if _, ok := lookup[id]; ok {
-			delete(wantSet, id)
-		}
-	}
-	if len(wantSet) == 0 {
-		return lookup, nil
-	}
-	// A hole sits behind a later Close, so it is older than the tail of
-	// n rows. Widen until every wanted id is present or the file ends;
-	// first occurrence still wins, because each wider read is newest-first.
-	for limit := max(len(listed)*2, 32); len(wantSet) > 0; {
-		rows, err := readIndex(limit)
-		if err != nil {
-			return nil, err
-		}
+	record := func(rows []Summary) {
 		for _, s := range rows {
 			if s.RunID == "" {
 				continue
@@ -1461,6 +1404,17 @@ func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, err
 			}
 			delete(wantSet, s.RunID)
 		}
+	}
+	record(listed)
+	// A hole sits behind a later Close, so it is older than the tail of
+	// n rows. Widen until every wanted id is present or the file ends;
+	// first occurrence still wins, because each wider read is newest-first.
+	for limit := max(len(listed)*2, 32); len(wantSet) > 0; {
+		rows, err := readIndex(limit)
+		if err != nil {
+			return nil, err
+		}
+		record(rows)
 		if len(wantSet) == 0 || len(rows) < limit {
 			break
 		}
@@ -2017,13 +1971,18 @@ func rebuildIndex() (int, error) {
 // an id winning (rows arrive oldest first, the order readAllIndex and
 // rebuildIndex produce), and no row at all for an empty id, which no
 // listing can name and every later rewrite would otherwise copy forward.
-func writeIndex(rows []Summary) error {
+func lastRunPos(rows []Summary) map[string]int {
 	last := make(map[string]int, len(rows))
 	for i, s := range rows {
 		if s.RunID != "" {
 			last[s.RunID] = i
 		}
 	}
+	return last
+}
+
+func writeIndex(rows []Summary) error {
+	last := lastRunPos(rows)
 	return commitIndex(func(w io.Writer) error {
 		for i, s := range rows {
 			if s.RunID == "" || last[s.RunID] != i {
@@ -2290,6 +2249,11 @@ func parse2Digits(a, b byte) (int, bool) {
 	return int(a-'0')*10 + int(b-'0'), true
 }
 
+func parse2InRange(a, b byte, lo, hi int) (int, bool) {
+	v, ok := parse2Digits(a, b)
+	return v, ok && v >= lo && v <= hi
+}
+
 // isValidRFC3339Nano reports whether b is a valid, non-zero RFC3339Nano
 // timestamp that time.Parse(time.RFC3339Nano, string(b)) is guaranteed to
 // accept. Any unusual or invalid input returns false so the caller falls back
@@ -2301,30 +2265,15 @@ func isValidRFC3339Nano(b []byte) bool {
 	yHi, ok1 := parse2Digits(b[0], b[1])
 	yLo, ok2 := parse2Digits(b[2], b[3])
 	y := yHi*100 + yLo
-	if !ok1 || !ok2 || y < 2 {
+	mo, ok3 := parse2InRange(b[5], b[6], 1, 12)
+	if !ok1 || !ok2 || !ok3 || y < 2 {
 		return false
 	}
-	mo, ok := parse2Digits(b[5], b[6])
-	if !ok || mo < 1 || mo > 12 {
-		return false
-	}
-	d, ok := parse2Digits(b[8], b[9])
-	if !ok || d < 1 {
-		return false
-	}
-	if d > daysInMonth(y, mo) {
-		return false
-	}
-	h, ok := parse2Digits(b[11], b[12])
-	if !ok || h > 23 {
-		return false
-	}
-	mi, ok := parse2Digits(b[14], b[15])
-	if !ok || mi > 59 {
-		return false
-	}
-	se, ok := parse2Digits(b[17], b[18])
-	if !ok || se > 59 {
+	_, okD := parse2InRange(b[8], b[9], 1, daysInMonth(y, mo))
+	_, okH := parse2InRange(b[11], b[12], 0, 23)
+	_, okMi := parse2InRange(b[14], b[15], 0, 59)
+	_, okSe := parse2InRange(b[17], b[18], 0, 59)
+	if !okD || !okH || !okMi || !okSe {
 		return false
 	}
 	i := 19
@@ -2345,9 +2294,9 @@ func isValidRFC3339Nano(b []byte) bool {
 		if (b[i] != '+' && b[i] != '-') || b[i+3] != ':' {
 			return false
 		}
-		tzH, ok1 := parse2Digits(b[i+1], b[i+2])
-		tzM, ok2 := parse2Digits(b[i+4], b[i+5])
-		return ok1 && ok2 && tzH <= 23 && tzM <= 59
+		_, okH := parse2InRange(b[i+1], b[i+2], 0, 23)
+		_, okM := parse2InRange(b[i+4], b[i+5], 0, 59)
+		return okH && okM
 	default:
 		return false
 	}
@@ -2365,6 +2314,14 @@ func isValidRFC3339Nano(b []byte) bool {
 // those keys. Loops are the exception and are counted as they arrive: a
 // successor restarts numbering at 1, and the run really did stop and start
 // again.
+func claimEnding(ended map[layerKey]claim, key layerKey, proc int, at time.Time) bool {
+	if had, seen := ended[key]; seen && (had.proc != proc || !at.After(had.at)) {
+		return false
+	}
+	ended[key] = claim{proc: proc, at: at}
+	return true
+}
+
 func summarizeFile(runID, path string) (Summary, error) {
 	s := Summary{RunID: runID, Path: path}
 	// safefile.OpenRead, not os.Open: the listing that produced path filters on the
@@ -2389,6 +2346,28 @@ func summarizeFile(runID, path string) (Summary, error) {
 	proc := 0
 	var lastTS time.Time
 	var lastTSBuf []byte
+	recordTS := func(ts time.Time) {
+		if !ts.IsZero() {
+			if s.Start.IsZero() {
+				s.Start = ts
+			}
+			lastTS = ts
+			lastTSBuf = lastTSBuf[:0]
+		}
+	}
+	recordDir := func(dir string) {
+		if dir != "" && !seenDir[dir] {
+			seenDir[dir] = true
+			s.Dirs = append(s.Dirs, dir)
+		}
+	}
+	recordLayerLines := func(key layerKey, ins, del *int) {
+		addCount(&s.Ins, lines(ins))
+		addCount(&s.Del, lines(del))
+		if ins != nil || del != nil {
+			counted[key] = true
+		}
+	}
 	// scanJournalLines, not a Scanner: one oversized line (a journal
 	// written before the writer held the bound, or by hand) is skipped
 	// whole rather than refusing the run, so its later events still fold.
@@ -2404,38 +2383,25 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// time.Parse and drop the line just like a failed decode.
 			var tsRaw []byte
 			var tsParsed time.Time
-			hasTS := false
 			if _, after, ok := bytes.Cut(line, summarizeTSJSON); ok {
-				before, _, ok := bytes.Cut(after, []byte{'"'})
+				raw, _, ok := bytes.Cut(after, []byte{'"'})
 				if !ok {
 					return true
 				}
-				raw := before
-				if isValidRFC3339Nano(raw) {
-					if s.Start.IsZero() {
-						t, err := time.Parse(time.RFC3339Nano, string(raw))
-						if err != nil {
-							return true
-						}
-						tsParsed = t
-					} else {
-						tsRaw = raw
-					}
-					hasTS = true
+				if !s.Start.IsZero() && isValidRFC3339Nano(raw) {
+					tsRaw = raw
 				} else {
 					t, err := time.Parse(time.RFC3339Nano, string(raw))
 					if err != nil {
 						return true // a bad timestamp made the decode fail too
 					}
 					tsParsed = t
-					hasTS = true
 				}
 			}
 			var dirRaw []byte
 			var dirStr string
 			if _, after, ok := bytes.Cut(line, dirJSON); ok {
 				if before, _, ok := bytes.Cut(after, []byte{'"'}); ok {
-					before := before
 					if bytes.IndexByte(before, '\\') < 0 {
 						dirRaw = before
 					} else {
@@ -2447,26 +2413,17 @@ func summarizeFile(runID, path string) (Summary, error) {
 					}
 				}
 			}
-			if hasTS {
-				if len(tsRaw) > 0 {
-					lastTSBuf = append(lastTSBuf[:0], tsRaw...)
-				} else if !tsParsed.IsZero() {
-					if s.Start.IsZero() {
-						s.Start = tsParsed
-					}
-					lastTS = tsParsed
-					lastTSBuf = lastTSBuf[:0]
-				}
+			if len(tsRaw) > 0 {
+				lastTSBuf = append(lastTSBuf[:0], tsRaw...)
+			} else {
+				recordTS(tsParsed)
 			}
 			if len(dirRaw) > 0 {
 				if !seenDir[string(dirRaw)] {
-					dir := string(dirRaw)
-					seenDir[dir] = true
-					s.Dirs = append(s.Dirs, dir)
+					recordDir(string(dirRaw))
 				}
-			} else if dirStr != "" && !seenDir[dirStr] {
-				seenDir[dirStr] = true
-				s.Dirs = append(s.Dirs, dirStr)
+			} else {
+				recordDir(dirStr)
 			}
 			return true
 		}
@@ -2474,17 +2431,8 @@ func summarizeFile(runID, path string) (Summary, error) {
 		if err := json.Unmarshal(line, &e); err != nil {
 			return true
 		}
-		if !e.TS.IsZero() {
-			if s.Start.IsZero() {
-				s.Start = e.TS
-			}
-			lastTS = e.TS
-			lastTSBuf = lastTSBuf[:0]
-		}
-		if e.Dir != "" && !seenDir[e.Dir] {
-			seenDir[e.Dir] = true
-			s.Dirs = append(s.Dirs, e.Dir)
-		}
+		recordTS(e.TS)
+		recordDir(e.Dir)
 		switch e.Ev {
 		case "loop_end":
 			// Saturating, like addCount below: a journal is a file this tool
@@ -2535,11 +2483,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// Unlike a publication, the key is claimed unconditionally,
 			// because a review that did not finish cleanly still finished.
 			key := layerKey{dir: e.Dir, review: e.Review, branch: e.Branch, loop: e.Loop}
-			if had, seen := ended[key]; seen &&
-				(had.proc != proc || !e.TS.After(had.at)) {
+			if !claimEnding(ended, key, proc, e.TS) {
 				break
 			}
-			ended[key] = claim{proc: proc, at: e.TS}
 			// Saturating increments, for the same reason as Loops above and
 			// addCount: the buckets must always sum to Reviews, and a plain
 			// ++ past MaxInt wraps one negative while the others stay, so
@@ -2576,8 +2522,6 @@ func summarizeFile(runID, path string) (Summary, error) {
 				// the unrecognized ones rather than in `ok`.
 				satInc(&s.Other)
 			}
-			addCount(&s.Ins, lines(e.Ins))
-			addCount(&s.Del, lines(e.Del))
 			// An isolated review publishes its own diffstat on review_end
 			// *and* on the merge (or pull_request) that landed it: the two
 			// are the same figures under one key. Claim the key here so the
@@ -2585,9 +2529,7 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// counted. A review_end carrying no counts claims none, which is
 			// what keeps the sequential shape, where only the publication
 			// carries them, counted exactly once.
-			if e.Ins != nil || e.Del != nil {
-				counted[key] = true
-			}
+			recordLayerLines(key, e.Ins, e.Del)
 			addCount(&s.Tokens, e.Tokens)
 			// Thinking is a share of this ending's tokens, so it is
 			// bounded by them before it is folded: summed raw, one
@@ -2609,14 +2551,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// claims none, so it never keeps a counted one out, and neither
 			// does one whose review's own ending already carried them.
 			key := layerKey{dir: e.Dir, review: e.Review, branch: e.Branch, loop: e.Loop}
-			if counted[key] {
-				break
+			if !counted[key] {
+				recordLayerLines(key, e.Ins, e.Del)
 			}
-			if e.Ins != nil || e.Del != nil {
-				counted[key] = true
-			}
-			addCount(&s.Ins, lines(e.Ins))
-			addCount(&s.Del, lines(e.Del))
 		}
 		s.LinesMeasured = s.LinesMeasured || e.Ins != nil || e.Del != nil
 		return true
@@ -2652,6 +2589,32 @@ const recentChunk = 256 << 10
 // append grows the slice to whatever the index really holds.
 const maxTailHint = 1024
 
+// walkTailLines walks newline-delimited summaries in data newest first,
+// calling visit for each decoded Summary and returning true if visit stops
+// the walk early. dropFirst skips the head fragment when data starts mid-line.
+func walkTailLines(data []byte, dropFirst bool, visit func(Summary) bool) bool {
+	for pos := len(data); pos > 0; {
+		lineStart := 0
+		if i := bytes.LastIndexByte(data[:pos], '\n'); i >= 0 {
+			lineStart = i + 1
+		}
+		// A slice that did not begin at byte 0 may start inside a line;
+		// that first record is incomplete and must not be parsed.
+		if !(dropFirst && lineStart == 0) {
+			if line := bytes.TrimSpace(data[lineStart:pos]); len(line) > 0 {
+				if s, ok := decodeSummary(line); ok && !visit(s) {
+					return true
+				}
+			}
+		}
+		if lineStart == 0 {
+			break
+		}
+		pos = lineStart - 1
+	}
+	return false
+}
+
 // parseTail parses newline-delimited summaries out of data, newest last,
 // returning up to n of them newest first. dropFirst says whether the head of
 // data may cut a line in half (it does whenever the slice starts past byte 0).
@@ -2665,30 +2628,9 @@ func parseTail(data []byte, dropFirst bool, n int) (out []Summary, enough bool) 
 		return nil, false // up to zero entries is no entries
 	}
 	out = make([]Summary, 0, min(n, maxTailHint))
-	end := len(data)
-	for end >= 0 {
-		start := 0
-		if i := bytes.LastIndexByte(data[:end], '\n'); i >= 0 {
-			start = i + 1
-		}
-		// A slice that did not begin at byte 0 may start inside a line;
-		// that first record is incomplete and must not be parsed.
-		if !(dropFirst && start == 0) {
-			line := bytes.TrimSpace(data[start:end])
-			if len(line) > 0 {
-				s, ok := decodeSummary(line)
-				if ok {
-					out = append(out, s)
-					if len(out) == n {
-						return out, true
-					}
-				}
-			}
-		}
-		if start == 0 {
-			break
-		}
-		end = start - 1
-	}
-	return out, false
+	enough = walkTailLines(data, dropFirst, func(s Summary) bool {
+		out = append(out, s)
+		return len(out) < n
+	})
+	return out, enough
 }

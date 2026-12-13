@@ -115,22 +115,16 @@ func ResolveLicenses(mods []Module) ([]Module, error) {
 	out := slices.Clone(mods)
 	licenses := make(map[string]string, len(paths))
 	for i := range out {
-		if lic, done := licenses[out[i].Path]; done {
-			out[i].License = lic
-			continue
+		p := out[i].Path
+		lic, done := licenses[p]
+		if !done {
+			if dir := dirs[p]; dir != "" {
+				if body, ok := readLicenseFile(dir); ok {
+					lic = spdxID(body)
+				}
+			}
+			licenses[p] = lic
 		}
-		dir := dirs[out[i].Path]
-		if dir == "" {
-			licenses[out[i].Path] = ""
-			continue
-		}
-		body, ok := readLicenseFile(dir)
-		if !ok {
-			licenses[out[i].Path] = ""
-			continue
-		}
-		lic := spdxID(body)
-		licenses[out[i].Path] = lic
 		out[i].License = lic
 	}
 	return out, nil

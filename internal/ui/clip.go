@@ -254,14 +254,6 @@ func walkTokens(s string, fn func(string) bool) {
 			i += n
 			continue
 		}
-		if ((s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0xb7) ||
-			(s[i] == 0xc3 && i+1 < len(s) && s[i+1] == 0x97)) && nextIsSimpleBoundary(s, i+2) {
-			if !fn(s[i : i+2]) {
-				return
-			}
-			i += 2
-			continue
-		}
 		cluster, rest, _, _ := uniseg.FirstGraphemeClusterInString(s[i:], -1)
 		if !fn(cluster) {
 			return
@@ -277,9 +269,6 @@ func nextIsSimpleBoundary(s string, j int) bool {
 	if j >= len(s) || s[j] < 0x80 {
 		return true
 	}
-	if _, ok := narrowAt(s, j); ok {
-		return true
-	}
-	return (s[j] == 0xc2 && j+1 < len(s) && s[j+1] == 0xb7) ||
-		(s[j] == 0xc3 && j+1 < len(s) && s[j+1] == 0x97)
+	_, ok := narrowAt(s, j)
+	return ok
 }

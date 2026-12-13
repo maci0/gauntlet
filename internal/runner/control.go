@@ -114,13 +114,10 @@ func (r *Runner) Control(c ControlCommand) error {
 	}
 	r.controlJournal.applyMu.Unlock()
 	if err == nil {
-		switch c.Action {
-		case "runtime", "time-budget", "token-budget", "cost-budget", "reset":
+		switch {
+		case c.Action == "runtime", c.Action == "time-budget", c.Action == "token-budget",
+			c.Action == "cost-budget", c.Action == "reset", strings.HasPrefix(c.Action, costRatePrefix):
 			r.wakeAgentPool()
-		default:
-			if strings.HasPrefix(c.Action, costRatePrefix) {
-				r.wakeAgentPool()
-			}
 		}
 		r.wakeLanes()
 		r.progress()
@@ -147,55 +144,52 @@ func (r *Runner) scheduleControl(c ControlCommand) error {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
 	if strings.HasPrefix(c.Action, "review-") || strings.HasPrefix(c.Action, "group-") {
-		if err := r.changeReviewsLocked(c); err != nil {
-			return err
+		return r.changeReviewsLocked(c)
+	}
+	switch c.Action {
+	case "pause", "resume":
+		r.live.paused = c.Action == "pause"
+	case "finish-loop":
+		loop := max(r.live.current, r.Loops())
+		if r.roll != nil {
+			loop = max(loop, r.roll.next-1)
 		}
-	} else {
+		r.live.finishLoop = &loop
+	case "max-loops", "max-reviews", "extend":
+		n, err := strconv.Atoi(c.Value)
+		if err != nil || n < 0 || c.Action == "extend" && n == 0 {
+			return fmt.Errorf("invalid %s value %q", c.Action, c.Value)
+		}
 		switch c.Action {
-		case "pause", "resume":
-			r.live.paused = c.Action == "pause"
-		case "finish-loop":
-			loop := max(r.live.current, r.Loops())
-			if r.roll != nil {
-				loop = max(loop, r.roll.next-1)
+		case "max-reviews":
+			if r.cfg.StackedPRs {
+				return errors.New("max-reviews in stacked mode is fixed to preserve layer positions")
 			}
-			r.live.finishLoop = &loop
-		case "max-loops", "max-reviews", "extend":
-			n, err := strconv.Atoi(c.Value)
-			if err != nil || n < 0 || c.Action == "extend" && n == 0 {
-				return fmt.Errorf("invalid %s value %q", c.Action, c.Value)
+			r.live.maxReviews = &n
+		case "max-loops":
+			r.live.maxLoops = &n
+		case "extend":
+			limit := r.loopLimitLocked()
+			if limit == 0 {
+				return errors.New("cannot extend an unlimited run")
 			}
-			switch c.Action {
-			case "max-reviews":
-				if r.cfg.StackedPRs {
-					return errors.New("max-reviews in stacked mode is fixed to preserve layer positions")
-				}
-				r.live.maxReviews = &n
-			case "max-loops":
-				r.live.maxLoops = &n
-			case "extend":
-				limit := r.loopLimitLocked()
-				if limit == 0 {
-					return errors.New("cannot extend an unlimited run")
-				}
-				limit = saturatingAdd(max(limit, r.Loops()), n)
-				r.live.maxLoops = &limit
-				r.live.finishLoop = nil
-			}
-		case "reset":
-			for name, review := range r.live.reviews {
-				if review.split != nil {
-					r.resizeSplitLocked(name, max(r.cfg.Split[name], 0))
-				}
-			}
-			r.live.reviews = nil
-			r.live.paused = false
-			r.live.maxLoops, r.live.maxReviews = nil, nil
+			limit = saturatingAdd(max(limit, r.Loops()), n)
+			r.live.maxLoops = &limit
 			r.live.finishLoop = nil
-			r.live.next, r.live.once = nil, nil
-			for i := range r.pending {
-				r.pending[i].skip = false
+		}
+	case "reset":
+		for name, review := range r.live.reviews {
+			if review.split != nil {
+				r.resizeSplitLocked(name, max(r.cfg.Split[name], 0))
 			}
+		}
+		r.live.reviews = nil
+		r.live.paused = false
+		r.live.maxLoops, r.live.maxReviews = nil, nil
+		r.live.finishLoop = nil
+		r.live.next, r.live.once = nil, nil
+		for i := range r.pending {
+			r.pending[i].skip = false
 		}
 	}
 	return nil

@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -108,10 +110,7 @@ func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string
 // buildSet sorts the discovered review names and builds the fold index in
 // sorted order so the first fold match wins deterministically in O(1) at Get.
 func buildSet(byName map[string]Review) Set {
-	names := make([]string, 0, len(byName))
-	for n := range byName {
-		names = append(names, n)
-	}
+	names := slices.Collect(maps.Keys(byName))
 	fuzzy.Sort(names)
 	byFold := make(map[string]Review, len(names))
 	for _, n := range names {
@@ -474,15 +473,8 @@ func sameDir(path, resolved string) bool {
 	// per call. Behaviour is the shared test's: equal strings, then a fold
 	// gate, then a stat of each side. Stat'ing resolved here saves the
 	// shared test's nil check nothing on this path, so it stays verbatim.
-	return sameDirFolded(path, resolved, foldPath(resolved), statOrNil(resolved))
-}
-
-// statOrNil is os.Stat with its error folded to nil: sameDirFolded already
-// reads a nil resolvedInfo as "no stat", which is the answer a failed stat
-// gave the one-shot form this replaces.
-func statOrNil(path string) fs.FileInfo {
-	fi, _ := os.Stat(path)
-	return fi
+	fi, _ := os.Stat(resolved)
+	return sameDirFolded(path, resolved, foldPath(resolved), fi)
 }
 
 // skipProjectRel reports whether a repo-relative path sits in a directory
@@ -587,12 +579,7 @@ func readCapped(r io.Reader, hint, limit int64) ([]byte, error) {
 			if length > 0 && grow/length != 2 {
 				grow = limit
 			}
-			if grow < 512 {
-				grow = 512
-			}
-			if grow > limit {
-				grow = limit
-			}
+			grow = min(max(grow, 512), limit)
 			bigger := make([]byte, len(buf), grow)
 			copy(bigger, buf)
 			buf = bigger

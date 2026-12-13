@@ -174,17 +174,14 @@ func parseUsagePercent(s string) (float64, error) {
 	if field == "" {
 		return 0, errors.New("probe printed no percentage")
 	}
-	pct, err := parseLocaleFloat(field)
-	if err != nil {
-		return 0, fmt.Errorf("probe printed %q, want a percentage", runx.FirstLine(field))
-	}
 	// Before the range check, because a range check cannot catch these.
 	// ParseFloat accepts "NaN" and the infinities as valid floats, and every
 	// comparison against NaN is false: `pct < 0 || pct > 100` waves NaN
 	// through, and so does the caller's `pct < limit`, so a probe printing
 	// "NaN" would read as "at or past the limit" and end the run on its very
 	// first check. None of the three is a measurement.
-	if math.IsNaN(pct) || math.IsInf(pct, 0) {
+	pct, err := parseLocaleFloat(field)
+	if err != nil || math.IsNaN(pct) || math.IsInf(pct, 0) {
 		return 0, fmt.Errorf("probe printed %q, want a percentage", runx.FirstLine(field))
 	}
 	if pct < 0 || pct > 100 {

@@ -45,10 +45,7 @@ func resolveReview(set prompt.Set, name string) (rev prompt.Review, hint string,
 			candidates = append(candidates, stem)
 		}
 	}
-	if c := fuzzy.ClosestWithin(name, candidates, typoDistance(name)); c != "" {
-		hint = fmt.Sprintf(" (did you mean %q?)", c)
-	}
-	return prompt.Review{}, hint, false
+	return prompt.Review{}, closestHint(name, candidates), false
 }
 
 // cmdShowPrompt prints the prompt as composed for an agent, through
@@ -261,11 +258,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			d.reviews = reviews
 			continue
 		}
-		for _, n := range d.set.Names() {
-			if !excluded[n] {
-				pools[i] = append(pools[i], n)
-			}
-		}
+		pools[i] = filterExcluded(d.set.Names(), excluded)
 		if len(pools[i]) == 0 {
 			return fmt.Errorf("%s: no reviews remain after filtering", d.dir)
 		}
@@ -420,6 +413,16 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 	return nil
 }
 
+func filterExcluded(names []string, excluded map[string]bool) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if !excluded[n] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // namedIn expands the reviews a person named on the command line, minus the
 // exclusions. Empty when --reviews was not given: then the suggestion stands
 // on its own.
@@ -434,13 +437,7 @@ func namedIn(d *dirRun, opts *options, excluded map[string]bool) ([]string, erro
 	if err != nil {
 		return nil, err
 	}
-	kept := names[:0]
-	for _, n := range names {
-		if !excluded[n] {
-			kept = append(kept, n)
-		}
-	}
-	return kept, nil
+	return filterExcluded(names, excluded), nil
 }
 
 // refuseEmptyReviews reports the one --reviews value that is a flag asking for
@@ -514,14 +511,9 @@ func scheduleFor(d *dirRun, opts *options, excluded map[string]bool) ([]string, 
 		}
 		scheduled = names
 	} else {
-		scheduled = append(scheduled, d.set.Names()...)
+		scheduled = d.set.Names()
 	}
-	kept := scheduled[:0]
-	for _, n := range scheduled {
-		if !excluded[n] {
-			kept = append(kept, n)
-		}
-	}
+	kept := filterExcluded(scheduled, excluded)
 	if len(kept) == 0 {
 		return nil, errors.New("no reviews remain after filtering")
 	}

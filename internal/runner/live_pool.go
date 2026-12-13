@@ -119,23 +119,21 @@ func (r *Runner) wakeAgentPool() {
 func (r *Runner) agentControl(c ControlCommand) error {
 	p := r.lockPool()
 	defer p.mu.Unlock()
+	var err error
 	switch c.Action {
 	case "agent-prefer", "agent-pin", "agent-exclude", "agent-fallback":
-		if err := r.setAgentRoute(p, c); err != nil {
-			return err
-		}
+		err = r.setAgentRoute(p, c)
 	case "agent-add":
-		if err := r.addPoolAgent(p, c.Value); err != nil {
-			return err
-		}
+		err = r.addPoolAgent(p, c.Value)
 	default:
 		a := p.agents[c.Target]
 		if a == nil || a.mode == "removed" {
 			return fmt.Errorf("unknown agent row %q", c.Target)
 		}
-		if err := a.control(c, r.now()); err != nil {
-			return err
-		}
+		err = a.control(c, r.now())
+	}
+	if err != nil {
+		return err
 	}
 	p.wake()
 	return nil

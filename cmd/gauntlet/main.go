@@ -365,24 +365,17 @@ func run(argv []string) (code int) {
 
 	opts, err := parseFlags(argv)
 	if err != nil {
-		if hw, ok := errors.AsType[errHelpWrite](err); ok {
-			if jsonRequested(argv) {
-				setExitJSON()
-			}
-			return failExit("failed", hw.Error())
-		}
 		if errors.Is(err, errHelp) {
 			return exitOK
 		}
 		if jsonRequested(argv) {
 			setExitJSON()
 		}
+		if hw, ok := errors.AsType[errHelpWrite](err); ok {
+			return failExit("failed", hw.Error())
+		}
 		if pe, ok := errors.AsType[parseError](err); ok {
-			kind := pe.kind
-			if kind == "" {
-				kind = "usage"
-			}
-			noteExit(kind, pe.Error(), pe.hint)
+			noteExit(cmp.Or(pe.kind, "usage"), pe.Error(), pe.hint)
 			return exitUsage
 		}
 		fmt.Fprintln(os.Stderr, err)
@@ -584,20 +577,9 @@ func run(argv []string) (code int) {
 	// Agents: explicit list, or everything installed. --list and --show-prompt
 	// only read prompts, so they must work on a machine that has not installed
 	// an agent yet; doctor is how you find that out.
-	agents := opts.agents
-	autoDetected := false
-	if len(agents) == 0 {
-		agents = agent.Installed()
-		autoDetected = true
-	}
-	if opts.needsAgents() {
-		if len(agents) == 0 {
-			return failExit("usage", fmt.Sprintf("No auto-detectable agents found in PATH. Install one of: %s, "+
-				"or name an agent explicitly with --agents.", strings.Join(agent.Valid, ", ")))
-		}
-		if missing := missingAgentTool(agents, opts.bin); missing != "" {
-			return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s", missing))
-		}
+	agents, autoDetected, errMsg := resolveRunAgents(opts)
+	if errMsg != "" {
+		return failExit("usage", errMsg)
 	}
 	// The indexer --semcode needs is checked here, beside the agent CLIs and
 	// before the locks: a machine without it learns so from the invocation,
@@ -956,11 +938,21 @@ func run(argv []string) (code int) {
 	var dashboardEvents <-chan runner.Event
 	if opts.tui {
 		dashboardEvents = bus.Subscribe(4096)
+		// The dashboard owns the screen, so the reporter has nowhere to print.
+		// With --log it still has somewhere to write: the file. Without one,
+		// its subscription is drained, or the bus blocks when its buffer fills.
+		if logWriter != nil {
+			fileRep := &report.Reporter{Out: logWriter, Pal: report.Palette{}, MultiDir: len(runs) > 1, Quiet: opts.quiet, Now: bus.Clock()}
+			consumers.Go(func() { fileRep.Consume(reportEvents) })
+		} else {
+			consumers.Go(func() {
+				for range reportEvents {
+				}
+			})
+		}
 	} else {
 		rep := &report.Reporter{Out: stdout, Pal: pal, MultiDir: len(runs) > 1, Quiet: opts.quiet, Now: bus.Clock()}
-		consumers.Go(func() {
-			rep.Consume(reportEvents)
-		})
+		consumers.Go(func() { rep.Consume(reportEvents) })
 		// No explicit stamp, so each line reads the reporter's own clock at the
 		// moment it is written. `now` is one reading taken before planReviews,
 		// which blocks on a real agent for as long as --suggest-timeout allows,
@@ -985,22 +977,6 @@ func run(argv []string) (code int) {
 			} else {
 				rep.Logf(time.Time{}, "Stacked PR mode: sequential reviews, new worktree per loop from the previous tip")
 			}
-		}
-	}
-	if opts.tui {
-		// The dashboard owns the screen, so the reporter has nowhere to print.
-		// With --log it still has somewhere to write: the file. Without one,
-		// its subscription is drained, or the bus blocks when its buffer fills.
-		if logWriter != nil {
-			fileRep := &report.Reporter{Out: logWriter, Pal: report.Palette{}, MultiDir: len(runs) > 1, Quiet: opts.quiet, Now: bus.Clock()}
-			consumers.Go(func() {
-				fileRep.Consume(reportEvents)
-			})
-		} else {
-			consumers.Go(func() {
-				for range reportEvents {
-				}
-			})
 		}
 	}
 
@@ -1297,14 +1273,13 @@ func run(argv []string) (code int) {
 	if rerun.Load() {
 		releaseAll(runs)
 		exe, err := os.Executable()
+		if err == nil {
+			err = reexec(exe, "", argv)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Rerun failed: %v\n", err)
-			return code
 		}
-		if err := reexec(exe, "", argv); err != nil {
-			fmt.Fprintf(os.Stderr, "Rerun failed: %v\n", err)
-			return code
-		}
+		return code
 	}
 	return code
 }
@@ -1448,6 +1423,24 @@ func openLogAppend(path string) (*os.File, bool, error) {
 // test can observe the ask and refuse it, the way a journal's syncFile does:
 // whether the kernel recorded the entry is not something a test can observe.
 var syncLogDir = safefile.SyncDir
+
+func resolveRunAgents(opts *options) (agents []agent.Spec, autoDetected bool, errMsg string) {
+	agents = opts.agents
+	if len(agents) == 0 {
+		agents = agent.Installed()
+		autoDetected = true
+	}
+	if opts.needsAgents() {
+		if len(agents) == 0 {
+			return nil, autoDetected, fmt.Sprintf("No auto-detectable agents found in PATH. Install one of: %s, "+
+				"or name an agent explicitly with --agents.", strings.Join(agent.Valid, ", "))
+		}
+		if missing := missingAgentTool(agents, opts.bin); missing != "" {
+			return nil, autoDetected, fmt.Sprintf("Required tool not found in PATH: %s", missing)
+		}
+	}
+	return agents, autoDetected, ""
+}
 
 // missingAgentTool returns the binary a run needs and this machine does not
 // have, or "" when every one of them is launchable. dsh is exempt when bunx

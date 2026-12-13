@@ -106,11 +106,7 @@ func (m *model) renderControlBody(h int) string {
 		footer = "Enter select  Esc back  ? help"
 	} else {
 		for _, row := range p.rows() {
-			if p.reviewSets {
-				body = append(body, controlRowLabel(row))
-			} else {
-				body = append(body, controlSummary(p.tab, row))
-			}
+			body = append(body, p.rowText(row))
 		}
 		if p.searching {
 			title = controlInputTail("/ ", p.query, m.w)
@@ -296,6 +292,13 @@ type ControlItem struct{ ID, Summary string }
 // ControlAction is one action offered for the selected row. Action names the verb, Label its shown text, Target and Prompt (with TargetPrompt) its operand, and Value its editor value when it takes one.
 type ControlAction struct{ Action, Label, Target, Prompt, TargetPrompt, Value string }
 
+func (p *controlPanel) rowText(row runner.ControlRow) string {
+	if p.reviewSets {
+		return controlRowLabel(row)
+	}
+	return controlSummary(p.tab, row)
+}
+
 // Menu builds the browser menu for section, selecting the row with ID selected. An unknown section falls back to the reviews tab.
 func (state ControlState) Menu(section, selected string) ControlMenu {
 	p := controlPanel{tab: slices.Index(controlTabs[:], section), reviewSets: section == "Review sets"}
@@ -308,11 +311,7 @@ func (state ControlState) Menu(section, selected string) ControlMenu {
 		if row.ID == selected {
 			p.cursor = i
 		}
-		label := controlSummary(p.tab, row)
-		if p.reviewSets {
-			label = controlRowLabel(row)
-		}
-		menu.Rows = append(menu.Rows, ControlItem{row.ID, label})
+		menu.Rows = append(menu.Rows, ControlItem{row.ID, p.rowText(row)})
 	}
 	row := p.selected()
 	menu.Selected = row.ID

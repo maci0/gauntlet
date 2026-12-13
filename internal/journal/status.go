@@ -90,7 +90,6 @@ func Inspect() (Status, error) {
 		present[j.id] = struct{}{}
 	}
 	var st Status
-	orphanCount := 0
 	named := make(map[string]struct{}, len(namedIDs))
 	for _, id := range namedIDs {
 		if _, dup := named[id]; dup {
@@ -98,25 +97,20 @@ func Inspect() (Status, error) {
 		}
 		named[id] = struct{}{}
 		if _, ok := present[id]; !ok {
-			orphanCount++
+			st.Disagreed++
 		}
 	}
-	st.Disagreed += orphanCount
 	for _, j := range journals {
 		if _, ok := named[j.id]; !ok {
 			st.Disagreed++
 		}
 	}
-	st.Journals, st.Pruned = len(journals), len(held)
-	st.Rows = len(named)
-	for _, j := range journals {
-		if truncated(j.path) {
-			st.Truncated++
-		}
-	}
-	for _, q := range held {
-		if truncated(q.path) {
-			st.Truncated++
+	st.Journals, st.Pruned, st.Rows = len(journals), len(held), len(named)
+	for _, list := range [][]namedJournal{journals, held} {
+		for _, j := range list {
+			if truncated(j.path) {
+				st.Truncated++
+			}
 		}
 	}
 	return st, nil

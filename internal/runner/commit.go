@@ -56,6 +56,13 @@ type CommitOpts struct {
 	After TimerFn
 }
 
+func capTimeout(d, ceiling time.Duration) time.Duration {
+	if d <= 0 || d > ceiling {
+		return ceiling
+	}
+	return d
+}
+
 // CommitNow hands the working tree to one agent to commit, returning an
 // error if the commit failed or left tracked files dirty. It is the same prompt
 // and the same containment as the commit step inside a loop; what differs is that nothing
@@ -63,10 +70,7 @@ type CommitOpts struct {
 // runner strips AI trailers and pushes, so injected attribution never
 // reaches the remote.
 func CommitNow(ctx context.Context, o CommitOpts) error {
-	timeout := o.Timeout
-	if timeout <= 0 || timeout > commitTimeout {
-		timeout = commitTimeout
-	}
+	timeout := capTimeout(o.Timeout, commitTimeout)
 	commitPrompt := prompt.CommitPrompt()
 	argv, err := agent.BuildCmd(o.Agent, commitPrompt,
 		agent.BuildOpts{Context: ctx, Binary: o.Bin[o.Agent.Tool], Timeout: timeout, Dir: o.Dir, Now: o.Now, Stream: o.Stream})
@@ -276,10 +280,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 		r.log("Cannot read HEAD before the commit step, so its commit will keep "+
 			"whatever attribution the agent wrote: %v", err)
 	}
-	timeout := r.liveLimits().timeout
-	if timeout <= 0 || timeout > commitTimeout {
-		timeout = commitTimeout
-	}
+	timeout := capTimeout(r.liveLimits().timeout, commitTimeout)
 	commitPrompt := prompt.CommitPrompt()
 	argv, err := agent.BuildCmd(spec, commitPrompt,
 		agent.BuildOpts{Context: ctx, Binary: lease.bin, Stream: r.cfg.Stream, Timeout: timeout, Dir: r.cfg.Dir,

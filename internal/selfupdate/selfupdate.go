@@ -36,7 +36,6 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/runx"
@@ -216,12 +215,11 @@ func Check(ctx context.Context, repo string) (*Release, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, responseError(resp, url)
 	}
+	defer drainBody(resp, 4<<20)
 	var rel Release
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
-		drainBody(resp, 4<<20)
 		return nil, fmt.Errorf("decode %s: %w", url, err)
 	}
-	drainBody(resp, 4<<20)
 	if rel.TagName == "" {
 		return nil, errors.New("release has no tag")
 	}
@@ -436,12 +434,13 @@ func keepPrevious(self string) error {
 	}
 	defer in.Close()
 	dir := filepath.Dir(self)
-	h := sha256.New()
+	var digest string
 	// Buffer the copy, as fileSum does: an unbuffered MultiWriter copy reads
 	// through the hash in small fragments; a 128 KiB buffer runs at page size.
 	if err := gauntlethome.WriteStreamAtomic(dir, ".gauntlet-update-", prev, fi.Mode().Perm(), func(w io.Writer) error {
-		_, err := io.CopyBuffer(io.MultiWriter(w, h), in, make([]byte, 128<<10))
-		return err
+		var cerr error
+		digest, _, cerr = hashCopy(w, in)
+		return cerr
 	}); err != nil {
 		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
 	}
@@ -449,7 +448,6 @@ func keepPrevious(self string) error {
 	// is written through the same atomic path and recorded the same way;
 	// a copy whose digest could not be recorded is still kept, but
 	// VerifyPrevious refuses it, which is the safe direction.
-	digest := hex.EncodeToString(h.Sum(nil))
 	if err := gauntlethome.WriteStreamAtomic(dir, "."+filepath.Base(self)+PreviousDigestSuffix+"-", self+PreviousDigestSuffix, 0o644, func(w io.Writer) error {
 		_, err := io.WriteString(w, digest+"\n")
 		return err
@@ -658,20 +656,22 @@ func transient(err error) bool {
 // instant's seed: mix seconds and nanoseconds instead, as
 // runner.SeedOrClock does for the same corner. The bound is the exact
 // MaxInt64-nanosecond edge.
+func splitmix64(x uint64) uint64 {
+	x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
+	x = (x ^ x>>27) * 0x94d049bb133111eb
+	return x ^ x>>31
+}
+
 func jitterSeedFor(now time.Time) uint64 {
 	if now.IsZero() {
 		return 1
 	}
 	if sec := now.Unix(); sec < -9223372036 || sec > 9223372036 ||
 		(sec == 9223372036 && now.Nanosecond() > 854775807) {
-		u := uint64(sec) ^ uint64(uint32(now.Nanosecond()))*0x9e3779b97f4a7c15
-		u = (u ^ u>>30) * 0xbf58476d1ce4e5b9
-		u = (u ^ u>>27) * 0x94d049bb133111eb
-		u ^= u >> 31
-		if u == 0 {
-			return 1
+		if u := splitmix64(uint64(sec) ^ uint64(uint32(now.Nanosecond()))*0x9e3779b97f4a7c15); u != 0 {
+			return u
 		}
-		return u
+		return 1
 	}
 	n := now.UnixNano()
 	if n < 0 {
@@ -716,10 +716,7 @@ func assetJitter(attempt int, n int64) int64 {
 	for i := uint64(0); ; i++ {
 		// splitmix64: the key alone is too structured for the low bits the
 		// modulo takes, and neighbouring attempts would land together.
-		x := (jitterSeed.Load() ^ keyHash) + i*0x9e3779b97f4a7c15
-		x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
-		x = (x ^ x>>27) * 0x94d049bb133111eb
-		if v := x ^ (x >> 31); v < ceil {
+		if v := splitmix64((jitterSeed.Load() ^ keyHash) + i*0x9e3779b97f4a7c15); v < ceil {
 			return int64(v % uint64(n))
 		}
 	}
@@ -798,21 +795,35 @@ func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
 	return data, err
 }
 
+// hashCopy streams src through SHA-256 (and dst when non-nil) using a 128 KiB
+// buffer, returning the hex digest and byte count.
+func hashCopy(dst io.Writer, src io.Reader) (string, int64, error) {
+	h := sha256.New()
+	var target io.Writer = h
+	if dst != nil {
+		target = io.MultiWriter(dst, h)
+	}
+	n, err := io.CopyBuffer(target, src, make([]byte, 128<<10))
+	if err != nil {
+		return "", n, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
 // download streams url into w and returns the hex SHA-256 of what was written.
 func download(ctx context.Context, url string, w io.Writer) (string, error) {
-	h := sha256.New()
+	var sum string
 	err := readAssetBounded(ctx, url, maxAssetBytes, func(r io.Reader) (int64, error) {
 		// Buffered, as fileSum and keepPrevious are: 128 KiB runs at page size.
-		n, cerr := io.CopyBuffer(io.MultiWriter(w, h), r, make([]byte, 128<<10))
+		var n int64
+		var cerr error
+		sum, n, cerr = hashCopy(w, r)
 		if cerr != nil {
 			return n, fmt.Errorf("downloading %s after %d bytes: %w", url, n, cerr)
 		}
 		return n, nil
 	})
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return sum, err
 }
 
 // fileSum is the hex SHA-256 of the bytes already installed at path, so a
@@ -827,11 +838,11 @@ func fileSum(path string) (string, error) {
 	// in 32 KiB fragments through the hash's Write; a buffered copy runs
 	// at the page size with one fewer pass. The installed binary this
 	// sums is tens of megabytes, read once per install.
-	h := sha256.New()
-	if _, err := io.CopyBuffer(h, f, make([]byte, 128<<10)); err != nil {
+	sum, _, err := hashCopy(nil, f)
+	if err != nil {
 		return "", fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return sum, nil
 }
 
 // checksumFor finds one file's expected hash in a `sha256sum` style listing
@@ -858,34 +869,22 @@ func checksumFor(listing, name string) (string, bool) {
 // same predicate; a third field (or fewer than two) reads as no entry, as
 // Fields would report it.
 func twoFields(line string) (first, second string, ok bool) {
-	skip := func(i int) int {
-		for i < len(line) {
-			r, w := utf8.DecodeRuneInString(line[i:])
-			if !unicode.IsSpace(r) {
-				break
-			}
-			i += w
+	cut := func(s string) (field, rest string, ok bool) {
+		s = strings.TrimLeftFunc(s, unicode.IsSpace)
+		if s == "" {
+			return "", "", false
 		}
-		return i
-	}
-	next := func(i int) (string, int) {
-		j := strings.IndexFunc(line[i:], unicode.IsSpace)
-		if j < 0 {
-			return line[i:], len(line)
+		if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
+			return s[:i], s[i:], true
 		}
-		return line[i : i+j], i + j
+		return s, "", true
 	}
-	i := skip(0)
-	if i >= len(line) {
+	first, rest, ok := cut(line)
+	if !ok {
 		return "", "", false
 	}
-	first, i = next(i)
-	i = skip(i)
-	if i >= len(line) {
-		return "", "", false
-	}
-	second, i = next(i)
-	if skip(i) < len(line) {
+	second, rest, ok = cut(rest)
+	if !ok || strings.TrimLeftFunc(rest, unicode.IsSpace) != "" {
 		return "", "", false
 	}
 	return first, second, true

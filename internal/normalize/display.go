@@ -231,13 +231,7 @@ func truncate(s string, w int, needRepair bool) string {
 	}
 	// The mark reports a cut, so it appears only when Clip took one: a string
 	// longer in bytes than w but within w code points comes back whole.
-	if cut := clipRunes(win, w, ascii); len(cut) < len(win) || more {
-		return cut + "…"
-	}
-	if needRepair {
-		return Repair(s)
-	}
-	return s
+	return clipRunes(win, w, ascii) + "…"
 }
 
 // cutWindow returns a prefix of s holding w+1 code points (after repair in
@@ -559,10 +553,7 @@ func Clip(s string, max int) string {
 // bytes — whatever follows, at a byte scan's price instead of one
 // segmentation step per character on the lines a stream repeats most.
 func clipRunes(s string, max int, asciiPrefix bool) string {
-	if asciiPrefix {
-		return s[:max]
-	}
-	if len(s) > max && printableASCIIPrefix(s, max+1) {
+	if asciiPrefix || (len(s) > max && printableASCIIPrefix(s, max+1)) {
 		return s[:max]
 	}
 	// The window may end mid-cluster; counting code points alone could

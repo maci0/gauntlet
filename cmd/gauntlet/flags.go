@@ -353,23 +353,18 @@ func parseSeed(v string) (uint64, error) {
 // float is 0, so an explicit 0 stays paired and means unlimited at the
 // runner, exactly as the help states.
 func parseUsageLimit(v string) (float64, error) {
-	if strings.Contains(v, "_") {
-		return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
-	}
 	trimmed := strings.TrimSpace(v)
 	lowered := strings.ToLower(trimmed)
-	if strings.HasPrefix(lowered, "0x") || strings.HasPrefix(lowered, "+0x") || strings.HasPrefix(lowered, "-0x") {
-		return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
-	}
-	n, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil {
+	if !strings.Contains(v, "_") &&
+		!strings.HasPrefix(lowered, "0x") && !strings.HasPrefix(lowered, "+0x") && !strings.HasPrefix(lowered, "-0x") {
+		n, err := strconv.ParseFloat(trimmed, 64)
 		// A range error still yields a value (0 or ±Inf); the range check
 		// in resolveUsage judges it, so only a syntax error is refused here.
-		if !errors.Is(err, strconv.ErrRange) {
-			return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
+		if err == nil || errors.Is(err, strconv.ErrRange) {
+			return n, nil
 		}
 	}
-	return n, nil
+	return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
 }
 
 // Flag defaults the documentation quotes. They live here so docs/CLI.md, the
@@ -932,39 +927,41 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 				return nil, fmt.Errorf("--%s requires 'gauntlet %s'", req.flag, req.cmd)
 			}
 		}
-		// A second --restore is a mistake, not a choice: the last one would win
-		// and the id the first named would be restored by nobody. The rule
-		// --bin and --agent-cmd hold themselves to, for the same reason.
-		if o.command == "runs" && raw.restore.n > 1 {
-			return nil, errors.New("--restore given more than once: want one run id")
-		}
-		// An empty --restore is a named restore of nothing: cmdRuns dispatches
-		// on restoreRun != "", so --restore= would silently list instead of
-		// restoring, the opposite of what was asked for.
-		if o.command == "runs" && isFlagSet(fs, "restore") && o.restoreRun == "" {
-			return nil, errors.New("--restore is empty: want one run id")
-		}
-		// --restore replaces the listing, so a page or a field projection has
-		// nothing to apply to. Leaving them set would validate the names and
-		// then print the restore document as if the projection had happened.
-		if o.command == "runs" && isFlagSet(fs, "restore") {
-			for _, f := range []string{"fields", "offset", "limit"} {
-				if isFlagSet(fs, f) {
-					return nil, fmt.Errorf("--%s does not apply with --restore", f)
+		if o.command == "runs" {
+			// A second --restore is a mistake, not a choice: the last one would win
+			// and the id the first named would be restored by nobody. The rule
+			// --bin and --agent-cmd hold themselves to, for the same reason.
+			if raw.restore.n > 1 {
+				return nil, errors.New("--restore given more than once: want one run id")
+			}
+			// An empty --restore is a named restore of nothing: cmdRuns dispatches
+			// on restoreRun != "", so --restore= would silently list instead of
+			// restoring, the opposite of what was asked for.
+			// --restore replaces the listing, so a page or a field projection has
+			// nothing to apply to. Leaving them set would validate the names and
+			// then print the restore document as if the projection had happened.
+			if isFlagSet(fs, "restore") {
+				if o.restoreRun == "" {
+					return nil, errors.New("--restore is empty: want one run id")
+				}
+				for _, f := range []string{"fields", "offset", "limit"} {
+					if isFlagSet(fs, f) {
+						return nil, fmt.Errorf("--%s does not apply with --restore", f)
+					}
 				}
 			}
-		}
-		if o.command == "runs" && isFlagSet(fs, "fields") {
-			if !o.wantsJSON() {
-				return nil, errors.New("--fields requires --json or --output json")
+			if isFlagSet(fs, "fields") {
+				if !o.wantsJSON() {
+					return nil, errors.New("--fields requires --json or --output json")
+				}
+				if len(raw.fields) == 0 {
+					return nil, errors.New("--fields is empty")
+				}
+				if err := checkSummaryFields(raw.fields); err != nil {
+					return nil, err
+				}
+				o.fields = append([]string(nil), raw.fields...)
 			}
-			if len(raw.fields) == 0 {
-				return nil, errors.New("--fields is empty")
-			}
-			if err := checkSummaryFields(raw.fields); err != nil {
-				return nil, err
-			}
-			o.fields = append([]string(nil), raw.fields...)
 		}
 	}
 	if err := rejectStrayFlags(o, fs, raw.showVersion); err != nil {
@@ -1444,13 +1441,7 @@ func (o *options) needsAgents() bool {
 	if o.showPrompt != "" {
 		return false
 	}
-	if o.list && !o.suggest {
-		return false
-	}
-	if o.list && o.suggestAgent != nil && o.suggestAgent.Tool == evidence.AgentName {
-		return false
-	}
-	return true
+	return !o.list || (o.suggest && (o.suggestAgent == nil || o.suggestAgent.Tool != evidence.AgentName))
 }
 
 // subcommandFlags names the flags each subcommand actually reads, on top of
@@ -1777,16 +1768,19 @@ func peelShowRunExtra(fs *flag.FlagSet, argv []string) (id string, rest, extra [
 	return id, rest, extra
 }
 
-func unknownCommand(name string) error {
-	hint := ""
-	// The same ceiling helpTopic and the flag hint use: the shared fuzzy
-	// limit alone turns "doc" into "pick" and "xyz" into "web", guesses
-	// at words the reader did not half-write.
-	if c := fuzzy.ClosestWithin(name, commandNames, typoDistance(name)); c != "" {
-		hint = fmt.Sprintf(" (did you mean %q?)", c)
+// closestHint returns a " (did you mean ...?)" suffix when word is within
+// typoDistance of a candidate. The shared fuzzy limit alone turns "doc" into
+// "pick" and "xyz" into "web", guesses at words the reader did not half-write.
+func closestHint(word string, candidates []string) string {
+	if c := fuzzy.ClosestWithin(word, candidates, typoDistance(word)); c != "" {
+		return fmt.Sprintf(" (did you mean %q?)", c)
 	}
+	return ""
+}
+
+func unknownCommand(name string) error {
 	return fmt.Errorf("unknown command: %q%s (try: %s)",
-		name, hint, strings.Join(commandNames, ", "))
+		name, closestHint(name, commandNames), strings.Join(commandNames, ", "))
 }
 
 // checkHelpTopics refuses a leftover word after `help` or -h that names no
@@ -1824,12 +1818,8 @@ func helpTopic(word string) error {
 	if slices.Contains(commandNames, word) {
 		return nil
 	}
-	hint := ""
-	if c := fuzzy.ClosestWithin(word, commandNames, typoDistance(word)); c != "" {
-		hint = fmt.Sprintf(" (did you mean %q?)", c)
-	}
 	return fmt.Errorf("no help topic: %q%s (topics: %s)",
-		word, hint, strings.Join(commandNames, ", "))
+		word, closestHint(word, commandNames), strings.Join(commandNames, ", "))
 }
 
 // flagSpelling matches the flag name in each message the flag package writes

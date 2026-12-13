@@ -85,91 +85,61 @@ func (m *model) View() string {
 	f := frameTable()
 	edge := frameEdge(f, max(inner+2, 1))
 	titlePF := pal[paletteTitle]
-	writeTitle := func(writeBody func(*strings.Builder) int, fallback func() string) {
-		if rowsWritten >= content {
-			return
+	writeEdge := func(start, end string) {
+		if rowsWritten < content {
+			out.WriteString(start)
+			out.WriteString(edge)
+			out.WriteString(end)
+			out.WriteByte('\n')
+			rowsWritten++
 		}
-		if titlePF.ok {
-			out.WriteString(titlePF.open)
-			tw := writeBody(&out)
-			out.WriteString(titlePF.reset)
-			if gap := m.w - tw; gap > 0 {
-				out.WriteString(spaces(gap))
+	}
+	writePanel := func(writeBody func(*strings.Builder) int, fallback func() string, writeRows func(int) int) {
+		if rowsWritten < content {
+			if titlePF.ok {
+				out.WriteString(titlePF.open)
+				tw := writeBody(&out)
+				out.WriteString(titlePF.reset)
+				writeSpaces(&out, m.w-tw)
+			} else {
+				titleRow := panelTitleRow(fallback(), inner)
+				out.WriteString(titleRow)
+				writeSpaces(&out, m.w-cellWidth(titleRow))
 			}
 			out.WriteByte('\n')
 			rowsWritten++
-			return
 		}
-		titleRow := panelTitleRow(fallback(), inner)
-		out.WriteString(titleRow)
-		if gap := m.w - cellWidth(titleRow); gap > 0 {
-			out.WriteString(spaces(gap))
-		}
-		out.WriteByte('\n')
-		rowsWritten++
-	}
-	writeTopEdge := func() {
+		writeEdge(f.topStart, f.topEnd)
 		if rowsWritten < content {
-			out.WriteString(f.topStart)
-			out.WriteString(edge)
-			out.WriteString(f.topEnd)
-			out.WriteByte('\n')
-			rowsWritten++
+			rowsWritten += writeRows(content - rowsWritten)
 		}
-	}
-	writeBotEdge := func() {
-		if rowsWritten < content {
-			out.WriteString(f.bottomStart)
-			out.WriteString(edge)
-			out.WriteString(f.bottomEnd)
-			out.WriteByte('\n')
-			rowsWritten++
-		}
+		writeEdge(f.bottomStart, f.bottomEnd)
 	}
 
 	// Activity panel: streamed straight into out with no intermediate row slice.
-	writeTitle(
+	writePanel(
 		func(b *strings.Builder) int { return m.writeActivityTitle(b, key, &pal) },
 		m.activityTitle,
+		func(rem int) int { return writeChartPanelRows(&out, f, m.activity, inner, actH, rem) },
 	)
-	writeTopEdge()
-	if rowsWritten < content {
-		rowsWritten += writeChartPanelRows(&out, f, m.activity, inner, actH, content-rowsWritten)
-	}
-	writeBotEdge()
-
 	// Agents (lanes) panel.
-	writeTitle(
+	writePanel(
 		func(b *strings.Builder) int { return m.writeLanesTitle(b, &pal, inner) },
 		func() string { return m.lanesTitle(inner) },
+		func(rem int) int { return m.writeLanesPanelRows(&out, f, hues, &pal, inner, laneH, rem) },
 	)
-	writeTopEdge()
-	if rowsWritten < content {
-		rowsWritten += m.writeLanesPanelRows(&out, f, hues, &pal, inner, laneH, content-rowsWritten)
-	}
-	writeBotEdge()
-
 	// Reviews grid panel.
-	writeTitle(
+	writePanel(
 		func(b *strings.Builder) int { return m.writeGridTitle(b, &pal, inner) },
 		func() string { return m.gridTitle(inner) },
+		func(rem int) int { return m.writeGridPanelRows(&out, f, hues, &pal, inner, gridH, rem) },
 	)
-	writeTopEdge()
-	if rowsWritten < content {
-		rowsWritten += m.writeGridPanelRows(&out, f, hues, &pal, inner, gridH, content-rowsWritten)
-	}
-	writeBotEdge()
-
 	// Feed panel.
-	writeTitle(
+	writePanel(
 		func(b *strings.Builder) int { return m.writeFeedTitle(b, &pal, inner) },
 		func() string { return m.feedTitle(inner) },
+		func(rem int) int { return m.writeFeedPanelRows(&out, f, hues, &pal, inner, feedH, rem) },
 	)
-	writeTopEdge()
-	if rowsWritten < content {
-		rowsWritten += m.writeFeedPanelRows(&out, f, hues, &pal, inner, feedH, content-rowsWritten)
-	}
-	writeBotEdge()
 
 	// The frame is exactly h rows: the footer owns the last one, and content
 	// is padded or cut to fit above it. Letting the body decide the height is
@@ -389,9 +359,7 @@ func (m *model) writeHeader(out *strings.Builder, pal *[paletteStyleCount]plainF
 		}
 	}
 
-	if gap := m.w - leftW - rightW; gap > 0 {
-		out.WriteString(spaces(gap))
-	}
+	writeSpaces(out, m.w-leftW-rightW)
 	writePaletteBytesWith(out, pal, paletteDim, loopBytes)
 	out.WriteString("  ")
 	writePaletteBytesWith(out, pal, paletteValue, durBytes)
@@ -499,18 +467,13 @@ func (m *model) writeActivityTitle(b *strings.Builder, key profileKey, pal *[pal
 	valStart := len(marker)
 	cur := 0.0
 	if m.outputSeen {
-		if len(m.activity) > 0 {
+		if len(m.activity) > 0 && m.activity[len(m.activity)-1] > 0 {
 			cur = m.activity[len(m.activity)-1]
-			if cur <= 0 {
-				marker = append(marker, '0')
-			} else {
-				marker = appendRate(marker, cur)
-			}
+			marker = appendRate(marker, cur)
 		} else {
-			// Output has arrived and the sampler has not filled a slot yet:
-			// the run a frame old, or one whose first second held no line.
-			// Zero is the honest reading for both, and the empty chart below
-			// already says no history has been drawn.
+			// Output has arrived and the sampler has not filled a slot yet (or
+			// sampled zero): zero is the honest reading, and the empty chart
+			// below already says no history has been drawn.
 			marker = append(marker, '0')
 		}
 	} else {
@@ -557,23 +520,22 @@ func (m *model) lanesTitle(w int) string {
 }
 
 func (m *model) writeLanesTitle(b *strings.Builder, pal *[paletteStyleCount]plainFormat, w int) int {
+	b.WriteString("AGENTS")
 	if m.cfg.Timeout <= 0 {
-		b.WriteString("AGENTS")
 		return len("AGENTS")
 	}
 	var durBuf [40]byte
 	seg := humanize.AppendDuration(append(durBuf[:0], "timeout "...), m.cfg.Timeout)
 	if len("AGENTS")+2+len(seg) <= w {
-		b.WriteString("AGENTS  ")
+		b.WriteString("  ")
 		writePaletteBytesWith(b, pal, paletteDim, seg)
 		return len("AGENTS") + 2 + len(seg)
 	}
 	if len("AGENTS")+3 <= w {
-		b.WriteString("AGENTS  ")
+		b.WriteString("  ")
 		writePaletteWith(b, pal, paletteFaint, "…")
 		return len("AGENTS") + 3
 	}
-	b.WriteString("AGENTS")
 	return len("AGENTS")
 }
 
@@ -605,16 +567,11 @@ func laneColumns(w, dirs int) (nameW, revW, meterW, elapsedW, statsW int) {
 func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel string, hueEntry *styledEntry, pal *[paletteStyleCount]plainFormat, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, w int, timeoutSecs float64, still bool, durBuf, doneBuf []byte) int {
 	if l.labelASCII && len(cleanLabel) <= nameW {
 		writeStyledEntryPlain(out, hueEntry, cleanLabel)
-		if gap := nameW - len(cleanLabel); gap > 0 {
-			out.WriteString(spaces(gap))
-		}
+		writeSpaces(out, nameW-len(cleanLabel))
 	} else {
 		trimmedLabel := trim(cleanLabel, nameW)
-		labelW := cellWidthUpTo(trimmedLabel, nameW)
 		writeStyledEntry(out, hueEntry, trimmedLabel)
-		if gap := nameW - labelW; gap > 0 {
-			out.WriteString(spaces(gap))
-		}
+		writeSpaces(out, nameW-cellWidthUpTo(trimmedLabel, nameW))
 	}
 	out.WriteByte(' ')
 
@@ -635,16 +592,11 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 		}
 		if visibleASCII(name) && len(name) <= revW {
 			writePalettePlain(out, pal, paletteValue, name)
-			if gap := revW - len(name); gap > 0 {
-				out.WriteString(spaces(gap))
-			}
+			writeSpaces(out, revW-len(name))
 		} else {
 			trimmedRev := trim(name, revW)
-			revTextW := cellWidthUpTo(trimmedRev, revW)
 			writePaletteWith(out, pal, paletteValue, trimmedRev)
-			if gap := revW - revTextW; gap > 0 {
-				out.WriteString(spaces(gap))
-			}
+			writeSpaces(out, revW-cellWidthUpTo(trimmedRev, revW))
 		}
 		out.WriteByte(' ')
 		writeMeterEntry(out, pal, frac, meterW, hueEntry)
@@ -652,26 +604,19 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 		durBytes := humanize.AppendDuration(durBuf[:0], elapsed)
 		if len(durBytes) <= elapsedW {
 			writePaletteBytesPlain(out, pal, paletteDim, durBytes)
-			if gap := elapsedW - len(durBytes); gap > 0 {
-				out.WriteString(spaces(gap))
-			}
+			writeSpaces(out, elapsedW-len(durBytes))
 		} else {
 			dur := trim(string(durBytes), elapsedW)
-			durW := cellWidthUpTo(dur, elapsedW)
 			writePaletteWith(out, pal, paletteDim, dur)
-			if gap := elapsedW - durW; gap > 0 {
-				out.WriteString(spaces(gap))
-			}
+			writeSpaces(out, elapsedW-cellWidthUpTo(dur, elapsedW))
 		}
 	} else {
 		writePalettePlain(out, pal, paletteDim, "idle")
-		if gap := revW - 4; gap > 0 {
-			out.WriteString(spaces(gap))
-		}
+		writeSpaces(out, revW-4)
 		out.WriteByte(' ')
 		writePalettePlain(out, pal, paletteTrack, meterTrackRun(meterW))
 		out.WriteByte(' ')
-		out.WriteString(spaces(elapsedW))
+		writeSpaces(out, elapsedW)
 	}
 	out.WriteString("  ")
 
@@ -679,9 +624,7 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 	doneBytes := strconv.AppendInt(doneBuf[:0], int64(l.done), 10)
 	if len(doneBytes)+len(" done") <= statW {
 		statLineW, dropped := writeLaneStats(out, m, l, hueEntry, pal, statW, still, doneBytes)
-		if gap := statCol - statLineW; gap > 0 {
-			out.WriteString(spaces(gap))
-		}
+		writeSpaces(out, statCol-statLineW)
 		rowW += max(statLineW, statCol)
 		if !dropped {
 			if sparkW := statW - statCol; sparkW > 4 {
@@ -708,10 +651,7 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 // directly into out, each terminated by '\n', avoiding intermediate row
 // strings and slice allocations on every dashboard frame.
 func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
-	if innerH < 0 {
-		innerH = 0
-	}
-	limit := min(innerH, maxRows)
+	limit := min(max(innerH, 0), maxRows)
 	if limit <= 0 {
 		return 0
 	}
@@ -767,9 +707,7 @@ func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *h
 			}
 			rowW := m.writeLaneBody(out, l, cleanLabel, hueEntry, pal, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, innerW, timeoutSecs, still, durBuf[:0], doneBuf[:0])
 			if f != nil {
-				if gap := innerW - rowW; gap > 0 {
-					out.WriteString(spaces(gap))
-				}
+				writeSpaces(out, innerW-rowW)
 				out.WriteString(f.right)
 				out.WriteByte('\n')
 			}
@@ -794,9 +732,7 @@ func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *h
 		if len(moreBytes) <= innerW {
 			writePaletteBytesPlain(out, pal, paletteFaint, moreBytes)
 			if f != nil {
-				if gap := innerW - len(moreBytes); gap > 0 {
-					out.WriteString(spaces(gap))
-				}
+				writeSpaces(out, innerW-len(moreBytes))
 			}
 		} else {
 			writePaletteBytesPlain(out, pal, paletteFaint, moreBytes[:innerW])
@@ -847,17 +783,22 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 	writePaletteBytesPlain(b, pal, paletteValue, doneBytes)
 	writePalettePlain(b, pal, paletteDim, " done")
 	outW := len(doneBytes) + len(" done")
+	fit := func(segW int) bool {
+		if outW+2+segW > w {
+			return false
+		}
+		b.WriteString("  ")
+		outW += 2 + segW
+		return true
+	}
 
 	var numBuf [40]byte
 	failBytes := strconv.AppendInt(numBuf[:0], int64(l.failed), 10)
-	failW := len(failBytes) + len(" fail")
-	if outW+2+failW > w {
+	if !fit(len(failBytes) + len(" fail")) {
 		return outW, true
 	}
-	b.WriteString("  ")
 	writePaletteBytesPlain(b, pal, failStyle, failBytes)
 	writePalettePlain(b, pal, paletteDim, " fail")
-	outW += 2 + failW
 
 	// A count is shown once one was reported, by the finished reviews or by
 	// the running one. An agent that reports only at the end of a turn has
@@ -865,24 +806,18 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 	// measurement of nothing.
 	if l.tokens > 0 || l.liveReported {
 		tokBytes := humanize.AppendCount(numBuf[:0], boundedToken(l.tokens, l.liveTokens))
-		segW := len(tokBytes) + len(" tok")
-		if outW+2+segW > w {
+		if !fit(len(tokBytes) + len(" tok")) {
 			return outW, true
 		}
-		b.WriteString("  ")
 		writePaletteBytesPlain(b, pal, paletteDim, tokBytes)
 		writePalettePlain(b, pal, paletteDim, " tok")
-		outW += 2 + segW
 	}
 	if l.tokenRate > 0 {
 		rb := append(appendRate(numBuf[:0], l.tokenRate), "/s"...)
-		segW := len(rb)
-		if outW+2+segW > w {
+		if !fit(len(rb)) {
 			return outW, true
 		}
-		b.WriteString("  ")
 		writeStyledEntryBytesPlain(b, hueEntry, rb)
-		outW += 2 + segW
 	}
 	// The sparkline drawn past these counters is the lane's output rate as a
 	// shape. The figure here is the same reading in text, so the trace is not
@@ -891,30 +826,23 @@ func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styled
 	// the reasoning share, which is a share of a total rather than a rate.
 	if l.lineRate > 0 {
 		lb := append(appendRate(numBuf[:0], l.lineRate), " lines/s"...)
-		segW := len(lb)
-		if outW+2+segW > w {
+		if !fit(len(lb)) {
 			return outW, true
 		}
-		b.WriteString("  ")
 		writePaletteBytesPlain(b, pal, paletteDim, lb)
-		outW += 2 + segW
 	}
 	// Reasoning: the share of output the model spent before writing anything,
 	// and a marker while it is still spending it. It is drawn subordinate to
 	// the counters, so it is the first one a narrow pane gives up.
 	if t := boundedToken(l.thinkTokens, l.liveThinking); t > 0 {
-		glyph := thinkGlyphStill(m.now, l.lastThinkAt, still)
-		tb := append(numBuf[:0], glyph...)
+		tb := append(numBuf[:0], thinkGlyphStill(m.now, l.lastThinkAt, still)...)
 		tb = append(tb, ' ')
 		cntStart := len(tb)
 		tb = humanize.AppendCount(tb, t)
-		segW := 1 + 1 + (len(tb) - cntStart) // 1-cell glyph + space + ASCII count
-		if outW+2+segW > w {
+		if !fit(2 + (len(tb) - cntStart)) { // 1-cell glyph + space + ASCII count
 			return outW, true
 		}
-		b.WriteString("  ")
 		writePaletteBytesPlain(b, pal, paletteThink, tb)
-		outW += 2 + segW
 	}
 	return outW, false
 }
@@ -1160,30 +1088,45 @@ func (m *model) writeGridTitle(b *strings.Builder, pal *[paletteStyleCount]plain
 	return dw
 }
 
+func fitJoined(segs []string, gap, ellipsis string, w int) (string, int) {
+	outW := cellWidth(segs[0])
+	if len(segs) == 1 {
+		return segs[0], outW
+	}
+	var b strings.Builder
+	b.Grow(len(segs[0]) * len(segs))
+	b.WriteString(segs[0])
+	gapW := cellWidth(gap)
+	dropped := false
+	for _, s := range segs[1:] {
+		sw := cellWidth(s)
+		if outW+gapW+sw > w {
+			dropped = true
+			break
+		}
+		b.WriteString(gap)
+		b.WriteString(s)
+		outW += gapW + sw
+	}
+	if dropped {
+		ew := cellWidth(ellipsis)
+		if outW+gapW+ew <= w {
+			b.WriteString(gap)
+			b.WriteString(ellipsis)
+			outW += gapW + ew
+		}
+	}
+	return b.String(), outW
+}
+
 // fitTitle lays a panel title's segments on one row, dropping whole ones from
 // the right and marking what went. A title cut mid-word ("3 lin…") names a
 // reading that does not exist, and the panels a narrow terminal squeezes are
 // the ones carrying the most state, so the least important segment goes before
 // any word is broken. The first segment always stays: it is the panel's name.
 func fitTitle(segs []string, w int) string {
-	var b strings.Builder
-	b.Grow(len(segs[0]))
-	b.WriteString(segs[0])
-	dw := cellWidth(segs[0])
-	for _, s := range segs[1:] {
-		sw := cellWidth(s)
-		if dw+2+sw > w {
-			if dw+3 <= w {
-				b.WriteString("  ")
-				b.WriteString(renderPalette(paletteFaint, "…"))
-			}
-			return b.String()
-		}
-		b.WriteString("  ")
-		b.WriteString(s)
-		dw += 2 + sw
-	}
-	return b.String()
+	s, _ := fitJoined(segs, "  ", renderPalette(paletteFaint, "…"), w)
+	return s
 }
 
 func (m *model) writeGridCell(out *strings.Builder, name string, cellW int, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, countBuf []byte) int {
@@ -1232,49 +1175,34 @@ func (m *model) writeGridCell(out *strings.Builder, name string, cellW int, hues
 		writePaletteBytesPlain(out, pal, paletteFaint, countBytes)
 	}
 	visW := 2 + nameW + countW
-	if gap := cellW - visW; gap > 0 {
-		out.WriteString(spaces(gap))
-		return cellW
-	}
-	return visW
+	writeSpaces(out, cellW-visW)
+	return max(cellW, visW)
 }
 
 func writeGridMoreCell(out *strings.Builder, hidden, cellW int, pal *[paletteStyleCount]plainFormat, buf []byte) int {
 	moreBytes := append(strconv.AppendInt(append(buf[:0], '+'), int64(hidden), 10), " more"...)
 	maxW := cellW - 2
 	if maxW <= 0 {
-		if cellW > 0 {
-			out.WriteString(spaces(cellW))
-			return cellW
-		}
-		return 0
+		writeSpaces(out, cellW)
+		return max(cellW, 0)
 	}
-	if len(moreBytes) <= maxW {
+	tw := len(moreBytes)
+	if tw <= maxW {
 		writePaletteBytesPlain(out, pal, paletteFaint, moreBytes)
-		if gap := cellW - len(moreBytes); gap > 0 {
-			out.WriteString(spaces(gap))
-			return cellW
-		}
-		return len(moreBytes)
+	} else {
+		trimmed := trim(string(moreBytes), maxW)
+		tw = cellWidthUpTo(trimmed, maxW)
+		writePaletteWith(out, pal, paletteFaint, trimmed)
 	}
-	trimmed := trim(string(moreBytes), maxW)
-	tw := cellWidthUpTo(trimmed, maxW)
-	writePaletteWith(out, pal, paletteFaint, trimmed)
-	if gap := cellW - tw; gap > 0 {
-		out.WriteString(spaces(gap))
-		return cellW
-	}
-	return tw
+	writeSpaces(out, cellW-tw)
+	return max(cellW, tw)
 }
 
 // writeGridPanelRows writes up to min(innerH, maxRows) framed review-grid rows
 // directly into out, each terminated by '\n', avoiding intermediate row
 // strings and slice allocations on every dashboard frame.
 func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
-	if innerH < 0 {
-		innerH = 0
-	}
-	limit := min(innerH, maxRows)
+	limit := min(max(innerH, 0), maxRows)
 	if limit <= 0 {
 		return 0
 	}
@@ -1306,9 +1234,7 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hu
 		}
 		closeRow := func() {
 			if f != nil {
-				if gap := innerW - rowW; gap > 0 {
-					out.WriteString(spaces(gap))
-				}
+				writeSpaces(out, innerW-rowW)
 				out.WriteString(f.right)
 				out.WriteByte('\n')
 			}
@@ -1623,10 +1549,7 @@ func (m *model) writeFeedLineFull(out *strings.Builder, l *feedLine, hues *hueSt
 // directly into out, each terminated by '\n', avoiding intermediate row
 // strings and slice allocations on every dashboard frame.
 func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, innerW, innerH, maxRows int) int {
-	if innerH < 0 {
-		innerH = 0
-	}
-	limit := min(innerH, maxRows)
+	limit := min(max(innerH, 0), maxRows)
 	if limit <= 0 {
 		return 0
 	}
@@ -1646,9 +1569,7 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hu
 		if visibleASCII(msg) && len(msg) <= innerW {
 			out.WriteString(f.left)
 			writePaletteWith(out, pal, paletteFaint, msg)
-			if gap := innerW - len(msg); gap > 0 {
-				out.WriteString(spaces(gap))
-			}
+			writeSpaces(out, innerW-len(msg))
 			out.WriteString(f.right)
 			out.WriteByte('\n')
 		} else {
@@ -1686,9 +1607,7 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hu
 			}
 			visW := m.writeFeedLineASCII(out, l, hues, pal, innerW, prefixW, markW, repBuf[:0])
 			if f != nil {
-				if gap := innerW - visW; gap > 0 {
-					out.WriteString(spaces(gap))
-				}
+				writeSpaces(out, innerW-visW)
 				out.WriteString(f.right)
 				out.WriteByte('\n')
 			}
@@ -1892,12 +1811,8 @@ func (m *model) writeFooter(out *strings.Builder, hues *hueStyleTable, pal *[pal
 	var pctBuf [40]byte
 	var pctBytes []byte
 	if m.cfg.Budget > 0 {
-		budgetFrac = m.now.Sub(m.cfg.Started).Seconds() / m.cfg.Budget.Seconds()
-		pctNum := int64(clamp01(budgetFrac)*100 + 0.5)
-		if budgetFrac >= 1 {
-			budgetOver = true
-			pctNum = int64(min(budgetFrac, 1e15)*100 + 0.5)
-		}
+		var pctNum int64
+		budgetFrac, pctNum, budgetOver = budgetReading(m.now.Sub(m.cfg.Started), m.cfg.Budget)
 		pb := strconv.AppendInt(pctBuf[:0], pctNum, 10)
 		if budgetOver {
 			pb = append(pb, "% over"...)
@@ -1911,14 +1826,12 @@ func (m *model) writeFooter(out *strings.Builder, hues *hueStyleTable, pal *[pal
 	}
 
 	if nSegs == 0 || room <= 0 {
-		if gap := m.w - legendW; gap >= 1 {
-			out.WriteString(spaces(gap))
-		}
+		writeSpaces(out, m.w-legendW)
 		return
 	}
 	if widths[0] > room {
 		if gap := m.w - legendW - 1; gap >= 1 {
-			out.WriteString(spaces(gap))
+			writeSpaces(out, gap)
 			writePaletteWith(out, pal, paletteFaint, "…")
 		}
 		return
@@ -1943,7 +1856,7 @@ func (m *model) writeFooter(out *strings.Builder, hues *hueStyleTable, pal *[pal
 	if gap < 1 {
 		return
 	}
-	out.WriteString(spaces(gap))
+	writeSpaces(out, gap)
 	for i := range keep {
 		if i > 0 {
 			out.WriteString("  ")
@@ -1964,11 +1877,11 @@ func (m *model) writeFooter(out *strings.Builder, hues *hueStyleTable, pal *[pal
 		case footerSegBudget:
 			writeMeterEntry(out, pal, budgetFrac, 10, &hues.heat[heatIndex(budgetFrac)])
 			writePalettePlain(out, pal, paletteDim, " budget ")
+			pctStyle := paletteValue
 			if budgetOver {
-				writePaletteBytesWith(out, pal, paletteWarn, pctBytes)
-			} else {
-				writePaletteBytesWith(out, pal, paletteValue, pctBytes)
+				pctStyle = paletteWarn
 			}
+			writePaletteBytesWith(out, pal, pctStyle, pctBytes)
 		}
 	}
 	if ellipsis {
@@ -2025,37 +1938,19 @@ func fitRightW(segs []string, room int) (string, int) {
 	if len(segs) == 0 || room <= 0 {
 		return "", 0
 	}
-	w := cellWidth(segs[0])
-	if w > room {
+	if cellWidth(segs[0]) > room {
 		s := renderPalette(paletteFaint, "…")
 		return s, cellWidth(s)
 	}
-	if len(segs) == 1 {
-		return segs[0], w
+	return fitJoined(segs, "  ", renderPalette(paletteFaint, "…"), room)
+}
+
+func budgetReading(elapsed, budget time.Duration) (frac float64, pct int64, over bool) {
+	frac = elapsed.Seconds() / budget.Seconds()
+	if frac >= 1 {
+		return frac, int64(min(frac, 1e15)*100 + 0.5), true
 	}
-	var b strings.Builder
-	b.Grow(len(segs[0]) * len(segs))
-	b.WriteString(segs[0])
-	dropped := false
-	for _, s := range segs[1:] {
-		sw := cellWidth(s)
-		if w+2+sw > room {
-			dropped = true
-			break
-		}
-		b.WriteString("  ")
-		b.WriteString(s)
-		w += 2 + sw
-	}
-	// The marker needs a column of its own: a run with a budget meter that did
-	// not fit says so rather than letting the line end as if the budget were
-	// the last thing it had to report.
-	if dropped && w+3 <= room {
-		b.WriteString("  ")
-		b.WriteString(renderPalette(paletteFaint, "…"))
-		w += 3
-	}
-	return b.String(), w
+	return frac, int64(clamp01(frac)*100 + 0.5), false
 }
 
 // footerReadings is the run's own tally, most important first: the diff, the
@@ -2085,7 +1980,6 @@ func (m *model) footerReadings() []string {
 		}
 	}
 	if m.cfg.Budget > 0 {
-		frac := m.now.Sub(m.cfg.Started).Seconds() / m.cfg.Budget.Seconds()
 		// The bar says how much of the budget is gone, the figure says how
 		// much, in the unit a reader plans against. A bar is a shape and a
 		// hue, which is a reading only some of them can take (SC 1.1.1), and
@@ -2107,13 +2001,10 @@ func (m *model) footerReadings() []string {
 		// is 1e17, past the int32 range a 32-bit build would convert to its
 		// MinInt sentinel, so the over-budget figure is formatted from the
 		// int64 saturation the comment above promises on every word size.
-		pctNum := int64(clamp01(frac)*100 + 0.5)
-		if frac >= 1 {
-			pctNum = int64(min(frac, 1e15)*100 + 0.5)
-		}
+		frac, pctNum, over := budgetReading(m.now.Sub(m.cfg.Started), m.cfg.Budget)
 		pctText := strconv.FormatInt(pctNum, 10)
 		pct := renderPalette(paletteValue, pctText+"%")
-		if frac >= 1 {
+		if over {
 			pct = renderPalette(paletteWarn, pctText+"% over")
 		}
 		segs = append(segs, meter(frac, 10, heatColor(frac))+renderPalette(paletteDim, " budget ")+pct)
@@ -2726,62 +2617,42 @@ func narrowAt(s string, i int) (int, bool) {
 	if n, ok := brailleAt(s, i); ok {
 		return n, true
 	}
+	if i+1 < len(s) && ((s[i] == 0xc2 && s[i+1] == 0xb7) || (s[i] == 0xc3 && s[i+1] == 0x97)) { // '·' or '×'
+		return 2, true
+	}
 	if i+2 >= len(s) || s[i] != 0xe2 {
 		return 0, false
 	}
+	b2 := s[i+2]
+	var ok bool
 	switch s[i+1] {
 	case 0x80:
-		if s[i+2] == 0x93 || s[i+2] == 0x94 || s[i+2] == 0x96 || s[i+2] == 0xa6 {
-			return 3, true
-		}
+		ok = b2 == 0x93 || b2 == 0x94 || b2 == 0x96 || b2 == 0xa6
 	case 0x86:
-		if (s[i+2] >= 0x90 && s[i+2] <= 0x93) || s[i+2] == 0xbb {
-			return 3, true
-		}
-	case 0x8a:
-		if s[i+2] == 0x98 {
-			return 3, true
-		}
+		ok = (b2 >= 0x90 && b2 <= 0x93) || b2 == 0xbb
+	case 0x8a, 0x90:
+		ok = b2 == 0x98
 	case 0x8f:
-		if s[i+2] == 0x8e {
-			return 3, true
-		}
-	case 0x90:
-		if s[i+2] == 0x98 {
-			return 3, true
-		}
+		ok = b2 == 0x8e
 	case 0x91:
-		if s[i+2] == 0x82 {
-			return 3, true
-		}
+		ok = b2 == 0x82
 	case 0x94:
-		if s[i+2] >= 0x80 && s[i+2] <= 0xbf {
-			return 3, true
-		}
+		ok = b2 >= 0x80 && b2 <= 0xbf
 	case 0x96:
-		if s[i+2] == 0xb0 || s[i+2] == 0xb1 || s[i+2] == 0xb8 || s[i+2] == 0xbe {
-			return 3, true
-		}
+		ok = b2 == 0xb0 || b2 == 0xb1 || b2 == 0xb8 || b2 == 0xbe
 	case 0x97:
-		if s[i+2] == 0x86 || s[i+2] == 0x8b || s[i+2] == 0x8c || s[i+2] == 0x8f || (s[i+2] >= 0x90 && s[i+2] <= 0x93) {
-			return 3, true
-		}
+		ok = b2 == 0x86 || b2 == 0x8b || b2 == 0x8c || b2 == 0x8f || (b2 >= 0x90 && b2 <= 0x93)
 	case 0x9a:
-		if s[i+2] == 0xa0 {
-			return 3, true
-		}
+		ok = b2 == 0xa0
 	case 0x9c:
-		if s[i+2] == 0x93 || s[i+2] == 0x97 {
-			return 3, true
-		}
+		ok = b2 == 0x93 || b2 == 0x97
 	case 0x9d:
-		if s[i+2] == 0xaf {
-			return 3, true
-		}
+		ok = b2 == 0xaf
 	case 0xa7:
-		if s[i+2] == 0x96 {
-			return 3, true
-		}
+		ok = b2 == 0x96
+	}
+	if ok {
+		return 3, true
 	}
 	return 0, false
 }
@@ -2826,15 +2697,7 @@ func cellWidthUpTo(s string, w int) int {
 			i++
 		} else if n > w {
 			return w + 1
-		} else if (c == 0xc2 && i+1 < len(s) && s[i+1] == 0xb7) ||
-			(c == 0xc3 && i+1 < len(s) && s[i+1] == 0x97) { // '·' or '×'
-			n++
-			i += 2
-		} else if c == 0xe2 {
-			nb, ok := narrowAt(s, i)
-			if !ok {
-				return lipgloss.Width(s)
-			}
+		} else if nb, ok := narrowAt(s, i); ok {
 			n++
 			i += nb
 		} else {
@@ -2863,10 +2726,7 @@ func spreadW(left string, leftW int, right string, rightW int, w int) string {
 }
 
 func pad(s string, w int) string {
-	if gap := w - cellWidth(s); gap > 0 {
-		return s + spaces(gap)
-	}
-	return s
+	return s + spaces(w-cellWidth(s))
 }
 
 // trim cuts s to at most w terminal cells, ellipsis included, cutting

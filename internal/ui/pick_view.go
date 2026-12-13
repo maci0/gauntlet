@@ -330,13 +330,17 @@ func (p *picker) rowDescription(r row) string {
 // (a command to run, a key to press), and a line that stops mid-word without
 // saying so turns "gauntlet doctor" into a command that does not exist.
 func (p *picker) renderStatus() string {
+	return clipEllipsis(p.statusLine(), p.w)
+}
+
+func (p *picker) statusLine() string {
 	// An armed quit outranks both: until it is answered, the question the
 	// reader has is whether the run is about to be thrown away, and this is
 	// the only line that answers it. It names the key that asked, because
 	// the press that confirms and the one that declines differ with it.
 	if p.quitArmed {
-		return clipEllipsis(renderPalette(paletteWarn,
-			fmt.Sprintf("⚠ %s again to discard the run, %s to keep it", p.quitKey, otherQuitKey(p.quitKey))), p.w)
+		return renderPalette(paletteWarn,
+			fmt.Sprintf("⚠ %s again to discard the run, %s to keep it", p.quitKey, otherQuitKey(p.quitKey)))
 	}
 	if p.enterBlocked {
 		// The reader just pressed enter and nothing launched: say so and
@@ -346,28 +350,25 @@ func (p *picker) renderStatus() string {
 		// contradicted by a stale refusal; any other key clears
 		// enterBlocked in key(), so this only answers the press itself.
 		if why := p.blocked(); why != "" {
-			return clipEllipsis(renderPalette(paletteWarn,
-				fmt.Sprintf("⚠ cannot start yet: %s", why)), p.w)
+			return renderPalette(paletteWarn, "⚠ cannot start yet: "+why)
 		}
 	}
 	if p.boundMsg != "" {
-		return clipEllipsis(p.boundStatus(), p.w)
+		return p.boundStatus()
 	}
+	// A reason the run cannot start outranks the filter line: it is what
+	// makes enter dead, and it does not stop being true because the reader
+	// opened a search. Hiding it behind the filter would let a box with no
+	// agent CLI installed read as a working launcher for as long as the
+	// search was open.
+	why := p.blocked()
 	if p.typing {
-		// A reason the run cannot start outranks the filter line: it is what
-		// makes enter dead, and it does not stop being true because the reader
-		// opened a search. Hiding it behind the filter would let a box with no
-		// agent CLI installed read as a working launcher for as long as the
-		// search was open.
-		if why := p.blockReason(); why != "" {
-			return clipEllipsis(renderPalette(paletteWarn, "⚠ "+why), p.w)
-		}
-		return clipEllipsis(renderPalette(paletteDim, p.hint()), p.w)
+		why = p.blockReason()
 	}
-	if why := p.blocked(); why != "" {
-		return clipEllipsis(renderPalette(paletteWarn, "⚠ "+why), p.w)
+	if why != "" {
+		return renderPalette(paletteWarn, "⚠ "+why)
 	}
-	return clipEllipsis(renderPalette(paletteDim, p.hint()), p.w)
+	return renderPalette(paletteDim, p.hint())
 }
 
 func (p *picker) boundStatus() string {
@@ -520,33 +521,31 @@ const arrowFold = "fold"
 // fitted; the first is always written, since a lone segment that overflows
 // is clipped rather than leaving the line blank.
 func joinSegs(pairs [][2]string, gap string, w int, tight bool) (string, bool) {
-	segs := make([]string, len(pairs))
-	for i, pr := range pairs {
-		segs[i] = pr[0]
-		if tight && pr[1] != "" {
-			segs[i] = pr[1]
-		}
-	}
-	full := strings.Join(segs, gap)
-	if cellWidth(full) <= w {
-		return full, true
-	}
 	// The gap is measured in cells, like the segments: a gap wider than its
 	// byte length (a middle dot, a wide space) would otherwise push a segment
 	// that fits over the line and drop it. Widths are carried as a running
 	// total rather than re-measuring each joined prefix: lipgloss.Width walks
 	// graphemes, so re-joining and re-measuring on every step was O(n^2) in
 	// segments, the same trap footerLegend already avoids.
-	gapW := cellWidth(gap)
-	prefixW := cellWidth(segs[0])
-	for i := 1; i < len(segs); i++ {
-		segW := cellWidth(segs[i])
-		if prefixW+gapW+segW > w {
-			return strings.Join(segs[:i], gap), false
+	var b strings.Builder
+	gapW, outW := cellWidth(gap), 0
+	for i, pr := range pairs {
+		s := pr[0]
+		if tight && pr[1] != "" {
+			s = pr[1]
 		}
-		prefixW += gapW + segW
+		sw := cellWidth(s)
+		if i > 0 {
+			if outW+gapW+sw > w {
+				return b.String(), false
+			}
+			b.WriteString(gap)
+			outW += gapW
+		}
+		b.WriteString(s)
+		outW += sw
 	}
-	return full, true
+	return b.String(), outW <= w
 }
 
 // paneTitle lays a launcher pane's title from its readings, the way the
@@ -570,26 +569,8 @@ const panelBorderColumns = 4
 // "/ fi" names a key that does not exist. It is the small-terminal fallback's
 // version of joinSegs, which does the same over the styled legend.
 func fitSegments(segs []string, gap string, w int) string {
-	// Running width, measured once per segment: re-measuring the accumulated
-	// string per step re-walked every prefix (footerLegend's trap).
-	out, dropped := segs[0], false
-	outW, gapW := cellWidth(out), cellWidth(gap)
-	for _, s := range segs[1:] {
-		sw := cellWidth(s)
-		if outW+gapW+sw > w {
-			dropped = true
-			break
-		}
-		out += gap + s
-		outW += gapW + sw
-	}
-	// What did not fit is marked, the way fitRight and fitTitle mark theirs. A
-	// key row that silently ends at "? help" reads as the whole set of keys, and
-	// help is the one segment a narrow pane is likeliest to lose.
-	if dropped && outW+gapW+1 <= w {
-		out += gap + "…"
-	}
-	return out
+	s, _ := fitJoined(segs, gap, "…", w)
+	return s
 }
 
 // renderNarrow is the fallback for a terminal too small for the panels: the
@@ -1179,7 +1160,7 @@ func (p *picker) runPanel(w, h int) string {
 // spaces a count or a cycle row indents by stay on the row that has them.
 func inertRow(left, note, value string) (string, string) {
 	if note = strings.TrimSpace(note); note != "" {
-		return renderPalette(paletteFaint, left), renderPalette(paletteFaint, note)
+		value = note
 	}
 	return renderPalette(paletteFaint, left), renderPalette(paletteFaint, value)
 }

@@ -87,6 +87,13 @@ type controlReviewResults struct {
 	conflictCount int
 }
 
+func appendCapped[T any](dst *[]T, total *int, item T) {
+	*total++
+	if len(*dst) < controlDetailLimit {
+		*dst = append(*dst, item)
+	}
+}
+
 // reviewControlResults reads the latest retained entries and aggregate counts.
 func (s *Stats) reviewControlResults() (map[string]reviewSummary, map[string]controlReviewResults) {
 	s.mu.Lock()
@@ -103,10 +110,7 @@ func (s *Stats) reviewControlResults() (map[string]reviewSummary, map[string]con
 			changed = true
 		}
 		if res.Status == StatusConflict && res.Branch != "" {
-			entry.conflictCount++
-			if len(entry.conflicts) < controlDetailLimit {
-				entry.conflicts = append(entry.conflicts, res.Branch)
-			}
+			appendCapped(&entry.conflicts, &entry.conflictCount, res.Branch)
 			changed = true
 		}
 		if changed {
@@ -132,10 +136,7 @@ func (r *Runner) addReviewAgentDetails(rows []ControlRow) {
 			}
 			state, until := p.agents[id].state(now)
 			if state == poolEnabled {
-				eligibleCount++
-				if len(eligible) < controlDetailLimit {
-					eligible = append(eligible, controlText(id))
-				}
+				appendCapped(&eligible, &eligibleCount, controlText(id))
 				continue
 			}
 			unavailableCount++
@@ -169,10 +170,7 @@ func (r *Runner) addReviewAgentDetails(rows []ControlRow) {
 		total := 0
 		for _, branch := range branches {
 			if a.merging[branch] == row.ID {
-				total++
-				if len(merges) < controlDetailLimit {
-					merges = append(merges, controlText(branch))
-				}
+				appendCapped(&merges, &total, controlText(branch))
 			}
 		}
 		if total > 0 {

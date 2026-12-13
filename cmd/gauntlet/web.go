@@ -211,6 +211,7 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 	}
 	origin := "http://" + srv.addr
 	url := origin + "/?token=" + token
+	readyLine := "gauntlet web: " + url
 	if opts.wantsJSON() {
 		line, _ := json.Marshal(map[string]any{
 			"origin":           origin,
@@ -218,15 +219,13 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 			"token":            token,
 			"protocol_version": webProtocolVersion,
 		})
-		// The ready line is the contract a script waits for: if no one can
-		// receive it (a closed pipe), serving on would hold the port with
-		// the URL unreachable, so fail the way every other command reports
-		// an unwritable stdout.
-		if _, err := fmt.Fprintln(out, string(line)); err != nil {
-			_ = ln.Close()
-			return failExit("failed", fmt.Sprintf("cannot write the web ready line: %v", err))
-		}
-	} else if _, err := fmt.Fprintf(out, "gauntlet web: %s\n", url); err != nil {
+		readyLine = string(line)
+	}
+	// The ready line is the contract a script waits for: if no one can
+	// receive it (a closed pipe), serving on would hold the port with
+	// the URL unreachable, so fail the way every other command reports
+	// an unwritable stdout.
+	if _, err := fmt.Fprintln(out, readyLine); err != nil {
 		_ = ln.Close()
 		return failExit("failed", fmt.Sprintf("cannot write the web ready line: %v", err))
 	}
@@ -810,22 +809,14 @@ func stripJSComments(src []byte) []byte {
 			}
 			continue
 		case c == '/' && next == '*':
-			j := i + 2
-			for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
-				j++
-			}
-			if j+1 >= len(src) {
+			end, closed := scanBlockComment(src, i)
+			if !closed {
 				// Unterminated: copy the rest verbatim rather than guess.
 				out.Write(src[i:])
 				return out.Bytes()
 			}
-			for k := i; k < j+2; k++ {
-				if src[k] == '\n' {
-					out.WriteByte('\n')
-				}
-			}
-			out.WriteByte(' ')
-			i = j + 2
+			writeNewlinesAndSpace(&out, src[i:end])
+			i = end
 			continue
 		case c == '"' || c == '\'':
 			i = copyJSQuoted(&out, src, i, c)
@@ -949,6 +940,26 @@ flags:
 	return i
 }
 
+func scanBlockComment(src []byte, start int) (int, bool) {
+	j := start + 2
+	for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
+		j++
+	}
+	if j+1 >= len(src) {
+		return len(src), false
+	}
+	return j + 2, true
+}
+
+func writeNewlinesAndSpace(out *bytes.Buffer, seg []byte) {
+	for _, ch := range seg {
+		if ch == '\n' {
+			out.WriteByte('\n')
+		}
+	}
+	out.WriteByte(' ')
+}
+
 // stripCSSComments removes block comments from CSS, keeping biome-ignore
 // directives (the one suppression the shipped file's lint would need).
 // Quoted strings pass through byte-identical, so a comment opener inside
@@ -959,26 +970,18 @@ func stripCSSComments(src []byte) []byte {
 	i := 0
 	for i < len(src) {
 		if src[i] == '/' && i+1 < len(src) && src[i+1] == '*' {
-			j := i + 2
-			for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
-				j++
-			}
-			if j+1 >= len(src) {
+			end, closed := scanBlockComment(src, i)
+			if !closed {
 				out.Write(src[i:])
 				return out.Bytes()
 			}
-			seg := src[i : j+2]
+			seg := src[i:end]
 			if bytes.Contains(seg, []byte("biome-ignore")) {
 				out.Write(seg)
 			} else {
-				for _, ch := range seg {
-					if ch == '\n' {
-						out.WriteByte('\n')
-					}
-				}
-				out.WriteByte(' ')
+				writeNewlinesAndSpace(&out, seg)
 			}
-			i = j + 2
+			i = end
 			continue
 		}
 		if src[i] == '"' || src[i] == '\'' {
@@ -1061,10 +1064,14 @@ func writeWebError(w http.ResponseWriter, status int, msg string) {
 	writeWebEnvelope(w, status, status, msg, nil)
 }
 
-func writeWebEnvelope(w http.ResponseWriter, status, code int, msg string, data any) {
+func writeWebJSONHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
+func writeWebEnvelope(w http.ResponseWriter, status, code int, msg string, data any) {
+	writeWebJSONHeaders(w)
 	body, err := marshalWebEnvelope(code, msg, data)
 	if err != nil {
 		body, _ = marshalWebEnvelope(http.StatusInternalServerError, "response encoding failed", nil)

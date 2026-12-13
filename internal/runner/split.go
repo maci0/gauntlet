@@ -175,17 +175,13 @@ func splitShards(files []string, n int) [][]string {
 				roots = append(roots, u)
 				continue
 			}
-			ext := ""
-			if i := strings.LastIndexByte(u.name, '.'); i > 0 {
-				ext = u.name[i:]
-			}
+			ext := u.name[strings.LastIndexByte(u.name, '.'):]
 			g, ok := groups[ext]
 			if !ok {
-				g = &rootGroup{unit: unit{name: "*"}}
+				g = &rootGroup{unit: unit{name: "*" + ext}}
 				groups[ext] = g
 			}
 			g.unit.files = append(g.unit.files, u.files...)
-			g.unit.name = "*" + ext
 			g.count++
 		}
 		for _, g := range groups {
@@ -233,8 +229,7 @@ func splitShards(files []string, n int) [][]string {
 		// own slice (group builds and copies every run), so no caller
 		// aliases it, and a Concat here copied and allocated the whole
 		// unit slice on every split iteration.
-		units = slices.Insert(units, i, children...)
-		units = slices.Delete(units, i+len(children), i+len(children)+1)
+		units = slices.Replace(units, i, i+1, children...)
 	}
 	slices.SortFunc(units, func(a, b unit) int {
 		return cmp.Or(cmp.Compare(len(b.files), len(a.files)), strings.Compare(a.name, b.name))
@@ -418,6 +413,10 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 		}
 		return clone(cut.shards)
 	}
+	finishCut := func() {
+		endCut(r, key, cut)
+		close(cut.done)
+	}
 	// A previous leader may have published between the cache check
 	// above and this claim (it removes its registry entry only after
 	// storing the cut), so check once more before listing: the
@@ -427,8 +426,7 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 	if shards, cached := r.splits[key]; cached {
 		r.mu.Unlock()
 		cut.shards = shards
-		endCut(r, key, cut)
-		close(cut.done)
+		finishCut()
 		return clone(cut.shards)
 	}
 	r.mu.Unlock()
@@ -443,8 +441,7 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 	defer func() {
 		if p := recover(); p != nil {
 			cut.err = fmt.Errorf("split cut panicked: %v", p)
-			endCut(r, key, cut)
-			close(cut.done)
+			finishCut()
 			panic(p)
 		}
 	}()
@@ -463,8 +460,7 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 		r.splits[key] = cut.shards
 	}
 	r.mu.Unlock()
-	endCut(r, key, cut)
-	close(cut.done)
+	finishCut()
 	if err != nil {
 		return nil, err
 	}
@@ -491,21 +487,21 @@ func (r *Runner) splitScopeFor(lane int, wt *gitx.Worktree) []string {
 // part is empty (fewer parts in the tree than copies) does not run: running it
 // unscoped would overlap the others.
 func (r *Runner) runSplitPart(ctx context.Context, wt *gitx.Worktree, q laneItem, lane int) Result {
+	finish := func(status Status, detail string) Result {
+		res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil), ExitCode: -1,
+			Status: status, Detail: detail}
+		r.publishReviewEnd(res, q.loop, lane, "", "", 1)
+		return res
+	}
 	scope, err := r.splitScope(ctx, wt, q)
 	if err != nil {
 		r.logReview(q.loop, lane, q.review, "Cannot list the tree to split %s: %v", q.review, err)
-		res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil), ExitCode: -1,
-			Status: StatusFail, Detail: "split: cannot list the tree: " + err.Error()}
-		r.publishReviewEnd(res, q.loop, lane, "", "", 1)
-		return res
+		return finish(StatusFail, "split: cannot list the tree: "+err.Error())
 	}
 	if len(scope) == 0 {
 		r.logReview(q.loop, lane, q.review, "Split: %s part %d/%d has no files left, so it does not run",
 			q.review, q.part, q.parts)
-		res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil), ExitCode: -1,
-			Status: StatusSkipped, Detail: fmt.Sprintf("split part %d/%d: no files left", q.part, q.parts)}
-		r.publishReviewEnd(res, q.loop, lane, "", "", 1)
-		return res
+		return finish(StatusSkipped, fmt.Sprintf("split part %d/%d: no files left", q.part, q.parts))
 	}
 	r.logReview(q.loop, lane, q.review, "Split: %s part %d/%d: %s", q.review, q.part, q.parts,
 		strings.Join(scope, ", "))

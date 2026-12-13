@@ -375,17 +375,16 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	if err != nil {
 		return procResult{ExitCode: -1, Err: err}
 	}
+	defer outR.Close()
 	errR, errW, err := os.Pipe()
 	if err != nil {
-		outR.Close()
 		outW.Close()
 		return procResult{ExitCode: -1, Err: err}
 	}
+	defer errR.Close()
 	cmd.Stdout, cmd.Stderr = outW, errW
 	if err := cmd.Start(); err != nil {
-		outR.Close()
 		outW.Close()
-		errR.Close()
 		errW.Close()
 		return procResult{ExitCode: -1, Err: err}
 	}
@@ -403,10 +402,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// Registered so KillAgents can reach this child from the one exit that runs
 	// no defer at all: the force-kill, which leaves through os.Exit.
 	defer trackAgent(cmd)()
-	defer func() {
-		outR.Close()
-		errR.Close()
-	}()
 
 	tail := agent.NewTail(agent.TailBytes)
 	var wg sync.WaitGroup
@@ -467,16 +462,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			usageMu.Unlock()
 			return
 		}
-		grew := false
-		if u.Output > live.Output {
-			live.Output, grew = u.Output, true
-		}
-		if u.Total > live.Total {
-			live.Total, grew = u.Total, true
-		}
-		if u.Thinking > live.Thinking {
-			live.Thinking, grew = u.Thinking, true
-		}
+		next := maxUsage(live, u)
+		grew := next != live
+		live = next
 		snapshot := live
 		if !grew || o.Usage == nil {
 			usageMu.Unlock()
@@ -543,6 +531,16 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 
 	var sinkMu sync.Mutex
+	emitSink := func(l normalize.Line) {
+		if o.Sink == nil {
+			return
+		}
+		deliver(func() {
+			sinkMu.Lock()
+			defer sinkMu.Unlock()
+			o.Sink(l)
+		})
+	}
 	var streamCost streamBilling // owned by the stdout pump
 	var acpCost billingReport    // owned by the ACP goroutine
 	newStreamSink := func(name string) (handle func(line string), flush func()) {
@@ -552,16 +550,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				MaxLinesPerSec: o.MaxLinesPerSec,
 				MaxWidth:       streamLineCols,
 				Now:            o.Now,
-			})
-		}
-		emit := func(l normalize.Line) {
-			if o.Sink == nil {
-				return
-			}
-			deliver(func() {
-				sinkMu.Lock()
-				defer sinkMu.Unlock()
-				o.Sink(l)
 			})
 		}
 		// A stream may deliver its text as fragments, so each stream keeps the
@@ -593,7 +581,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 						Total:    pick(ev.Usage.Total),
 					})
 					if norm != nil {
-						emitStream(ev, norm, emit)
+						emitStream(ev, norm, emitSink)
 					}
 					return
 				}
@@ -611,14 +599,14 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				// headed for a terminal (or a log file) as-is. The cap
 				// still applies: it bounds the frame size a reader's terminal has
 				// to absorb, without rewriting the text.
-				emit(normalize.Line{
+				emitSink(normalize.Line{
 					Text:   normalize.Truncate(normalize.Display(line), streamLineCols),
 					Repeat: 1,
 				})
 				return
 			}
 			for _, l := range norm.Push(line) {
-				emit(l)
+				emitSink(l)
 			}
 		}
 		flush = func() {
@@ -628,12 +616,12 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					tail.WriteLine(ev.Text)
 				}
 				if norm != nil {
-					emitStream(ev, norm, emit)
+					emitStream(ev, norm, emitSink)
 				}
 			}
 			if norm != nil {
 				for _, l := range norm.Flush() {
-					emit(l)
+					emitSink(l)
 				}
 			}
 		}
@@ -658,7 +646,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			emitTool := func(lines []normalize.Line) {
 				for _, line := range lines {
 					line.Kind = normalize.Tool
-					deliver(func() { sinkMu.Lock(); defer sinkMu.Unlock(); o.Sink(line) })
+					emitSink(line)
 				}
 			}
 			progress := func(s string) {
@@ -721,18 +709,10 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			res.Canceled = true
 			res.ExitCode = terminate(cmd, waitErr, o)
 		case <-graceC:
-			runx.KillGroup(cmd, syscall.SIGKILL)
-			killC, stopKill := o.after(killGrace)
-			select {
-			case err := <-waitErr:
-				res.ExitCode = exitCode(cmd, err)
-				if acpErr == nil {
-					res.ExitCode = 0
-				}
-			case <-killC:
-				res.ExitCode = -1
+			res.ExitCode = killAndWait(cmd, waitErr, o)
+			if acpErr == nil && res.ExitCode != -1 {
+				res.ExitCode = 0
 			}
-			stopKill()
 		}
 		stopGrace()
 	case <-timeoutC:
@@ -1017,6 +997,10 @@ func terminate(cmd *exec.Cmd, waitErr <-chan error, o procOpts) int {
 		return exitCode(cmd, err)
 	case <-graceC:
 	}
+	return killAndWait(cmd, waitErr, o)
+}
+
+func killAndWait(cmd *exec.Cmd, waitErr <-chan error, o procOpts) int {
 	runx.KillGroup(cmd, syscall.SIGKILL)
 	killC, stopKill := o.after(killGrace)
 	defer stopKill()

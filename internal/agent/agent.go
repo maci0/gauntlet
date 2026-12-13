@@ -535,11 +535,8 @@ func parseEntry(entry string, add func(Spec)) error {
 		}
 	}
 	if effort != "" {
-		if !takesEffortDef(tool, def, custom) {
-			return fmt.Errorf("%s does not support specifying a reasoning effort: %q", tool, entry)
-		}
-		if !effortRe.MatchString(effort) {
-			return fmt.Errorf("invalid effort in %q: %q (letters, digits, . _ -)", entry, effort)
+		if err := validateEffort(tool, entry, effort, def, custom); err != nil {
+			return err
 		}
 	} else if strings.Contains(entry, "@") {
 		return fmt.Errorf("empty effort after %q in %q", "@", entry)
@@ -550,6 +547,16 @@ func parseEntry(entry string, add func(Spec)) error {
 		return fmt.Errorf("invalid dsh model name: %q (letters, digits, . _ / : -)", model)
 	}
 	add(Spec{Tool: tool, Model: model, Effort: effort})
+	return nil
+}
+
+func validateEffort(tool, label, effort string, def Custom, custom bool) error {
+	if !takesEffortDef(tool, def, custom) {
+		return fmt.Errorf("%s does not support specifying a reasoning effort: %q", tool, label)
+	}
+	if !effortRe.MatchString(effort) {
+		return fmt.Errorf("invalid effort in %q: %q (letters, digits, . _ -)", label, effort)
+	}
 	return nil
 }
 
@@ -618,10 +625,10 @@ func validateSpecDef(spec Spec, def Custom, custom bool) error {
 	if !isBuiltinTool(spec.Tool) && !custom {
 		return fmt.Errorf("unknown tool: %s", spec.Tool)
 	}
-	if spec.Model != "" && !takesModelDef(spec.Tool, def, custom) {
-		return fmt.Errorf("%s does not support specifying a model: %q", spec.Tool, spec.Label())
-	}
 	if spec.Model != "" {
+		if !takesModelDef(spec.Tool, def, custom) {
+			return fmt.Errorf("%s does not support specifying a model: %q", spec.Tool, spec.Label())
+		}
 		if err := validateModel(spec.Model); err != nil {
 			return err
 		}
@@ -630,12 +637,7 @@ func validateSpecDef(spec Spec, def Custom, custom bool) error {
 		}
 	}
 	if spec.Effort != "" {
-		if !takesEffortDef(spec.Tool, def, custom) {
-			return fmt.Errorf("%s does not support specifying a reasoning effort: %q", spec.Tool, spec.Label())
-		}
-		if !effortRe.MatchString(spec.Effort) {
-			return fmt.Errorf("invalid effort in %q: %q (letters, digits, . _ -)", spec.Label(), spec.Effort)
-		}
+		return validateEffort(spec.Tool, spec.Label(), spec.Effort, def, custom)
 	}
 	return nil
 }
@@ -933,15 +935,12 @@ func openCodeV2(parent context.Context, binary, dir string) (bool, error) {
 		return false, fmt.Errorf("cannot determine opencode variant syntax: %w: %s", err, runx.FirstLine(errOut.String()))
 	}
 	help := out.String() + "\n" + errOut.String()
-	v2, recognised := false, true
+	var v2 bool
 	switch {
 	case strings.Contains(help, "provider/model#variant"):
 		v2 = true
 	case strings.Contains(help, "--variant"):
 	default:
-		recognised = false
-	}
-	if !recognised {
 		return false, errors.New("cannot determine opencode variant syntax from run --help")
 	}
 	if keyed {

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -217,13 +216,7 @@ func probeBusySorted(dirs []string, holdLocks bool) (string, []*runner.Lock, err
 			if errors.Is(err, runner.ErrLocked) {
 				err = nil
 			}
-			if holdLocks {
-				return dir, held, err
-			}
-			for _, h := range held {
-				h.Release()
-			}
-			return dir, nil, err
+			return dir, held, err
 		}
 		if holdLocks {
 			held = append(held, lock)
@@ -276,19 +269,13 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	defer releaseHeld()
 	switch {
 	case lerr != nil:
-		msg := fmt.Sprintf("run %s cannot resume: cannot tell whether %s is busy: %v",
-			runID, normalize.Sanitize(normalize.RedactHome(busyDirName)), lerr)
-		fmt.Fprintln(os.Stderr, msg)
 		// The same Acquire failure is a failed command everywhere else. Exit
 		// 75 would tell a script that another instance holds the lock.
-		noteExit("failed", msg, "")
-		return exitFail
+		return failExit("failed", fmt.Sprintf("run %s cannot resume: cannot tell whether %s is busy: %v",
+			runID, normalize.Sanitize(normalize.RedactHome(busyDirName)), lerr))
 	case busyDirName != "":
-		msg := fmt.Sprintf("run %s cannot resume: a gauntlet is running in %s", runID,
-			normalize.Sanitize(normalize.RedactHome(busyDirName)))
-		fmt.Fprintln(os.Stderr, msg)
-		noteExit("locked", msg, "")
-		return exitLocked
+		return failExit("locked", fmt.Sprintf("run %s cannot resume: a gauntlet is running in %s", runID,
+			normalize.Sanitize(normalize.RedactHome(busyDirName))))
 	}
 	if err := os.Chdir(cp.Cwd); err != nil {
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
@@ -438,11 +425,7 @@ func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 		// directory, and a plain sum wraps negative once the total passes
 		// MaxInt, printing a negative unfinished count. The 16MiB read
 		// cap keeps a real file far below it; the ceiling is the guard.
-		if n := len(dh.Pending); pending > math.MaxInt-n {
-			pending = math.MaxInt
-		} else {
-			pending += n
-		}
+		runner.AddSaturating(&pending, len(dh.Pending))
 		raw = append(raw, d)
 	}
 	fuzzy.Sort(raw)
