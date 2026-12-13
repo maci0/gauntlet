@@ -832,6 +832,53 @@ func TestRunsRestoresAPrunedRun(t *testing.T) {
 	}
 }
 
+// A run with a checkpoint on disk is unfinished history `gauntlet resume`
+// may continue, so restoring its pruned journal into the listing would
+// claim it finished while resume is about to re-run its tail. The restore
+// refuses until the checkpoint settles; dropping it re-opens the restore.
+func TestRunsRefusesToRestoreARunWithACheckpoint(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	id := journal.NewRunID(base)
+	keep := journal.NewRunID(base.Add(time.Hour))
+	for i, rid := range []string{id, keep} {
+		j, err := journal.Open(rid, base.Add(time.Duration(i)*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Close(journal.Summary{Start: base, End: base.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := journal.Prune(1); err != nil {
+		t.Fatal(err)
+	}
+	path, err := checkpointPath(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, diagnostic := captureStderrFor(t, func() int {
+		return cmdRuns(io.Discard, report.Palette{}, 10, 0, nil, id, false)
+	})
+	if code == exitOK || !strings.Contains(diagnostic, "checkpoint") {
+		t.Fatalf("restoring over a live checkpoint: exit %d, stderr %q", code, diagnostic)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := cmdRuns(&out, report.Palette{}, 10, 0, nil, id, false); code != exitOK {
+		t.Fatalf("restore after the checkpoint settled: exit %d, want %d", code, exitOK)
+	}
+}
+
 // An index that has been pruned to nothing is exactly the case where the
 // quarantine is the only place the history is, so the recoverable runs are
 // named even with no rows to list: the note and journal path print past the

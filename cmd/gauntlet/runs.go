@@ -554,7 +554,20 @@ func presentSummaries(entries []journal.Summary, fields ...[]string) ([]map[stri
 
 // restoreRun puts a pruned journal back in the listing and says so plainly:
 // a restore that failed has to read as a failure, not as a listing.
+//
+// A run with a checkpoint still on disk is one a crash cut off and
+// `gauntlet resume` can continue: its journal is the record of the reviews
+// it finished, and restoring a pruned copy of it into the listing while
+// the checkpoint stands would list a run as finished history and then
+// re-run its unfinished reviews on resume. Refuse until the checkpoint
+// is settled — resumed to completion (which deletes it) or dropped —
+// so the listing never claims a run resume is about to continue.
 func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) int {
+	if path, err := checkpointPath(runID); err == nil {
+		if _, err := os.Stat(path); err == nil {
+			return failExit("conflict", fmt.Sprintf("run %s has a checkpoint (%s): resume it or let it finish before restoring it to the listing", runID, path))
+		}
+	}
 	if err := journal.Restore(runID); err != nil {
 		switch {
 		case errors.Is(err, journal.ErrNotPruned):

@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/runx"
 	"github.com/maci0/gauntlet/internal/safefile"
 )
@@ -150,6 +151,7 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	// capped: an exclude file belongs in a repository that does not ship one,
 	// and an oversized one is not read whole to look for two short strings.
 	var text string
+	var readErr error
 	if f, fi, err := safefile.OpenRead(path); err == nil {
 		if fi.Size() <= maxExcludeBytes {
 			body, readErr := io.ReadAll(io.LimitReader(f, maxExcludeBytes))
@@ -165,6 +167,8 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("cannot read git exclude file %s: %w", path, err)
+	} else {
+		readErr = err
 	}
 	var missing []string
 	wanted := []string{"/" + worktreeRoot + "/", "/" + LockName}
@@ -177,6 +181,12 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	if len(missing) == 0 {
 		return nil
 	}
+	// Whether this call created the exclude decides the directory sync
+	// below: a file an earlier run left already has its entry recorded,
+	// and only the create pays it. text is empty both when the file was
+	// absent and when it existed empty, so the proof is the read above
+	// having found nothing, not the length.
+	created := errors.Is(readErr, fs.ErrNotExist)
 	f, _, err := safefile.Append(path, 0o644)
 	if err != nil {
 		return err
@@ -187,9 +197,23 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	}
 	_, writeErr := fmt.Fprintf(f, "%s# gauntlet's own scratch: per-review worktrees and the run lock\n%s\n",
 		prefix, strings.Join(missing, "\n"))
-	// The close is where a full disk surfaces on an append that buffered, so
-	// both failures are reported rather than the first one alone.
-	return errors.Join(writeErr, f.Close())
+	// Sync before close so the entries a later run relies on survive the
+	// power cut the close alone would leave in the page cache: an
+	// unrecorded append reads back as a missing exclusion and the scratch
+	// root shows as untracked work in the reviewed tree. The close is
+	// where a full disk surfaces on an append that buffered, so every
+	// failure is reported rather than the first one alone.
+	if writeErr == nil {
+		writeErr = f.Sync()
+	}
+	cerr := f.Close()
+	if cerr != nil {
+		writeErr = errors.Join(writeErr, cerr)
+	}
+	if writeErr == nil && created {
+		writeErr = gauntlethome.SyncDir(filepath.Dir(path))
+	}
+	return writeErr
 }
 
 // lockExclude takes an exclusive lock on a file beside the exclude file and

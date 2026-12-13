@@ -38,6 +38,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- `runs --restore` refuses a run that still has a crash checkpoint
+  on disk: the listing no longer claims that run finished while
+  `resume` is about to continue it. Resume it, or drop the
+  checkpoint, then restore.
+
 ### Added
 
 - A release built with a `VERSION` carrying spaces, a slash, or a doubled dot now refuses before any artifact is written: `release-version` only refused `dev` and the empty default, so `VERSION='1.2.3 -s -w'` interpolated unquoted into `LDFLAGS` and `VERSION='1.2/x'` wrote asset names outside `dist/`. Values stay version-shaped (`0-9A-Za-z.+-`, no `..`, no leading/trailing dot, at most one `+`, and a dot, prerelease `-`, or the bare `ci` the CI dist leg builds), so `1.26.0-rc.1` and `1.44.0+build` still pass. The same pass sorts SBOM components by PURL inside the document constructor rather than relying on the caller, and runs the fetched `staticcheck`/`govulncheck` analyzers on the Makefile's pinned local toolchain (`GOTOOLCHAIN=local` with the pinned GOROOT) instead of downloading a second `go$(GO_VERSION)` toolchain for the analyzer alone.
