@@ -7,7 +7,7 @@ bypassed or auto-approved. This document is the systemic view; individual
 vulnerability findings belong to sec-review and are recorded here only as
 threats.
 
-Last reviewed: 2026-12-12 against commit fcf6e798
+Last reviewed: 2026-12-13 against commit 9c984e1c
 
 ## Risk-ranked summary
 
@@ -350,18 +350,25 @@ bind, token, and host fence rather than the operator's OS account alone.
   locally. A token holder can also change scheduling, add installed agents
   and save presets. Live edits must match the current run ID and directory
   and pass the dashboard and runner checks (`handleWebControls`,
-  `cmd/gauntlet/web_run.go:308-385`): a POST with a missing `runId`,
+  `cmd/gauntlet/web_run.go:328-413`): a POST with a missing `runId`,
   `dir`, or `command.action`, and a GET with a missing or unknown
   `section` (not one of `webControlSections`, `web_run.go:19-30`), are
   refused 400 before the run-state check, so a malformed body is never
-  masked by a 409. The same editor lock serializes the older pause/resume/finish/stop control and the startup-pause transfer (`attach`, `web_run.go:274-300`), and a control aimed at a run that ended mid-request writes only if the gate is still the same launch's.
+  masked by a 409. A well-formed command the finished or still-starting
+  run refuses is 409 (`isWebControlConflict`, `web_run.go:415-431`):
+  the bridge answers `errWebControlsFinished`/`errWebControlsStarting`
+  (`dashboardControls.apply`, `cmd/gauntlet/dashboard_controls.go:51-100`)
+  and the runner's finished refusal is recognized by
+  `ErrControlsFinished` (`internal/runner/control.go:60-74`), while a
+  command the run itself rejects (unknown action, bad value) stays 400.
+  The same editor lock serializes the older pause/resume/finish/stop control and the startup-pause transfer (`attach`, `web_run.go:294-319`), and a control aimed at a run that ended mid-request writes only if the gate is still the same launch's.
   At startup the server also asks the desktop to open the URL (`openBrowser`, `cmd/gauntlet/web.go:302-334`): argv exec with no shell, the URL behind `--`, bounded to 5s, suppressed by `--no-open` or machine-readable output, and the helper is reaped by its deadline goroutine rather than outliving the server. Every completed request is logged to server output as method, matched route pattern (never the raw path or query, so `?token=` never reaches the log), status, and whole milliseconds (`logWebRequest`, `web.go:416-459`, wrapping the mux at `web.go:332`); read routes answer `HEAD` as `GET` without a body (`writeWebJSON`/`writeWebError` via `webIsHead`, `web.go:1069-1075`; `webGetOnly`, `web.go:1090-1096`, refusing other verbs 405 with `Allow: GET, HEAD`), and the events stream answers a `HEAD` probe with its headers and closes rather than holding a subscriber slot (`handleWebCurrentEvents`, `web_run.go:162-220`); static shell and asset serving gzips at or above `webGzipMinBytes` when the client accepts it, the compressed bytes computed once at load in `loadWebFile` (`web.go:724-736`, comments stripped by `webStripComments`, `web.go:753-776`) and served from a `sync.Map` cache in `webGzipped` (`web.go:662-686`; `serveWebFile`, `web.go:1014-1030`). The shell and unknown `/api/` paths sit behind the same fence as the API: `handleWebRoot` (`web.go:588-647`) refuses an unauthenticated asset request 401 before the token exchange on the document, and `handleWebNotFound` answers an unregistered `/api/` path only inside `api()` (`web.go:330,525-528`), so an unauthenticated caller learns neither the shell nor which API paths exist. Every API handler also refuses a labelled cross-site fetch (`Sec-Fetch-Site` other than `same-origin`/`none`) and, on a state-changing method, a declared non-UTF-8 `charset` (415) beside the JSON content type and same-authority `Origin` checks (`api`, `web.go:452-514`). A retried `POST /api/v1/runs` carrying the same `Idempotency-Key` and argv replays the first `202` rather than starting the run twice.
   Export refuses known credential shapes and control characters.
   Both exports use the selected runner's configuration and a literal
   `--dir`. They reject live restrictions the CLI cannot reproduce, including
   route constraints, agent budgets, and paused workers
-  (`copyTo`, `cmd/gauntlet/dashboard_controls.go:140-145`,
-  `effectiveDashboardPreset`, `dashboard_controls.go:147-204`,
+  (`copyTo`, `cmd/gauntlet/dashboard_controls.go:143-148`,
+  `effectiveDashboardPreset`, `dashboard_controls.go:150-207`,
   `ExportControls`, `internal/runner/control_export.go:25-131`).
   `state/checkpoints/<run-id>.json` holds the run's raw argv and
   working directory, because `gauntlet resume` changes to that directory and
@@ -455,7 +462,7 @@ Untrusted inputs with their validation point:
 | `--semcode` indexer presence | checked before the locks in run (`cmd/gauntlet/main.go:647-655`, declared at `cmd/gauntlet/semcode.go:86-106`), exempting `--list`, `--dry-run`, `--show-prompt`, and resumed runs (each reads prompts without launching the indexer), and warned beside the schedule under `--dry-run` (`main.go:857-859`); the name is declared once (`semcodeIndexer`, `cmd/gauntlet/semcode.go:86-106`) | not untrusted input but a moved validation point worth naming: it is the same `agent.Resolve(semcodeIndexer)` the builder makes, so the check beside the flag and the check at build time cannot disagree about which binary is meant. A machine without the helper now fails at the invocation with exit 2 rather than after prompt discovery, the suggest step, and both locks. The resolved path goes through `pathNoCWD` (`internal/agent/agent.go:204-253`), so a planted `./semcode-index` in the reviewed tree still cannot win |
 | Run limits and worker controls | `settingControl` (`internal/runner/settings.go:56-157`), `workerControl` (`internal/runner/workers.go:47-122`), `budgetExhausted` (`internal/runner/loop.go:411-429`) | Operator inputs. Settings validate ranges and units. Worker limits preserve worktree isolation and reject changes that violate stacked mode or session reuse. Scheduling stops new work at the budget, and a separate live cap can stop a launch at the full token ceiling. See B2, spend. |
 | Review and agent controls | `changeReviewsLocked` (`internal/runner/control.go:164-290`), `agentControl` and `setAgentRoute` (`internal/runner/live_pool.go:119-142,206-241`) | Review names and sets resolve against the allowed catalog. Paths use the CLI scope validator. Agent additions require an available executable and preserve startup opt-in for restricted tools. Routing targets and model and effort values are validated before use. The controls space key toggles enable/disable by displayed state (`controlShortcut`, `internal/ui/controls.go:608-635`): an agent already unroutable — zero weight, budget exhausted, or failure threshold (`poolAgent.state`, `internal/runner/live_pool.go:308-331`) — gets `agent-enable`, which clears its mode (`agent-enable`, `live_pool.go:245-246`), so the keyboard path back exists; runnable states still get disable (`TestControlsSpaceOnBlockedAgent`, `internal/ui/controls_test.go:293-327`). |
-| Dashboard directory selection | `submitControl` (`internal/ui/controls.go:142-162`), `dashboardControls.target` and `dashboardControls.apply` (`cmd/gauntlet/dashboard_controls.go:35-91`) | An action captures the selected directory when submitted. The bridge matches its path against the resolved run directories, rejects unknown or finished targets, and uses that runner's review catalog. |
+| Dashboard directory selection | `submitControl` (`internal/ui/controls.go:142-162`), `dashboardControls.target` and `dashboardControls.apply` (`cmd/gauntlet/dashboard_controls.go:36-100`) | An action captures the selected directory when submitted. The bridge matches its path against the resolved run directories, rejects unknown targets, a still-starting runner (`errWebControlsStarting`) and finished ones (`errWebControlsFinished`, `cmd/gauntlet/dashboard_controls.go:58-63`), and uses that runner's review catalog. Over the web the two state refusals answer 409 (`isWebControlConflict`, `cmd/gauntlet/web_run.go:415-431`), as does the runner's own finished refusal (`ErrControlsFinished`, `internal/runner/control.go:60-74`); a command the run itself rejects stays 400. |
 | `--keep-runs N` history prune | `journal.Prune` (`internal/journal/retain.go:35-71,108-320`) called from `writeSummary` (`cmd/gauntlet/main.go:1705-1765`); default 200 (`cmd/gauntlet/flags.go:413,618-619`) | `N <= 0` keeps everything; negative refused (`flags.go:1104-1106`); deletion is taken from a walk that takes only real shard directories (`allJournals`, `internal/journal/index.go:1563-1575`) and only `<id>.jsonl` files whose stem passes `ValidRunID` (`internal/journal/history.go:148-174`, applied in `journalsInDir`, `index.go:1694-1753`), so a symlinked shard or a planted name never widens the blast radius; the index rows are read before journals move and rewritten after under the index lock, so a failed rename keeps its row, and the same rewrite drops rows naming no journal under runs/; an index line is capped at 4 MiB (`indexLineMax`, `retain.go:487-493`), and a prune failure is a warning that leaves the tree growing |
 | `runs --limit N` index listing | `fs.IntVar(&o.runsLimit, "limit", ...)`, `cmd/gauntlet/flags.go:643`; refused on any subcommand but `runs` (`flags.go:1295`); read by `journal.Recent` into `parseTail` (`internal/journal/index.go:2556-2595`) | operator-set on local state, but the number is unbounded, so it no longer sizes an allocation: `parseTail` reserves `min(n, maxTailHint)` with `maxTailHint = 1024` (`index.go:2549-2554`), because a `Summary` is a few hundred bytes and `runs --limit 100000000` otherwise reserved gigabytes for an index holding a handful of rows. The cap is a hint, not a limit: append still grows the slice to what the index really holds. `readIndex` fills a page past duplicate rows a torn append left behind, growing its row limit only when duplicates spend slots (`internal/journal/index.go:983-1007`), and `writeIndex` enforces the index key on rewrite — one row per run id, last row winning, empty ids dropped (`writeIndex`, `internal/journal/index.go:1950-1968`) — so a rewrite cannot copy duplicate or nameless rows forward |
 | `<binary>.previous`, the copy an update leaves behind | `keepPrevious`, `internal/selfupdate/selfupdate.go:439-498`, called from `applyTo` (`selfupdate.go:332,402`) before the install rename; `make install` writes the same name and digest (`Makefile:1461`) | operator's install directory, which the update already has to write to install at all, so the boundary is unchanged. The copy is made through `os.CreateTemp` in that directory, `Sync`ed, closed, chmod'd to the replaced binary's own mode, and renamed onto the destination, and the directory entry is `Sync`ed after the rename so a power cut cannot leave a file the next boot cannot find; every failure aborts the update rather than installing with no way back. The destination is not opened `O_NOFOLLOW` and no regular-file check precedes the rename, but a rename replaces a symlink rather than following it, so the only thing a planted `<binary>.previous` controls is what a later manual rollback installs. The [rollback recipe](CLI.md#updating) preserves the current binary first, then moves this copy into place only after verifying it against `<binary>.previous.sha256` (`VerifyPrevious`, `internal/selfupdate/selfupdate.go:516-540`), which `make install` also writes; the digest sits beside the copy, so a writer of the install directory can replace both together, and a rollback still restores the version before the last update |
@@ -1084,7 +1091,7 @@ the job there after the rename. The checks are the failing, unrecorded, and over
 | One checkout's directory reported gone while it is still on disk | `Remove` clears the handle's directory only after the removal returned, so a failed removal leaves the caller the only record of where the checkout is; the git handle is built with the checkout rather than on first use, removing the check-then-act a second lane would take reaching the same directory | `internal/gitx/worktree.go:690-728`, `newWorktree`, `internal/gitx/worktree.go:43-58` |
 | A cut-short agent transcript filed as a finished review, a commit, a merge, or a schedule | the read error is separated from `io.EOF` and carried on the result beside the exit code, so the exit status still says how the agent ended while every caller that parses an answer answers for the truncation: a review is a failure that retries, the commit step refuses, the conflict step keeps the branch, and the suggester hands the turn to the next agent. The arms sit below cancel and timeout, which break the same pipes deliberately | `scanLines`, `internal/runner/exec.go:852-930`; `recordStreamErr`, `internal/runner/exec.go:414-424`; `StreamErr`, `internal/runner/exec.go:139-150`; `internal/runner/attempt.go:514-534`, `internal/runner/commit.go:99-103`, `internal/runner/conflict.go:325-330`, `internal/runner/suggest.go:118-125` |
 | A commit decided on an unread answer about what is staged | both readers of the index go through one function, so `CommitAll` and `Merge` cannot disagree about a `diff --cached --quiet` exit, and an exit other than staged or clean is an error rather than an answer | `nothingStaged`, `internal/gitx/status.go:178-194`; `internal/gitx/worktree.go:533`, `internal/gitx/branch.go:171` |
-| A local process or rebinding page using the `gauntlet web` listener | loopback-only concrete-IP bind, per-process random token (cookie or bearer, constant-time compare), Host fence before auth, shell assets and unknown `/api/` paths fenced behind the token (`handleWebRoot`, `web.go:588-647`; `handleWebNotFound`, `web.go:579-586`, wrapped in `api()` at `web.go:330`), JSON content type (a declared non-UTF-8 charset refused 415) plus same-authority Origin on state-changing methods and a labelled cross-site fetch refused, strict 4 MiB-bounded body decode, argv-only launch through the real parser, with `webComboBlocked` (`cmd/gauntlet/web_argv.go:393-538`) refusing at preview the same negative/out-of-range counts, usage, bin/agent-cmd, sandbox-write, log, exclude, paths, and append values the parser refuses, `--jobs` clamped server-side to the parser ceiling `maxJobs` before the CPU clamp (`buildWebArgv`, `cmd/gauntlet/web_argv.go:128-137`; `maxJobs`, `cmd/gauntlet/flags.go:369`), single-flight in-process run forced to `--hot-reload=false` (`buildWebArgv`, `cmd/gauntlet/web_argv.go:120-128,191-195`) with `Idempotency-Key` replay of a retried launch, CSP and `nosniff` on the shell, `textContent`-only rendering of run events in the browser, and one access line per completed request on server output (method, matched route pattern, status, milliseconds; never the raw path or query, so `?token=` is not logged, `logWebRequest`, `web.go:416-459`) | `cmd/gauntlet/web.go:302-334,308-332,398-450,489-503,525-586,701-759`, `cmd/gauntlet/web_api.go:32-65,67-100,102-124,490-608`, `cmd/gauntlet/web_argv.go:120-128,191-195`, `cmd/gauntlet/web_run.go:73-128,130-201,203-385` |
+| A local process or rebinding page using the `gauntlet web` listener | loopback-only concrete-IP bind, per-process random token (cookie or bearer, constant-time compare), Host fence before auth, shell assets and unknown `/api/` paths fenced behind the token (`handleWebRoot`, `web.go:588-647`; `handleWebNotFound`, `web.go:579-586`, wrapped in `api()` at `web.go:330`), JSON content type (a declared non-UTF-8 charset refused 415) plus same-authority Origin on state-changing methods and a labelled cross-site fetch refused, strict 4 MiB-bounded body decode, argv-only launch through the real parser, with `webComboBlocked` (`cmd/gauntlet/web_argv.go:393-538`) refusing at preview the same negative/out-of-range counts, usage, bin/agent-cmd, sandbox-write, log, exclude, paths, and append values the parser refuses, `--jobs` clamped server-side to the parser ceiling `maxJobs` before the CPU clamp (`buildWebArgv`, `cmd/gauntlet/web_argv.go:128-137`; `maxJobs`, `cmd/gauntlet/flags.go:369`), single-flight in-process run forced to `--hot-reload=false` (`buildWebArgv`, `cmd/gauntlet/web_argv.go:120-128,191-195`) with `Idempotency-Key` replay of a retried launch, CSP and `nosniff` on the shell, `textContent`-only rendering of run events in the browser, and one access line per completed request on server output (method, matched route pattern, status, milliseconds; never the raw path or query, so `?token=` is not logged, `logWebRequest`, `web.go:416-459`) | `cmd/gauntlet/web.go:302-334,308-332,398-450,489-503,525-586,701-759`, `cmd/gauntlet/web_api.go:32-65,67-100,102-124,144-159,161-259,274-334,532-646`, `cmd/gauntlet/web_argv.go:120-128,191-195`, `cmd/gauntlet/web_run.go:85-134,136-221,223-413` |
 
 Remaining reliance on the embedded containment rules
 (`internal/prompt/rules/`) carry every high-impact threat on the B1->B2 path.
@@ -1207,7 +1214,7 @@ and actions within writable roots still depend on those rules.
     holder can launch, steer, preview, and subscribe, and the preview
     endpoints read any directory the user can read
     (`buildWebConfig`, `web_config.go:77-237`). Live event subscribers
-    are capped at `maxWebEventSubscribers` (1024): each open stream holds a goroutine and a 4096-frame channel, and a subscriber past the cap is refused 429 with `Retry-After: 5` in the JSON envelope, admission before any stream header is set, rather than growing the registry without bound (`maxWebEventSubscribers`, `web_run.go:92-96`; `handleWebCurrentEvents`, `web_run.go:143-201`). There is still no rate limit on other API calls, and a slow subscriber's backlog is dropped in `broadcast` (`web_run.go:121-133`), so a stuck reader costs its own stream rather than the run. Stopping the
+    are capped at `maxWebEventSubscribers` (1024): each open stream holds a goroutine and a 4096-frame channel, and a subscriber past the cap is refused 429 with `Retry-After: 5` in the JSON envelope, admission before any stream header is set, rather than growing the registry without bound (`maxWebEventSubscribers`, `web_run.go:93-97`; `handleWebCurrentEvents`, `web_run.go:163-221`). There is still no rate limit on other API calls, and a slow subscriber's backlog is dropped in `broadcast` (`web_run.go:122-134`), so a stuck reader costs its own stream rather than the run. Stopping the
     server waits 30s for a launched run, then exits with the run cut off and
     its journal possibly incomplete (`waitForRunEnd`, `web.go:543-562`). Run-event text reaches the browser as
     JSON without `Display`, and `textContent` is what keeps it from being
@@ -1326,7 +1333,7 @@ the reviewed repository's author:
   line, terminal scrollback, or browser history can launch with
   `--yolo`, `--no-sandbox`, any `--sandbox-write`, or `--push`, and can pause,
   resume, finish, or stop that run (`authorized`, `web.go:564-573`; launch at
-  `web_api.go:490-608`; controls at `web_run.go:203-385`). The form state is
+  `web_api.go:532-646`; controls at `web_run.go:223-413`). The form state is
   not limited to installed agents: `agentCmds`, `binOverrides`, and
   `usageCmd` become `--agent-cmd`, `--bin`, and `--usage-cmd`, each an
   operator-chosen program, and `logFile` becomes `--log`
@@ -1340,7 +1347,7 @@ the reviewed repository's author:
   agent suggester, the handler temporarily registers the named definitions and
   `planReviews` launches that agent, so a button labelled dry-run spends a
   model call and starts a child process with the operator's authority
-  (`configureDryRunAgents`, `web_api.go:366-377,605-656`). The registry is
+  (`configureDryRunAgents`, `web_api.go:362-452,651-700`). The registry is
   restored under the server lock; the launch is not undone. The agent need not
   be installed: the same body's `agentCmds` defines it first. Enabling path:
   `POST /api/v1/runs/dry-run` with `--suggest --suggest-agent <agent>`.
@@ -1349,11 +1356,21 @@ the reviewed repository's author:
   `/api/v1/config/prompt` accept any `dir` and `prompt_dir`, returning the
   discovered review set and the composed prompt text for that tree, and the
   suggest preview walks it (`buildWebConfig`, `web_config.go:80-135`;
-  `handleWebPromptPreview`, `web_api.go:143-225`). That is the read authority
+  `handleWebPromptPreview`, `web_api.go:161-259`). That is the read authority
   the same token holder would have by launching a run there, but the form makes
   it look narrower than it is; the walk is bounded (100k files, depth 12) and
-  the prompt preview keeps the `--paths` and `--append` caps
-  (`web_api.go:182-192`, validated before the review lookup at `web_api.go:158-162`). Enabling path: `GET /api/v1/config?dir=...`.
+  the prompt preview keeps the `--paths` and `--append` caps and refuses a
+  zero `timeout` and an unrecognized `yolo` (`parseWebBool`,
+  `web_api.go:144-159`; `web_api.go:187-225`, validated before the review
+  lookup at `web_api.go:175-180`), so it previews only a prompt a
+  launchable run would send rather than a caller-supplied spelling silently
+  reading as the guarded prompt. A suggest preview whose scan cannot run
+  (no suggestions, an error) is a 400 envelope error, never a 200 mixing
+  suggestions with an error string; a partial scan still answers 200 with
+  its error in `data.error`
+  (`handleWebSuggestPreview`, `web_api.go:274-334`, the split at
+  `web_api.go:316-324`; `evidence.Reviews`,
+  `internal/evidence/suggest.go:1305-1310`). Enabling path: `GET /api/v1/config?dir=...`.
 
 ## Document status
 
