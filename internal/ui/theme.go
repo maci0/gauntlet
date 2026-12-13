@@ -553,6 +553,18 @@ func renderPalette(i paletteStyle, s string) string {
 	return paletteStyleOf(i).Render(s)
 }
 
+// writePalette writes renderPalette(i, s) directly into b without allocating
+// an intermediate concatenated string on the common single-line path.
+func writePalette(b *strings.Builder, i paletteStyle, s string) {
+	if f := paletteFormat(i); f.ok && !strings.ContainsAny(s, "\t\n\r") {
+		b.WriteString(f.open)
+		b.WriteString(s)
+		b.WriteString(f.reset)
+		return
+	}
+	b.WriteString(paletteStyleOf(i).Render(s))
+}
+
 // styledStyles caches one entry per color: the Style built from it and the
 // plainFormat profile renders it under, resolved beside it. The dashboard
 // calls styled per grid cell, lane prefix, and feed prefix on every frame;

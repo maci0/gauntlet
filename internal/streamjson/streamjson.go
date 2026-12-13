@@ -183,54 +183,69 @@ type textFrag struct {
 	thinking bool
 }
 
+type scanMeta struct {
+	usage            Usage
+	fragment         bool
+	fragmentThinking bool
+}
+
 type jsonScanner struct {
-	b     []byte
-	pos   int
-	frags []textFrag
+	b          []byte
+	pos        int
+	fragBuf    [8]textFrag
+	fragLen    int
+	extraFrags []textFrag
 }
 
-// Parse reads one line of an agent's JSON stream. ok is false when the line is
-// not JSON at all, which is how a caller knows to treat it as plain text.
-//
-// This runs once per output line, so nothing here copies the line: TrimSpace
-// slices it, and the scanner walks that slice in place. Only recognized text
-// and thinking values allocate strings.
-func Parse(line []byte) (Event, bool) {
-	trimmed := bytes.TrimSpace(line)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return Event{}, false
-	}
-	var fragBuf [8]textFrag
-	s := jsonScanner{
-		b:     trimmed,
-		pos:   0,
-		frags: fragBuf[:0],
-	}
-	var ev Event
-	if !s.extractObject(&ev, 0, false) {
-		return Event{}, false
-	}
-	// Trailing bytes after the root object mean the line is not one JSON
-	// document, matching json.Unmarshal.
-	s.skipWS()
-	if s.pos != len(s.b) {
-		return Event{}, false
-	}
-	ev.Text = joinFragments(s.frags, false)
-	ev.Thinking = joinFragments(s.frags, true)
-	if !ev.Fragment {
-		ev.Text = strings.TrimRight(ev.Text, "\n")
-	}
-	if !ev.FragmentThinking {
-		ev.Thinking = strings.TrimRight(ev.Thinking, "\n")
-	}
-	return ev, true
+func (s *jsonScanner) numFrags() int {
+	return s.fragLen + len(s.extraFrags)
 }
 
-func joinFragments(frags []textFrag, thinking bool) string {
+func (s *jsonScanner) addFrag(f textFrag) {
+	if s.fragLen < len(s.fragBuf) {
+		s.fragBuf[s.fragLen] = f
+		s.fragLen++
+		return
+	}
+	s.extraFrags = append(s.extraFrags, f)
+}
+
+func (s *jsonScanner) truncateFrags(n int) {
+	if n <= s.fragLen {
+		s.fragLen = n
+		s.extraFrags = s.extraFrags[:0]
+		return
+	}
+	s.extraFrags = s.extraFrags[:n-s.fragLen]
+}
+
+func (s *jsonScanner) markThinkingFrom(start int) {
+	for i := start; i < s.fragLen; i++ {
+		s.fragBuf[i].thinking = true
+	}
+	if len(s.extraFrags) > 0 {
+		exStart := max(0, start-s.fragLen)
+		for i := exStart; i < len(s.extraFrags); i++ {
+			s.extraFrags[i].thinking = true
+		}
+	}
+}
+
+func (s *jsonScanner) joinFragments(thinking bool) string {
 	var total, count int
 	var single string
-	for _, f := range frags {
+	for i := range s.fragLen {
+		f := s.fragBuf[i]
+		if f.thinking != thinking || f.s == "" {
+			continue
+		}
+		if count == 0 {
+			single = f.s
+		}
+		total += len(f.s)
+		count++
+	}
+	for _, f := range s.extraFrags {
 		if f.thinking != thinking || f.s == "" {
 			continue
 		}
@@ -249,7 +264,18 @@ func joinFragments(frags []textFrag, thinking bool) string {
 	var b strings.Builder
 	b.Grow(total + count - 1)
 	wrote := false
-	for _, f := range frags {
+	for i := range s.fragLen {
+		f := s.fragBuf[i]
+		if f.thinking != thinking || f.s == "" {
+			continue
+		}
+		if wrote {
+			b.WriteByte('\n')
+		}
+		b.WriteString(f.s)
+		wrote = true
+	}
+	for _, f := range s.extraFrags {
 		if f.thinking != thinking || f.s == "" {
 			continue
 		}
@@ -260,6 +286,44 @@ func joinFragments(frags []textFrag, thinking bool) string {
 		wrote = true
 	}
 	return b.String()
+}
+
+// Parse reads one line of an agent's JSON stream. ok is false when the line is
+// not JSON at all, which is how a caller knows to treat it as plain text.
+//
+// This runs once per output line, so nothing here copies the line: TrimSpace
+// slices it, and the scanner walks that slice in place. Only recognized text
+// and thinking values allocate strings.
+func Parse(line []byte) (Event, bool) {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return Event{}, false
+	}
+	s := jsonScanner{b: trimmed}
+	meta, ok := s.extractObject(0, false)
+	if !ok {
+		return Event{}, false
+	}
+	// Trailing bytes after the root object mean the line is not one JSON
+	// document, matching json.Unmarshal.
+	s.skipWS()
+	if s.pos != len(s.b) {
+		return Event{}, false
+	}
+	ev := Event{
+		Text:             s.joinFragments(false),
+		Thinking:         s.joinFragments(true),
+		Usage:            meta.usage,
+		Fragment:         meta.fragment,
+		FragmentThinking: meta.fragmentThinking,
+	}
+	if !ev.Fragment {
+		ev.Text = strings.TrimRight(ev.Text, "\n")
+	}
+	if !ev.FragmentThinking {
+		ev.Thinking = strings.TrimRight(ev.Thinking, "\n")
+	}
+	return ev, true
 }
 
 func (s *jsonScanner) skipWS() {
@@ -273,96 +337,103 @@ func (s *jsonScanner) skipWS() {
 	}
 }
 
-func (s *jsonScanner) extractValue(ev *Event, depth int, inThinking bool) bool {
+func (s *jsonScanner) extractValue(depth int, inThinking bool) (scanMeta, bool) {
 	if depth > maxDepth {
-		return s.skipValue()
+		return scanMeta{}, s.skipValue()
 	}
 	s.skipWS()
 	if s.pos >= len(s.b) {
-		return false
+		return scanMeta{}, false
 	}
 	switch s.b[s.pos] {
 	case '{':
-		return s.extractObject(ev, depth, inThinking)
+		return s.extractObject(depth, inThinking)
 	case '[':
-		return s.extractArray(ev, depth, inThinking)
+		return s.extractArray(depth, inThinking)
 	case '"':
-		return s.skipString()
+		return scanMeta{}, s.skipString()
 	case 't':
 		if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "true" {
-			return false
+			return scanMeta{}, false
 		}
 		s.pos += 4
-		return true
+		return scanMeta{}, true
 	case 'f':
 		if s.pos+5 > len(s.b) || string(s.b[s.pos:s.pos+5]) != "false" {
-			return false
+			return scanMeta{}, false
 		}
 		s.pos += 5
-		return true
+		return scanMeta{}, true
 	case 'n':
 		if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "null" {
-			return false
+			return scanMeta{}, false
 		}
 		s.pos += 4
-		return true
+		return scanMeta{}, true
 	default:
 		_, ok := s.scanNumber()
-		return ok
+		return scanMeta{}, ok
 	}
 }
 
-func (s *jsonScanner) extractArray(ev *Event, depth int, inThinking bool) bool {
+func (s *jsonScanner) extractArray(depth int, inThinking bool) (scanMeta, bool) {
 	s.pos++ // consume '['
 	s.skipWS()
 	if s.pos >= len(s.b) {
-		return false
+		return scanMeta{}, false
 	}
 	if s.b[s.pos] == ']' {
 		s.pos++
-		return true
+		return scanMeta{}, true
 	}
+	var out scanMeta
 	for {
-		if !s.extractValue(ev, depth+1, inThinking) {
-			return false
+		sub, ok := s.extractValue(depth+1, inThinking)
+		if !ok {
+			return scanMeta{}, false
 		}
+		out.fragment = out.fragment || sub.fragment
+		out.fragmentThinking = out.fragmentThinking || sub.fragmentThinking
+		out.usage.Output = max(out.usage.Output, sub.usage.Output)
+		out.usage.Thinking = max(out.usage.Thinking, sub.usage.Thinking)
+		out.usage.Total = max(out.usage.Total, sub.usage.Total)
 		s.skipWS()
 		if s.pos >= len(s.b) {
-			return false
+			return scanMeta{}, false
 		}
 		switch s.b[s.pos] {
 		case ',':
 			s.pos++
 		case ']':
 			s.pos++
-			return true
+			return out, true
 		default:
-			return false
+			return scanMeta{}, false
 		}
 	}
 }
 
-func (s *jsonScanner) extractObject(ev *Event, depth int, inThinking bool) bool {
+func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool) {
 	s.pos++ // consume '{'
 	s.skipWS()
 	if s.pos >= len(s.b) {
-		return false
+		return scanMeta{}, false
 	}
 	if s.b[s.pos] == '}' {
 		s.pos++
-		return true
+		return scanMeta{}, true
 	}
 
-	fragStart := len(s.frags)
+	fragStart := s.numFrags()
 	var typeStr, kindStr, role string
-	var local Event
+	var local scanMeta
 	hasDirectText := false
 
 	for {
 		s.skipWS()
 		rawKey, hasEsc, hasNonASCII, ok := s.scanStringRaw()
 		if !ok {
-			return false
+			return scanMeta{}, false
 		}
 		var kk keyKind
 		if !hasEsc && !hasNonASCII {
@@ -372,41 +443,41 @@ func (s *jsonScanner) extractObject(ev *Event, depth int, inThinking bool) bool 
 		}
 		s.skipWS()
 		if s.pos >= len(s.b) || s.b[s.pos] != ':' {
-			return false
+			return scanMeta{}, false
 		}
 		s.pos++
 		s.skipWS()
 		if s.pos >= len(s.b) {
-			return false
+			return scanMeta{}, false
 		}
 
 		switch s.b[s.pos] {
 		case '{', '[':
 			if depth+1 > maxDepth {
 				if !s.skipValue() {
-					return false
+					return scanMeta{}, false
 				}
 			} else {
-				var nested Event
+				var nested scanMeta
+				var nok bool
 				if s.b[s.pos] == '{' {
-					if !s.extractObject(&nested, depth+1, inThinking) {
-						return false
-					}
+					nested, nok = s.extractObject(depth+1, inThinking)
 				} else {
-					if !s.extractArray(&nested, depth+1, inThinking) {
-						return false
-					}
+					nested, nok = s.extractArray(depth+1, inThinking)
 				}
-				local.Fragment = local.Fragment || nested.Fragment
-				local.FragmentThinking = local.FragmentThinking || nested.FragmentThinking
-				local.Usage.Output = max(local.Usage.Output, nested.Usage.Output)
-				local.Usage.Thinking = max(local.Usage.Thinking, nested.Usage.Thinking)
-				local.Usage.Total = max(local.Usage.Total, nested.Usage.Total)
+				if !nok {
+					return scanMeta{}, false
+				}
+				local.fragment = local.fragment || nested.fragment
+				local.fragmentThinking = local.fragmentThinking || nested.fragmentThinking
+				local.usage.Output = max(local.usage.Output, nested.usage.Output)
+				local.usage.Thinking = max(local.usage.Thinking, nested.usage.Thinking)
+				local.usage.Total = max(local.usage.Total, nested.usage.Total)
 			}
 		case '"':
 			rawVal, vEsc, vNonASCII, vok := s.scanStringRaw()
 			if !vok {
-				return false
+				return scanMeta{}, false
 			}
 			switch kk {
 			case keyType:
@@ -420,56 +491,56 @@ func (s *jsonScanner) extractObject(ev *Event, depth int, inThinking bool) bool 
 				if len(rawVal) > 0 {
 					v := decodeString(rawVal, vEsc, vNonASCII)
 					if v != "" {
-						s.frags = append(s.frags, textFrag{s: v, thinking: inThinking})
+						s.addFrag(textFrag{s: v, thinking: inThinking})
 					}
 				}
 			case keyThinkingText, keyThinkingBoth:
 				if len(rawVal) > 0 {
 					v := decodeString(rawVal, vEsc, vNonASCII)
 					if v != "" {
-						s.frags = append(s.frags, textFrag{s: v, thinking: true})
+						s.addFrag(textFrag{s: v, thinking: true})
 					}
 				}
 			}
 		case 't':
 			if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "true" {
-				return false
+				return scanMeta{}, false
 			}
 			s.pos += 4
 		case 'f':
 			if s.pos+5 > len(s.b) || string(s.b[s.pos:s.pos+5]) != "false" {
-				return false
+				return scanMeta{}, false
 			}
 			s.pos += 5
 		case 'n':
 			if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "null" {
-				return false
+				return scanMeta{}, false
 			}
 			s.pos += 4
 		default:
 			numRaw, nok := s.scanNumber()
 			if !nok {
-				return false
+				return scanMeta{}, false
 			}
 			switch kk {
 			case keyUsageOutput:
 				if n, ok := parseCounter(numRaw); ok {
-					local.Usage.Output = max(local.Usage.Output, n)
+					local.usage.Output = max(local.usage.Output, n)
 				}
 			case keyUsageThinking, keyThinkingBoth:
 				if n, ok := parseCounter(numRaw); ok {
-					local.Usage.Thinking = max(local.Usage.Thinking, n)
+					local.usage.Thinking = max(local.usage.Thinking, n)
 				}
 			case keyUsageTotal:
 				if n, ok := parseCounter(numRaw); ok {
-					local.Usage.Total = max(local.Usage.Total, n)
+					local.usage.Total = max(local.usage.Total, n)
 				}
 			}
 		}
 
 		s.skipWS()
 		if s.pos >= len(s.b) {
-			return false
+			return scanMeta{}, false
 		}
 		switch s.b[s.pos] {
 		case ',':
@@ -477,37 +548,29 @@ func (s *jsonScanner) extractObject(ev *Event, depth int, inThinking bool) bool 
 		case '}':
 			s.pos++
 			if loweredStatus(role, typeStr, kindStr) {
-				s.frags = s.frags[:fragStart]
-				return true
+				s.truncateFrags(fragStart)
+				return scanMeta{}, true
 			}
-			ev.Usage.Output = max(ev.Usage.Output, local.Usage.Output)
-			ev.Usage.Thinking = max(ev.Usage.Thinking, local.Usage.Thinking)
-			ev.Usage.Total = max(ev.Usage.Total, local.Usage.Total)
-
 			thinkingHere := inThinking || containsThinkingWord(typeStr) || containsThinkingWord(kindStr)
 			kindDelta := strings.HasSuffix(kindStr, "_delta")
 			if thinkingHere && !inThinking {
-				for i := fragStart; i < len(s.frags); i++ {
-					s.frags[i].thinking = true
-				}
+				s.markThinkingFrom(fragStart)
 			}
 			if hasDirectText && kindDelta {
 				if thinkingHere {
-					local.FragmentThinking = true
+					local.fragmentThinking = true
 				} else {
-					local.Fragment = true
+					local.fragment = true
 				}
 			}
 			if thinkingHere {
 				// All this object contributed is reasoning, so none of it is a piece
 				// of a visible line, whatever a nested object called itself.
-				local.Fragment = false
+				local.fragment = false
 			}
-			ev.Fragment = ev.Fragment || local.Fragment
-			ev.FragmentThinking = ev.FragmentThinking || local.FragmentThinking
-			return true
+			return local, true
 		default:
-			return false
+			return scanMeta{}, false
 		}
 	}
 }

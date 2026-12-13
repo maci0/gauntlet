@@ -576,22 +576,48 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still 
 	if l.failed > 0 {
 		failStyle = paletteBad
 	}
-	// Fixed capacity: the most segments there are is seven, and growing the
-	// slice past two reallocated it on every frame.
-	segs := make([]string, 0, 7)
-	segs = append(segs,
-		renderPalette(paletteValue, itoa(l.done))+renderPalette(paletteDim, " done"),
-		renderPalette(failStyle, itoa(l.failed))+renderPalette(paletteDim, " fail"),
-	)
+	var b strings.Builder
+	b.Grow(160)
+
+	doneStr := itoa(l.done)
+	writePalette(&b, paletteValue, doneStr)
+	writePalette(&b, paletteDim, " done")
+	outW := len(doneStr) + len(" done")
+
+	failStr := itoa(l.failed)
+	failW := len(failStr) + len(" fail")
+	if outW+2+failW > w {
+		return b.String(), outW, true
+	}
+	b.WriteString("  ")
+	writePalette(&b, failStyle, failStr)
+	writePalette(&b, paletteDim, " fail")
+	outW += 2 + failW
+
 	// A count is shown once one was reported, by the finished reviews or by
 	// the running one. An agent that reports only at the end of a turn has
 	// reported nothing until then, and a zero read mid-run is taken for a
 	// measurement of nothing.
 	if l.tokens > 0 || l.liveReported {
-		segs = append(segs, renderPalette(paletteDim, humanize.Count(boundedToken(l.tokens, l.liveTokens)))+renderPalette(paletteDim, " tok"))
+		tokStr := humanize.Count(boundedToken(l.tokens, l.liveTokens))
+		segW := len(tokStr) + len(" tok")
+		if outW+2+segW > w {
+			return b.String(), outW, true
+		}
+		b.WriteString("  ")
+		writePalette(&b, paletteDim, tokStr)
+		writePalette(&b, paletteDim, " tok")
+		outW += 2 + segW
 	}
 	if l.tokenRate > 0 {
-		segs = append(segs, styled(hue, fmtRate(l.tokenRate)+"/s"))
+		rateStr := fmtRate(l.tokenRate) + "/s"
+		segW := len(rateStr)
+		if outW+2+segW > w {
+			return b.String(), outW, true
+		}
+		b.WriteString("  ")
+		b.WriteString(styled(hue, rateStr))
+		outW += 2 + segW
 	}
 	// The sparkline drawn past these counters is the lane's output rate as a
 	// shape. The figure here is the same reading in text, so the trace is not
@@ -599,28 +625,28 @@ func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still 
 	// it is the one of the two the counters can be read without, and above
 	// the reasoning share, which is a share of a total rather than a rate.
 	if l.lineRate > 0 {
-		segs = append(segs, renderPalette(paletteDim, fmtRate(l.lineRate)+" lines/s"))
+		lineStr := fmtRate(l.lineRate) + " lines/s"
+		segW := len(lineStr)
+		if outW+2+segW > w {
+			return b.String(), outW, true
+		}
+		b.WriteString("  ")
+		writePalette(&b, paletteDim, lineStr)
+		outW += 2 + segW
 	}
 	// Reasoning: the share of output the model spent before writing anything,
 	// and a marker while it is still spending it. It is drawn subordinate to
 	// the counters, so it is the first one a narrow pane gives up.
 	if t := boundedToken(l.thinkTokens, l.liveThinking); t > 0 {
-		segs = append(segs, renderPalette(paletteThink, thinkGlyphStill(m.now, l.lastThinkAt, still)+" "+humanize.Count(t)))
-	}
-	// Join in one builder sized from the visible segments: the += form
-	// copied the whole prefix again per segment, every frame.
-	var b strings.Builder
-	b.Grow(len(segs[0]))
-	b.WriteString(segs[0])
-	outW := cellWidth(segs[0])
-	for _, s := range segs[1:] {
-		sw := cellWidth(s)
-		if outW+2+sw > w {
+		glyph := thinkGlyphStill(m.now, l.lastThinkAt, still)
+		cnt := humanize.Count(t)
+		segW := 1 + 1 + len(cnt) // 1-cell glyph + space + ASCII count
+		if outW+2+segW > w {
 			return b.String(), outW, true
 		}
 		b.WriteString("  ")
-		b.WriteString(s)
-		outW += 2 + sw
+		writePalette(&b, paletteThink, glyph+" "+cnt)
+		outW += 2 + segW
 	}
 	return b.String(), outW, false
 }
