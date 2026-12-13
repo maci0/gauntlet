@@ -428,6 +428,39 @@ func TestTheSiteDeclaresOneTypeAndOneRadius(t *testing.T) {
 	}
 }
 
+// TestTheSiteHeadsAndCallsReadAsCommands holds the header end of the page
+// off the two stock shapes it had drifted into: section heads in the
+// uppercase, letter-spaced micro-label (the one heading idea every
+// generated page ships) at a size no other surface uses, and the header
+// links as a filled-and-outline button pair in the body sans under bare
+// labels. The heads now read in the wordmark's monospace at the Configure
+// heads' own size, the links as monospace commands, the same two decisions
+// app.css makes; the labels name what each link is, so they read as this
+// product's commands rather than the demo pair.
+func TestTheSiteHeadsAndCallsReadAsCommands(t *testing.T) {
+	block := siteStyle(t)
+	if strings.Contains(block, "text-transform: uppercase") {
+		t.Error("a section head is set in uppercase micro-labels, the stock heading every generated page ships")
+	}
+	if !strings.Contains(block, "h2 {\n      font-family: var(--mono);\n      font-size: 1.15rem;") {
+		t.Error("the site section heads do not read at the Configure heads' mono size, so the two surfaces carry two head decisions")
+	}
+	if !strings.Contains(block, "font: 600 0.94rem var(--mono);") {
+		t.Error("the header links are not set in the wordmark monospace, so they read as the stock body-sans button pair")
+	}
+	html := readSiteFile(t, "index.html")
+	for _, label := range []string{">Download<", ">GitHub<"} {
+		if strings.Contains(html, label) {
+			t.Errorf("a header link reads bare %q, the filled-and-outline demo pair", label)
+		}
+	}
+	for _, label := range []string{">Latest release</a", ">Source on GitHub</a"} {
+		if !strings.Contains(html, label) {
+			t.Errorf("the header links do not name their destinations: no %q", label)
+		}
+	}
+}
+
 // The site's deployment config is a line-oriented file Cloudflare reads and
 // nothing in the build validates, so the two things that make it work are
 // pinned here rather than discovered on a deploy. It is parsed by line, and a

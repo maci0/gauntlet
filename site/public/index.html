@@ -129,11 +129,14 @@
       display: inline-block;
       padding-block: 0.2rem;
     }
+    /* The two header links read as commands in the wordmark's monospace,
+       the face every other surface names the product in, not as the stock
+       filled-and-outline button pair in the body sans. */
     .cta a {
       padding: 10px 20px;
       border-radius: var(--radius);
       text-decoration: none;
-      font-weight: 600;
+      font: 600 0.94rem var(--mono);
       border: 1px solid var(--accent);
       color: var(--accent);
     }
@@ -148,12 +151,14 @@
       margin: 0 0 48px;
       border: 1px solid var(--line);
     }
+    /* Section heads keep the wordmark's monospace but not the caps-and-
+       tracking micro-label every generated page ships: sentence case at
+       the Configure heads' own size, so the two surfaces share one head. */
     h2 {
       font-family: var(--mono);
-      font-size: 0.95rem;
+      font-size: 1.15rem;
       font-weight: 700;
-      letter-spacing: 0.02em;
-      text-transform: uppercase;
+      letter-spacing: 0.01em;
       color: var(--muted);
       margin: 56px 0 16px;
     }
@@ -242,8 +247,10 @@
         whichever AI coding agents you have installed, applying fixes directly to the working tree.
       </p>
       <div class="cta">
-        <a class="primary" href="https://github.com/maci0/gauntlet/releases/latest">Download</a>
-        <a href="https://github.com/maci0/gauntlet">GitHub</a>
+        <a class="primary" href="https://github.com/maci0/gauntlet/releases/latest"
+          >Latest release</a
+        >
+        <a href="https://github.com/maci0/gauntlet">Source on GitHub</a>
       </div>
     </header>
 
