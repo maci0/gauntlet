@@ -381,14 +381,23 @@ func stateCountsLine(w *report.ErrWriter, pal report.Palette, root string) {
 
 // countsErr reports a state-tree count a restore drill compares across two
 // trees but cannot read: the DefinitionsOnDisk or presetsOnDisk error for
-// root, or "" when neither failed. doctorDocument puts it in agents_json_error
-// so the JSON drill fails where runs --json fails instead of reading a zero.
+// root, or "" when neither failed. Used only where no count was read (the
+// Inspect-error branch), so it reads here; doctorDocument's other branch
+// names its already-read errors via countsErrOf.
 func countsErr(root string) string {
-	if _, err := agent.DefinitionsOnDisk(filepath.Join(root, "agents.json")); err != nil {
-		return err.Error()
+	_, agentsErr := agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
+	_, presetsErr := presetsOnDisk(filepath.Join(root, "presets"))
+	return countsErrOf(agentsErr, presetsErr)
+}
+
+// countsErrOf names the first of two already-read count errors, for
+// agents_json_error.
+func countsErrOf(agentsErr, presetsErr error) string {
+	if agentsErr != nil {
+		return agentsErr.Error()
 	}
-	if _, err := presetsOnDisk(filepath.Join(root, "presets")); err != nil {
-		return err.Error()
+	if presetsErr != nil {
+		return presetsErr.Error()
 	}
 	return ""
 }

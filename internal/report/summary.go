@@ -261,8 +261,13 @@ func tokPerSec(v float64) string {
 	}
 }
 
-// Summary prints the end-of-run statistics block.
-func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
+// Summary prints the end-of-run statistics block. It returns the final
+// write's error (nil for a strings.Builder destination in tests): a caller
+// handing it stdout can fail the run on a broken pipe instead of exiting 0
+// with the statistics, including the failed-review list, silently dropped.
+// Existing callers that ignore the result keep the old behavior; the
+// composition root checks it.
+func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err error) {
 	t := collectTotals(dirs)
 	// Every line below is one Fprintf; a run with many pull requests,
 	// agents, or failures pays one Write call (and, on a terminal or
@@ -273,7 +278,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 	buf.Grow(1024)
 	dst := out
 	out = &buf
-	defer func() { _, _ = io.WriteString(dst, buf.String()) }()
+	defer func() { _, err = io.WriteString(dst, buf.String()) }()
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, pal.Bold("=== Review loop stopped ==="))
 
@@ -405,6 +410,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) {
 			fmt.Fprintf(out, "  - %s (%s): %s\n", f.Review, f.Agent.Label(), FailureDetail(f))
 		}
 	}
+	return nil
 }
 
 // FailureDetail is the one-line reason a review did not pass: what the agent

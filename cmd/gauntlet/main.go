@@ -1271,11 +1271,27 @@ func run(argv []string) (code int) {
 	}
 
 	wall := max(runClock().Sub(startedAt), 0)
+	var summaryErr error
 	switch {
 	case !opts.tui:
-		report.Summary(stdout, pal, reportDirs(runs), wall)
+		summaryErr = report.Summary(stdout, pal, reportDirs(runs), wall)
 	case logWriter != nil:
-		report.Summary(logWriter, report.Palette{}, reportDirs(runs), wall)
+		summaryErr = report.Summary(logWriter, report.Palette{}, reportDirs(runs), wall)
+	}
+	if summaryErr != nil {
+		// stdout is the console recorder below, and the log file is
+		// logRec's; a failure either already recorded would be named
+		// twice (once here, once by its recorder check). Name it here
+		// only when neither recorder saw it, and fail the run either way:
+		// the summary, failed-review list included, did not land.
+		seen := console.firstErr() != nil || (logRec != nil && logRec.firstErr() != nil)
+		if !seen && lastFailExit() == "" {
+			msg := fmt.Sprintf("cannot write the run summary: %v", summaryErr)
+			fmt.Fprintln(os.Stderr, msg)
+			replaceExit("failed", msg, "")
+			setLastFailExit(msg)
+		}
+		code = exitFail
 	}
 	// The dashboard cleared itself on the way out, so a terminal-only run
 	// leaves nothing behind: point at the journal before exiting. A rerun

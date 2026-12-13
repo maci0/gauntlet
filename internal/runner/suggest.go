@@ -71,6 +71,14 @@ type SuggestConfig struct {
 // the next agent is tried, because giving up would run the entire review
 // set by accident.
 func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent.Spec, error) {
+	if cfg.Timeout <= 0 {
+		// The launch layer reads zero as no bound, so a programmatic
+		// caller that omits Timeout would hang the triage on a wedged
+		// agent: Runner.New substitutes defaultReviewTimeout for the
+		// same reason (see defaultReviewTimeout), and the CLI's
+		// --suggest-timeout default is that same 30m.
+		cfg.Timeout = defaultReviewTimeout
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, agent.Spec{}, err
 	}

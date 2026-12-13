@@ -185,10 +185,14 @@ func doctorDocument(overrides map[string]string) (doctorDoc, int) {
 		// named in agents_json_error beside the zero, never as the
 		// zero an absent file reports; the counts read even with no
 		// journals, which is where a lost-definitions restore shows.
-		history.Agents, _ = agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
-		history.Presets, _ = presetsOnDisk(filepath.Join(root, "presets"))
+		var agentsErr, presetsErr error
+		history.Agents, agentsErr = agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
+		history.Presets, presetsErr = presetsOnDisk(filepath.Join(root, "presets"))
 		doc.History = history
-		doc.AgentsJSONErr = countsErr(root)
+		// Name a parse failure from the reads above, not a re-read: a
+		// file deleted between the reads would report no error beside a
+		// zero the first read earned.
+		doc.AgentsJSONErr = countsErrOf(agentsErr, presetsErr)
 	}
 	if branches, err := laneBranches(); err == nil && len(branches) > 0 {
 		doc.Unlanded = branches

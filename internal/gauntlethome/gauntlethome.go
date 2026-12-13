@@ -94,7 +94,17 @@ func Dir() (string, bool) {
 	// matches a needed cwd, and vice versa, so the miss re-resolves.
 	cwd := ""
 	if t := strings.TrimSpace(gauntletHome); t != "" && !filepath.IsAbs(t) && !strings.HasPrefix(t, "~") {
-		cwd, _ = os.Getwd()
+		// A failed Getwd leaves cwd empty, which strings share with the
+		// cwd-independent resolutions: a memo stored under "" would then
+		// answer a later relative-GAUNTLET_HOME read from a different
+		// (unknown) directory as that earlier one. Skip the memo read and
+		// the store on that failure; resolveDir still resolves the value
+		// against whatever Getwd does inside filepath.Abs.
+		if c, err := os.Getwd(); err == nil {
+			cwd = c
+		} else {
+			return resolveDir()
+		}
 	}
 	dirMemo.mu.Lock()
 	if dirMemo.warm && gauntletHome == dirMemo.gauntlet && xdg == dirMemo.xdg &&
@@ -380,7 +390,11 @@ func MkdirAllPrivateDurable(dir string) error {
 
 // absolute resolves p against the working directory. If the working directory
 // cannot be determined, p passes through unchanged rather than failing a path
-// that may well be fine.
+// that may well be fine: filepath.Abs only fails when Getwd fails, and the
+// callers that treat the result as a state root (resolveDir, walkChain) then
+// re-resolve per call rather than memoizing under an empty cwd (Dir above),
+// so a deleted cwd misresolves for that call alone instead of pinning a
+// wrong root for the process.
 func absolute(p string) string {
 	abs, err := filepath.Abs(p)
 	if err != nil {
