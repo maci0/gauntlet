@@ -2819,7 +2819,7 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 			t.Fatalf("Makefile must declare a %s target", target)
 		}
 		for _, want := range []string{
-			"npx --yes wrangler@$(WRANGLER_VERSION)",
+			"npx --yes --ignore-scripts wrangler@$(WRANGLER_VERSION)",
 			`--config "$(CURDIR)/site/wrangler.jsonc"`,
 			"command -v npx",
 		} {
@@ -2849,8 +2849,8 @@ func TestMakefileSiteDeployTargetsPinWrangler(t *testing.T) {
 	// The login command the doc hands a maintainer is a fetch site too:
 	// `npx wrangler login` resolves the latest wrangler, so the session is
 	// minted by a release this tree never chose. Name the pin it must carry.
-	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "npx wrangler@"+pin+" login") {
-		t.Errorf("CONTRIBUTING.md must name the pinned login `npx wrangler@%s login`; an unpinned login resolves the latest wrangler", pin)
+	if doc := readRepoFile(t, filepath.Join(moduleRoot(t), "CONTRIBUTING.md")); !strings.Contains(doc, "npx --ignore-scripts wrangler@"+pin+" login") {
+		t.Errorf("CONTRIBUTING.md must name the pinned login `npx --ignore-scripts wrangler@%s login`; an unpinned login resolves the latest wrangler", pin)
 	}
 	// The session the login mints must be the one the publish reads:
 	// `wrangler login` writes it under the operator's config home, so a
@@ -3729,7 +3729,7 @@ func TestMakefileTestRecipesNameTheirDeadline(t *testing.T) {
 
 func TestWebChecksUsePinnedBiome(t *testing.T) {
 	text := makefileText(t)
-	if makefilePin(text, "BIOME_VERSION") == "" || !strings.Contains(text, "npx --yes @biomejs/biome@$(BIOME_VERSION)") {
+	if makefilePin(text, "BIOME_VERSION") == "" || !strings.Contains(text, "npx --yes --ignore-scripts @biomejs/biome@$(BIOME_VERSION)") {
 		t.Fatal("pin Biome for local and CI web checks")
 	}
 	for target, command := range map[string]string{"check-web": "$(BIOME) check --error-on-warnings", "fmt-web": "$(BIOME) format --write"} {

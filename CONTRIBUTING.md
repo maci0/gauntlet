@@ -381,7 +381,7 @@ pinned wrangler (`WRANGLER_VERSION` in the Makefile) against
 `site/wrangler.jsonc` by absolute path; `make site-check` dry-runs the
 same deploy without uploading, so a config the pinned wrangler rejects
 fails before a publish rather than during one; `site-deploy` depends on it.
-Publishing needs an authenticated wrangler session (`npx wrangler@4.156.0 login`, the
+Publishing needs an authenticated wrangler session (`npx --ignore-scripts wrangler@4.156.0 login`, the
 `WRANGLER_VERSION` pin in the Makefile, or `CLOUDFLARE_API_TOKEN` scoped to
 this site): no credential lives in this tree. `make site-deploy` reads that
 session from `~/.config` (`WRANGLER_CONFIG_HOME` overrides it), the same place

@@ -267,6 +267,12 @@ STATICCHECK_VERSION := v0.8.2
 # wrangler release rather than on a version this tree chose. Fetched with
 # `npx wrangler@...` so no global install is needed; the same pin guards
 # the dry-run check so a broken config fails before a deploy is attempted.
+# Every npx fetch carries `--ignore-scripts`, as the dsh bunx fetch does
+# (`internal/agent/dsh.go`): the pinned version names the bytes, but
+# wrangler's tree (workerd, esbuild) ships install-time lifecycle scripts,
+# and running them is code execution from the registry at fetch time for
+# no benefit — both tools run identically with scripts skipped, verified
+# against the pinned versions.
 WRANGLER_VERSION := 4.156.0
 BIOME_VERSION := 2.6.11
 
@@ -1226,7 +1232,7 @@ verify: check check-scripts ## the pull request's static checks and all three ta
 # workflow definitions are linted with the same uvx pins as the Python
 # tools, since a malformed one is a syntax error the Go build never sees.
 # Keep Node's syntax checks for classic scripts alongside Biome.
-BIOME = npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes @biomejs/biome@$(BIOME_VERSION)
+BIOME = npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes --ignore-scripts @biomejs/biome@$(BIOME_VERSION)
 .PHONY: check-web fmt-web
 check-web fmt-web: | test-tmpdir
 check-web: ## lint web assets and check formatting with Biome
@@ -1468,7 +1474,7 @@ site-check: ## validate the site config with a dry-run deploy (no upload)
 		exit 1; \
 	}
 	mkdir -p "$(TMPDIR)/npm-cache" "$(WRANGLER_CHECK_CONFIG_HOME)"
-	XDG_CONFIG_HOME="$(WRANGLER_CHECK_CONFIG_HOME)" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
+	XDG_CONFIG_HOME="$(WRANGLER_CHECK_CONFIG_HOME)" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes --ignore-scripts wrangler@$(WRANGLER_VERSION) deploy --dry-run --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: site-deploy
 site-deploy: site-check ## publish the project site with the pinned wrangler
@@ -1477,7 +1483,7 @@ site-deploy: site-check ## publish the project site with the pinned wrangler
 		exit 1; \
 	}
 	mkdir -p "$(TMPDIR)/npm-cache"
-	XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
+	XDG_CONFIG_HOME="$(WRANGLER_CONFIG_HOME)" npm_config_cache="$(TMPDIR)/npm-cache" NODE_OPTIONS= npx --yes --ignore-scripts wrangler@$(WRANGLER_VERSION) deploy --config "$(CURDIR)/site/wrangler.jsonc"
 
 .PHONY: install
 install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)

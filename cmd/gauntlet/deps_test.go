@@ -87,7 +87,7 @@ var directModuleSites = map[string][]string{
 	"github.com/charmbracelet/lipgloss":  {"internal/ui/"},
 	"github.com/muesli/termenv":          {"internal/ui/"},
 	"github.com/maci0/toktop":            {"cmd/gauntlet/", "internal/runner/"},
-	"github.com/rivo/uniseg":             {"cmd/gauntlet/", "internal/ui/", "internal/report/", "internal/normalize/", "internal/prompt/"},
+	"github.com/rivo/uniseg":             {"cmd/gauntlet/", "internal/ui/", "internal/report/", "internal/normalize/"},
 	"golang.org/x/text":                  {"cmd/gauntlet/", "internal/agent/", "internal/evidence/", "internal/fuzzy/", "internal/gitx/", "internal/journal/", "internal/prompt/", "internal/runner/"},
 	"golang.org/x/sys":                   {"internal/runner/"},
 	"golang.org/x/term":                  {"cmd/gauntlet/"},
@@ -1559,6 +1559,15 @@ func nodePin(text string) string {
 // the pin helpers read back exact — so a new site must be pinned in the
 // change that adds it. A mention inside prose ("the npx that fetches…",
 // a doctor line naming the tool) is not a command and is not read.
+//
+// An exact version names which bytes the registry serves, not whether
+// fetch-time lifecycle scripts run: npx runs a fetched package's
+// `postinstall` (and its tree's, wrangler's workerd and esbuild included)
+// unless `--ignore-scripts` says otherwise, as the dsh bunx fetch already
+// states (`internal/agent/dsh.go`). Every npx command-position fetch must
+// carry the flag, so a new site cannot turn a fetch into registry code
+// execution at install time. Both pinned tools run identically with
+// scripts skipped, verified against the pinned versions.
 func TestRunStepToolPinsStayExact(t *testing.T) {
 	root := moduleRoot(t)
 	makefile := readRepoFile(t, filepath.Join(root, "Makefile"))
@@ -1579,7 +1588,11 @@ func TestRunStepToolPinsStayExact(t *testing.T) {
 
 	// fetchSite is one command-position fetch: the tool, and the first
 	// argument token after any flags that carry their own pinned value.
-	fetchSite := regexp.MustCompile(`(?:^|[;&|]|\|\||&&)\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*(?:\$\(GO\) run|uvx|npx|bunx|go run)\s+(.*)$`)
+	// An assignment value may be empty (`NODE_OPTIONS= npx ...`,
+	// `UV_PYTHON= uvx ...`): the Makefile closes those empty on purpose,
+	// and requiring `[^\s]+` there silently exempted every fetch line
+	// carrying one from this scan.
+	fetchSite := regexp.MustCompile(`(?:^|[;&|]|\|\||&&)\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]*\s+)*(?:\$\(GO\) run|uvx|npx|bunx|go run)\s+(.*)$`)
 	// withPin reads a `uvx --with pkg==VERSION` requirement off the
 	// argument tail: only `==` pins, a floor resolves at fetch time.
 	withPin := regexp.MustCompile(`--with\s+(\S+?)(==|>=|~=|>|<)([^\s]+)`)
@@ -1630,15 +1643,19 @@ func TestRunStepToolPinsStayExact(t *testing.T) {
 				continue
 			}
 			rest := strings.TrimSpace(m[1])
-			// Skip the flags that precede the package token: --yes takes
-			// no value; --with consumed its value above, but the pinned
-			// tool token still follows it.
+			// Skip the flags that precede the package token: --yes and
+			// --ignore-scripts take no value; --with consumed its value
+			// above, but the pinned tool token still follows it.
+			ignoreScripts := false
 			for {
 				fields := strings.Fields(rest)
 				if len(fields) == 0 {
 					break
 				}
-				if fields[0] == "--yes" {
+				if fields[0] == "--yes" || fields[0] == "--ignore-scripts" {
+					if fields[0] == "--ignore-scripts" {
+						ignoreScripts = true
+					}
 					rest = strings.TrimSpace(strings.TrimPrefix(rest, fields[0]))
 					continue
 				}
@@ -1660,6 +1677,13 @@ func TestRunStepToolPinsStayExact(t *testing.T) {
 				continue
 			}
 			sites++
+			// An npx fetch without --ignore-scripts runs the fetched
+			// package's (and its tree's) install-time lifecycle scripts:
+			// registry code executing at fetch time, before the pinned
+			// tool itself starts. uvx and go run fetch no such scripts.
+			if strings.Contains(line, "npx") && !ignoreScripts {
+				t.Errorf("%s:%d: npx fetch %q carries no --ignore-scripts; install-time lifecycle scripts in its tree would execute at fetch time — add the flag, as the dsh bunx fetch states", rel, i+1, pkg)
+			}
 			// The version rides after the last `@` that is not the
 			// scope marker: `@scope/name@1.2.3` pins at the second.
 			at := strings.LastIndex(pkg, "@")
