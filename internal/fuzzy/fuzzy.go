@@ -37,26 +37,30 @@ func NFC(s string) string {
 // no-allocation path: NFC is identity there and a scan finds whether any
 // byte needs lowering.
 func FoldKey(s string) string {
-	if IsASCII(s) {
-		upper := false
-		for i := 0; i < len(s); i++ {
-			if 'A' <= s[i] && s[i] <= 'Z' {
-				upper = true
-				break
-			}
+	firstUpper := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return NFC(strings.ToLower(NFC(s)))
 		}
-		if !upper {
-			return s
+		if firstUpper < 0 && 'A' <= c && c <= 'Z' {
+			firstUpper = i
 		}
-		b := []byte(s)
-		for i, c := range b {
-			if 'A' <= c && c <= 'Z' {
-				b[i] = c + ('a' - 'A')
-			}
-		}
-		return string(b)
 	}
-	return NFC(strings.ToLower(NFC(s)))
+	if firstUpper < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s[:firstUpper])
+	for i := firstUpper; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // Sort orders names the way a reader looks for them.
@@ -407,11 +411,40 @@ func foldString(s string) string {
 // before, and its expansion never reaches back over the prefix: no
 // rune there is a mark that could reorder across the boundary.
 func SearchFold(s string) string {
-	if IsASCII(s) {
-		return Fold(s)
+	firstLower := -1
+	nonASCII := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			nonASCII = i
+			break
+		}
+		if firstLower < 0 && 'a' <= c && c <= 'z' {
+			firstLower = i
+		}
+	}
+	if nonASCII < 0 {
+		if firstLower < 0 {
+			return s
+		}
+		var b strings.Builder
+		b.Grow(len(s))
+		b.WriteString(s[:firstLower])
+		for i := firstLower; i < len(s); i++ {
+			c := s[i]
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			b.WriteByte(c)
+		}
+		return b.String()
 	}
 	start := -1
-	for i := 0; i < len(s); {
+	for i := nonASCII; i < len(s); {
+		if s[i] < utf8.RuneSelf {
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
 			// Invalid byte, like Fold: must be rewritten as the
@@ -428,7 +461,7 @@ func SearchFold(s string) string {
 	}
 	if start < 0 {
 		// No rune decomposes and none is a mark: SearchFold is Fold.
-		return Fold(s)
+		return foldString(s)
 	}
 	return searchFoldTail(s, start)
 }
@@ -440,7 +473,7 @@ func SearchFold(s string) string {
 func searchFoldTail(s string, start int) string {
 	decomposed := norm.NFD.String(s[start:])
 	var b strings.Builder
-	b.Grow(len(s) + len(decomposed) + 8)
+	b.Grow(start + len(decomposed) + 8)
 	writeFolded(&b, s[:start])
 	for _, r := range decomposed {
 		if unicode.Is(unicode.Mn, r) {
@@ -535,8 +568,17 @@ const maxInt = int(^uint(0) >> 1)
 // are non-decreasing from one row to the next, so once a row's minimum
 // reaches bound no later cell can drop below it.
 func editDistanceFoldedWithin(ar, br []rune, prev, cur []int, bound int) (int, []int, []int) {
+	if bound <= 0 {
+		return 0, prev, cur
+	}
 	if len(br) > len(ar) {
 		ar, br = br, ar
+	}
+	if d := len(ar) - len(br); d >= bound {
+		return d, prev, cur
+	}
+	if len(br) == 0 {
+		return len(ar), prev, cur
 	}
 	needed := len(br) + 1
 	if cap(prev) < needed {
@@ -546,20 +588,47 @@ func editDistanceFoldedWithin(ar, br []rune, prev, cur []int, bound int) (int, [
 		prev = prev[:needed]
 		cur = cur[:needed]
 	}
-	for j := range prev {
+	k := bound - 1
+	initHi := len(br)
+	if k < initHi {
+		initHi = k + 1
+	}
+	for j := 0; j <= initHi; j++ {
 		prev[j] = j
 	}
-	// A row of 0..len(br) has minimum 0, so the first row never cuts.
+	// Ukkonen banded DP: any edit path staying below bound stays within
+	// |i - j| <= k, so cells outside [i-k, i+k] are clamped to bound.
 	for i := 1; i <= len(ar); i++ {
-		cur[0] = i
-		rowMin := i
-		for j := 1; j <= len(br); j++ {
+		jLo := 1
+		if i-1 > k {
+			jLo = i - k
+		}
+		jHi := len(br)
+		if len(br)-i > k {
+			jHi = i + k
+		}
+		var rowMin int
+		if jLo == 1 {
+			cur[0] = i
+			rowMin = i
+		} else {
+			cur[jLo-1] = bound
+			rowMin = bound
+		}
+		if jHi < len(br) {
+			cur[jHi+1] = bound
+		}
+		a := ar[i-1]
+		for j := jLo; j <= jHi; j++ {
 			cost := 1
-			if ar[i-1] == br[j-1] {
+			if a == br[j-1] {
 				cost = 0
 			}
-			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
-			rowMin = min(rowMin, cur[j])
+			v := min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			cur[j] = v
+			if v < rowMin {
+				rowMin = v
+			}
 		}
 		prev, cur = cur, prev
 		if rowMin >= bound {

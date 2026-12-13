@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // SleepCtx waits for d, reporting false if ctx ends first.
@@ -253,109 +254,80 @@ const Redacted = "[redacted]"
 // trigrams (case-insensitively lowered) that set the bit. The union of
 // the bits is mayCarrySecret's old condition, unchanged.
 type secretHints struct {
-	url      bool // "://" present: the userinfo pass can match
-	assign   bool // a credential-name trigram with ":=" later on the line, or a non-ASCII byte: the assignment pass can match
-	flagAuth bool // an auth trigram with a separator later on the line, or a non-ASCII byte: the flag or Authorization pass can match
-	prefix   bool // sk-/gh?_*/git/glp/xox/aki: the fixed-prefix pass can match
+	url    bool // "://" followed by "@" later on the line: the userinfo pass can match
+	assign bool // a credential-name trigram with ":=" later on the line, or foldable/invalid non-ASCII
+	flag   bool // a flag trigram after '-'/'_' with whitespace later on the line, or foldable/invalid non-ASCII
+	auth   bool // "aut" with ":=" later on the line, or foldable/invalid non-ASCII
+	prefix bool // sk-/gh?_*/git/glp/xox/aki: the fixed-prefix pass can match (case-sensitive ASCII)
 }
 
 func secretHintsOf(s string) secretHints {
 	var h secretHints
-	// One pass does the work the "://" search, the validity scan, the
-	// non-ASCII scan, and the trigram scan each did separately. The
-	// trigram switch sets url on "://" exactly as Contains did, and a
-	// non-ASCII byte trips every other bit outright: that shortcut
-	// needs no validity answer, because an invalid sequence holds a
-	// byte >= 0x80 by definition (a lone continuation or a lead), so
-	// the byte test that replaces ValidString trips on invalid text
-	// exactly where ValidString did, and a valid non-ASCII rune trips
-	// it at its lead byte just as the old scan tripped at its first
-	// byte. The early return on all bits set keeps a line that hits
-	// everything at one scan; a no-secret line pays the one pass.
-	// The non-ASCII arm does not return early unless the scheme bit
-	// is already set: the byte proves nothing about a "://" later in
-	// the line, so the scan continues for that bit alone.
-	//
-	// The trigram switch keys on the first lowered byte in a small
-	// table instead of three lowered loads and a nine-arm array
-	// compare per byte: most bytes cannot start any hint trigram, so
-	// they leave after the range test. Lowering is s[i]|32, which also
-	// folds digits and punctuation onto letters ('0' -> 'p'); the
-	// table is indexed by the lowered byte and the full trigram is
-	// still checked, so the fold costs nothing and proves nothing.
 	n := len(s)
 	// Each gated pattern needs a separator after its name that the
-	// trigram alone does not prove: secretAssignRe a ":" or "=",
-	// secretFlagRe a "-name value" shape (a dash before the name, a
-	// whitespace run after it), secretAuthRe a ":" or "=" after an
-	// "aut" name. Prose carrying a hint word ("the token budget is
-	// exhausted") tripped the trigram and paid regex scans that
-	// cannot match. Three pending flags record what was seen; a
-	// later separator arms the gated bit, from the same pass — no
-	// rescan — and a separator before every hint cannot serve a
-	// match, so only later ones count. A non-ASCII byte arms every
-	// gated bit outright, as before, because (?i) folding can hide
-	// the trigram the gates key on.
-	pendAssign, pendFlag, pendAuth := false, false, false
-	for i := range n {
-		if s[i] >= 0x80 {
-			// A non-ASCII byte arms every gated bit outright, but it does
-			// not prove the tail holds no "://": returning here with
-			// url unset (the byte before any scheme) skipped the
-			// userinfo pass on a line like "héllo https://u:p@h/",
-			// and the credential stood. Arm the gated bits and keep
-			// scanning for the scheme (the trigram switch below);
-			// only once url is also set does the tail change nothing.
-			h.assign = true
-			h.flagAuth = true
-			h.prefix = true
-			if h.url {
-				return h
-			}
+	// trigram alone does not prove: userinfoRe an "@" after "://",
+	// secretAssignRe a ":" or "=", secretFlagRe a "-name value" shape
+	// (a dash before the name, a whitespace run after it), secretAuthRe
+	// a ":" or "=" after an "aut" name. Non-ASCII bytes are decoded and
+	// only arm assign/flag/auth when they are invalid UTF-8 or the two
+	// runes Go folds to ASCII letters ('ſ' and 'K'); prefix is
+	// case-sensitive ASCII so non-ASCII never arms it.
+	pendURL, pendAssign, pendFlag, pendAuth := false, false, false, false
+	for i := 0; i < n; i++ {
+		cls := secretByteCls[s[i]]
+		if cls == 0 {
 			continue
 		}
-		switch s[i] {
-		case ':', '=':
-			if pendAssign {
+		if cls&secretClsNonASCII != 0 {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError || r == 'ſ' || r == 'K' {
 				h.assign = true
-			}
-			if pendAuth {
-				h.flagAuth = true
-			}
-			// A separator can arm the last open bit; the tail can then
-			// change nothing (later separators re-arm true bits, and a
-			// non-ASCII byte returns this same all-set value), so stop
-			// here rather than at the next trigram-start byte.
-			if h.url && h.assign && h.flagAuth && h.prefix {
-				return h
-			}
-		case ' ', '\t', '\n', '\r', '\v', '\f':
-			if pendFlag {
-				h.flagAuth = true
-				if h.url && h.assign && h.flagAuth && h.prefix {
+				h.flag = true
+				h.auth = true
+				if h.url && h.prefix {
 					return h
 				}
 			}
+			i += size - 1
+			continue
 		}
-		// Skip the trigram when nothing it could set is still open:
-		// url/prefix once their bit is set, pendAssign/pendAuth once
-		// armed and all three pending flags off, pendFlag once armed
-		// (even while pendAssign/pendAuth stay open, a flag trigram
-		// that cannot arm flagAuth sets nothing else new: assign
-		// trigrams still set pendAssign and aut sets pendAuth, both
-		// checked per case below). A miss line that trips one
-		// trigram early otherwise pays the lowered loads and the
-		// three-byte compare at every later candidate byte for bits
-		// already decided.
-		if i+3 > n || !secretTrigRound[s[i]|32] ||
-			((h.assign || pendAssign) && (h.flagAuth || pendAuth) && (h.flagAuth || pendFlag) && h.url && h.prefix) {
+		if cls&secretClsSep != 0 {
+			switch s[i] {
+			case '@':
+				if pendURL {
+					h.url = true
+					if h.assign && h.flag && h.auth && h.prefix {
+						return h
+					}
+				}
+			case ':', '=':
+				if pendAssign {
+					h.assign = true
+				}
+				if pendAuth {
+					h.auth = true
+				}
+				if h.url && h.assign && h.flag && h.auth && h.prefix {
+					return h
+				}
+			default:
+				if pendFlag {
+					h.flag = true
+					if h.url && h.assign && h.flag && h.auth && h.prefix {
+						return h
+					}
+				}
+			}
+		}
+		if cls&secretClsTrig == 0 || i+3 > n ||
+			((h.assign || pendAssign) && (h.auth || pendAuth) && (h.flag || pendFlag) && (h.url || pendURL) && h.prefix) {
 			continue
 		}
 		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
 		switch a {
 		case ':':
 			if b == '/' && c == '/' {
-				h.url = true
+				pendURL = true
 			}
 		case 'k':
 			if b == 'e' && c == 'y' {
@@ -424,25 +396,38 @@ func secretHintsOf(s string) secretHints {
 				h.prefix = true
 			}
 		}
-		if h.url && h.assign && h.flagAuth && h.prefix {
+		if h.url && h.assign && h.flag && h.auth && h.prefix {
 			return h
 		}
 	}
 	return h
 }
 
-// secretTrigRound marks lowered first bytes that can start a hint
-// trigram: ':' for "://", the assign/flagAuth starts, and the prefix
-// starts. Digits and punctuation fold onto letters under |32, so the
-// table is checked on the lowered byte and the switch still decides.
-var secretTrigRound = [256]bool{
-	':': true, 'a': true, 'b': true, 'c': true, 'g': true, 'k': true,
-	'p': true, 's': true, 't': true, 'x': true,
-}
+const (
+	secretClsTrig     = 1 << 0
+	secretClsSep      = 1 << 1
+	secretClsNonASCII = 1 << 2
+)
+
+// secretByteCls classifies each byte for secretHintsOf so normal ASCII bytes
+// that are neither separators nor trigram starts skip in a single table lookup.
+var secretByteCls = func() [256]uint8 {
+	var t [256]uint8
+	for _, b := range []byte{':', 'a', 'A', 'b', 'B', 'c', 'C', 'g', 'G', 'k', 'K', 'p', 'P', 's', 'S', 't', 'T', 'x', 'X'} {
+		t[b] |= secretClsTrig
+	}
+	for _, b := range []byte{'@', ':', '=', ' ', '\t', '\n', '\r', '\v', '\f'} {
+		t[b] |= secretClsSep
+	}
+	for b := 0x80; b < 256; b++ {
+		t[b] = secretClsNonASCII
+	}
+	return t
+}()
 
 func mayCarrySecret(s string) bool {
 	h := secretHintsOf(s)
-	return h.url || h.assign || h.flagAuth || h.prefix
+	return h.url || h.assign || h.flag || h.auth || h.prefix
 }
 
 // RedactSecrets replaces credentials in s: a value assigned to a name that says
@@ -488,7 +473,7 @@ func RedactSecrets(s string) string {
 			s, changed = next, true
 		}
 	}
-	if h.flagAuth || changed {
+	if h.flag || changed {
 		if next := replaceSubmatch(s, secretFlagRe); next != s {
 			s, changed = next, true
 		}
@@ -498,7 +483,7 @@ func RedactSecrets(s string) string {
 			s, changed = next, true
 		}
 	}
-	if h.flagAuth || changed {
+	if h.auth || changed {
 		if next := replaceSubmatch(s, secretAuthRe); next != s {
 			s, changed = next, true
 		}
@@ -521,17 +506,19 @@ func replaceSubmatch(s string, re *regexp.Regexp) string {
 		return s
 	}
 	var b strings.Builder
-	b.Grow(len(s))
 	last := 0
 	redacted := false
 	for _, g := range locs {
 		if g[5]-g[4] < secretValueMin {
 			continue
 		}
+		if !redacted {
+			b.Grow(len(s))
+			redacted = true
+		}
 		b.WriteString(s[last:g[4]])
 		b.WriteString(Redacted)
 		last = g[5]
-		redacted = true
 	}
 	if !redacted {
 		return s
@@ -549,12 +536,15 @@ func replaceAssign(s string) string {
 		return s
 	}
 	var b strings.Builder
-	b.Grow(len(s))
 	last := 0
 	redacted := false
 	for _, g := range locs {
 		if g[5]-g[4] < secretValueMin {
 			continue
+		}
+		if !redacted {
+			b.Grow(len(s))
+			redacted = true
 		}
 		b.WriteString(s[last:g[4]])
 		b.WriteString(Redacted)
@@ -564,7 +554,6 @@ func replaceAssign(s string) string {
 		} else {
 			last = g[5]
 		}
-		redacted = true
 	}
 	if !redacted {
 		return s
@@ -708,13 +697,14 @@ var absPATHEnvMemo struct {
 	warm bool
 }
 
-// AbsPATHEnv returns the current process environment with PATH replaced by AbsPATH.
-func AbsPATHEnv() []string {
+// absPATHEnvSnapshot returns the memoized AbsPATHEnv slice without cloning.
+// Callers must treat the returned slice as read-only.
+func absPATHEnvSnapshot() []string {
 	env := os.Environ()
 	absPATHEnvMemo.mu.Lock()
 	defer absPATHEnvMemo.mu.Unlock()
 	if absPATHEnvMemo.warm && slices.Equal(absPATHEnvMemo.raw, env) {
-		return slices.Clone(absPATHEnvMemo.env)
+		return absPATHEnvMemo.env
 	}
 	abs := AbsPATH()
 	out := make([]string, 0, len(env)+1)
@@ -731,7 +721,12 @@ func AbsPATHEnv() []string {
 		out = append(out, "PATH="+abs)
 	}
 	absPATHEnvMemo.raw, absPATHEnvMemo.env, absPATHEnvMemo.warm = env, out, true
-	return slices.Clone(out)
+	return out
+}
+
+// AbsPATHEnv returns the current process environment with PATH replaced by AbsPATH.
+func AbsPATHEnv() []string {
+	return slices.Clone(absPATHEnvSnapshot())
 }
 
 // EnvIn is AbsPATHEnv for a child whose working directory is dir, with PWD
@@ -764,7 +759,7 @@ func EnvIn(dir string) []string {
 // pin nothing: the ambient entry has to be dropped for the pin to be the
 // one the child reads.
 func OverlayEnv(extra []string) []string {
-	return OverlayOn(AbsPATHEnv(), extra)
+	return OverlayOn(absPATHEnvSnapshot(), extra)
 }
 
 // OverlayOn returns env with every entry for a key in extra replaced by
@@ -776,18 +771,27 @@ func OverlayOn(env, extra []string) []string {
 	if len(extra) == 0 {
 		return slices.Clone(env)
 	}
-	// A set, not a slice scan: this runs per git launch (gitEnv and
-	// mergeGitEnv overlay AbsPATHEnv on every gitx exec), so the per-entry
-	// Contains was O(|env| x |extra|) with the inner scan re-walking the
-	// pin list for every environment entry. The set also collapses a
-	// repeated key in extra to one drop test; the append below still
-	// carries extra verbatim.
+	out := make([]string, 0, len(env)+len(extra))
+	if len(extra) <= 8 {
+		var keysBuf [8]string
+		keys := keysBuf[:0]
+		for _, e := range extra {
+			k, _, _ := strings.Cut(e, "=")
+			keys = append(keys, k)
+		}
+		for _, kv := range env {
+			key, _, _ := strings.Cut(kv, "=")
+			if !slices.Contains(keys, key) {
+				out = append(out, kv)
+			}
+		}
+		return append(out, extra...)
+	}
 	keys := make(map[string]bool, len(extra))
 	for _, e := range extra {
 		k, _, _ := strings.Cut(e, "=")
 		keys[k] = true
 	}
-	out := make([]string, 0, len(env)+len(extra))
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
 		if !keys[key] {

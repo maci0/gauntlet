@@ -18,12 +18,12 @@ package streamjson
 
 import (
 	"bytes"
-	"encoding/json"
-	"errors"
-	"io"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -64,16 +64,6 @@ type Usage struct {
 // supported agent's output follows in one dialect or another. "output" among
 // the output keys matches an agent that reports a bare `output` count; a
 // string value under any counter key is not a count (see extractObject).
-//
-// The sets are switches, not maps: Parse runs once per output line and
-// consults them per key, and a string switch compares length and bytes
-// instead of hashing per key. Any speed claim for this shape needs an
-// interleaved benchstat run in the shipped mode (make bench) naming
-// base, hardware and noise floor; BenchmarkParseMetadata, which pays
-// the lookup 1000 times per parse, is the workload that would show a
-// lookup-cost difference, while BenchmarkParse's short line is
-// decoder-dominated. TestFoldHelpersMatchStdlib pins every alias
-// against the stdlib form, so the switch cannot silently drop one.
 func outputKey(k string) bool {
 	switch k {
 	case "output_tokens", "outputtokens", "completion_tokens", "completiontokens",
@@ -125,29 +115,109 @@ func thinkingTextKey(k string) bool {
 	return false
 }
 
+// keyKind classifies a JSON object key without allocating a Go string on the
+// common ASCII path.
+type keyKind uint8
+
+const (
+	keyOther keyKind = iota
+	keyType
+	keyKindField
+	keyRole
+	keyText
+	keyThinkingText
+	keyThinkingBoth // "thinking" or "reasoning": string -> thinking text, number -> thinking usage
+	keyUsageOutput
+	keyUsageThinking
+	keyUsageTotal
+)
+
+func classifyKeyBytes(raw []byte) keyKind {
+	n := len(raw)
+	if n < 4 || n > 23 {
+		return keyOther
+	}
+	var buf [24]byte
+	for i := range n {
+		c := raw[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return classifyLowerKey(string(buf[:n]))
+}
+
+func classifyLowerKey(k string) keyKind {
+	switch k {
+	case "type":
+		return keyType
+	case "kind":
+		return keyKindField
+	case "role":
+		return keyRole
+	case "text", "content", "delta", "message":
+		return keyText
+	case "thought", "reasoning_content":
+		return keyThinkingText
+	case "thinking", "reasoning":
+		return keyThinkingBoth
+	case "output_tokens", "outputtokens", "completion_tokens", "completiontokens",
+		"candidatestokencount", "output", "outputtokencount":
+		return keyUsageOutput
+	case "thinking_tokens", "thinkingtokens", "reasoning_tokens", "reasoning_output_tokens",
+		"thoughtstokencount", "reasoningtokens":
+		return keyUsageThinking
+	case "total_tokens", "totaltokens", "totaltokencount":
+		return keyUsageTotal
+	}
+	return keyOther
+}
+
+// maxDepth bounds the walk. Agent envelopes nest a few levels; anything deeper
+// is a tool result payload, whose contents are not this package's business.
+const maxDepth = 8
+
+type textFrag struct {
+	s        string
+	thinking bool
+}
+
+type jsonScanner struct {
+	b     []byte
+	pos   int
+	frags []textFrag
+}
+
 // Parse reads one line of an agent's JSON stream. ok is false when the line is
 // not JSON at all, which is how a caller knows to treat it as plain text.
 //
 // This runs once per output line, so nothing here copies the line: TrimSpace
-// slices it, and the decoder reads that slice in place. The strings it hands
-// back are the only allocations, as they were before.
+// slices it, and the scanner walks that slice in place. Only recognized text
+// and thinking values allocate strings.
 func Parse(line []byte) (Event, bool) {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return Event{}, false
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var fragBuf [8]textFrag
+	s := jsonScanner{
+		b:     trimmed,
+		pos:   0,
+		frags: fragBuf[:0],
+	}
 	var ev Event
-	var text, thinking strings.Builder
-	if err := extractValue(dec, &ev, &text, &thinking, 0, false); err != nil {
+	if !s.extractObject(&ev, 0, false) {
 		return Event{}, false
 	}
-	// Trailing bytes after the value mean the line is not one JSON document,
-	// which is the answer json.Unmarshal gave for the same input.
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	// Trailing bytes after the root object mean the line is not one JSON
+	// document, matching json.Unmarshal.
+	s.skipWS()
+	if s.pos != len(s.b) {
 		return Event{}, false
 	}
-	ev.Text, ev.Thinking = text.String(), thinking.String()
+	ev.Text = joinFragments(s.frags, false)
+	ev.Thinking = joinFragments(s.frags, true)
 	if !ev.Fragment {
 		ev.Text = strings.TrimRight(ev.Text, "\n")
 	}
@@ -157,173 +227,677 @@ func Parse(line []byte) (Event, bool) {
 	return ev, true
 }
 
-// errNotJSON marks input the decoder reached but cannot be a JSON value. It
-// never escapes extractValue, which reports the same "not JSON" the caller
-// already handles by falling back to text.
-var errNotJSON = errors.New("not a JSON value")
-
-// maxDepth bounds the walk. Agent envelopes nest a few levels; anything deeper
-// is a tool result payload, whose contents are not this package's business.
-const maxDepth = 8
-
-// extractValue reads one JSON value and picks up text and usage as it goes.
-// Keys arrive in the order the agent wrote them, so sibling text fields
-// concatenate the way they were emitted rather than in a randomized map order.
-func extractValue(dec *json.Decoder, ev *Event, text, thinking *strings.Builder, depth int, inThinking bool) error {
-	if depth > maxDepth {
-		return skipValue(dec)
-	}
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	return extractFrom(dec, tok, ev, text, thinking, depth, inThinking)
-}
-
-func extractFrom(dec *json.Decoder, tok json.Token, ev *Event, text, thinking *strings.Builder, depth int, inThinking bool) error {
-	delim, isDelim := tok.(json.Delim)
-	if !isDelim {
-		return nil // string, float64, bool, or nil: not content on its own
-	}
-	if depth > maxDepth {
-		return skipRest(dec, delim)
-	}
-	switch delim {
-	case '{':
-		return extractObject(dec, ev, text, thinking, depth, inThinking)
-	case '[':
-		for dec.More() {
-			if err := extractValue(dec, ev, text, thinking, depth+1, inThinking); err != nil {
-				return err
-			}
-		}
-		_, err := dec.Token() // the closing bracket
-		return err
-	}
-	return errNotJSON // a closing delimiter where a value belongs
-}
-
-// objField is one object member held until the object's type is known, so a
-// reasoning block whose "type" arrives after its "text" still classifies the
-// text as thinking. Nested containers are extracted as they close, then
-// promoted if this object turns out to be a reasoning block.
-type objField struct {
-	key      string
-	str      string
-	hasStr   bool
-	nested   bool
-	text     string
-	thinking string
-}
-
-func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder, depth int, inThinking bool) error {
-	var fieldsArr [8]objField
-	fields := fieldsArr[:0]
-	var typeStr, kindStr, role string
-	var local Event
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return errNotJSON
-		}
-		lower := lowerKey(key)
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if delim, isDelim := tok.(json.Delim); isDelim {
-			var nested Event
-			var nText, nThink strings.Builder
-			if err := extractFrom(dec, delim, &nested, &nText, &nThink, depth+1, inThinking); err != nil {
-				return err
-			}
-			ev.Fragment = ev.Fragment || nested.Fragment
-			ev.FragmentThinking = ev.FragmentThinking || nested.FragmentThinking
-			if nText.Len() > 0 || nThink.Len() > 0 {
-				fields = append(fields, objField{
-					key: lower, nested: true,
-					text: nText.String(), thinking: nThink.String(),
-				})
-			}
-			local.Usage.Output = max(local.Usage.Output, nested.Usage.Output)
-			local.Usage.Thinking = max(local.Usage.Thinking, nested.Usage.Thinking)
-			local.Usage.Total = max(local.Usage.Total, nested.Usage.Total)
+func joinFragments(frags []textFrag, thinking bool) string {
+	var total, count int
+	var single string
+	for _, f := range frags {
+		if f.thinking != thinking || f.s == "" {
 			continue
 		}
-		switch v := tok.(type) {
-		case string:
-			if lower == "type" {
-				typeStr = lowerKey(v)
-			}
-			// A delta stream says what each delta is in a kind field, which
-			// is read the way a block's type is.
-			if lower == "kind" {
-				kindStr = lowerKey(v)
-			}
-			if lower == "role" {
-				role = lowerKey(v)
-			}
-			// Only text and thinking keys enter fields, so a counter
-			// key arriving as a string is no count and needs no drop
-			// case at emit time.
-			if textKey(lower) || thinkingTextKey(lower) {
-				fields = append(fields, objField{key: lower, str: v, hasStr: true})
-			}
-		case float64:
-			if n, ok := asInt(v); ok {
-				assign(&local, lower, n)
-			}
+		if count == 0 {
+			single = f.s
+		}
+		total += len(f.s)
+		count++
+	}
+	if count == 0 {
+		return ""
+	}
+	if count == 1 {
+		return single
+	}
+	var b strings.Builder
+	b.Grow(total + count - 1)
+	wrote := false
+	for _, f := range frags {
+		if f.thinking != thinking || f.s == "" {
+			continue
+		}
+		if wrote {
+			b.WriteByte('\n')
+		}
+		b.WriteString(f.s)
+		wrote = true
+	}
+	return b.String()
+}
+
+func (s *jsonScanner) skipWS() {
+	for s.pos < len(s.b) {
+		switch s.b[s.pos] {
+		case ' ', '\t', '\r', '\n':
+			s.pos++
+		default:
+			return
 		}
 	}
-	if _, err := dec.Token(); err != nil { // the closing brace
-		return err
+}
+
+func (s *jsonScanner) extractValue(ev *Event, depth int, inThinking bool) bool {
+	if depth > maxDepth {
+		return s.skipValue()
+	}
+	s.skipWS()
+	if s.pos >= len(s.b) {
+		return false
+	}
+	switch s.b[s.pos] {
+	case '{':
+		return s.extractObject(ev, depth, inThinking)
+	case '[':
+		return s.extractArray(ev, depth, inThinking)
+	case '"':
+		return s.skipString()
+	case 't':
+		if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "true" {
+			return false
+		}
+		s.pos += 4
+		return true
+	case 'f':
+		if s.pos+5 > len(s.b) || string(s.b[s.pos:s.pos+5]) != "false" {
+			return false
+		}
+		s.pos += 5
+		return true
+	case 'n':
+		if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "null" {
+			return false
+		}
+		s.pos += 4
+		return true
+	default:
+		_, ok := s.scanNumber()
+		return ok
+	}
+}
+
+func (s *jsonScanner) extractArray(ev *Event, depth int, inThinking bool) bool {
+	s.pos++ // consume '['
+	s.skipWS()
+	if s.pos >= len(s.b) {
+		return false
+	}
+	if s.b[s.pos] == ']' {
+		s.pos++
+		return true
+	}
+	for {
+		if !s.extractValue(ev, depth+1, inThinking) {
+			return false
+		}
+		s.skipWS()
+		if s.pos >= len(s.b) {
+			return false
+		}
+		switch s.b[s.pos] {
+		case ',':
+			s.pos++
+		case ']':
+			s.pos++
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+func (s *jsonScanner) extractObject(ev *Event, depth int, inThinking bool) bool {
+	s.pos++ // consume '{'
+	s.skipWS()
+	if s.pos >= len(s.b) {
+		return false
+	}
+	if s.b[s.pos] == '}' {
+		s.pos++
+		return true
 	}
 
-	if loweredStatus(role, typeStr, kindStr) {
-		return nil
-	}
-	ev.Usage.Output = max(ev.Usage.Output, local.Usage.Output)
-	ev.Usage.Thinking = max(ev.Usage.Thinking, local.Usage.Thinking)
-	ev.Usage.Total = max(ev.Usage.Total, local.Usage.Total)
+	fragStart := len(s.frags)
+	var typeStr, kindStr, role string
+	var local Event
+	hasDirectText := false
 
-	// typeStr and kindStr arrive already lowered by lowerKey, so the
-	// scans below are plain substring and prefix tests, not folds.
-	// Short-circuit on inThinking (already true for nested reasoning
-	// payloads) and check each string once: 'thinking' before
-	// 'reasoning', so a short-circuit miss still costs one scan sweep.
-	thinkingHere := inThinking || containsThinkingWord(typeStr) || containsThinkingWord(kindStr)
-	kindDelta := strings.HasSuffix(kindStr, "_delta")
-	for _, f := range fields {
-		switch {
-		case f.hasStr && thinkingTextKey(f.key):
-			appendText(thinking, f.str)
-		case f.hasStr && textKey(f.key):
-			if thinkingHere {
-				appendText(thinking, f.str)
-				ev.FragmentThinking = ev.FragmentThinking || kindDelta
+	for {
+		s.skipWS()
+		rawKey, hasEsc, hasNonASCII, ok := s.scanStringRaw()
+		if !ok {
+			return false
+		}
+		var kk keyKind
+		if !hasEsc && !hasNonASCII {
+			kk = classifyKeyBytes(rawKey)
+		} else {
+			kk = classifyLowerKey(lowerKey(decodeString(rawKey, hasEsc, hasNonASCII)))
+		}
+		s.skipWS()
+		if s.pos >= len(s.b) || s.b[s.pos] != ':' {
+			return false
+		}
+		s.pos++
+		s.skipWS()
+		if s.pos >= len(s.b) {
+			return false
+		}
+
+		switch s.b[s.pos] {
+		case '{', '[':
+			if depth+1 > maxDepth {
+				if !s.skipValue() {
+					return false
+				}
 			} else {
-				appendText(text, f.str)
-				ev.Fragment = ev.Fragment || kindDelta
+				var nested Event
+				if s.b[s.pos] == '{' {
+					if !s.extractObject(&nested, depth+1, inThinking) {
+						return false
+					}
+				} else {
+					if !s.extractArray(&nested, depth+1, inThinking) {
+						return false
+					}
+				}
+				local.Fragment = local.Fragment || nested.Fragment
+				local.FragmentThinking = local.FragmentThinking || nested.FragmentThinking
+				local.Usage.Output = max(local.Usage.Output, nested.Usage.Output)
+				local.Usage.Thinking = max(local.Usage.Thinking, nested.Usage.Thinking)
+				local.Usage.Total = max(local.Usage.Total, nested.Usage.Total)
 			}
-		case f.nested:
+		case '"':
+			rawVal, vEsc, vNonASCII, vok := s.scanStringRaw()
+			if !vok {
+				return false
+			}
+			switch kk {
+			case keyType:
+				typeStr = lowerTemp(rawVal, vEsc, vNonASCII)
+			case keyKindField:
+				kindStr = lowerTemp(rawVal, vEsc, vNonASCII)
+			case keyRole:
+				role = lowerTemp(rawVal, vEsc, vNonASCII)
+			case keyText:
+				hasDirectText = true
+				if len(rawVal) > 0 {
+					v := decodeString(rawVal, vEsc, vNonASCII)
+					if v != "" {
+						s.frags = append(s.frags, textFrag{s: v, thinking: inThinking})
+					}
+				}
+			case keyThinkingText, keyThinkingBoth:
+				if len(rawVal) > 0 {
+					v := decodeString(rawVal, vEsc, vNonASCII)
+					if v != "" {
+						s.frags = append(s.frags, textFrag{s: v, thinking: true})
+					}
+				}
+			}
+		case 't':
+			if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "true" {
+				return false
+			}
+			s.pos += 4
+		case 'f':
+			if s.pos+5 > len(s.b) || string(s.b[s.pos:s.pos+5]) != "false" {
+				return false
+			}
+			s.pos += 5
+		case 'n':
+			if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "null" {
+				return false
+			}
+			s.pos += 4
+		default:
+			numRaw, nok := s.scanNumber()
+			if !nok {
+				return false
+			}
+			switch kk {
+			case keyUsageOutput:
+				if n, ok := parseCounter(numRaw); ok {
+					local.Usage.Output = max(local.Usage.Output, n)
+				}
+			case keyUsageThinking, keyThinkingBoth:
+				if n, ok := parseCounter(numRaw); ok {
+					local.Usage.Thinking = max(local.Usage.Thinking, n)
+				}
+			case keyUsageTotal:
+				if n, ok := parseCounter(numRaw); ok {
+					local.Usage.Total = max(local.Usage.Total, n)
+				}
+			}
+		}
+
+		s.skipWS()
+		if s.pos >= len(s.b) {
+			return false
+		}
+		switch s.b[s.pos] {
+		case ',':
+			s.pos++
+		case '}':
+			s.pos++
+			if loweredStatus(role, typeStr, kindStr) {
+				s.frags = s.frags[:fragStart]
+				return true
+			}
+			ev.Usage.Output = max(ev.Usage.Output, local.Usage.Output)
+			ev.Usage.Thinking = max(ev.Usage.Thinking, local.Usage.Thinking)
+			ev.Usage.Total = max(ev.Usage.Total, local.Usage.Total)
+
+			thinkingHere := inThinking || containsThinkingWord(typeStr) || containsThinkingWord(kindStr)
+			kindDelta := strings.HasSuffix(kindStr, "_delta")
 			if thinkingHere && !inThinking {
-				appendText(thinking, f.text)
-			} else {
-				appendText(text, f.text)
+				for i := fragStart; i < len(s.frags); i++ {
+					s.frags[i].thinking = true
+				}
 			}
-			appendText(thinking, f.thinking)
+			if hasDirectText && kindDelta {
+				if thinkingHere {
+					local.FragmentThinking = true
+				} else {
+					local.Fragment = true
+				}
+			}
+			if thinkingHere {
+				// All this object contributed is reasoning, so none of it is a piece
+				// of a visible line, whatever a nested object called itself.
+				local.Fragment = false
+			}
+			ev.Fragment = ev.Fragment || local.Fragment
+			ev.FragmentThinking = ev.FragmentThinking || local.FragmentThinking
+			return true
+		default:
+			return false
 		}
 	}
-	if thinkingHere {
-		// All this object contributed is reasoning, so none of it is a piece
-		// of a visible line, whatever a nested object called itself.
-		ev.Fragment = false
+}
+
+// lowerTemp returns the lowered value of a scanned JSON string for temporary
+// use inside extractObject (type, kind, role). Already-lowercase unescaped
+// ASCII values borrow raw with zero heap allocations.
+func lowerTemp(raw []byte, hasEsc, hasNonASCII bool) string {
+	if !hasEsc && !hasNonASCII {
+		if len(raw) == 0 {
+			return ""
+		}
+		for _, c := range raw {
+			if c >= 'A' && c <= 'Z' {
+				return lowerKey(string(raw))
+			}
+		}
+		return unsafe.String(unsafe.SliceData(raw), len(raw))
 	}
-	return nil
+	return lowerKey(decodeString(raw, hasEsc, hasNonASCII))
+}
+
+func isHex(c byte) bool {
+	return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')
+}
+
+func hexVal(c byte) rune {
+	switch {
+	case '0' <= c && c <= '9':
+		return rune(c - '0')
+	case 'a' <= c && c <= 'f':
+		return rune(c - 'a' + 10)
+	default:
+		return rune(c - 'A' + 10)
+	}
+}
+
+func parseHex4(b []byte) rune {
+	return hexVal(b[0])<<12 | hexVal(b[1])<<8 | hexVal(b[2])<<4 | hexVal(b[3])
+}
+
+// jsonStrTbl classifies bytes inside a JSON string so printable ASCII other
+// than '"' and '\\' advances in a single table check.
+var jsonStrTbl = func() [256]uint8 {
+	var t [256]uint8
+	for i := range 0x20 {
+		t[i] = 3
+	}
+	t['"'] = 1
+	t['\\'] = 2
+	for i := 0x80; i < 256; i++ {
+		t[i] = 4
+	}
+	return t
+}()
+
+func (s *jsonScanner) scanStringRaw() (raw []byte, hasEsc, hasNonASCII, ok bool) {
+	b := s.b
+	pos := s.pos
+	if pos >= len(b) || b[pos] != '"' {
+		return nil, false, false, false
+	}
+	pos++
+	start := pos
+	for pos < len(b) {
+		for pos < len(b) && jsonStrTbl[b[pos]] == 0 {
+			pos++
+		}
+		if pos >= len(b) {
+			break
+		}
+		switch jsonStrTbl[b[pos]] {
+		case 1: // '"'
+			raw = b[start:pos]
+			s.pos = pos + 1
+			return raw, hasEsc, hasNonASCII, true
+		case 2: // '\\'
+			hasEsc = true
+			pos++
+			if pos >= len(b) {
+				s.pos = pos
+				return nil, false, false, false
+			}
+			switch b[pos] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				pos++
+			case 'u':
+				if pos+4 >= len(b) ||
+					!isHex(b[pos+1]) || !isHex(b[pos+2]) ||
+					!isHex(b[pos+3]) || !isHex(b[pos+4]) {
+					s.pos = pos
+					return nil, false, false, false
+				}
+				pos += 5
+			default:
+				s.pos = pos
+				return nil, false, false, false
+			}
+		case 4: // non-ASCII
+			hasNonASCII = true
+			pos++
+		default: // control < 0x20
+			s.pos = pos
+			return nil, false, false, false
+		}
+	}
+	s.pos = pos
+	return nil, false, false, false
+}
+
+func (s *jsonScanner) skipString() bool {
+	_, _, _, ok := s.scanStringRaw()
+	return ok
+}
+
+func decodeString(raw []byte, hasEsc, hasNonASCII bool) string {
+	if !hasEsc {
+		if !hasNonASCII || utf8.Valid(raw) {
+			return string(raw)
+		}
+		var b strings.Builder
+		b.Grow(len(raw))
+		for i := 0; i < len(raw); {
+			if raw[i] < utf8.RuneSelf {
+				b.WriteByte(raw[i])
+				i++
+				continue
+			}
+			r, size := utf8.DecodeRune(raw[i:])
+			if r == utf8.RuneError && size == 1 {
+				b.WriteRune(utf8.RuneError)
+				i++
+				continue
+			}
+			b.Write(raw[i : i+size])
+			i += size
+		}
+		return b.String()
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if c == '\\' {
+			i++
+			switch raw[i] {
+			case '"', '\\', '/':
+				b.WriteByte(raw[i])
+				i++
+			case 'b':
+				b.WriteByte('\b')
+				i++
+			case 'f':
+				b.WriteByte('\f')
+				i++
+			case 'n':
+				b.WriteByte('\n')
+				i++
+			case 'r':
+				b.WriteByte('\r')
+				i++
+			case 't':
+				b.WriteByte('\t')
+				i++
+			case 'u':
+				r := parseHex4(raw[i+1 : i+5])
+				i += 5
+				if utf16.IsSurrogate(r) {
+					if i+6 <= len(raw) && raw[i] == '\\' && raw[i+1] == 'u' {
+						r2 := parseHex4(raw[i+2 : i+6])
+						if dec := utf16.DecodeRune(r, r2); dec != unicode.ReplacementChar {
+							b.WriteRune(dec)
+							i += 6
+							continue
+						}
+					}
+					b.WriteRune(utf8.RuneError)
+					continue
+				}
+				b.WriteRune(r)
+			}
+			continue
+		}
+		if c < utf8.RuneSelf {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(raw[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune(utf8.RuneError)
+			i++
+			continue
+		}
+		b.Write(raw[i : i+size])
+		i += size
+	}
+	return b.String()
+}
+
+func (s *jsonScanner) scanNumber() ([]byte, bool) {
+	b := s.b
+	start := s.pos
+	if s.pos >= len(b) {
+		return nil, false
+	}
+	if b[s.pos] == '-' {
+		s.pos++
+		if s.pos >= len(b) {
+			return nil, false
+		}
+	}
+	switch {
+	case b[s.pos] == '0':
+		s.pos++
+	case '1' <= b[s.pos] && b[s.pos] <= '9':
+		s.pos++
+		for s.pos < len(b) && '0' <= b[s.pos] && b[s.pos] <= '9' {
+			s.pos++
+		}
+	default:
+		return nil, false
+	}
+	if s.pos < len(b) && b[s.pos] == '.' {
+		s.pos++
+		if s.pos >= len(b) || b[s.pos] < '0' || b[s.pos] > '9' {
+			return nil, false
+		}
+		for s.pos < len(b) && '0' <= b[s.pos] && b[s.pos] <= '9' {
+			s.pos++
+		}
+	}
+	if s.pos < len(b) && (b[s.pos] == 'e' || b[s.pos] == 'E') {
+		s.pos++
+		if s.pos < len(b) && (b[s.pos] == '+' || b[s.pos] == '-') {
+			s.pos++
+		}
+		if s.pos >= len(b) || b[s.pos] < '0' || b[s.pos] > '9' {
+			return nil, false
+		}
+		for s.pos < len(b) && '0' <= b[s.pos] && b[s.pos] <= '9' {
+			s.pos++
+		}
+	}
+	return b[start:s.pos], true
+}
+
+// parseCounter converts a validated JSON number slice into a plausible token
+// counter. Common positive integer tokens are parsed directly without
+// allocating or calling strconv.ParseFloat.
+func parseCounter(raw []byte) (int, bool) {
+	if len(raw) == 0 || raw[0] == '-' || raw[0] == '0' {
+		return 0, false
+	}
+	if len(raw) <= 13 {
+		var n int64
+		pureInt := true
+		for _, c := range raw {
+			if c < '0' || c > '9' {
+				pureInt = false
+				break
+			}
+			n = n*10 + int64(c-'0')
+		}
+		if pureInt {
+			if n < 1 || n > maxPlausible || n > maxInt64 {
+				return 0, false
+			}
+			return int(n), true
+		}
+	}
+	f, err := strconv.ParseFloat(unsafe.String(unsafe.SliceData(raw), len(raw)), 64)
+	if err != nil {
+		return 0, false
+	}
+	return asInt(f)
+}
+
+// skipValue consumes one JSON value without extracting or recursing,
+// validating strict JSON syntax iteratively so arbitrarily deep payloads
+// cannot overflow the stack.
+func (s *jsonScanner) skipValue() bool {
+	var stackBuf [32]byte
+	stack := stackBuf[:0]
+	for {
+		s.skipWS()
+		if s.pos >= len(s.b) {
+			return false
+		}
+		switch s.b[s.pos] {
+		case '{':
+			s.pos++
+			s.skipWS()
+			if s.pos >= len(s.b) {
+				return false
+			}
+			if s.b[s.pos] == '}' {
+				s.pos++
+			} else {
+				stack = append(stack, '{')
+				if !s.skipString() {
+					return false
+				}
+				s.skipWS()
+				if s.pos >= len(s.b) || s.b[s.pos] != ':' {
+					return false
+				}
+				s.pos++
+				continue
+			}
+		case '[':
+			s.pos++
+			s.skipWS()
+			if s.pos >= len(s.b) {
+				return false
+			}
+			if s.b[s.pos] == ']' {
+				s.pos++
+			} else {
+				stack = append(stack, '[')
+				continue
+			}
+		case '"':
+			if !s.skipString() {
+				return false
+			}
+		case 't':
+			if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "true" {
+				return false
+			}
+			s.pos += 4
+		case 'f':
+			if s.pos+5 > len(s.b) || string(s.b[s.pos:s.pos+5]) != "false" {
+				return false
+			}
+			s.pos += 5
+		case 'n':
+			if s.pos+4 > len(s.b) || string(s.b[s.pos:s.pos+4]) != "null" {
+				return false
+			}
+			s.pos += 4
+		default:
+			if _, ok := s.scanNumber(); !ok {
+				return false
+			}
+		}
+
+		for len(stack) > 0 {
+			s.skipWS()
+			if s.pos >= len(s.b) {
+				return false
+			}
+			top := stack[len(stack)-1]
+			c := s.b[s.pos]
+			if top == '{' {
+				if c == '}' {
+					s.pos++
+					stack = stack[:len(stack)-1]
+					continue
+				}
+				if c != ',' {
+					return false
+				}
+				s.pos++
+				s.skipWS()
+				if !s.skipString() {
+					return false
+				}
+				s.skipWS()
+				if s.pos >= len(s.b) || s.b[s.pos] != ':' {
+					return false
+				}
+				s.pos++
+				break
+			}
+			if c == ']' {
+				s.pos++
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			if c != ',' {
+				return false
+			}
+			s.pos++
+			break
+		}
+		if len(stack) == 0 {
+			return true
+		}
+	}
 }
 
 // lowerKey folds key to lowercase without allocating when it is already
@@ -334,12 +908,6 @@ func extractObject(dec *json.Decoder, ev *Event, text, thinking *strings.Builder
 // strings.ToLower, including the non-ASCII shapes.
 func lowerKey(key string) string {
 	for i := 0; i < len(key); i++ {
-		// Non-ASCII folds the Unicode way (Kelvin sign, dotted I), which
-		// only strings.ToLower knows; agent keys are ASCII, so this is
-		// the rare path. It is checked before the ASCII fast path runs
-		// to completion: an uppercase ASCII letter ahead of a non-ASCII
-		// byte ("AÄ") takes the copy path below, which folds ASCII
-		// only, so the scan must not stop at that first uppercase.
 		if key[i] >= utf8.RuneSelf {
 			return strings.ToLower(key)
 		}
@@ -376,9 +944,6 @@ func isASCII(s string) bool {
 // text the deltas already delivered. Like a tool or user block, none of them
 // contributes text or usage.
 func isStatusRecord(typeStr, kindStr string) bool {
-	// Callers pass lowerKey results, so the prefix test needs no fold;
-	// EqualFold stays for the two dotted names either way. extractObject's
-	// gate is loweredStatus, which inlines these lowered tests.
 	return strings.HasPrefix(kindStr, "tool_") || strings.EqualFold(typeStr, "tool.updated") || strings.EqualFold(typeStr, "session.updated")
 }
 
@@ -396,71 +961,6 @@ func loweredStatus(role, typeStr, kindStr string) bool {
 	}
 	return strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") || strings.EqualFold(typeStr, "user") ||
 		strings.EqualFold(typeStr, "tool_use") || strings.EqualFold(typeStr, "tool_result") || isStatusRecord(typeStr, kindStr)
-}
-
-// skipValue consumes one value without extracting, counting delimiters
-// rather than recursing: what it is called on is arbitrarily deep by
-// definition, so it must not add a stack frame per level. The decoder's
-// input is the line, so Token eventually EOFs; a closer with no matching
-// opener is not a value, the same answer extractValue gives at shallower
-// depths.
-func skipValue(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if d, ok := tok.(json.Delim); ok {
-		return skipRest(dec, d)
-	}
-	return nil
-}
-
-func skipRest(dec *json.Decoder, first json.Delim) error {
-	if first != '{' && first != '[' {
-		return errNotJSON
-	}
-	open := 1
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		d, ok := tok.(json.Delim)
-		if !ok {
-			continue
-		}
-		if d == '{' || d == '[' {
-			open++
-		} else {
-			open--
-		}
-		if open == 0 {
-			return nil
-		}
-	}
-}
-
-// assign records a counter, keeping the largest value seen for that field on
-// this line: agents sometimes repeat a total in a nested summary.
-func assign(ev *Event, lower string, n int) {
-	switch {
-	case thinkingKey(lower):
-		ev.Usage.Thinking = max(ev.Usage.Thinking, n)
-	case outputKey(lower):
-		ev.Usage.Output = max(ev.Usage.Output, n)
-	case totalKey(lower):
-		ev.Usage.Total = max(ev.Usage.Total, n)
-	}
-}
-
-func appendText(into *strings.Builder, s string) {
-	if s == "" {
-		return
-	}
-	if into.Len() > 0 {
-		into.WriteString("\n")
-	}
-	into.WriteString(s)
 }
 
 // maxPlausible is the largest token counter accepted, the same trillion-token
@@ -492,8 +992,7 @@ func plausibleMax() int {
 }
 
 // asInt converts a decoded JSON number to a token count, or reports that it
-// is not one. The decoder runs without UseNumber, so a float64 is the only
-// numeric type that reaches here.
+// is not one.
 //
 // The conversion is only defined within the range of int, and out-of-range
 // results differ by platform (amd64 gives the minimum, arm64 saturates to the
@@ -528,36 +1027,81 @@ type Decoder struct {
 
 // held is the unfinished line of one kind of output.
 type held struct {
-	pending strings.Builder
+	pending []byte
 }
 
-const maxFragmentLine = 4 << 20
+const (
+	maxFragmentLine = 4 << 20
+	maxRetainedHeld = 64 << 10
+)
+
+func (h *held) resetPending() {
+	if cap(h.pending) > maxRetainedHeld {
+		h.pending = nil
+	} else {
+		h.pending = h.pending[:0]
+	}
+}
 
 // take emits complete lines and splits oversized lines at rune boundaries.
 // Scan only incoming bytes so a long line made of tiny deltas stays linear.
 func (h *held) take(fragment string) string {
+	if fragment == "" {
+		return ""
+	}
+	room := max(0, maxFragmentLine-len(h.pending))
+	if len(fragment) <= room {
+		i := strings.IndexByte(fragment, '\n')
+		if i < 0 {
+			h.pending = append(h.pending, fragment...)
+			return ""
+		}
+		// Fast single-newline path: emit the one completed line directly
+		// and hold any trailing partial line without a multi-line builder.
+		if i+1 == len(fragment) || strings.IndexByte(fragment[i+1:], '\n') < 0 {
+			var line string
+			if len(h.pending) == 0 {
+				line = fragment[:i]
+			} else {
+				var b strings.Builder
+				b.Grow(len(h.pending) + i)
+				b.Write(h.pending)
+				b.WriteString(fragment[:i])
+				h.resetPending()
+				line = b.String()
+			}
+			if i+1 < len(fragment) {
+				h.pending = append(h.pending, fragment[i+1:]...)
+			}
+			return line
+		}
+	}
+
 	var out strings.Builder
+	out.Grow(len(h.pending) + len(fragment))
 	for fragment != "" {
-		// Clamp at zero: pending is bounded by construction (only the
-		// n == len(fragment) arm appends, and only within room), but a
-		// negative room would slice fragment[:negative] and panic if a
-		// future caller ever held more than the cap.
-		room := max(0, maxFragmentLine-h.pending.Len())
+		room := max(0, maxFragmentLine-len(h.pending))
 		n := min(room, len(fragment))
 		if i := strings.IndexByte(fragment[:n], '\n'); i >= 0 {
-			out.WriteString(h.rest())
+			if len(h.pending) > 0 {
+				out.Write(h.pending)
+				h.resetPending()
+			}
 			out.WriteString(fragment[:i+1])
 			fragment = fragment[i+1:]
 			continue
 		}
 		if n == len(fragment) {
-			h.pending.WriteString(fragment)
+			h.pending = append(h.pending, fragment...)
 			break
 		}
 		for n > 0 && !utf8.RuneStart(fragment[n]) {
 			n--
 		}
-		out.WriteString(h.rest())
+		if len(h.pending) > 0 {
+			out.Write(h.pending)
+			h.resetPending()
+		}
 		out.WriteString(fragment[:n])
 		fragment = fragment[n:]
 		if after, ok := strings.CutPrefix(fragment, "\n"); ok {
@@ -570,8 +1114,11 @@ func (h *held) take(fragment string) string {
 
 // rest hands over the unfinished line and holds nothing after.
 func (h *held) rest() string {
-	s := h.pending.String()
-	h.pending.Reset()
+	if len(h.pending) == 0 {
+		return ""
+	}
+	s := string(h.pending)
+	h.resetPending()
 	return s
 }
 
@@ -600,12 +1147,12 @@ func (d *Decoder) ParseString(line string) (Event, bool) {
 // Parse reads one record. ok is false when the line is not JSON at all, which
 // is how a caller knows to treat it as plain text.
 func (d *Decoder) Parse(line []byte) (Event, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	ev, ok := Parse(line)
 	if !ok {
 		return Event{}, false
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	// A fragment is one piece of its own kind. The other kind, if held, is a
 	// whole line now: the two never share a line.
 	switch {

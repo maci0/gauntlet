@@ -153,8 +153,6 @@ func New(cfg Config) *Normalizer {
 // the lines to emit. Duplicate collapsing means a line can be held back until
 // the next non-matching line arrives, so callers must also call Flush at EOF.
 func (n *Normalizer) Push(raw string) []Line {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	text, ok := clean(raw)
 	if !ok {
 		return nil
@@ -164,6 +162,8 @@ func (n *Normalizer) Push(raw string) []Line {
 		// Truncate's repair scan is identity here; skip it.
 		text = truncate(text, n.cfg.MaxWidth, false)
 	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
 
 	kind, verb := n.classify(text)
 	if kind == Progress {
@@ -251,10 +251,15 @@ func clean(raw string) (string, bool) {
 	if i := strings.LastIndexByte(s, '\r'); i >= 0 {
 		s = s[i+1:]
 	}
-	if strings.IndexByte(s, 0x1b) >= 0 {
-		s = ansiRe.ReplaceAllString(s, "")
+	idx := firstNonPrintableASCII(s)
+	if idx < len(s) {
+		if strings.IndexByte(s[idx:], 0x1b) >= 0 {
+			s = ansiRe.ReplaceAllString(s, "")
+			s = stripControl(s)
+		} else {
+			s = stripControlFrom(s, idx)
+		}
 	}
-	s = stripControl(s)
 	// Drop the decorative left gutter, then judge what is left. Doing this
 	// before the emptiness checks is what turns opencode's "|" continuation
 	// lines into either real content or nothing. The index pair, not
@@ -288,21 +293,23 @@ func clean(raw string) (string, bool) {
 // rewrites them to U+FFFD wherever a journal or a report keeps one, so leaving
 // them raw made a name depend on what else sat beside it.
 func stripControl(s string) string {
-	// Printable ASCII is its own fast path: one byte scan settles both the
-	// control scan and the UTF-8 validity scan the slow path runs.
-	if printableASCIIPrefix(s, len(s)) {
+	idx := firstNonPrintableASCII(s)
+	if idx == len(s) {
 		return s
 	}
-	// One rune scan settles what the check below used to ask in three:
-	// ContainsFunc decoded every rune, ValidString decoded them again,
-	// and the rebuild loop a third time when either said yes. A needs-
-	// strip rune, or an invalid byte (RuneError at width 1), writes the
-	// prefix held so far and rebuilds the tail; a clean string returns
-	// untouched. Indexing the tail at the first rebuild keeps the
-	// prefix a slice, so the common no-strip line pays no copy.
+	return stripControlFrom(s, idx)
+}
+
+func stripControlFrom(s string, idx int) string {
+	// One rune scan starting at idx settles control and UTF-8 validity
+	// together; a clean string returns untouched.
 	clean := true
-	at := 0
-	for i := 0; i < len(s); {
+	at := idx
+	for i := idx; i < len(s); {
+		if s[i] >= 0x20 && s[i] <= 0x7e {
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
 			clean, at = false, i
@@ -357,36 +364,21 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 	if k, ok := n.classifyDiff(s); ok {
 		return k, ""
 	}
-	// maybeResult and maybeProgress both anchor on anchoredStart(s, "");
-	// compute that leading-space strip once per line instead of twice.
+	// maybeResult, maybeTool, and matchProgress all anchor after leading
+	// spaces; compute that strip once per line.
 	start := anchoredStart(s, "")
 	switch {
 	case len(s) > 1 && s[0] == '>' && opencodeHeaderRe.MatchString(s):
 		// Which model an agent picked is worth knowing once; opencode reprints
 		// it, so it is treated as progress and collapsed by verb.
 		return Progress, ""
-	case maybeResult(s, start):
+	case maybeResult(start):
 		return Result, ""
-	case maybeTool(s):
+	case maybeTool(start):
 		return Tool, ""
 	}
-	if maybeProgress(s, start) {
-		// maybeProgress already proved an ASCII progress word sits at
-		// start, and progressRe's verb is that word (case-insensitive,
-		// \b-bounded): the bucket word that matched has the same length
-		// and folds to itself, so the verb is that word verbatim, not a
-		// second regex scan + ToLower alloc per progress line. Only a
-		// prefilter shape no bucket word names (a folded ſ/K spelling)
-		// reaches the regex, and only there is its match consulted.
-		for _, w := range progressByFirst[asciiLower(start[0])] {
-			if len(start) >= len(w) && asciiFoldEqual(start[:len(w)], w) &&
-				(len(start) == len(w) || !isWordByte(start[len(w)])) {
-				return Progress, w
-			}
-		}
-		if m := progressRe.FindStringSubmatchIndex(s); m != nil {
-			return Progress, strings.ToLower(s[m[2]:m[3]])
-		}
+	if verb, ok := matchProgress(s, start); ok {
+		return Progress, verb
 	}
 	if maybeError(s) && errorRe.MatchString(s) {
 		return Error, ""
@@ -497,40 +489,53 @@ func asciiLower(c byte) byte {
 
 // maybeResult anchors on the exact uppercase protocol words, colon included.
 // start is anchoredStart(s, ""), computed once by the caller.
-func maybeResult(s, start string) bool {
-	return strings.HasPrefix(start, "RESULT:") || strings.HasPrefix(start, "PATH:") ||
-		strings.HasPrefix(start, "RELEVANT:") || strings.HasPrefix(start, "COMMIT:") ||
-		strings.HasPrefix(start, "SUBJECT:")
+func maybeResult(start string) bool {
+	if start == "" {
+		return false
+	}
+	switch start[0] {
+	case 'R':
+		return strings.HasPrefix(start, "RESULT:") || strings.HasPrefix(start, "RELEVANT:")
+	case 'P':
+		return strings.HasPrefix(start, "PATH:")
+	case 'C':
+		return strings.HasPrefix(start, "COMMIT:")
+	case 'S':
+		return strings.HasPrefix(start, "SUBJECT:")
+	}
+	return false
+}
+
+// matchProgress checks whether start begins with a progress verb and returns
+// the canonical lowercase verb in a single pass, falling back to progressRe
+// only when a non-ASCII byte appears within the verb window (folded ſ/K).
+func matchProgress(s, start string) (string, bool) {
+	if start == "" {
+		return "", false
+	}
+	for _, w := range progressByFirst[asciiLower(start[0])] {
+		if len(start) >= len(w) && asciiFoldEqual(start[:len(w)], w) &&
+			(len(start) == len(w) || !isWordByte(start[len(w)])) {
+			return w, true
+		}
+	}
+	for i := 0; i < maxProgressRunes && i < len(start); i++ {
+		if start[i] >= 0x80 {
+			if m := progressRe.FindStringSubmatchIndex(s); m != nil {
+				return strings.ToLower(s[m[2]:m[3]]), true
+			}
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // maybeProgress gates progressRe: an anchored verb at a word boundary.
 // start is anchoredStart(s, ""), computed once by the caller.
-//
-// progressRe is (?i), and Go folds ſ (U+017F) to s and K (U+212A) to k, so
-// a verb spelled with either ("ſearching", "checKing", "proceſsing")
-// matches progressRe while no ASCII bucket matches it: hasAnchoredWordIn
-// buckets by the folded ASCII first byte and compares bytes, so a folded
-// rune at the anchor never reaches its bucket, and one in the interior
-// fails the byte compare against the bucket word. A non-ASCII rune among
-// the first maxProgressRunes runes of the anchor therefore defers to
-// progressRe -- the same trip-or-skip discipline maybeError applies to
-// the whole line. Lines the bucket already matched never scan, and
-// ordinary non-ASCII narration whose accent falls inside that window
-// pays one anchored regex run the ASCII fast path skipped; that is the
-// soundness price, and the alternative is downgrading folded verbs to
-// Plain. When the regex matches a folded spelling, classify's fallback
-// returns strings.ToLower of the matched text, ſ/K retained, which is
-// the collapse key those spellings have always had from that fallback.
 func maybeProgress(s, start string) bool {
 	if hasAnchoredWordIn(start, &progressByFirst) {
 		return true
 	}
-	// Byte scan, not rune decode: before the first non-ASCII byte every
-	// rune is one byte, so the first non-ASCII rune of the window starts
-	// within its first maxProgressRunes bytes, and any byte >= 0x80
-	// there is such a rune's lead. A non-ASCII byte past that window
-	// cannot be part of a verb. The equivalence is pinned by
-	// TestProgressPrefilterDeferToFoldedVerbs.
 	for i := 0; i < maxProgressRunes && i < len(start); i++ {
 		if start[i] >= 0x80 {
 			return true
@@ -553,9 +558,9 @@ var maxProgressRunes = func() int {
 }()
 
 // maybeTool: an anchored tool word, optionally behind the decoration
-// symbols allowed before it.
-func maybeTool(s string) bool {
-	return hasAnchoredWordIn(anchoredStart(s, "✓✔✗✘⏺⎿·•>"), &toolByFirst)
+// symbols allowed before it. start is anchoredStart(s, "").
+func maybeTool(start string) bool {
+	return hasAnchoredWordIn(anchoredStart(start, "✓✔✗✘⏺⎿·•>"), &toolByFirst)
 }
 
 // maybeGutter gates gutterRe: the first non-space rune must be one of the

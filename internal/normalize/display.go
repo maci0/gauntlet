@@ -24,16 +24,24 @@ func Sanitize(s string) string {
 	// ReplaceAll pass allocated a copy of every tabbed string and then
 	// stripControl rescanned it. A tab here becomes one space (not the
 	// four stripControl uses: Sanitize's contract, pinned by tests).
-	if printableASCIIPrefix(s, len(s)) {
+	idx := firstNonPrintableASCII(s)
+	if idx == len(s) {
 		return s
 	}
-	// Slow path: rebuild rune by rune. Printable-ASCII runs (the common
-	// shape: a long path with one hostile byte near the end) are copied
-	// whole, and only the tail from the first byte needing a rewrite —
-	// tab, control, formatting, or invalid UTF-8 — is decoded per rune.
+	return sanitizeFrom(s, idx)
+}
+
+func sanitizeFrom(s string, idx int) string {
+	// Slow path: rebuild rune by rune starting from the first non-printable
+	// ASCII byte at idx. Printable-ASCII runs (the common shape: a long path
+	// with one hostile byte near the end) are skipped in one pass.
 	clean := true
-	at := 0
-	for i := 0; i < len(s); {
+	at := idx
+	for i := idx; i < len(s); {
+		if s[i] >= 0x20 && s[i] <= 0x7e {
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
 			clean, at = false, i
@@ -70,10 +78,15 @@ func Sanitize(s string) string {
 // unterminated escape sequence degrades to inert punctuation: the ESC byte
 // itself is always stripped, so no fragment can drive the terminal.
 func Display(s string) string {
-	if strings.IndexByte(s, 0x1b) >= 0 {
-		s = ansiRe.ReplaceAllString(s, "")
+	idx := firstNonPrintableASCII(s)
+	if idx == len(s) {
+		return s
 	}
-	return Sanitize(s)
+	if strings.IndexByte(s[idx:], 0x1b) >= 0 {
+		s = ansiRe.ReplaceAllString(s, "")
+		return Sanitize(s)
+	}
+	return sanitizeFrom(s, idx)
 }
 
 // Document is Display for text that is more than one line: every line is
@@ -87,44 +100,47 @@ func Document(s string) string {
 	}
 	// Fast path: '\n' is printable ASCII for Sanitize except it is a
 	// control rune (isControl), so Sanitize whole-string would drop it.
-	// Judge the whole document with the same whole-string helpers Display
-	// uses, minus the line break: a document with no ESC and no byte
-	// needing a rewrite (tab->space, control/format dropped, invalid
-	// UTF-8 repaired) except '\n' itself is returned unchanged, with no
-	// Split/Join copies. Prompt bodies (show-prompt, every launch) are
-	// clean multiline text, so this is the common case.
-	if strings.IndexByte(s, 0x1b) < 0 && documentClean(s) {
+	// documentClean rejects ESC along with any other control, tab,
+	// formatting rune, or invalid byte, so clean multiline text returns
+	// unchanged with zero allocations.
+	if documentClean(s) {
 		return s
 	}
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		lines[i] = Display(line)
+	var b strings.Builder
+	b.Grow(len(s))
+	rest := s
+	for {
+		i := strings.IndexByte(rest, '\n')
+		if i < 0 {
+			b.WriteString(Display(rest))
+			return b.String()
+		}
+		b.WriteString(Display(rest[:i]))
+		b.WriteByte('\n')
+		rest = rest[i+1:]
 	}
-	return strings.Join(lines, "\n")
 }
 
 // documentClean reports whether every rune of s other than '\n' would
-// pass Sanitize unchanged: no tab, control, formatting, or invalid byte.
-// It mirrors Sanitize's scan exactly, with '\n' exempted; the printable
-// ASCII sweep first (Sanitize's own fast path, '\n' allowed) keeps the
-// common all-ASCII prompt to one byte scan with no rune decode.
+// pass Sanitize unchanged: no tab, control (including ESC), formatting,
+// or invalid byte.
 func documentClean(s string) bool {
-	ascii := true
+	idx := -1
 	for i := 0; i < len(s); i++ {
 		if (s[i] < 0x20 && s[i] != '\n') || s[i] > 0x7e {
-			ascii = false
+			idx = i
 			break
 		}
 	}
-	if ascii {
+	if idx < 0 {
 		return true
 	}
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == '\n' {
-			i += size
+	for i := idx; i < len(s); {
+		if (s[i] >= 0x20 && s[i] <= 0x7e) || s[i] == '\n' {
+			i++
 			continue
 		}
+		r, size := utf8.DecodeRuneInString(s[i:])
 		if (r == utf8.RuneError && size <= 1) || needsStripControl(r) {
 			return false
 		}
@@ -257,40 +273,20 @@ func cutWindow(s string, w int, needRepair bool) (string, bool, bool) {
 // rewritten only where it is a whole path component, so "/home/alice" does not
 // shorten the unrelated "/home/alicia".
 //
-// The home trim is memoized per resolved home (homePrefix): journaled
-// text and error lines call this per line, so the slash check and
-// TrimRight are not redone per line. The key is the resolved home itself,
-// so a changed $HOME (t.Setenv in tests, a re-exec'd environment) never
-// answers stale: a different home misses and recomputes. An unresolved
-// home stays uncached, as an unset-now-but-set-later HOME must start
-// redacting when it appears.
-var (
-	homeMu      sync.Mutex
-	homeFor     string // $HOME (resolved) the cached trim was derived from
-	homeTrimmed string // homeFor with trailing separators cut; "" = nothing to redact
-	homeWarm    bool
-)
-
-// homePrefix returns the cached home trim. See the var block above.
+// homePrefix returns the resolved home directory with trailing separators cut,
+// or "" when unresolved or "/".
 func homePrefix() string {
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	if err != nil || home == "" || home == string(os.PathSeparator) {
 		return ""
 	}
-	homeMu.Lock()
-	defer homeMu.Unlock()
-	if homeWarm && home == homeFor {
-		return homeTrimmed
+	if home[len(home)-1] == os.PathSeparator {
+		return strings.TrimRight(home, string(os.PathSeparator))
 	}
-	trimmed := ""
-	if home != string(os.PathSeparator) {
-		trimmed = strings.TrimRight(home, string(os.PathSeparator))
-	}
-	homeFor, homeTrimmed, homeWarm = home, trimmed, true
-	return trimmed
+	return home
 }
 
-// RedactHome rewrites the operator's home directory to "~" at whole path-component boundaries. See the var block above for the full rule.
+// RedactHome rewrites the operator's home directory to "~" at whole path-component boundaries. See the comment on homePrefix for the full rule.
 func RedactHome(s string) string {
 	home := homePrefix()
 	if home == "" {
@@ -348,6 +344,10 @@ func RedactHome(s string) string {
 // keeps going, so nothing is dropped.
 const maxPendingBytes = 1 << 20
 
+// maxRetainedHeld is the largest backing buffer DisplayWriter keeps across
+// drained lines; an oversized buffer is released once empty.
+const maxRetainedHeld = 64 << 10
+
 // DisplayWriter filters untrusted bytes on their way to a terminal, for a
 // child process whose output is streamed rather than parsed line by line. Give
 // each of the child's streams its own: mu serializes Write and Flush so two
@@ -372,14 +372,9 @@ func NewDisplayWriter(dst io.Writer) *DisplayWriter {
 }
 
 // displayClean reports whether Display would return the line's text
-// unchanged: no ESC byte (any escape needs the regex in Display), and
-// every byte printable ASCII. '\n' never reaches it (Write splits at the
-// newline), and '\r' is outside the printable range, so a CRLF line
-// takes the Display path and keeps its rendering through stripControl.
+// unchanged: every byte printable ASCII (0x20..0x7e), which excludes ESC
+// (0x1b), '\r', '\t', and all other controls.
 func displayClean(line []byte) bool {
-	if bytes.IndexByte(line, 0x1b) >= 0 {
-		return false
-	}
 	for _, c := range line {
 		if c < 0x20 || c > 0x7e {
 			return false
@@ -476,6 +471,9 @@ func (w *DisplayWriter) drain(end string, final bool) error {
 	}
 	line := Display(string(w.held[:cut]))
 	w.held = append(w.held[:0], w.held[cut:]...)
+	if len(w.held) == 0 && cap(w.held) > maxRetainedHeld {
+		w.held = nil
+	}
 	_, err := io.WriteString(w.dst, line+end)
 	return err
 }
@@ -586,6 +584,17 @@ func FirstClusterCap(s string, max int) string {
 		rest = tail
 	}
 	return s[:end]
+}
+
+// firstNonPrintableASCII returns the byte index of the first byte outside
+// printable ASCII (0x20..0x7e), or len(s) when every byte is printable ASCII.
+func firstNonPrintableASCII(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return i
+		}
+	}
+	return len(s)
 }
 
 // printableASCIIPrefix reports whether the first n bytes of s (all of s
