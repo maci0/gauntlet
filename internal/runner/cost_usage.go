@@ -26,7 +26,7 @@ type streamBilling struct {
 }
 
 func (b *streamBilling) read(tool, line string) {
-	if !strings.Contains(line, `"result"`) && !strings.Contains(line, `"turn.completed"`) {
+	if !mightBeTerminalEnvelope(line) {
 		return
 	}
 	var event struct {
@@ -57,6 +57,50 @@ func (b *streamBilling) read(tool, line string) {
 	case "turn.completed":
 		b.turns++
 		b.turn = tokenBilling(raw, false, false, gemini)
+	}
+}
+
+// mightBeTerminalEnvelope rejects prose and non-terminal JSON lines before
+// copying into []byte and calling json.Unmarshal, while accepting any JSON
+// object carrying a "type" key (case-insensitively, with optional JSON
+// whitespace around ':') whose value is "result" or "turn.completed".
+func mightBeTerminalEnvelope(line string) bool {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
+		i++
+	}
+	if i >= len(line) || line[i] != '{' {
+		return false
+	}
+	return hasTypeValue(line[i:], `"result"`) || hasTypeValue(line[i:], `"turn.completed"`)
+}
+
+func hasTypeValue(line, val string) bool {
+	off := 0
+	for {
+		idx := strings.Index(line[off:], val)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		i := pos - 1
+		for i >= 0 && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
+			i--
+		}
+		if i >= 0 && line[i] == ':' {
+			i--
+			for i >= 0 && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
+				i--
+			}
+			if i >= 5 && line[i] == '"' && line[i-5] == '"' &&
+				(line[i-4] == 't' || line[i-4] == 'T') &&
+				(line[i-3] == 'y' || line[i-3] == 'Y') &&
+				(line[i-2] == 'p' || line[i-2] == 'P') &&
+				(line[i-1] == 'e' || line[i-1] == 'E') {
+				return true
+			}
+		}
+		off = pos + len(val)
 	}
 }
 

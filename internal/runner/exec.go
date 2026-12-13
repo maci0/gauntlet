@@ -575,11 +575,14 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	var streamCost streamBilling // owned by the stdout pump
 	var acpCost billingReport    // owned by the ACP goroutine
 	pump := func(name string, r io.Reader) {
-		norm := normalize.New(normalize.Config{
-			MaxLinesPerSec: o.MaxLinesPerSec,
-			MaxWidth:       streamLineCols,
-			Now:            o.Now,
-		})
+		var norm *normalize.Normalizer
+		if o.Sink != nil {
+			norm = normalize.New(normalize.Config{
+				MaxLinesPerSec: o.MaxLinesPerSec,
+				MaxWidth:       streamLineCols,
+				Now:            o.Now,
+			})
+		}
 		emit := func(l normalize.Line) {
 			if o.Sink == nil {
 				return
@@ -624,14 +627,16 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 						Thinking: pick(ev.Usage.Thinking),
 						Total:    pick(ev.Usage.Total),
 					})
-					emitStream(ev, norm, emit)
+					if norm != nil {
+						emitStream(ev, norm, emit)
+					}
 					return
 				}
 			}
 			tail.WriteLine(line)
 
 			observe(line)
-			if o.Sink == nil {
+			if norm == nil {
 				return
 			}
 			if o.Raw {
@@ -659,10 +664,14 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			if ev.Text != "" {
 				tail.WriteLine(ev.Text)
 			}
-			emitStream(ev, norm, emit)
+			if norm != nil {
+				emitStream(ev, norm, emit)
+			}
 		}
-		for _, l := range norm.Flush() {
-			emit(l)
+		if norm != nil {
+			for _, l := range norm.Flush() {
+				emit(l)
+			}
 		}
 	}
 	var acpDone <-chan error
@@ -672,9 +681,12 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		finished := make(chan error, 1)
 		acpDone = finished
 		wg.Go(func() {
-			norm := normalize.New(normalize.Config{MaxLinesPerSec: o.MaxLinesPerSec, MaxWidth: streamLineCols, Now: o.Now})
+			var norm *normalize.Normalizer
+			if o.Sink != nil && !o.Raw {
+				norm = normalize.New(normalize.Config{MaxLinesPerSec: o.MaxLinesPerSec, MaxWidth: streamLineCols, Now: o.Now})
+			}
 			progress := func(s string) {
-				if o.Raw || o.Sink == nil {
+				if norm == nil {
 					return
 				}
 				for _, line := range norm.Push(s) {
@@ -683,9 +695,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				}
 			}
 			err := acpSessionWithBilling(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, func(s string) { _, _ = io.WriteString(textW, s) }, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
-			for _, line := range norm.Flush() {
-				line.Kind = normalize.Tool
-				if o.Sink != nil && !o.Raw {
+			if norm != nil {
+				for _, line := range norm.Flush() {
+					line.Kind = normalize.Tool
 					deliver(func() { sinkMu.Lock(); defer sinkMu.Unlock(); o.Sink(line) })
 				}
 			}
@@ -920,10 +932,17 @@ func scanLines(r io.Reader, handle func(line string)) error {
 			if chunk[len(chunk)-1] == '\n' {
 				if len(buf) == 0 {
 					emit(chunk[:len(chunk)-1])
+					if cap(buf) > 64<<10 {
+						buf = nil
+					}
 				} else {
 					buf = append(buf, chunk[:len(chunk)-1]...)
 					emit(buf)
-					buf = buf[:0]
+					if cap(buf) > 64<<10 {
+						buf = nil
+					} else {
+						buf = buf[:0]
+					}
 				}
 			} else {
 				buf = append(buf, chunk...)

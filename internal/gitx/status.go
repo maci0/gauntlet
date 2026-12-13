@@ -89,7 +89,7 @@ func (r *Repo) statusPorcelain(ctx context.Context, ownArtifacts map[string]bool
 		if p == "" {
 			continue
 		}
-		if checker.isOwn(filepath.Join(r.Dir, p)) {
+		if own, _ := checker.isOwn(filepath.Join(r.Dir, p)); own {
 			continue
 		}
 		visit(line, p)
@@ -119,12 +119,12 @@ func newOwnArtifactChecker(ownArtifacts map[string]bool) ownArtifactChecker {
 	return ownArtifactChecker{set: ownArtifacts, dirs: map[string]string{}}
 }
 
-func (c ownArtifactChecker) isOwn(p string) bool {
+func (c ownArtifactChecker) isOwn(p string) (bool, os.FileInfo) {
 	if len(c.set) == 0 {
-		return false
+		return false, nil
 	}
 	if c.set[p] {
-		return true
+		return true, nil
 	}
 	// A symlinked final component can point anywhere, including an
 	// artifact's directory from an unrelated one: resolve it whole. The
@@ -132,9 +132,10 @@ func (c ownArtifactChecker) isOwn(p string) bool {
 	// still pays per file, and it is owed for every file: a directory
 	// memoized by an earlier regular file says nothing about this file's
 	// final component, which may itself be a symlink into the set.
-	if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+	fi, err := os.Lstat(p)
+	if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 		real, err := filepath.EvalSymlinks(p)
-		return err == nil && c.set[real]
+		return err == nil && c.set[real], fi
 	}
 	dir := filepath.Dir(p)
 	realDir, ok := c.dirs[dir]
@@ -144,7 +145,7 @@ func (c ownArtifactChecker) isOwn(p string) bool {
 		}
 		c.dirs[dir] = realDir
 	}
-	return realDir != "" && c.set[filepath.Join(realDir, filepath.Base(p))]
+	return realDir != "" && c.set[filepath.Join(realDir, filepath.Base(p))], fi
 }
 
 // Status reports the working tree's changes, excluding the runner's own
