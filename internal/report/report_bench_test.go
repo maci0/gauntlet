@@ -78,6 +78,51 @@ func BenchmarkHandleOutputSingle(b *testing.B) { benchHandle(b, false) }
 
 func BenchmarkHandleOutputAlternate(b *testing.B) { benchHandle(b, true) }
 
+// BenchmarkHandleOutputCold times the memo build the hot classes never
+// pay: each timed line carries a fresh dir/review key, so the last slot
+// and both maps miss and the tag and prefix are built (Base, Sanitize,
+// Pal.Dim) under the timer. Fresh keys are minted under StopTimer, one
+// past memoMaxEntries ahead of the timed line so a build that parked
+// its key — or evicted around it — cannot serve the next from a map
+// hit: the minted key is absent from both bounded maps and the last
+// slot by construction, and the byte count below proves every timed
+// line was formatted, so a handle that stopped building (or served a
+// stale prefix) fails here instead of timing the hot path as a
+// speed-up. The probe pins one cold line's exact bytes before the
+// timer, as the hot classes pin theirs.
+func BenchmarkHandleOutputCold(b *testing.B) {
+	const coldText = "an ordinary agent output line"
+	coldLine := func(i int) (runner.Event, string) {
+		dir := "/repo/cold" + string(rune('a'+i%26)) + string(rune('0'+(i/26)%10)) + string(rune('0'+(i/260)%10))
+		review := "cold-review-" + string(rune('a'+i%26)) + string(rune('0'+(i/26)%10)) + string(rune('0'+(i/260)%10))
+		want := "[" + dir[len("/repo/"):] + "] " + review + " │ " + coldText + "\n"
+		return runner.Event{Kind: runner.EvOutput, Dir: dir, Review: review, Text: coldText, LineKind: normalize.Plain}, want
+	}
+	var out strings.Builder
+	r := &Reporter{Out: &out, MultiDir: true}
+	probeEv, probeWant := coldLine(0)
+	r.handle(probeEv)
+	if got := out.String(); got != probeWant {
+		b.Fatalf("seeded cold handle wrote %q, want %q", got, probeWant)
+	}
+	sink := &countingWriter{}
+	r.Out = sink
+	b.ReportAllocs()
+	b.ResetTimer()
+	wantBytes := 0
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		ev, want := coldLine(i + memoMaxEntries + 1)
+		wantBytes += len(want)
+		b.StartTimer()
+		r.handle(ev)
+	}
+	b.StopTimer()
+	if sink.n != wantBytes {
+		b.Fatalf("timed cold handle wrote %d bytes over %d iterations, want %d: a line that stopped building its prefix times as a speed-up", sink.n, b.N, wantBytes)
+	}
+}
+
 var benchSink string
 
 func BenchmarkPaintPlainNoColor(b *testing.B) {
