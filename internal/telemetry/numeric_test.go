@@ -16,7 +16,7 @@ import (
 // delta on a monotonic counter.
 func TestTokenDeltaSaturatesAtInt64Range(t *testing.T) {
 	tel := &Telemetry{
-		open:      map[reviewKey]*openReview{},
+		open:      map[openKey]*openReview{},
 		tokens:    map[point]int64{},
 		reviews:   map[point]int64{},
 		durations: map[point]*histogram{},

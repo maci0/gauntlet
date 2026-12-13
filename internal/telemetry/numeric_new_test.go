@@ -71,7 +71,7 @@ func TestSaturatingAdd64ClampsBothEnds(t *testing.T) {
 // the cumulative le series negative; it saturates instead.
 func TestCumulativeBucketSaturates(t *testing.T) {
 	tel := &Telemetry{
-		open:      map[reviewKey]*openReview{},
+		open:      map[openKey]*openReview{},
 		tokens:    map[point]int64{{"a", "r", "output"}: -5},
 		reviews:   map[point]int64{},
 		durations: map[point]*histogram{},

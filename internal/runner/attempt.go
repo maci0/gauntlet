@@ -390,6 +390,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	if r.cfg.TraceChild != nil {
 		spanID, traceEnv = r.cfg.TraceChild()
 	}
+	res.SpanID = spanID
 	r.bus.Publish(Event{
 		Kind: EvReviewStart, Dir: r.cfg.Dir, Review: review,
 		Agent: spec.Label(), Loop: loopNo, Lane: laneIdx + 1, Attempt: number,
@@ -708,7 +709,7 @@ func (r *Runner) publishReviewEnd(res Result, loopNo, laneIdx int, promptSHA, br
 		Agent: res.Agent.Label(), Loop: loopNo, Lane: laneIdx + 1, Status: res.Status, Attempt: attempt,
 		ExitCode: new(res.ExitCode), Elapsed: res.Elapsed.Seconds(),
 		Tokens: res.Tokens, Thinking: res.Thinking,
-		PromptSHA: promptSHA, Branch: branch, Text: res.Detail,
+		PromptSHA: promptSHA, Branch: branch, Text: res.Detail, SpanID: res.SpanID,
 	}
 	if res.HaveLines {
 		ev.Ins, ev.Del = new(res.Ins), new(res.Del)

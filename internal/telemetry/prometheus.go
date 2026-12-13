@@ -96,17 +96,28 @@ func (t *Telemetry) exposition() string {
 	// Formatted after snapshotSeries drops the lock, as exportMetrics
 	// does: a scrape otherwise holds the lock Consume takes per review
 	// for the whole exposition build.
-	tokens, reviews, durations, inFlight := t.snapshotSeries()
+	tokens, reviews, durations, lastSpan, inFlight := t.snapshotSeries()
+	// Exemplars link a series to its trace when spans are exported; a
+	// metrics-only run names no span its backend holds, so none is emitted.
+	withExemplars := t.Tracing()
+	promExemplar := func(ex exemplar, value string) string {
+		if !withExemplars || ex.traceID == "" {
+			return ""
+		}
+		return " # {" + `trace_id="` + ex.traceID + `",span_id="` + ex.spanID + `"} ` + value
+	}
 	if len(tokens) > 0 {
 		family("gauntlet_tokens_total", "counter", "Tokens agents reported; thinking is part of output.")
 		for _, p := range sortedPoints(tokens) {
-			fmt.Fprintf(&b, "gauntlet_tokens_total{%s} %d\n", series(p, "gauntlet_token_type"), max(tokens[p], 0))
+			v := strconv.FormatInt(max(tokens[p], 0), 10)
+			fmt.Fprintf(&b, "gauntlet_tokens_total{%s} %s%s\n", series(p, "gauntlet_token_type"), v, promExemplar(lastSpan[p], v))
 		}
 	}
 	if len(reviews) > 0 {
 		family("gauntlet_reviews_total", "counter", "Review attempts finished, by status.")
 		for _, p := range sortedPoints(reviews) {
-			fmt.Fprintf(&b, "gauntlet_reviews_total{%s} %d\n", series(p, "gauntlet_status"), max(reviews[p], 0))
+			v := strconv.FormatInt(max(reviews[p], 0), 10)
+			fmt.Fprintf(&b, "gauntlet_reviews_total{%s} %s%s\n", series(p, "gauntlet_status"), v, promExemplar(lastSpan[p], v))
 		}
 		// An attempt with no measured elapsed (0) creates no duration
 		// series: a le="0" sample would drag percentiles toward zero and
@@ -122,7 +133,7 @@ func (t *Telemetry) exposition() string {
 				cum = saturatingAdd64(cum, h.buckets[i])
 				fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"%s\"} %d\n", s, durationBoundLabels[i], cum)
 			}
-			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"+Inf\"} %d\n", s, h.count)
+			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"+Inf\"} %d%s\n", s, h.count, promExemplar(h.exemplar, strconv.FormatInt(h.count, 10)))
 			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_sum{%s} %s\n", s, float(h.sum))
 			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_count{%s} %d\n", s, h.count)
 		}

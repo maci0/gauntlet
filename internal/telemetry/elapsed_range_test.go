@@ -48,7 +48,7 @@ func TestOutOfRangeElapsedRecordsNoDurationSample(t *testing.T) {
 	ceiling := float64(math.MaxInt64) / float64(time.Second)
 	for _, elapsed := range []float64{ceiling, 1e12, 1e300, math.MaxFloat64} {
 		tel := &Telemetry{
-			open:      map[reviewKey]*openReview{},
+			open:      map[openKey]*openReview{},
 			tokens:    map[point]int64{},
 			reviews:   map[point]int64{},
 			durations: map[point]*histogram{},
@@ -62,7 +62,7 @@ func TestOutOfRangeElapsedRecordsNoDurationSample(t *testing.T) {
 		}
 	}
 	tel := &Telemetry{
-		open:      map[reviewKey]*openReview{},
+		open:      map[openKey]*openReview{},
 		tokens:    map[point]int64{},
 		reviews:   map[point]int64{},
 		durations: map[point]*histogram{},

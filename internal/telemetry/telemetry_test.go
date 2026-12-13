@@ -551,7 +551,7 @@ func TestCloseWithoutStartIsANoOp(t *testing.T) {
 func TestNonFiniteElapsedRecordsNoDurationSample(t *testing.T) {
 	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		tel := &Telemetry{
-			open:      map[reviewKey]*openReview{},
+			open:      map[openKey]*openReview{},
 			tokens:    map[point]int64{},
 			reviews:   map[point]int64{},
 			durations: map[point]*histogram{},
@@ -585,7 +585,7 @@ func TestSubNanosecondElapsedRecordsNoDurationSample(t *testing.T) {
 		{"timed", 7, 1},
 	} {
 		tel := &Telemetry{
-			open:      map[reviewKey]*openReview{},
+			open:      map[openKey]*openReview{},
 			tokens:    map[point]int64{},
 			reviews:   map[point]int64{},
 			durations: map[point]*histogram{},
@@ -609,12 +609,12 @@ func TestSubNanosecondElapsedRecordsNoDurationSample(t *testing.T) {
 // not wrap the delta before it widens.
 func TestTokenDeltaWidenedBeforeSubtract(t *testing.T) {
 	tel := &Telemetry{
-		open:      map[reviewKey]*openReview{},
+		open:      map[openKey]*openReview{},
 		tokens:    map[point]int64{},
 		reviews:   map[point]int64{},
 		durations: map[point]*histogram{},
 	}
-	key := reviewKey{"", "r", "a", 1}
+	key := openKey{base: reviewKey{"", "r", "a", 1}}
 	tel.open[key] = &openReview{tokens: math.MinInt / 4, thinking: math.MinInt / 4}
 	tel.addTokens(tel.open[key], runner.Event{Agent: "a", Review: "r", Tokens: 2000000000, Thinking: 2000000000})
 	want := int64(2000000000) - int64(math.MinInt/4)

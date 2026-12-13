@@ -45,6 +45,10 @@ type Result struct {
 	Base     string // pull request base in stacked-PR mode
 	URL      string // pull request URL in stacked-PR mode
 	Detail   string // infrastructure failure detail when no agent exit explains it
+	// SpanID is the trace span Config.TraceChild named at review_start,
+	// carried so review_end closes the same span instead of the consumer
+	// re-deriving it from a key that collides across retries.
+	SpanID string
 }
 
 // maxDetailResults bounds the per-result detail a Stats keeps. A run with

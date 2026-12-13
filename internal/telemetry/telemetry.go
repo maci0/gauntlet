@@ -111,7 +111,7 @@ type Telemetry struct {
 	// first leaks for the life of the process.
 	started bool
 
-	open map[reviewKey]*openReview // touched by Consume only
+	open map[openKey]*openReview // touched by Consume only
 
 	mu      sync.Mutex
 	spans   []span
@@ -125,12 +125,23 @@ type Telemetry struct {
 	tokens         map[point]int64
 	reviews        map[point]int64
 	durations      map[point]*histogram
-	inFlight       int64
+	// lastSpan names the most recent finished span per series point, so a
+	// reviews counter point carries an exemplar to its trace even when no
+	// duration was measured for that attempt.
+	lastSpan map[point]exemplar
+	inFlight int64
 }
 
 type reviewKey struct {
 	dir, review, agent string
 	loop               int
+}
+
+type openKey struct {
+	base    reviewKey
+	spanID  string
+	attempt int
+	hasSpan bool
 }
 
 type openReview struct {
@@ -147,21 +158,32 @@ type histogram struct {
 	count   int64
 	sum     float64
 	buckets []int64
+	// exemplar is the most recent timed sample on this series, kept so a
+	// scrape or push can name the trace that produced it. One per series:
+	// exemplars are a pivot hint, not a sample store.
+	exemplar exemplar
+}
+
+type exemplar struct {
+	traceID, spanID string
+	value           float64
+	at              time.Time
 }
 
 // snapshotSeries clones the series under mu so an export or scrape builds
 // and formats after the lock drops. Buckets are cloned with their copies:
 // endReview mutates them in place.
-func (t *Telemetry) snapshotSeries() (tokens, reviews map[point]int64, durations map[point]histogram, inFlight int64) {
+func (t *Telemetry) snapshotSeries() (tokens, reviews map[point]int64, durations map[point]histogram, lastSpan map[point]exemplar, inFlight int64) {
 	t.mu.Lock()
 	tokens, reviews = maps.Clone(t.tokens), maps.Clone(t.reviews)
+	lastSpan = maps.Clone(t.lastSpan)
 	durations = make(map[point]histogram, len(t.durations))
 	for p, h := range t.durations {
-		durations[p] = histogram{count: h.count, sum: h.sum, buckets: slices.Clone(h.buckets)}
+		durations[p] = histogram{count: h.count, sum: h.sum, buckets: slices.Clone(h.buckets), exemplar: h.exemplar}
 	}
 	inFlight = t.inFlight
 	t.mu.Unlock()
-	return tokens, reviews, durations, inFlight
+	return tokens, reviews, durations, lastSpan, inFlight
 }
 
 // FromEnv reads the OTel environment once. It returns nil when everything is
@@ -314,8 +336,9 @@ func FromEnv(version string) (*Telemetry, error) {
 		scope:   map[string]string{"name": "gauntlet", "version": version},
 		client:  &http.Client{Timeout: exportTimeout, CheckRedirect: refuseRedirect},
 		traceID: newID(16), runSpanID: newID(8),
-		open:   map[reviewKey]*openReview{},
+		open:   map[openKey]*openReview{},
 		tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{},
+		lastSpan: map[point]exemplar{},
 	}
 	for _, k := range slices.Sorted(maps.Keys(attrs)) {
 		// Resource attributes leave the machine on the OTLP push and the
@@ -591,41 +614,189 @@ func (t *Telemetry) ChildTrace() (string, []string) {
 
 // Consume turns review events into spans and metric points until events
 // closes. It does no I/O, so it never holds up the bus.
+//
+// A retry reuses dir/review/agent/loop, so pairing by those alone closed
+// attempt 1 with attempt 2's outcome and dropped the real failure from the
+// trace. The end event now carries its own SpanID (publishReviewEnd copies
+// it from Result), and start keys on it when present, so each attempt
+// closes under the span the agent was handed. Journal replay has no SpanID
+// (it is not journaled), so those pair on attempt, which the journal does
+// carry; usage ticks carry neither on replay nor live, and pair by falling
+// back to whichever open attempt for the base key is most recent.
 func (t *Telemetry) Consume(events <-chan runner.Event) {
 	for ev := range events {
-		key := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}
+		base := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}
 		switch ev.Kind {
 		case runner.EvReviewStart:
-			if _, dup := t.open[key]; dup {
-				// A second start for a key already open is a replayed or
-				// resumed attempt sharing the first's identity: overwriting
-				// the entry would strand the first span (its end decrements
+			k := openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: ev.SpanID != ""}
+			if _, dup := t.open[k]; dup {
+				// A second start for a key already open is a replayed
+				// attempt sharing the first's identity: overwriting the
+				// entry would strand the first span (its end decrements
 				// once for two increments) and leak inFlight forever, so
 				// the gauge reads 1 with nothing running. Keep the first
 				// entry, whose start and token baseline the end pairs with.
 				continue
 			}
-			t.open[key] = &openReview{start: ev.Time, spanID: ev.SpanID}
+			t.migrateUsageBase(base)
+			t.open[k] = &openReview{start: ev.Time, spanID: ev.SpanID}
 			t.mu.Lock()
 			t.inFlight = saturatingAdd64(t.inFlight, 1)
 			t.mu.Unlock()
 		case runner.EvUsage:
-			if o := t.open[key]; o != nil {
+			if o := t.findOpen(base, ev); o != nil {
 				t.addTokens(o, ev)
 			}
 		case runner.EvReviewEnd:
-			o := t.open[key]
-			delete(t.open, key)
-			if o == nil {
-				o = &openReview{start: ev.Time, spanID: newID(8)}
+			k, o, found := t.takeOpen(base, ev)
+			_ = k
+			if !found {
+				spanID := ev.SpanID
+				if spanID == "" {
+					spanID = newID(8)
+				}
+				o = &openReview{start: ev.Time, spanID: spanID}
 			} else {
+				if ev.SpanID != "" {
+					o.spanID = ev.SpanID
+				}
 				t.mu.Lock()
 				t.inFlight = saturatingAdd64(t.inFlight, -1)
 				t.mu.Unlock()
 			}
 			t.endReview(o, ev)
+		case runner.EvMerge, runner.EvPullRequest, runner.EvCommit:
+			t.downstream(ev)
 		}
 	}
+}
+
+// migrateUsageBase drops the no-span/no-attempt usage fallback entry left
+// by an earlier start for the same base, so a live span-keyed start does
+// not double-count inFlight beside it.
+func (t *Telemetry) migrateUsageBase(base reviewKey) {
+	for k := range t.open {
+		if k.base == base && !k.hasSpan && k.attempt == 0 {
+			delete(t.open, k)
+		}
+	}
+}
+
+func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) *openReview {
+	if ev.SpanID != "" {
+		if o, ok := t.open[openKey{base: base, spanID: ev.SpanID, hasSpan: true}]; ok {
+			return o
+		}
+	}
+	if ev.Attempt != 0 {
+		if o, ok := t.open[openKey{base: base, attempt: ev.Attempt}]; ok {
+			return o
+		}
+		// Live usage ticks carry Attempt from the attempt; a span-keyed
+		// open has Attempt set too, so the two spellings above cover it.
+		// Fall through to the most recent open for the base.
+	}
+	var best *openReview
+	for k, o := range t.open {
+		if k.base != base {
+			continue
+		}
+		if best == nil || o.start.After(best.start) {
+			best = o
+		}
+	}
+	return best
+}
+
+func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
+	if ev.SpanID != "" {
+		k := openKey{base: base, spanID: ev.SpanID, hasSpan: true}
+		if o, ok := t.open[k]; ok {
+			delete(t.open, k)
+			return k, o, true
+		}
+	}
+	if ev.Attempt != 0 {
+		k := openKey{base: base, attempt: ev.Attempt}
+		if o, ok := t.open[k]; ok {
+			delete(t.open, k)
+			return k, o, true
+		}
+	}
+	// No identity on the end (journal replay carries Attempt, live ends
+	// carry SpanID; neither covers a hand-built event in tests): fall back
+	// to the most recent open for the base, as usage does.
+	var bestKey openKey
+	var best *openReview
+	for k, o := range t.open {
+		if k.base != base {
+			continue
+		}
+		if best == nil || o.start.After(best.start) {
+			best, bestKey = o, k
+		}
+	}
+	if best != nil {
+		delete(t.open, bestKey)
+		return bestKey, best, true
+	}
+	return openKey{}, nil, false
+}
+
+// downstream emits one span for a post-review step the journal records but
+// the trace otherwise never sees: a merge that conflicts or fails, a PR
+// that could not open, a commit step that failed. Each is instantaneous on
+// the bus (no start event), so the span is a point at the event time: it
+// answers "which dependency failed after the agent succeeded" without
+// inventing a duration the event does not carry. Success steps emit no
+// span: the review span already proves agent success, and a span per
+// routine merge would bury the failures that matter. A failure therefore
+// also increments the reviews counter under its own status is not done (the
+// attempt already counted there); downstream failures get their own point
+// so the failure is visible to alerting, keyed by the step.
+func (t *Telemetry) downstream(ev runner.Event) {
+	if !ev.Status.Failed() {
+		return
+	}
+	step := map[runner.Kind]string{
+		runner.EvMerge:       "merge",
+		runner.EvPullRequest: "pull_request",
+		runner.EvCommit:      "commit",
+	}[ev.Kind]
+	attrs := []kv{
+		str("gen_ai.operation.name", step),
+		str("gauntlet.review", reviewName(ev.Review)),
+		str("gauntlet.status", string(ev.Status)),
+		str("gauntlet.step", step),
+	}
+	if ev.Agent != "" {
+		attrs = append(attrs, str("gen_ai.agent.name", agentLabel(ev.Agent)))
+	}
+	if ev.Branch != "" {
+		attrs = append(attrs, str("gauntlet.branch", agentLabel(ev.Branch)))
+	}
+	if ev.Loop != 0 {
+		attrs = append(attrs, num("gauntlet.loop", int64(ev.Loop)))
+	}
+	s := span{
+		TraceID: t.traceID, SpanID: newID(8), ParentSpanID: t.runSpanID, TraceState: t.traceState,
+		Name: step + " " + reviewName(ev.Review), Kind: spanKindInternal,
+		Start: nanos(ev.Time), End: nanos(ev.Time), Attributes: attrs,
+	}
+	if msg := spanErrorMessage(ev.Text); msg != "" {
+		s.Status = &spanStatus{Code: statusCodeError, Message: msg}
+	} else {
+		s.Status = &spanStatus{Code: statusCodeError}
+	}
+	p := point{agentLabel(ev.Agent), reviewName(ev.Review), step + ":" + string(ev.Status)}
+	t.mu.Lock()
+	if t.lastSpan == nil {
+		t.lastSpan = map[point]exemplar{}
+	}
+	t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: s.SpanID, at: ev.Time}
+	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
+	t.queue(s)
+	t.mu.Unlock()
 }
 
 // addTokens adds what a cumulative usage reading grew by since the last one.
@@ -758,6 +929,12 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	defer t.mu.Unlock()
 	t.queue(s)
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
+	if t.lastSpan == nil {
+		t.lastSpan = map[point]exemplar{}
+	}
+	// Kept before the measurableElapsed guard: an untimed attempt still
+	// counts in reviews above, and its span is the pivot an operator needs.
+	t.lastSpan[p] = exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time}
 	// Zero is no measurement (an unlaunched review, a folded summary with
 	// no timed sample): recording it would land a false 0s sample in the
 	// le="0" bucket and drag every percentile this series feeds toward
@@ -804,6 +981,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	}
 	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
 	h.buckets[i] = saturatingAdd64(h.buckets[i], 1)
+	h.exemplar = exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time}
 }
 
 // measurableElapsed reports whether a float64-seconds elapsed is a
@@ -968,14 +1146,36 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 		}
 		return out
 	}
+	tokens, reviews, durations, lastSpan, inFlight := t.snapshotSeries()
+	// Exemplars link a metric point to the trace that produced it, so an
+	// operator pivots from a latency or error spike to the span. They are
+	// only meaningful when spans are exported: a metrics-only push with
+	// traces off would name spans no backend holds.
+	withExemplars := t.Tracing()
+	otlpExemplar := func(ex exemplar) []any {
+		if !withExemplars || ex.traceID == "" {
+			return nil
+		}
+		return []any{map[string]any{
+			"filteredAttributes": []kv{},
+			"value":              ex.value,
+			"timeUnixNano":       nanos(ex.at),
+			"spanId":             ex.spanID,
+			"traceId":            ex.traceID,
+		}}
+	}
 	sum := func(name, unit, label string, values map[point]int64) map[string]any {
 		// Pre-sized to the series count: the growth copies amortized
 		// nothing at export scale and reallocated log2(n) times per
 		// interval for a count known before the loop.
 		pts := make([]any, 0, len(values))
 		for _, p := range sortedPoints(values) {
-			pts = append(pts, map[string]any{"attributes": attrs(p, label),
-				"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(max(values[p], 0), 10)})
+			pt := map[string]any{"attributes": attrs(p, label),
+				"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(max(values[p], 0), 10)}
+			if ex := otlpExemplar(lastSpan[p]); ex != nil {
+				pt["exemplars"] = ex
+			}
+			pts = append(pts, pt)
 		}
 		return map[string]any{"name": name, "unit": unit, "sum": map[string]any{
 			"aggregationTemporality": temporalityCum, "isMonotonic": true, "dataPoints": pts}}
@@ -990,7 +1190,6 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 	// Consume's endReview takes the same lock per finished review, and
 	// holding it across the sorts and allocations below charged every
 	// export interval's build to the event path.
-	tokens, reviews, durations, inFlight := t.snapshotSeries()
 	metrics := []any{map[string]any{"name": "gauntlet.reviews.in_flight", "unit": "{review}", "sum": map[string]any{
 		"aggregationTemporality": temporalityCum, "isMonotonic": false, "dataPoints": []any{map[string]any{
 			"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(inFlight, 10)}}}}}
@@ -1007,9 +1206,13 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 				for i, n := range h.buckets {
 					buckets[i] = strconv.FormatInt(n, 10)
 				}
-				hist = append(hist, map[string]any{"attributes": attrs(p, ""),
+				pt := map[string]any{"attributes": attrs(p, ""),
 					"startTimeUnixNano": start, "timeUnixNano": now, "count": strconv.FormatInt(h.count, 10),
-					"sum": h.sum, "bucketCounts": buckets, "explicitBounds": durationBounds})
+					"sum": h.sum, "bucketCounts": buckets, "explicitBounds": durationBounds}
+				if ex := otlpExemplar(h.exemplar); ex != nil {
+					pt["exemplars"] = ex
+				}
+				hist = append(hist, pt)
 			}
 			metrics = append(metrics, map[string]any{"name": "gauntlet.review.duration", "unit": "s", "histogram": map[string]any{
 				"aggregationTemporality": temporalityCum, "dataPoints": hist}})
