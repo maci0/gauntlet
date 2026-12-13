@@ -53,10 +53,7 @@ func sanitizedJournaledArgs(args []string) []string {
 	for i, a := range argv {
 		argv[i] = normalize.Sanitize(a)
 	}
-	if argv == nil {
-		argv = []string{}
-	}
-	return argv
+	return nonNil(argv)
 }
 
 // checkpointDir is where checkpoints live: beside the reload handoffs but not
@@ -203,32 +200,29 @@ func checkpointDirs(cp checkpoint) []string {
 // ends and returns them for the caller to release; a listing passes false
 // and the probe releases each lock as it goes.
 func probeBusy(dirs []string, holdLocks bool) (string, []*runner.Lock, error) {
-	var held []*runner.Lock
-	release := func() {
-		for _, lock := range held {
-			lock.Release()
-		}
-	}
 	// Collation, not byte order, for the same reason summarizeCheckpoint
 	// sorts its listing that way: the directory this names is printed to
 	// the operator, and a checkout called "Ökonto" has to be the one the
 	// collated listing leads with rather than the one byte order reaches
 	// last.
 	fuzzy.Sort(dirs)
+	return probeBusySorted(dirs, holdLocks)
+}
+
+func probeBusySorted(dirs []string, holdLocks bool) (string, []*runner.Lock, error) {
+	var held []*runner.Lock
 	for _, dir := range dirs {
 		lock, err := runner.Acquire(runner.LockPath(dir))
-		if errors.Is(err, runner.ErrLocked) {
-			if holdLocks {
-				return dir, held, nil
-			}
-			release()
-			return dir, nil, nil
-		}
 		if err != nil {
+			if errors.Is(err, runner.ErrLocked) {
+				err = nil
+			}
 			if holdLocks {
 				return dir, held, err
 			}
-			release()
+			for _, h := range held {
+				h.Release()
+			}
 			return dir, nil, err
 		}
 		if holdLocks {
@@ -333,20 +327,18 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 			if err != nil {
 				return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
 			}
-			// Locks come off before the exec, as doReload's do: the
-			// successor takes them itself, and a real exec would drop
-			// them with the image either way. Another run starting in
-			// the gap loses to the successor's own Acquire, which
-			// refuses rather than sharing the tree.
-			releaseHeld()
-			err = reexec(exe, statePath, cp.Argv)
 		} else {
 			fmt.Fprintf(out, "Resuming run %s in %s: gauntlet %s\n", runID,
 				normalize.Sanitize(normalize.RedactHome(cp.Cwd)),
 				normalize.Sanitize(strings.Join(journaledArgs(cp.Argv), " ")))
-			releaseHeld()
-			err = reexec(exe, statePath, cp.Argv)
 		}
+		// Locks come off before the exec, as doReload's do: the
+		// successor takes them itself, and a real exec would drop
+		// them with the image either way. Another run starting in
+		// the gap loses to the successor's own Acquire, which
+		// refuses rather than sharing the tree.
+		releaseHeld()
+		err = reexec(exe, statePath, cp.Argv)
 	}
 	if err != nil {
 		// A failed reexec leaves this process running, so the held locks
@@ -387,17 +379,6 @@ func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 		}
 		cps = append(cps, cp)
 	}
-	w := report.ErrWriter{Out: out}
-	if len(cps) == 0 {
-		if asJSON {
-			return writeResumeList(out, nil)
-		}
-		w.Println("No interrupted runs to resume.")
-		if w.Err != nil {
-			return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", w.Err))
-		}
-		return exitOK
-	}
 	slices.SortFunc(cps, func(a, b checkpoint) int { return b.Updated.Compare(a.Updated) })
 	if asJSON {
 		items := make([]resumeItem, 0, len(cps))
@@ -406,14 +387,19 @@ func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 		}
 		return writeResumeList(out, items)
 	}
-	for _, cp := range cps {
-		sum := summarizeCheckpoint(cp)
-		w.Printf("%s  %s  %s\n", pal.Bold(cp.Handoff.RunID), startCell(cp.Updated, time.Local), sum.state)
-		w.Printf("  %s, %d unfinished in the current loop, %s done\n",
-			normalize.Sanitize(strings.Join(sum.dirs, ", ")), sum.pending, humanize.Plural(cp.Handoff.Loops(), "loop", "loops"))
-		w.Printf("  gauntlet %s\n", normalize.Sanitize(strings.Join(journaledArgs(cp.Argv), " ")))
+	w := report.ErrWriter{Out: out}
+	if len(cps) == 0 {
+		w.Println("No interrupted runs to resume.")
+	} else {
+		for _, cp := range cps {
+			sum := summarizeCheckpoint(cp)
+			w.Printf("%s  %s  %s\n", pal.Bold(cp.Handoff.RunID), startCell(cp.Updated, time.Local), sum.state)
+			w.Printf("  %s, %d unfinished in the current loop, %s done\n",
+				normalize.Sanitize(strings.Join(sum.dirs, ", ")), sum.pending, humanize.Plural(cp.Handoff.Loops(), "loop", "loops"))
+			w.Printf("  gauntlet %s\n", normalize.Sanitize(strings.Join(journaledArgs(cp.Argv), " ")))
+		}
+		w.Println("\nContinue one with: gauntlet resume <run-id>")
 	}
-	w.Println("\nContinue one with: gauntlet resume <run-id>")
 	if w.Err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", w.Err))
 	}
@@ -486,17 +472,8 @@ func summarizeCheckpoint(cp checkpoint) checkpointSummary {
 // sort twice. busyDir itself keeps its sorted traversal for the resume
 // path, which names a busy directory directly.
 func lockState(dirs []string) (string, error) {
-	for _, dir := range dirs {
-		lock, err := runner.Acquire(runner.LockPath(dir))
-		if errors.Is(err, runner.ErrLocked) {
-			return dir, nil
-		}
-		if err != nil {
-			return dir, err
-		}
-		lock.Release()
-	}
-	return "", nil
+	dir, _, err := probeBusySorted(dirs, false)
+	return dir, err
 }
 
 func resumeItemFrom(cp checkpoint) resumeItem {
@@ -518,12 +495,9 @@ func resumeItemFrom(cp checkpoint) resumeItem {
 }
 
 func writeResumeList(out io.Writer, items []resumeItem) int {
-	if items == nil {
-		items = []resumeItem{}
-	}
 	if err := writeIndentedJSON(out, struct {
 		Items []resumeItem `json:"items"`
-	}{items}); err != nil {
+	}{nonNil(items)}); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", err))
 	}
 	return exitOK

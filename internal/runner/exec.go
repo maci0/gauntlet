@@ -18,7 +18,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -38,24 +37,7 @@ const acpExitGrace = time.Second
 // default. Lanes run concurrent launches that read it, so tests write it
 // through setDrainGrace: a plain write racing a lane's read is a data race.
 // Same guard as retryDelays in attempt.go.
-var drainGrace = 5 * time.Second
-
-var drainGraceMu sync.RWMutex
-
-func getDrainGrace() time.Duration {
-	drainGraceMu.RLock()
-	defer drainGraceMu.RUnlock()
-	return drainGrace
-}
-
-func setDrainGrace(d time.Duration) {
-	if d < 0 {
-		d = 0
-	}
-	drainGraceMu.Lock()
-	defer drainGraceMu.Unlock()
-	drainGrace = d
-}
+var drainGrace atomic.Int64
 
 // maxLineBytes bounds one logical line handed to the parsers. Agent output is
 // untrusted, and a single physical line can be megabytes (a minified bundle,
@@ -66,29 +48,24 @@ func setDrainGrace(d time.Duration) {
 // display plumbing. A var only so tests can shrink it; production always
 // sees the default. Pump goroutines read it per chunk, so tests write it
 // through setMaxLineBytes for the same reason as setDrainGrace.
-var maxLineBytes = 4 << 20
+var maxLineBytes atomic.Int64
 
-var maxLineBytesMu sync.RWMutex
-
-func getMaxLineBytes() int {
-	maxLineBytesMu.RLock()
-	defer maxLineBytesMu.RUnlock()
-	return maxLineBytes
+func init() {
+	drainGrace.Store(int64(5 * time.Second))
+	maxLineBytes.Store(4 << 20)
 }
 
-func setMaxLineBytes(n int) {
-	// A non-positive cap disables the chunking bound scanLines chunks
-	// against: len(buf) >= limit holds from the first bufferful, so
-	// every line arrives pre-cut at the read-buffer size instead of
-	// whole. The production default is positive; a test shrinking the
-	// cap below it still passes a positive n.
-	if n <= 0 {
-		n = 1
-	}
-	maxLineBytesMu.Lock()
-	defer maxLineBytesMu.Unlock()
-	maxLineBytes = n
-}
+func getDrainGrace() time.Duration { return time.Duration(drainGrace.Load()) }
+
+func setDrainGrace(d time.Duration) { drainGrace.Store(int64(max(d, 0))) }
+
+func getMaxLineBytes() int { return int(maxLineBytes.Load()) }
+
+// A non-positive cap disables the chunking bound scanLines chunks against:
+// len(buf) >= limit holds from the first bufferful, so every line arrives
+// pre-cut at the read-buffer size instead of whole. The production default is
+// positive; a test shrinking the cap below it still passes a positive n.
+func setMaxLineBytes(n int) { maxLineBytes.Store(int64(max(n, 1))) }
 
 // streamLineCols is the cap on one line of agent output, shared by the
 // normalizer and by stream events that bypass it (thinking lines, raw echo).
@@ -286,7 +263,7 @@ func runProc(ctx context.Context, o procOpts) procResult {
 	}
 	started := now()
 	result := launch(o)
-	if (!errors.Is(result.StreamErr, errACPProtocolUnsupported) && !errors.Is(result.StreamErr, errACPAgentUnsupported) && !errors.Is(result.StreamErr, errACPConfigUnsupported) && !errors.Is(result.StreamErr, errACPResumeUnsupported) && !(o.ACPFallbackAuth && errors.Is(result.StreamErr, errACPAuthenticationRequired)) && !(o.ACPFallbackInvalidModel && errors.Is(result.StreamErr, errACPInvalidModel))) || len(o.ACPFallbackArgv) == 0 || result.TimedOut || result.Canceled || ctx.Err() != nil {
+	if (!isACPUnsupportedErr(result.StreamErr) && !(o.ACPFallbackAuth && errors.Is(result.StreamErr, errACPAuthenticationRequired)) && !(o.ACPFallbackInvalidModel && errors.Is(result.StreamErr, errACPInvalidModel))) || len(o.ACPFallbackArgv) == 0 || result.TimedOut || result.Canceled || ctx.Err() != nil {
 		return result
 	}
 	if o.Timeout > 0 {
@@ -317,6 +294,11 @@ func runProc(ctx context.Context, o procOpts) procResult {
 	o.Argv, o.Stream = o.ACPFallbackArgv, o.ACPFallbackStream
 	o.ACPPrompt, o.ACPEnv, o.ACPFallbackArgv = nil, nil, nil
 	return launch(o)
+}
+
+func isACPUnsupportedErr(err error) bool {
+	return errors.Is(err, errACPProtocolUnsupported) || errors.Is(err, errACPAgentUnsupported) ||
+		errors.Is(err, errACPConfigUnsupported) || errors.Is(err, errACPResumeUnsupported)
 }
 
 // after is the launch timer: the injected After, or a real timer. Every
@@ -673,30 +655,29 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			if o.Sink != nil && !o.Raw {
 				norm = normalize.New(normalize.Config{MaxLinesPerSec: o.MaxLinesPerSec, MaxWidth: streamLineCols, Now: o.Now})
 			}
-			progress := func(s string) {
-				if norm == nil {
-					return
-				}
-				for _, line := range norm.Push(s) {
+			emitTool := func(lines []normalize.Line) {
+				for _, line := range lines {
 					line.Kind = normalize.Tool
 					deliver(func() { sinkMu.Lock(); defer sinkMu.Unlock(); o.Sink(line) })
+				}
+			}
+			progress := func(s string) {
+				if norm != nil {
+					emitTool(norm.Push(s))
 				}
 			}
 			handle, flushText := newStreamSink("stdout")
 			splitter := newLineSplitter(handle)
 			err := acpSessionWithBilling(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			if norm != nil {
-				for _, line := range norm.Flush() {
-					line.Kind = normalize.Tool
-					deliver(func() { sinkMu.Lock(); defer sinkMu.Unlock(); o.Sink(line) })
-				}
+				emitTool(norm.Flush())
 			}
 			acpIn.Close()
 			splitter.Flush()
 			flushText()
 			if err != nil {
 				recordStreamErr(fmt.Errorf("ACP session: %w", err))
-				if errors.Is(err, errACPProtocolUnsupported) || errors.Is(err, errACPAgentUnsupported) || errors.Is(err, errACPConfigUnsupported) || errors.Is(err, errACPInvalidModel) || errors.Is(err, errACPResumeUnsupported) || errors.Is(err, errACPAuthenticationRequired) {
+				if isACPUnsupportedErr(err) || errors.Is(err, errACPInvalidModel) || errors.Is(err, errACPAuthenticationRequired) {
 					runx.KillGroup(cmd, syscall.SIGKILL)
 				}
 			}
@@ -836,6 +817,24 @@ func maxUsage(a, b agent.Usage) agent.Usage {
 	}
 }
 
+func cutUTF8Boundary(buf []byte) int {
+	if cut := len(dropPartialRune(buf)); cut > 0 {
+		return cut
+	}
+	return len(buf)
+}
+
+func trimTrailingCR(b []byte) []byte {
+	return bytes.TrimSuffix(b, []byte{'\r'})
+}
+
+func resetLineBuf(buf []byte) []byte {
+	if cap(buf) > 64<<10 {
+		return nil
+	}
+	return buf[:0]
+}
+
 // scanLines splits r into lines and hands each to handle. It is bufio.Scanner
 // with ScanLines plus one difference: a line past maxLineBytes is emitted in
 // bounded chunks instead of ending the read (see maxLineBytes). A trailing
@@ -851,12 +850,7 @@ func scanLines(r io.Reader, handle func(line string)) error {
 	limit := getMaxLineBytes()
 	br := bufio.NewReaderSize(r, 64<<10)
 	var buf []byte
-	emit := func(b []byte) {
-		if len(b) > 0 && b[len(b)-1] == '\r' {
-			b = b[:len(b)-1]
-		}
-		handle(string(b))
-	}
+	emit := func(b []byte) { handle(string(trimTrailingCR(b))) }
 	for {
 		chunk, err := br.ReadSlice('\n')
 		if err == bufio.ErrBufferFull {
@@ -867,16 +861,7 @@ func scanLines(r io.Reader, handle func(line string)) error {
 			// split as-is rather than buffering forever.
 			buf = append(buf, chunk...)
 			if len(buf) >= limit {
-				cut := len(buf)
-				if r, size := utf8.DecodeLastRune(buf); r == utf8.RuneError && size == 1 {
-					p := len(buf) - 1
-					for p > 0 && len(buf)-p < utf8.UTFMax && !utf8.RuneStart(buf[p]) {
-						p--
-					}
-					if p > 0 && utf8.RuneStart(buf[p]) && !utf8.FullRune(buf[p:]) {
-						cut = p
-					}
-				}
+				cut := cutUTF8Boundary(buf)
 				emit(buf[:cut])
 				buf = append(buf[:0], buf[cut:]...)
 			}
@@ -886,18 +871,11 @@ func scanLines(r io.Reader, handle func(line string)) error {
 			if chunk[len(chunk)-1] == '\n' {
 				if len(buf) == 0 {
 					emit(chunk[:len(chunk)-1])
-					if cap(buf) > 64<<10 {
-						buf = nil
-					}
 				} else {
 					buf = append(buf, chunk[:len(chunk)-1]...)
 					emit(buf)
-					if cap(buf) > 64<<10 {
-						buf = nil
-					} else {
-						buf = buf[:0]
-					}
 				}
+				buf = resetLineBuf(buf)
 			} else {
 				buf = append(buf, chunk...)
 			}
@@ -940,8 +918,8 @@ func (ls *lineSplitter) WriteString(s string) {
 			s = s[nl+1:]
 			if len(seg) > 0 && seg[len(seg)-1] == '\r' {
 				seg = seg[:len(seg)-1]
-			} else if len(seg) == 0 && len(ls.buf) > 0 && ls.buf[len(ls.buf)-1] == '\r' {
-				ls.buf = ls.buf[:len(ls.buf)-1]
+			} else if len(seg) == 0 {
+				ls.buf = trimTrailingCR(ls.buf)
 			}
 			if len(ls.buf) == 0 && len(seg) < ls.limit {
 				ls.handle(seg)
@@ -952,11 +930,7 @@ func (ls *lineSplitter) WriteString(s string) {
 			if len(ls.buf) > 0 || !drained {
 				ls.handle(string(ls.buf))
 			}
-			if cap(ls.buf) > 64<<10 {
-				ls.buf = nil
-			} else {
-				ls.buf = ls.buf[:0]
-			}
+			ls.buf = resetLineBuf(ls.buf)
 			continue
 		}
 		ls.buf = append(ls.buf, s...)
@@ -968,21 +942,8 @@ func (ls *lineSplitter) WriteString(s string) {
 func (ls *lineSplitter) drainOverLimit() bool {
 	drained := false
 	for len(ls.buf) >= ls.limit {
-		cut := ls.limit
-		if r, size := utf8.DecodeLastRune(ls.buf[:cut]); r == utf8.RuneError && size == 1 {
-			p := cut - 1
-			for p > 0 && cut-p < utf8.UTFMax && !utf8.RuneStart(ls.buf[p]) {
-				p--
-			}
-			if p > 0 && utf8.RuneStart(ls.buf[p]) && !utf8.FullRune(ls.buf[p:cut]) {
-				cut = p
-			}
-		}
-		chunk := ls.buf[:cut]
-		if len(chunk) > 0 && chunk[len(chunk)-1] == '\r' {
-			chunk = chunk[:len(chunk)-1]
-		}
-		ls.handle(string(chunk))
+		cut := cutUTF8Boundary(ls.buf[:ls.limit])
+		ls.handle(string(trimTrailingCR(ls.buf[:cut])))
 		ls.buf = append(ls.buf[:0], ls.buf[cut:]...)
 		drained = true
 	}
@@ -991,16 +952,8 @@ func (ls *lineSplitter) drainOverLimit() bool {
 
 func (ls *lineSplitter) Flush() {
 	if len(ls.buf) > 0 {
-		b := ls.buf
-		if b[len(b)-1] == '\r' {
-			b = b[:len(b)-1]
-		}
-		ls.handle(string(b))
-		if cap(ls.buf) > 64<<10 {
-			ls.buf = nil
-		} else {
-			ls.buf = ls.buf[:0]
-		}
+		ls.handle(string(trimTrailingCR(ls.buf)))
+		ls.buf = resetLineBuf(ls.buf)
 	}
 }
 

@@ -35,6 +35,7 @@ package journal
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -165,11 +166,8 @@ func (k runIDKey) compare(o runIDKey) int {
 	if k.stamp == 0 || o.stamp == 0 {
 		return strings.Compare(k.id, o.id)
 	}
-	if k.stamp != o.stamp {
-		if k.stamp < o.stamp {
-			return -1
-		}
-		return 1
+	if c := cmp.Compare(k.stamp, o.stamp); c != 0 {
+		return c
 	}
 	return compareHexTail(k.id[runIDStampLen+1:], o.id[runIDStampLen+1:])
 }
@@ -192,19 +190,10 @@ func compareHexTail(a, b string) int {
 	if !aHex {
 		return strings.Compare(a, b)
 	}
-	a = strings.TrimLeft(a, "0")
-	b = strings.TrimLeft(b, "0")
-	if a == "" {
-		a = "0"
-	}
-	if b == "" {
-		b = "0"
-	}
-	if len(a) != len(b) {
-		if len(a) < len(b) {
-			return -1
-		}
-		return 1
+	a = cmp.Or(strings.TrimLeft(a, "0"), "0")
+	b = cmp.Or(strings.TrimLeft(b, "0"), "0")
+	if c := cmp.Compare(len(a), len(b)); c != 0 {
+		return c
 	}
 	// Same width, same case-folded digits would tie only when the
 	// spellings differ by case or leading zeros, which the trim above
@@ -219,11 +208,8 @@ func compareHexTail(a, b string) int {
 		if 'A' <= cb && cb <= 'F' {
 			cb += 'a' - 'A'
 		}
-		if ca != cb {
-			if ca < cb {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(ca, cb); c != 0 {
+			return c
 		}
 	}
 	return 0
@@ -272,16 +258,20 @@ func parseRunIDStamp(id string) (uint64, bool) {
 		return 0, false
 	}
 	year := int(y0)*1000 + int(y1)*100 + int(y2)*10 + int(y3)
-	dim := monthDays[month-1]
-	if month == 2 && year%4 == 0 && (year%100 != 0 || year%400 == 0) {
-		dim = 29
-	}
-	if day > dim {
+	if int(day) > daysInMonth(year, int(month)) {
 		return 0, false
 	}
 	packed := uint64(year)<<26 | uint64(month)<<22 | uint64(day)<<17 |
 		uint64(hour)<<12 | uint64(minute)<<6 | uint64(second)
 	return packed, true
+}
+
+func daysInMonth(year, month int) int {
+	dim := int(monthDays[month-1])
+	if month == 2 && year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+		return 29
+	}
+	return dim
 }
 
 // splitRunID returns the instant a generated id carries and the pid after it.
@@ -461,52 +451,22 @@ func decodeSummary(line []byte) (Summary, bool) {
 // the display already gives a missing count (n/a for tokens), so clamping
 // loses nothing a reader could trust.
 func (s *Summary) clampCounts() {
-	if s.Loops < 0 {
-		s.Loops = 0
-	}
-	if s.Reviews < 0 {
-		s.Reviews = 0
-	}
-	if s.OK < 0 {
-		s.OK = 0
-	}
-	if s.Failed < 0 {
-		s.Failed = 0
-	}
-	if s.Timeouts < 0 {
-		s.Timeouts = 0
-	}
-	if s.Skipped < 0 {
-		s.Skipped = 0
-	}
-	if s.Conflicts < 0 {
-		s.Conflicts = 0
-	}
-	if s.Interrupted < 0 {
-		s.Interrupted = 0
-	}
-	if s.Other < 0 {
-		s.Other = 0
-	}
-	if s.Ins < 0 {
-		s.Ins = 0
-	}
-	if s.Del < 0 {
-		s.Del = 0
-	}
-	if s.Tokens < 0 {
-		s.Tokens = 0
-	}
-	if s.Thinking < 0 {
-		s.Thinking = 0
-	}
-	if s.Thinking > s.Tokens {
-		// Thinking tokens are a subset of total tokens (the fold adds
-		// prompt+completion+thinking). A row with more thinking than
-		// total cannot be trusted for either number; total at least
-		// bounds thinking, so clamp thinking to it.
-		s.Thinking = s.Tokens
-	}
+	s.Loops = max(s.Loops, 0)
+	s.OK = max(s.OK, 0)
+	s.Failed = max(s.Failed, 0)
+	s.Timeouts = max(s.Timeouts, 0)
+	s.Skipped = max(s.Skipped, 0)
+	s.Conflicts = max(s.Conflicts, 0)
+	s.Interrupted = max(s.Interrupted, 0)
+	s.Other = max(s.Other, 0)
+	s.Ins = max(s.Ins, 0)
+	s.Del = max(s.Del, 0)
+	s.Tokens = max(s.Tokens, 0)
+	// Thinking tokens are a subset of total tokens (the fold adds
+	// prompt+completion+thinking). A row with more thinking than
+	// total cannot be trusted for either number; total at least
+	// bounds thinking, so clamp thinking to it.
+	s.Thinking = min(max(s.Thinking, 0), s.Tokens)
 	if s.ExitCode != nil && *s.ExitCode < 0 {
 		// Unknown, not success: zero is the success code, so a corrupt
 		// negative must not clamp to it.
@@ -523,13 +483,25 @@ func (s *Summary) clampCounts() {
 	// so near-ceiling buckets cannot wrap the sum negative.
 	s.Reviews = 0
 	for _, n := range []int{s.OK, s.Failed, s.Timeouts, s.Skipped, s.Conflicts, s.Interrupted, s.Other} {
-		if n > 0 {
-			if s.Reviews > math.MaxInt-n {
-				s.Reviews = math.MaxInt
-			} else {
-				s.Reviews += n
-			}
-		}
+		s.Reviews = satAddPos(s.Reviews, n)
+	}
+}
+
+// satAddPos adds a positive n to a non-negative total, saturating at math.MaxInt.
+func satAddPos(total, n int) int {
+	if n <= 0 {
+		return total
+	}
+	if total > math.MaxInt-n {
+		return math.MaxInt
+	}
+	return total + n
+}
+
+// satInc increments *p by 1, saturating at math.MaxInt.
+func satInc(p *int) {
+	if *p < math.MaxInt {
+		*p++
 	}
 }
 
@@ -1046,10 +1018,7 @@ func (j *Journal) Close(s Summary) error {
 	// The summary describes the whole run, so a run whose journal is missing
 	// a tail has to say how much is missing before the count of what it did
 	// record is read as the count of what happened.
-	journalErr := j.err
-	if journalErr != nil && j.dropped > 0 {
-		journalErr = fmt.Errorf("%w (%d further events were not recorded)", journalErr, j.dropped)
-	}
+	journalErr := j.formatErrLocked()
 	j.mu.Unlock()
 	// The append takes the cross-process index lock and scans the index;
 	// holding mu across it stalls every concurrent Write and Flush behind
@@ -1072,11 +1041,15 @@ func (j *Journal) Close(s Summary) error {
 	j.indexed = true
 	// Writes during the append landed after the snapshot above; reread so
 	// their loss is named here as it was under the held lock.
+	if err := j.formatErrLocked(); err != nil {
+		return err
+	}
+	return journalErr
+}
+
+func (j *Journal) formatErrLocked() error {
 	if j.err != nil && j.dropped > 0 {
 		return fmt.Errorf("%w (%d further events were not recorded)", j.err, j.dropped)
 	}
-	if j.err != nil {
-		return j.err
-	}
-	return journalErr
+	return j.err
 }

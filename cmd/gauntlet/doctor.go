@@ -288,37 +288,34 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 	// have.
 	if st, err := journal.Inspect(); err != nil {
 		w.Println(pal.Yellow("Run history unreadable: " + err.Error()))
-	} else if st.Journals > 0 || st.Pruned > 0 || st.Rows > 0 {
-		line := fmt.Sprintf("Run history: %s", humanize.Plural(st.Journals, "journal", "journals"))
-		if st.Disagreed > 0 {
-			w.Println(pal.Yellow(line + ", " + unmatchedRuns(st)))
-		} else {
-			w.Println(pal.Dim(line + ", index agrees"))
-		}
-		if st.Pruned > 0 {
-			w.Println(pal.Dim(fmt.Sprintf(
-				"  %s still recoverable: gauntlet runs --restore <run-id>",
-				humanize.Plural(st.Pruned, "pruned run", "pruned runs"))))
-		}
-		// A journal cut mid-line is the one loss the counts above cannot show:
-		// the half-line is not JSON, so the run replays as a shorter run that
-		// looks whole, and a restored archive is checked by its counts.
-		if st.Truncated > 0 {
-			w.Println(pal.Yellow(fmt.Sprintf(
-				"  %s mid-line: its last events are missing, so it lists as a shorter run",
-				humanize.Plural(st.Truncated, "journal ends", "journals end"))))
+	} else {
+		if st.Journals > 0 || st.Pruned > 0 || st.Rows > 0 {
+			line := fmt.Sprintf("Run history: %s", humanize.Plural(st.Journals, "journal", "journals"))
+			if st.Disagreed > 0 {
+				w.Println(pal.Yellow(line + ", " + unmatchedRuns(st)))
+			} else {
+				w.Println(pal.Dim(line + ", index agrees"))
+			}
+			if st.Pruned > 0 {
+				w.Println(pal.Dim(fmt.Sprintf(
+					"  %s still recoverable: gauntlet runs --restore <run-id>",
+					humanize.Plural(st.Pruned, "pruned run", "pruned runs"))))
+			}
+			// A journal cut mid-line is the one loss the counts above cannot show:
+			// the half-line is not JSON, so the run replays as a shorter run that
+			// looks whole, and a restored archive is checked by its counts.
+			if st.Truncated > 0 {
+				w.Println(pal.Yellow(fmt.Sprintf(
+					"  %s mid-line: its last events are missing, so it lists as a shorter run",
+					humanize.Plural(st.Truncated, "journal ends", "journals end"))))
+			}
 		}
 		// The two counts a journal comparison cannot see: a tree that restored
 		// without agents.json or presets/ lists its history whole and has lost
 		// both anyway, which is why runs --json counts them from the tree it
 		// reports on. Doctor is the other half of that drill, so it carries
 		// them too; a file that cannot be parsed is named, never read as the
-		// zero an absent one reports.
-		stateCountsLine(&w, pal, root)
-	} else {
-		// No journals is not no state: a tree restored without its runs
-		// can still hold definitions and presets, and a corrupt one
-		// still must not read as a clean zero.
+		// zero an absent one reports. No journals is not no state either.
 		stateCountsLine(&w, pal, root)
 	}
 	// The one output no copy of the state tree holds. A run deletes a lane

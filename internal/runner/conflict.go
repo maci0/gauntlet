@@ -297,13 +297,9 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	}
 	note("Resolving the %s conflict in %s with %s", review,
 		safePathList(paths, pathListLimit), spec.Label())
-	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx, procOpts{
-		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
-		Argv: argv, Dir: wt.Dir, Timeout: timeout,
-		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit, Now: r.now, After: r.bus.AfterFn(),
-		Stream: r.cfg.Stream,
-		Sink:   r.outputSink(review, spec.Label(), loopNo, laneIdx),
-	}, spec, conflictPrompt, false, ""))
+	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx,
+		r.baseProcOpts(spec.Tool, argv, wt.Dir, timeout, r.outputSink(review, spec.Label(), loopNo, laneIdx)),
+		spec, conflictPrompt, false, ""))
 	switch {
 	case overBudget:
 		note("Conflict step for %s stopped over budget, the resolution cannot be trusted", review)

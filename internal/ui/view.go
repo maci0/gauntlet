@@ -1296,64 +1296,48 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hu
 	var countBuf [24]byte
 	written := 0
 	if f == nil || cols*cellW <= innerW {
-		inRow := 0
-		rowW := 0
+		inRow, rowW := 0, 0
+		openRow := func() {
+			if f != nil {
+				out.WriteString(f.left)
+			} else if written > 0 {
+				out.WriteByte('\n')
+			}
+		}
+		closeRow := func() {
+			if f != nil {
+				if gap := innerW - rowW; gap > 0 {
+					out.WriteString(spaces(gap))
+				}
+				out.WriteString(f.right)
+				out.WriteByte('\n')
+			}
+			written++
+			inRow, rowW = 0, 0
+		}
 		for _, name := range names {
 			if inRow == 0 {
 				if written >= limit {
 					break
 				}
-				if f != nil {
-					out.WriteString(f.left)
-				} else if written > 0 {
-					out.WriteByte('\n')
-				}
+				openRow()
 			}
 			rowW += m.writeGridCell(out, name, cellW, hues, pal, countBuf[:0])
-			inRow++
-			if inRow == cols {
-				if f != nil {
-					if gap := innerW - rowW; gap > 0 {
-						out.WriteString(spaces(gap))
-					}
-					out.WriteString(f.right)
-					out.WriteByte('\n')
-				}
-				written++
-				inRow = 0
-				rowW = 0
+			if inRow++; inRow == cols {
+				closeRow()
 			}
 		}
 		if hidden > 0 && (inRow > 0 || written < limit) {
 			if inRow == 0 {
-				if f != nil {
-					out.WriteString(f.left)
-				} else if written > 0 {
-					out.WriteByte('\n')
-				}
+				openRow()
 			}
 			rowW += writeGridMoreCell(out, hidden, cellW, pal, countBuf[:0])
-			inRow++
-			if inRow == cols {
-				if f != nil {
-					if gap := innerW - rowW; gap > 0 {
-						out.WriteString(spaces(gap))
-					}
-					out.WriteString(f.right)
-					out.WriteByte('\n')
-				}
-				written++
-				inRow = 0
-				rowW = 0
+			if inRow++; inRow == cols {
+				closeRow()
 			}
 		}
 		if inRow > 0 && f != nil {
-			if gap := innerW - rowW; gap > 0 {
-				out.WriteString(spaces(gap))
-			}
-			out.WriteString(f.right)
-			out.WriteByte('\n')
-			written++
+			closeRow()
 		}
 	} else {
 		var scratch strings.Builder
@@ -1405,44 +1389,29 @@ func (m *model) visibleFeed() []feedLine {
 		feed = m.feed
 	} else if !m.feedDirty && m.feedViewSeen == len(m.feed) && len(m.feedView) <= len(m.feed) {
 		feed = m.feedView
-	} else if !m.feedDirty && m.feedViewSeen <= len(m.feed) && len(m.feedView) <= len(m.feed) {
-		// Filter and retained lines unchanged since the cache was built
-		// except for appended lines (pushFeed extends in place, so this
-		// only covers feeds assigned directly): scan just the tail.
-		src := m.feed
-		dst := m.feedView
-		if m.feedLane == 0 {
-			for i := m.feedViewSeen; i < len(src); i++ {
-				if isSignalKind(src[i].kind) {
-					dst = append(dst, src[i])
-				}
-			}
-		} else {
-			for i := m.feedViewSeen; i < len(src); i++ {
-				if m.keepFeedLinePtr(&src[i]) {
-					dst = append(dst, src[i])
-				}
-			}
-		}
-		m.feedView = dst
-		m.feedViewSeen = len(m.feed)
-		feed = dst
 	} else {
+		scanFrom := 0
 		var dst []feedLine
-		if cap(m.feedViewBuf) > 0 {
+		if !m.feedDirty && m.feedViewSeen <= len(m.feed) && len(m.feedView) <= len(m.feed) {
+			// Filter and retained lines unchanged since the cache was built
+			// except for appended lines (pushFeed extends in place, so this
+			// only covers feeds assigned directly): scan just the tail.
+			scanFrom = m.feedViewSeen
+			dst = m.feedView
+		} else if cap(m.feedViewBuf) > 0 {
 			dst = m.feedViewBuf[:0]
 		} else {
 			dst = m.feedView[:0]
 		}
 		src := m.feed
 		if m.feedLane == 0 {
-			for i := range src {
+			for i := scanFrom; i < len(src); i++ {
 				if isSignalKind(src[i].kind) {
 					dst = append(dst, src[i])
 				}
 			}
 		} else {
-			for i := range src {
+			for i := scanFrom; i < len(src); i++ {
 				if m.keepFeedLinePtr(&src[i]) {
 					dst = append(dst, src[i])
 				}
@@ -1496,7 +1465,7 @@ func (m *model) feedTitle(w int) string {
 func (m *model) writeFeedTitle(b *strings.Builder, pal *[paletteStyleCount]plainFormat, w int) int {
 	b.WriteString("FEED")
 	dw := len("FEED")
-	trySegBytes := func(style paletteStyle, s []byte, sw int) bool {
+	trySeg := func(style paletteStyle, s string, sb []byte, sw int) bool {
 		if dw+2+sw > w {
 			if dw+3 <= w {
 				b.WriteString("  ")
@@ -1506,33 +1475,23 @@ func (m *model) writeFeedTitle(b *strings.Builder, pal *[paletteStyleCount]plain
 			return false
 		}
 		b.WriteString("  ")
-		writePaletteBytesWith(b, pal, style, s)
-		dw += 2 + sw
-		return true
-	}
-	trySegStr := func(style paletteStyle, s string, sw int) bool {
-		if dw+2+sw > w {
-			if dw+3 <= w {
-				b.WriteString("  ")
-				writePaletteWith(b, pal, paletteFaint, "…")
-				dw += 3
-			}
-			return false
+		if sb != nil {
+			writePaletteBytesWith(b, pal, style, sb)
+		} else {
+			writePaletteWith(b, pal, style, s)
 		}
-		b.WriteString("  ")
-		writePaletteWith(b, pal, style, s)
 		dw += 2 + sw
 		return true
 	}
 
 	if m.feedLane != 0 {
 		s := m.feedLaneLabel() + " (esc clears)"
-		if !trySegStr(paletteInfo, s, cellWidth(s)) {
+		if !trySeg(paletteInfo, s, nil, cellWidth(s)) {
 			return dw
 		}
 	}
 	if m.paused {
-		if !trySegStr(paletteWarn, "paused", len("paused")) {
+		if !trySeg(paletteWarn, "paused", nil, len("paused")) {
 			return dw
 		}
 	}
@@ -1549,10 +1508,10 @@ func (m *model) writeFeedTitle(b *strings.Builder, pal *[paletteStyleCount]plain
 			sb = append(sb, ", "...)
 			sb = strconv.AppendInt(sb, int64(hidden), 10)
 			sb = append(sb, " hidden"...)
-			if !trySegBytes(paletteInfo, sb, len(sb)) {
+			if !trySeg(paletteInfo, "", sb, len(sb)) {
 				return dw
 			}
-		} else if !trySegStr(paletteInfo, l, len(l)) {
+		} else if !trySeg(paletteInfo, l, nil, len(l)) {
 			return dw
 		}
 	}
@@ -1562,7 +1521,7 @@ func (m *model) writeFeedTitle(b *strings.Builder, pal *[paletteStyleCount]plain
 		// the same segment as the count so a narrow pane that has to drop it
 		// drops the whole reading rather than half of it.
 		sb := append(strconv.AppendInt(segBuf[:0], int64(n), 10), " unmerged, ? lists them"...)
-		if !trySegBytes(paletteWarn, sb, len(sb)) {
+		if !trySeg(paletteWarn, "", sb, len(sb)) {
 			return dw
 		}
 	}
@@ -1573,7 +1532,7 @@ func (m *model) writeFeedTitle(b *strings.Builder, pal *[paletteStyleCount]plain
 		// saying how to leave it is a state the reader has to guess the way
 		// out of, which is the one reading this panel is read for.
 		sb := append(strconv.AppendInt(segBuf[:0], int64(m.scroll), 10), " lines back, esc to live"...)
-		trySegBytes(paletteDim, sb, len(sb))
+		trySeg(paletteDim, "", sb, len(sb))
 	}
 	return dw
 }
@@ -1607,11 +1566,11 @@ func (m *model) writeFeedPrefix(out *strings.Builder, l *feedLine, hues *hueStyl
 		shortName := reviewShort(l.review)
 		hue := &hues.hues[m.hues.slot(l.agent)]
 		if visibleASCII(shortName) && len(shortName) <= 16 {
-			writeStyledEntryPaddedPlain(out, hue, shortName, 16-len(shortName))
+			writeStyledEntryPadded(out, hue, shortName, 16-len(shortName), true)
 		} else {
 			short := trim(shortName, 16)
 			sw := cellWidthUpTo(short, 16)
-			writeStyledEntryPadded(out, hue, short, 16-sw)
+			writeStyledEntryPadded(out, hue, short, 16-sw, false)
 		}
 		writePalettePlain(out, pal, paletteFaint, " │ ")
 	}
@@ -1633,7 +1592,7 @@ func (m *model) writeFeedLineASCII(out *strings.Builder, l *feedLine, hues *hueS
 	}
 	if textLen <= rem {
 		if l.repeat > 1 {
-			writeKindRepeatBytesWith(out, pal, l.kind, l.text, repBytes)
+			writeKindRepeatClippedWith(out, pal, l.kind, l.text, repBytes, math.MaxInt)
 		} else {
 			writePalettePlain(out, pal, kindPalette(l.kind), l.text)
 		}
@@ -1654,7 +1613,7 @@ func (m *model) writeFeedLineFull(out *strings.Builder, l *feedLine, hues *hueSt
 	m.writeFeedPrefix(out, l, hues, pal)
 	if l.repeat > 1 {
 		repBytes := strconv.AppendInt(repBuf[:0], int64(l.repeat), 10)
-		writeKindRepeatBytesWith(out, pal, l.kind, l.text, repBytes)
+		writeKindRepeatClippedWith(out, pal, l.kind, l.text, repBytes, math.MaxInt)
 	} else {
 		writePaletteWith(out, pal, kindPalette(l.kind), l.text)
 	}
@@ -1796,20 +1755,6 @@ func kindPalette(k normalize.Kind) paletteStyle {
 	default:
 		return paletteDim
 	}
-}
-
-func writeKindRepeatBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, k normalize.Kind, s string, repBytes []byte) {
-	p := kindPalette(k)
-	if f := pal[p]; f.ok && !hasTabOrNewline(s) {
-		b.WriteString(f.open)
-		b.WriteString(s)
-		b.WriteString(" (x")
-		b.Write(repBytes)
-		b.WriteByte(')')
-		b.WriteString(f.reset)
-		return
-	}
-	b.WriteString(paletteStyleOf(p).Render(s + " (x" + string(repBytes) + ")"))
 }
 
 func writeKindRepeatClippedWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, k normalize.Kind, s string, repBytes []byte, maxBytes int) {
@@ -2107,7 +2052,7 @@ func fitRightW(segs []string, room int) (string, int) {
 	// the last thing it had to report.
 	if dropped && w+3 <= room {
 		b.WriteString("  ")
-		writePalette(&b, paletteFaint, "…")
+		b.WriteString(renderPalette(paletteFaint, "…"))
 		w += 3
 	}
 	return b.String(), w
@@ -2567,15 +2512,9 @@ func (m *model) appendFooterKeys(keys []keyHint, scrollable bool) []keyHint {
 		}
 		keys = append(keys, keyHint{"f", f})
 	}
-	if !m.done && scrollable && m.w >= 120 {
-		keys = append(keys, keyHint{"m", still})
-	}
-	if !m.done && !scrollable {
-		// The fallback repaints ten times a second (the elapsed clock and
-		// meters move) even though no glyph turns, so the stop must be
-		// named there too: a key that exists but is named nowhere below
-		// 120 columns is a stop a reader on a moving screen cannot find
-		// (SC 2.2.2). It sits last, so a narrow line drops it first.
+	if !m.done && (!scrollable || m.w >= 120) {
+		// On wide screens or the fallback (which repaints ten times a second),
+		// name the motion stop directly on screen (SC 2.2.2).
 		keys = append(keys, keyHint{"m", still})
 	}
 	return keys
@@ -2859,40 +2798,7 @@ func narrowAt(s string, i int) (int, bool) {
 // lipgloss.Width pays there is pure overhead.
 
 func cellWidth(s string) int {
-	w := 0
-	for i := 0; i < len(s); {
-		switch c := s[i]; {
-		case c == 0x1b:
-			i = escapeEnd(s, i)
-		case c >= 0x20 && c <= 0x7e:
-			w++
-			i++
-		case c == 0xc2:
-			if i+1 < len(s) && s[i+1] == 0xb7 { // '·'
-				w++
-				i += 2
-				continue
-			}
-			return lipgloss.Width(s)
-		case c == 0xc3:
-			if i+1 < len(s) && s[i+1] == 0x97 { // '×'
-				w++
-				i += 2
-				continue
-			}
-			return lipgloss.Width(s)
-		case c == 0xe2:
-			if n, ok := narrowAt(s, i); ok {
-				w++
-				i += n
-				continue
-			}
-			return lipgloss.Width(s)
-		default:
-			return lipgloss.Width(s)
-		}
-	}
-	return w
+	return cellWidthUpTo(s, math.MaxInt)
 }
 
 // cellWidthUpTo is cellWidth for a caller that only needs to know whether
@@ -2910,50 +2816,32 @@ func cellWidth(s string) int {
 func cellWidthUpTo(s string, w int) int {
 	n := 0
 	for i := 0; i < len(s); {
-		switch c := s[i]; {
-		case c == 0x1b:
+		c := s[i]
+		if c == 0x1b {
 			i = escapeEnd(s, i)
-		case c >= 0x20 && c <= 0x7e:
+			continue
+		}
+		if c >= 0x20 && c <= 0x7e {
 			n++
 			i++
-			if n > w {
-				return w + 1
+		} else if n > w {
+			return w + 1
+		} else if (c == 0xc2 && i+1 < len(s) && s[i+1] == 0xb7) ||
+			(c == 0xc3 && i+1 < len(s) && s[i+1] == 0x97) { // '·' or '×'
+			n++
+			i += 2
+		} else if c == 0xe2 {
+			nb, ok := narrowAt(s, i)
+			if !ok {
+				return lipgloss.Width(s)
 			}
-		case c == 0xc2 && n <= w:
-			if i+1 < len(s) && s[i+1] == 0xb7 { // '·'
-				n++
-				i += 2
-				if n > w {
-					return w + 1
-				}
-				continue
-			}
+			n++
+			i += nb
+		} else {
 			return lipgloss.Width(s)
-		case c == 0xc3 && n <= w:
-			if i+1 < len(s) && s[i+1] == 0x97 { // '×'
-				n++
-				i += 2
-				if n > w {
-					return w + 1
-				}
-				continue
-			}
-			return lipgloss.Width(s)
-		case c == 0xe2 && n <= w:
-			if nb, ok := narrowAt(s, i); ok {
-				n++
-				i += nb
-				if n > w {
-					return w + 1
-				}
-				continue
-			}
-			return lipgloss.Width(s)
-		default:
-			if n > w {
-				return w + 1
-			}
-			return lipgloss.Width(s)
+		}
+		if n > w {
+			return w + 1
 		}
 	}
 	return n

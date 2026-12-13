@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -61,6 +62,18 @@ func decodeWebStrict(body []byte, v any) error {
 		return err
 	}
 	return nil
+}
+
+func decodeWebJSON(w http.ResponseWriter, r *http.Request, v any, errPrefix string) ([]byte, bool) {
+	body, ok := readWebBody(w, r)
+	if !ok {
+		return nil, false
+	}
+	if err := decodeWebStrict(body, v); err != nil {
+		writeWebError(w, http.StatusBadRequest, errPrefix+err.Error())
+		return nil, false
+	}
+	return body, true
 }
 
 // decodeWebState accepts the UI's {"state": {...}} wrapper and the flat
@@ -128,11 +141,7 @@ func (s *webServer) handleWebConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	promptDir := q.Get("prompt_dir")
-	if promptDir == "" {
-		promptDir = q.Get("promptDir")
-	}
-	doc, _, _, err := s.buildWebConfig(r.Context(), q.Get("dir"), promptDir)
+	doc, _, _, err := s.buildWebConfig(r.Context(), q.Get("dir"), cmp.Or(q.Get("prompt_dir"), q.Get("promptDir")))
 	if err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
@@ -167,10 +176,7 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 		writeWebError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	promptDir := q.Get("prompt_dir")
-	if promptDir == "" {
-		promptDir = q.Get("promptDir")
-	}
+	promptDir := cmp.Or(q.Get("prompt_dir"), q.Get("promptDir"))
 	// The caller's own parameters are validated before the review
 	// lookup, as the missing-name refusal above and the live-controls
 	// handler validate theirs: a malformed timeout, paths entry, or
@@ -202,12 +208,7 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 		writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid yolo: %q", q.Get("yolo")))
 		return
 	}
-	var paths []string
-	for p := range strings.SplitSeq(q.Get("paths"), ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			paths = append(paths, p)
-		}
-	}
+	paths := splitNames(q.Get("paths"))
 	// Preview only what a launchable run would send: the parser refuses
 	// unsafe path entries and over-cap appends (flags.go), so refuse them
 	// here with the same sentences' shape.
@@ -258,24 +259,14 @@ type webSuggestion struct {
 }
 
 func (s *webServer) handleWebSuggestPreview(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeWebMethodNotAllowed(w, http.MethodPost)
-		return
-	}
-	body, ok := readWebBody(w, r)
-	if !ok {
+	if !webPostOnly(w, r) {
 		return
 	}
 	var req webSuggestPreviewRequest
-	if err := decodeWebStrict(body, &req); err != nil {
-		writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid request: %v", err))
+	if _, ok := decodeWebJSON(w, r, &req, "invalid request: "); !ok {
 		return
 	}
-	promptDir := req.PromptDir
-	if promptDir == "" {
-		promptDir = req.PromptDirCamel
-	}
-	doc, _, set, err := s.buildWebConfig(r.Context(), req.Dir, promptDir)
+	doc, _, set, err := s.buildWebConfig(r.Context(), req.Dir, cmp.Or(req.PromptDir, req.PromptDirCamel))
 	if err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
@@ -320,8 +311,7 @@ func (s *webServer) handleWebSuggestPreview(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *webServer) handleWebArgv(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeWebMethodNotAllowed(w, http.MethodPost)
+	if !webPostOnly(w, r) {
 		return
 	}
 	st, ok := decodeWebState(w, r)
@@ -346,8 +336,7 @@ func (s *webServer) handleWebArgv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeWebMethodNotAllowed(w, http.MethodPost)
+	if !webPostOnly(w, r) {
 		return
 	}
 	st, ok := decodeWebState(w, r)
@@ -557,8 +546,7 @@ func fingerprintControlBody(body []byte) [32]byte {
 }
 
 func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeWebMethodNotAllowed(w, http.MethodPost)
+	if !webPostOnly(w, r) {
 		return
 	}
 	key, ok := webIdempotencyKey(w, r)
@@ -633,10 +621,8 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		// below; a replay returns it verbatim. A marshal failure here
 		// must not record an empty body under a success status: the
 		// run has not started yet, so release the claim and name it.
-		data, merr := json.Marshal(map[string]any{"accepted": true, "argv": argv})
-		if merr == nil {
-			acceptedBody, merr = marshalWebEnvelope(0, "success", json.RawMessage(data))
-		}
+		var merr error
+		acceptedBody, merr = marshalWebSuccess(map[string]any{"accepted": true, "argv": argv})
 		if merr != nil {
 			s.running = false
 			setWebTap(nil, nil)
@@ -647,7 +633,6 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 			writeWebError(w, http.StatusInternalServerError, "response encoding failed")
 			return
 		}
-		acceptedBody = append(acceptedBody, '\n')
 		s.launches.record(key, fp, http.StatusAccepted, acceptedBody)
 	}
 	s.mu.Unlock()

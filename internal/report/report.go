@@ -242,12 +242,6 @@ func (c *mruCache[K]) put(k K, v string) {
 	*c = s
 }
 
-func (r *Reporter) tagFor(dir string) string {
-	r.memoMu.Lock()
-	defer r.memoMu.Unlock()
-	return r.tagLocked(dir)
-}
-
 // tagLocked builds or reads a directory tag; memoMu held.
 func (r *Reporter) tagLocked(dir string) string {
 	if v, ok := r.tags.get(dir); ok {
@@ -424,9 +418,30 @@ func (r *Reporter) handle(ev runner.Event) {
 // it, so a kind that ignores it costs no memo lock or LRU write.
 func (r *Reporter) dirTag(ev runner.Event) string {
 	if r.MultiDir && ev.Dir != "" {
-		return r.tagFor(ev.Dir)
+		r.memoMu.Lock()
+		defer r.memoMu.Unlock()
+		return r.tagLocked(ev.Dir)
 	}
 	return ""
+}
+
+func paintPrefix(k normalize.Kind) string {
+	switch k {
+	case normalize.DiffAdd:
+		return ansiGreen
+	case normalize.DiffDel:
+		return ansiRed
+	case normalize.DiffMeta:
+		return ansiBold
+	case normalize.Thinking:
+		return ansiThink
+	case normalize.Error:
+		// Errors are red everywhere else this program renders them, and "!"
+		// carries the error state without relying on hue alone (SC 1.4.1).
+		return "\x1b[31m!"
+	default:
+		return ""
+	}
 }
 
 // writePainted appends paint(k, text) directly to buf without allocating.
@@ -438,19 +453,8 @@ func (r *Reporter) writePainted(buf *bytes.Buffer, k normalize.Kind, text string
 		buf.WriteString(text)
 		return
 	}
-	var prefix string
-	switch k {
-	case normalize.DiffAdd:
-		prefix = ansiGreen
-	case normalize.DiffDel:
-		prefix = ansiRed
-	case normalize.DiffMeta:
-		prefix = ansiBold
-	case normalize.Thinking:
-		prefix = ansiThink
-	case normalize.Error:
-		prefix = "\x1b[31m!"
-	default:
+	prefix := paintPrefix(k)
+	if prefix == "" {
 		buf.WriteString(text)
 		return
 	}
@@ -467,40 +471,12 @@ func (r *Reporter) paint(k normalize.Kind, text string) string {
 	// per line to reach the same default.
 	if !r.Pal.On {
 		if k == normalize.Error {
-			var b strings.Builder
-			b.Grow(1 + len(text))
-			b.WriteByte('!')
-			b.WriteString(text)
-			return b.String()
+			return "!" + text
 		}
 		return text
 	}
-	switch k {
-	case normalize.DiffAdd:
-		return r.Pal.Green(text)
-	case normalize.DiffDel:
-		return r.Pal.Red(text)
-	case normalize.DiffMeta:
-		return r.Pal.Bold(text)
-	case normalize.Thinking:
-		return r.Pal.Think(text)
-	case normalize.Error:
-		// Errors are red everywhere else this program renders them (the
-		// dashboard's feed, doctor's failures, the Summary's tally); yellow
-		// here would read as a warning, one degree softer than what it is.
-		//
-		// The ! is the dashboard's feedMarkError, and it is here for the same
-		// reason. Every other line kind names itself in its own text: a diff
-		// carries the sign it was added or removed with, a result line begins
-		// RESULT: or PATH:, reasoning is italic, progress says what it is
-		// doing. An error is the agent's own sentence about something that
-		// broke, so under --no-color, on a monochrome terminal, or to a reader
-		// who cannot separate the hues, the one line kind a narrowed feed
-		// exists to surface read as ordinary narration (SC 1.4.1). This is the
-		// path a screen reader and a monochrome terminal actually read, so the
-		// mark cannot live only on the dashboard.
-		return r.Pal.wrapPrefix("\x1b[31m!", text)
-	default:
-		return text
+	if prefix := paintPrefix(k); prefix != "" {
+		return r.Pal.wrapPrefix(prefix, text)
 	}
+	return text
 }

@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -370,9 +369,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				// Saturating, as in summarizeFile: a stream repeating
 				// run_start past MaxInt would wrap the process counter
 				// negative and tell a replay from a repeat backwards.
-				if proc < math.MaxInt {
-					proc++
-				}
+				satInc(&proc)
 				return
 			}
 			if e.Review == "" || e.Dir == "" || !same.is(e.Dir) {
@@ -400,11 +397,9 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				// Saturating increments: Runs and Changed are compared
 				// against each other below (Changed < Runs), and a wrapped
 				// negative would invert that comparison on a corrupt stream.
-				if h.Runs < math.MaxInt {
-					h.Runs++
-				}
-				if (ins > 0 || del > 0) && h.Changed < math.MaxInt {
-					h.Changed++
+				satInc(&h.Runs)
+				if ins > 0 || del > 0 {
+					satInc(&h.Changed)
 				}
 				out[e.Review] = h
 			case "merge", "pull_request":

@@ -49,16 +49,8 @@ type Worktree struct {
 // shape a race takes when a second goroutine ever reaches the same checkout.
 func newWorktree(r *Repo, dir, branch, base string) *Worktree {
 	w := &Worktree{Dir: dir, Branch: branch, base: base, repo: r}
-	if dir == "" {
-		return w
-	}
-	w.sub = &Repo{Dir: dir}
-	if r != nil {
-		w.sub.Now = r.Now
-		// A linked worktree reads the same local config as the repository
-		// it was cut from, so it adopts the parent's overlay and the
-		// config identity that retires it, rather than resolving its own.
-		w.sub.adoptSafeConfig(r)
+	if dir != "" {
+		w.sub = r.subRepo(dir)
 	}
 	return w
 }
@@ -111,13 +103,9 @@ var conflictMarkerBytes = []byte(conflictMarker)
 // its presence check stops at the first match. The whole check-then-act runs
 // under one exclusive lock on a sibling file for that reason.
 func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
-	out, err := r.run(ctx, gitQuick, "rev-parse", "--git-common-dir")
+	gitDir, err := r.gitCommonDir(ctx)
 	if err != nil {
 		return err
-	}
-	gitDir := strings.TrimSpace(string(out))
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(r.Dir, gitDir)
 	}
 	path := filepath.Join(gitDir, "info", "exclude")
 	// MkdirAll and the open both follow a symlink at any component, and the
@@ -521,23 +509,9 @@ func (r *Repo) addDetachedWorktree(ctx context.Context, name, base string) (*Wor
 		return nil, err
 	}
 	defer r.wtMu.Unlock()
-
-	if !commitIshUsable(base) {
-		return nil, errOptionRefused(base)
-	}
-	dir := r.worktreeDir(name)
 	// A leftover snapshot from a killed run sits at this same deterministic
 	// path; it is gauntlet's own and carries nothing, so it is replaced.
-	if err := r.prepareWorktreeDir(ctx, dir); err != nil {
-		return nil, err
-	}
-	if _, err := r.run(ctx, gitSlow, "worktree", "add", "--quiet", "--detach", dir, base); err != nil {
-		return nil, errors.Join(fmt.Errorf("git worktree add: %w", err), r.abortWorktreeAdd(ctx, dir, ""))
-	}
-	if err := tightenCheckout(dir); err != nil {
-		return nil, errors.Join(err, r.abortWorktreeAdd(ctx, dir, ""))
-	}
-	return newWorktree(r, dir, "", base), nil
+	return r.addWorktreeCheckout(ctx, r.worktreeDir(name), "", base)
 }
 
 // removeWorktreeDir removes a worktree checkout and its bookkeeping. It is
@@ -693,16 +667,29 @@ func ShortSHA(s string) string {
 // addBranchWorktree creates a checkout of base on a fresh branch at dir.
 // Callers hold wtMu and have already proved the worktree root.
 func (r *Repo) addBranchWorktree(ctx context.Context, dir, branch, base string) (*Worktree, error) {
+	return r.addWorktreeCheckout(ctx, dir, branch, base)
+}
+
+// addWorktreeCheckout creates a checkout of base at dir, detached when branch
+// is empty or on a fresh branch otherwise. Callers hold wtMu and have already
+// proved the worktree root.
+func (r *Repo) addWorktreeCheckout(ctx context.Context, dir, branch, base string) (*Worktree, error) {
 	if !commitIshUsable(base) {
 		return nil, errOptionRefused(base)
 	}
 	if err := r.prepareWorktreeDir(ctx, dir); err != nil {
 		return nil, err
 	}
-	if err := r.reclaimEmptyBranch(ctx, branch, base); err != nil {
-		return nil, err
+	args := []string{"worktree", "add", "--quiet"}
+	if branch != "" {
+		if err := r.reclaimEmptyBranch(ctx, branch, base); err != nil {
+			return nil, err
+		}
+		args = append(args, "-b", branch, dir, base)
+	} else {
+		args = append(args, "--detach", dir, base)
 	}
-	if _, err := r.run(ctx, gitSlow, "worktree", "add", "--quiet", "-b", branch, dir, base); err != nil {
+	if _, err := r.run(ctx, gitSlow, args...); err != nil {
 		return nil, errors.Join(fmt.Errorf("git worktree add: %w", err), r.abortWorktreeAdd(ctx, dir, branch))
 	}
 	if err := tightenCheckout(dir); err != nil {
@@ -1675,9 +1662,7 @@ func (w *Worktree) RenameBranch(ctx context.Context, name string) error {
 	return nil
 }
 
-// CommonDir returns the shared metadata directory, including from a linked
-// worktree. Agents committing there need this directory writable as well.
-func (r *Repo) CommonDir(ctx context.Context) (string, error) {
+func (r *Repo) gitCommonDir(ctx context.Context) (string, error) {
 	out, err := r.run(ctx, gitQuick, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return "", err
@@ -1688,6 +1673,16 @@ func (r *Repo) CommonDir(ctx context.Context) (string, error) {
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(r.Dir, path)
+	}
+	return path, nil
+}
+
+// CommonDir returns the shared metadata directory, including from a linked
+// worktree. Agents committing there need this directory writable as well.
+func (r *Repo) CommonDir(ctx context.Context) (string, error) {
+	path, err := r.gitCommonDir(ctx)
+	if err != nil {
+		return "", err
 	}
 	return filepath.EvalSymlinks(path)
 }

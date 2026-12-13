@@ -429,24 +429,14 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		acpResume = r.acpSessions[spec]
 		r.mu.Unlock()
 	}
-	pr := r.runBilledProc(reviewCtx, spec, withACP(reviewCtx, procOpts{
-		Tool: spec.Tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
-		ACPRequireResume: mayResume,
-		Argv:             argv,
-		Dir:              dir,
-		Timeout:          timeout,
-		Raw:              r.cfg.Raw,
-		MaxLinesPerSec:   outputRateLimit,
-		Now:              r.now,
-		After:            r.bus.AfterFn(),
-		Sink:             r.outputSink(review, spec.Label(), loopNo, laneIdx),
-		// Cumulative for this review: the dashboard turns successive values
-		// into a rate, and a review that never reports usage sends nothing.
-		Usage:    func(u agent.Usage) { usage.report(u.Reported(), max(u.Thinking, 0)) },
-		Envelope: func(u agent.Usage) { providerReading(u.Reported()) },
-		Stream:   r.cfg.Stream,
-		Env:      traceEnv,
-	}, spec, text, resume, acpResume))
+	opts := r.baseProcOpts(spec.Tool, argv, dir, timeout, r.outputSink(review, spec.Label(), loopNo, laneIdx))
+	opts.ACPRequireResume = mayResume
+	// Cumulative for this review: the dashboard turns successive values
+	// into a rate, and a review that never reports usage sends nothing.
+	opts.Usage = func(u agent.Usage) { usage.report(u.Reported(), max(u.Thinking, 0)) }
+	opts.Envelope = func(u agent.Usage) { providerReading(u.Reported()) }
+	opts.Env = traceEnv
+	pr := r.runBilledProc(reviewCtx, spec, withACP(reviewCtx, opts, spec, text, resume, acpResume))
 	tokens, thinking := usage.settle()
 	res.Elapsed = max(r.now().Sub(start), 0)
 	lease.elapsed = res.Elapsed
@@ -942,6 +932,15 @@ func (r *Runner) outputSink(review, agentLabel string, loopNo, laneIdx int) func
 			Loop: loopNo, Lane: laneIdx + 1,
 			Text: runx.RedactSecrets(l.Text), LineKind: l.Kind, Repeat: l.Repeat,
 		})
+	}
+}
+
+func (r *Runner) baseProcOpts(tool string, argv []string, dir string, timeout time.Duration, sink func(normalize.Line)) procOpts {
+	return procOpts{
+		Tool: tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
+		Argv: argv, Dir: dir, Timeout: timeout,
+		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit,
+		Now: r.now, After: r.bus.AfterFn(), Stream: r.cfg.Stream, Sink: sink,
 	}
 }
 

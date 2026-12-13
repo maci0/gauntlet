@@ -489,8 +489,7 @@ func (s *webServer) api(h http.HandlerFunc) http.HandlerFunc {
 		// carry the cookie and could aim git and prompt discovery at any
 		// directory. Browsers label such fetches; non-browser clients send
 		// no Sec-Fetch-Site and are unaffected.
-		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
-			writeWebError(w, http.StatusForbidden, "cross-site request refused")
+		if webCrossSiteRefused(w, r) {
 			return
 		}
 		switch r.Method {
@@ -613,8 +612,7 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	// The shell is read-only, as every API handler is: a POST to an asset
 	// is a 405 naming GET, not the asset served under the wrong verb.
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeWebMethodNotAllowed(w, http.MethodGet, http.MethodHead)
+	if !webGetOnly(w, r) {
 		return
 	}
 	// Assets sit behind the same fence as the API: the exchange below
@@ -629,8 +627,7 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 			writeWebError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
-			writeWebError(w, http.StatusForbidden, "cross-site request refused")
+		if webCrossSiteRefused(w, r) {
 			return
 		}
 	}
@@ -653,8 +650,7 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 		// the printed token must not turn it into that cookie with a
 		// labelled fetch or navigation. Following the printed URL is
 		// same-origin, none, or unlabelled, and still exchanges.
-		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
-			writeWebError(w, http.StatusForbidden, "cross-site request refused")
+		if webCrossSiteRefused(w, r) {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
@@ -715,17 +711,13 @@ func webAcceptsGzip(r *http.Request) bool {
 		if tok == "gzip" || tok == "*" {
 			return true
 		}
-		if after, ok := strings.CutPrefix(tok, "gzip;"); ok {
-			q := strings.TrimSpace(after)
-			if q == "q=0" || q == "q=0.0" || q == "q=0.00" || q == "q=0.000" {
-				continue
-			}
-			return true
-		}
-		if after, ok := strings.CutPrefix(tok, "*;"); ok {
-			q := strings.TrimSpace(after)
-			if q != "q=0" && q != "q=0.0" && q != "q=0.00" && q != "q=0.000" {
-				return true
+		for _, prefix := range [...]string{"gzip;", "*;"} {
+			if after, ok := strings.CutPrefix(tok, prefix); ok {
+				switch strings.TrimSpace(after) {
+				case "q=0", "q=0.0", "q=0.00", "q=0.000":
+				default:
+					return true
+				}
 			}
 		}
 	}
@@ -774,28 +766,19 @@ func loadWebFile(sub fs.FS, name string) (webFile, error) {
 // is never linted, and the directives annotate source lines the browser
 // does not need. SVG and any other asset ship as embedded.
 func webStripComments(name string, b []byte) []byte {
+	var out []byte
 	switch name {
 	case "app.js", "logos.js":
-		out := stripJSComments(b)
-		if len(out) == 0 {
-			return b
-		}
-		return out
+		out = stripJSComments(b)
 	case "app.css":
-		out := stripCSSComments(b)
-		if len(out) == 0 {
-			return b
-		}
-		return out
+		out = stripCSSComments(b)
 	case "index.html":
-		out := stripHTMLComments(b)
-		if len(out) == 0 {
-			return b
-		}
-		return out
-	default:
+		out = stripHTMLComments(b)
+	}
+	if len(out) == 0 {
 		return b
 	}
+	return out
 }
 
 // stripJSComments removes // and block comments from JavaScript source.
@@ -1062,6 +1045,14 @@ func marshalWebEnvelope(code int, msg string, data any) ([]byte, error) {
 	return json.Marshal(webEnvelope{Code: code, Msg: msg, Data: data})
 }
 
+func marshalWebSuccess(data any) ([]byte, error) {
+	b, err := marshalWebEnvelope(0, "success", data)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
 func writeWebJSON(w http.ResponseWriter, status int, data any) {
 	writeWebEnvelope(w, status, 0, "success", data)
 }
@@ -1120,6 +1111,22 @@ func webGetOnly(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+func webPostOnly(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		writeWebMethodNotAllowed(w, http.MethodPost)
+		return false
+	}
+	return true
+}
+
+func webCrossSiteRefused(w http.ResponseWriter, r *http.Request) bool {
+	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		writeWebError(w, http.StatusForbidden, "cross-site request refused")
+		return true
+	}
+	return false
 }
 
 func (s *webServer) handleWebMeta(w http.ResponseWriter, r *http.Request) {

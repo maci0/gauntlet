@@ -498,9 +498,7 @@ func (s *Stats) Results() []Result {
 	s.mu.Lock()
 	out := append([]Result(nil), s.detail()...)
 	for i := range out {
-		if out[i].FileNotes != nil {
-			out[i].FileNotes = append([]agent.FileNote(nil), out[i].FileNotes...)
-		}
+		out[i] = cloneResult(out[i])
 	}
 	s.mu.Unlock()
 	slices.SortStableFunc(out, reviewNameComparator)

@@ -146,7 +146,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// One walk serves both the newest-first keep window and the stray lookup
 	// below: a partial walk names fewer copies than the tree holds, so refuse
 	// the pass rather than prune over a tree it did not fully read.
-	raw, walkErr := walkShards(runsDir(), journalsInDir)
+	raw, walkErr := walkJournals(runsDir())
 	if walkErr != nil {
 		return PruneResult{}, fmt.Errorf("cannot walk %s to prune it: %w", runsDir(), walkErr)
 	}
@@ -216,10 +216,7 @@ func pruneLocked(keep int) (PruneResult, error) {
 	// appeared once, no stray exists to probe or unlink.
 	var straysByID map[string][]namedJournal
 	if len(movable) > 0 && len(raw) > len(all) {
-		straysByID = make(map[string][]namedJournal, len(raw))
-		for _, j := range raw {
-			straysByID[j.id] = append(straysByID[j.id], j)
-		}
+		straysByID = groupByID(raw)
 	}
 	releaseRun := func(j namedJournal) {
 		releaseHold(j.path)

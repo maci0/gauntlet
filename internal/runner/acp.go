@@ -50,6 +50,10 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 	if continuing && resume == "" {
 		return o
 	}
+	useACP := func(argv []string, model, effort string) procOpts {
+		o.Argv, o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.Stream = argv, &prompt, model, effort, resume, false
+		return o
+	}
 	if def, ok := agent.CustomDef(spec.Tool); ok {
 		if len(def.ACP) != 0 {
 			executable, err := gauntlethome.ExpandPath(def.Argv[0])
@@ -58,18 +62,15 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 				server = filepath.Join(o.Dir, server)
 			}
 			if err == nil && o.Argv[0] == executable && (continuing || agent.Resolve(server) != "") {
-				o.Argv = slices.Clone(def.ACP)
-				o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume = &prompt, spec.Model, spec.Effort, resume
-				o.Stream = false
+				return useACP(slices.Clone(def.ACP), spec.Model, spec.Effort)
 			}
 		} else if spec.Tool == "copilot" && o.Argv[0] == "copilot" && spec.Effort == "" && spec.Model != "auto" &&
 			slices.Equal(def.Argv, []string{"copilot", "--allow-all", "-p", "{prompt}"}) &&
 			slices.Equal(def.Model, []string{"--model", "{model}"}) &&
 			slices.Equal(def.Effort, []string{"--reasoning-effort", "{effort}"}) &&
 			len(def.Stream) == 0 && slices.Equal(def.Continue, []string{"--continue"}) && acpFlag(ctx, o.Argv[0], o.Dir) == "--acp" {
-			o.Argv = []string{"copilot", "--acp", "--allow-all"}
-			o.ACPPrompt, o.ACPModel, o.ACPResume, o.Stream = &prompt, spec.Model, resume, false
 			o.ACPFallbackAuth = true
+			return useACP([]string{"copilot", "--acp", "--allow-all"}, spec.Model, "")
 		}
 		return o
 	}
@@ -84,16 +85,12 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 		adapter := map[string]string{"codex": "codex-acp", "claude": "claude-agent-acp"}[spec.Tool]
 		binary, executable := agent.Resolve(adapter), agent.Resolve(spec.Tool)
 		if binary != "" && executable != "" {
-			o.Argv = []string{binary}
-			o.ACPPrompt, o.ACPResume = &prompt, resume
-			o.ACPModel, o.ACPEffort = spec.Model, spec.Effort
 			if spec.Tool == "codex" {
 				o.ACPMode, o.ACPEnv = "agent-full-access", []string{"CODEX_PATH=" + executable}
 			} else {
 				o.ACPMode, o.ACPEnv = "bypassPermissions", []string{"CLAUDE_CODE_EXECUTABLE=" + executable}
 			}
-			o.Stream = false
-			return o
+			return useACP([]string{binary}, spec.Model, spec.Effort)
 		}
 	}
 	use := spec.Tool == "opencode" && slices.Contains(o.Argv, "--standalone") && subcommandACP(ctx, o.Argv[0], o.Dir)
@@ -115,23 +112,18 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 		}
 	}
 	if spec.Tool == "cursor-agent" && spec.Effort == "" && subcommandACP(ctx, o.Argv[0], o.Dir) {
-		binary := o.Argv[0]
-		o.Argv = []string{binary}
+		argv := []string{o.Argv[0]}
 		if spec.Model != "" {
-			o.Argv = append(o.Argv, "--model", spec.Model)
+			argv = append(argv, "--model", spec.Model)
 		}
-		o.Argv = append(o.Argv, "acp")
-		o.ACPPrompt, o.ACPResume, o.Stream = &prompt, resume, false
-		return o
+		return useACP(append(argv, "acp"), "", "")
 	}
 	if spec.Tool == "grok" && spec.Effort == "" && grokACP(ctx, o.Argv[0], o.Dir) {
-		o.Argv = []string{o.Argv[0], "agent", "--no-leader", "--always-approve"}
+		argv := []string{o.Argv[0], "agent", "--no-leader", "--always-approve"}
 		if spec.Model != "" {
-			o.Argv = append(o.Argv, "--model", spec.Model)
+			argv = append(argv, "--model", spec.Model)
 		}
-		o.Argv = append(o.Argv, "stdio")
-		o.ACPPrompt, o.ACPModel, o.ACPResume, o.Stream = &prompt, spec.Model, resume, false
-		return o
+		return useACP(append(argv, "stdio"), spec.Model, "")
 	}
 	if spec.Tool == "dsh" && spec.Effort == "" {
 		provider, model, explicit := strings.Cut(spec.Model, "/")
@@ -155,10 +147,8 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 		}
 		if provider != "" && model != "" && dshACP(ctx, o.Argv[0], o.Dir) {
 			encoded, _ := json.Marshal([]string{provider, model})
-			o.Argv = []string{o.Argv[0], "--profile", "acp"}
-			o.ACPPrompt, o.ACPModel, o.ACPResume, o.Stream = &prompt, string(encoded), resume, false
 			o.ACPFallbackInvalidModel = true
-			return o
+			return useACP([]string{o.Argv[0], "--profile", "acp"}, string(encoded), "")
 		}
 	}
 	if (spec.Tool == "gemini" || spec.Tool == "qwen") && spec.Effort == "" {
@@ -168,16 +158,15 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 	if !use {
 		return o
 	}
-	o.Argv = []string{o.Argv[0], arg}
-	o.ACPPrompt, o.ACPResume = &prompt, resume
+	argv := []string{o.Argv[0], arg}
 	if spec.Tool == "opencode" || spec.Tool == "kimi" {
-		o.ACPModel, o.ACPEffort = acpModel, acpEffort
 		o.ACPRejectKimiCode = spec.Tool == "kimi"
-	} else if spec.Model != "" {
-		o.Argv = append(o.Argv, "-m", spec.Model)
+		return useACP(argv, acpModel, acpEffort)
 	}
-	o.Stream = false
-	return o
+	if spec.Model != "" {
+		argv = append(argv, "-m", spec.Model)
+	}
+	return useACP(argv, "", "")
 }
 
 var errACPConfigUnsupported = errors.New("ACP configuration is not supported")
@@ -331,14 +320,6 @@ func runProbeCtx[T any](ctx context.Context, store map[acpProbeKey]T, key acpPro
 	}
 }
 
-func probeBool(ctx context.Context, key acpProbeKey, fn func() (bool, bool)) bool {
-	return runProbeCtx(ctx, acpProbes.ans, key, fn)
-}
-
-func probeStr(ctx context.Context, key acpProbeKey, fn func() (string, bool)) string {
-	return runProbeCtx(ctx, acpProbes.strs, key, fn)
-}
-
 // probeHelp runs argv in dir under a five-second timeout and returns its
 // combined stdout and stderr. ok is false, with the settled verdict for a
 // failed run, when the command does not run to completion. A probe of the
@@ -383,7 +364,7 @@ func probeSettled(ctx, parent context.Context) bool {
 }
 
 func probeHelpBool(parent context.Context, binary, dir string, match func(string) bool, args ...string) bool {
-	return probeBool(parent, probeKey(binary, dir, args...), func() (bool, bool) {
+	return runProbeCtx(parent, acpProbes.ans, probeKey(binary, dir, args...), func() (bool, bool) {
 		help, ok, settled := probeHelp(parent, binary, dir, args...)
 		if !ok {
 			return false, settled
@@ -427,7 +408,7 @@ func subcommandACP(parent context.Context, binary, dir string) bool {
 
 // acpFlag selects a documented ACP flag only when the installed CLI lists it.
 func acpFlag(parent context.Context, binary, dir string) string {
-	return probeStr(parent, probeKey(binary, dir, "--help"), func() (string, bool) {
+	return runProbeCtx(parent, acpProbes.strs, probeKey(binary, dir, "--help"), func() (string, bool) {
 		help, ok, settled := probeHelp(parent, binary, dir, "--help")
 		if !ok {
 			return "", settled
@@ -486,16 +467,34 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 	authMethod, triedAuthentication := "", false
 	legacyModeAdvertised, legacyModelAdvertised := false, false
 	confirmedMode, confirmedModel, confirmedEffort := false, false, false
+	type acpConfigOption struct {
+		ID      string `json:"id"`
+		Current string `json:"currentValue"`
+	}
+	configTarget := func(st int) (string, string) {
+		switch st {
+		case 3:
+			return "model", model
+		case 4:
+			return "effort", effort
+		default:
+			return "mode", mode
+		}
+	}
+	checkDrift := func(opts []acpConfigOption) error {
+		for _, option := range opts {
+			if (option.ID == "mode" && confirmedMode && option.Current != mode) ||
+				(option.ID == "model" && confirmedModel && option.Current != model) ||
+				(option.ID == "effort" && confirmedEffort && option.Current != effort) {
+				return fmt.Errorf("ACP agent changed the selected %s", option.ID)
+			}
+		}
+		return nil
+	}
 	advance := func() error {
 		params := map[string]any{"sessionId": session}
 		if stage == 3 || stage == 4 || stage == 6 {
-			if stage == 3 {
-				params["configId"], params["value"] = "model", model
-			} else if stage == 4 {
-				params["configId"], params["value"] = "effort", effort
-			} else {
-				params["configId"], params["value"] = "mode", mode
-			}
+			params["configId"], params["value"] = configTarget(stage)
 			return request(stage, "session/set_config_option", params)
 		}
 		if admitCost != nil {
@@ -511,6 +510,19 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			billing.Attempted = true
 		}
 		return nil
+	}
+	advanceTo := func(needMode, needModel, needEffort bool) error {
+		switch {
+		case needMode && mode != "":
+			setStage(6)
+		case needModel && model != "":
+			setStage(3)
+		case needEffort && effort != "":
+			setStage(4)
+		default:
+			setStage(5)
+		}
+		return advance()
 	}
 	for scanner.Scan() {
 		var msg struct {
@@ -536,13 +548,10 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 					Meta  struct {
 						ChildSession json.RawMessage `json:"opencode/child-session"`
 					} `json:"_meta"`
-					CurrentModel string `json:"currentModelId"`
-					CurrentMode  string `json:"currentModeId"`
-					Options      []struct {
-						ID      string `json:"id"`
-						Current string `json:"currentValue"`
-					} `json:"configOptions"`
-					Content struct {
+					CurrentModel string            `json:"currentModelId"`
+					CurrentMode  string            `json:"currentModeId"`
+					Options      []acpConfigOption `json:"configOptions"`
+					Content      struct {
 						Type string `json:"type"`
 						Text string `json:"text"`
 					} `json:"content"`
@@ -556,12 +565,8 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 					return errors.New("ACP agent reported a different mode")
 				}
 				if event.Update.Kind == "config_option_update" {
-					for _, option := range event.Update.Options {
-						if (option.ID == "mode" && confirmedMode && option.Current != mode) ||
-							(option.ID == "model" && confirmedModel && option.Current != model) ||
-							(option.ID == "effort" && confirmedEffort && option.Current != effort) {
-							return fmt.Errorf("ACP agent changed the selected %s", option.ID)
-						}
+					if err := checkDrift(event.Update.Options); err != nil {
+						return err
 					}
 				}
 				child := len(event.Update.Meta.ChildSession) > 0
@@ -778,16 +783,7 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			if sessionID != nil {
 				sessionID(session)
 			}
-			setStage(5)
-			if model != "" {
-				setStage(3)
-			} else if effort != "" {
-				setStage(4)
-			}
-			if mode != "" {
-				setStage(6)
-			}
-			if err := advance(); err != nil {
+			if err := advanceTo(true, true, true); err != nil {
 				return err
 			}
 		case 8, 9:
@@ -801,39 +797,22 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			} else {
 				confirmedModel = true
 			}
-			setStage(5)
-			if selectedMode && model != "" {
-				setStage(3)
-			} else if effort != "" {
-				setStage(4)
-			}
-			if err := advance(); err != nil {
+			if err := advanceTo(false, selectedMode, true); err != nil {
 				return err
 			}
 		case 3, 4, 6:
 			var result struct {
-				Options []struct {
-					ID      string `json:"id"`
-					Current string `json:"currentValue"`
-				} `json:"configOptions"`
+				Options []acpConfigOption `json:"configOptions"`
 			}
 			if err := json.Unmarshal(msg.Result, &result); err != nil {
 				return fmt.Errorf("invalid ACP config response: %w", err)
 			}
-			name, value := "model", model
-			if stage == 4 {
-				name, value = "effort", effort
-			} else if stage == 6 {
-				name, value = "mode", mode
+			if err := checkDrift(result.Options); err != nil {
+				return err
 			}
+			name, value := configTarget(stage)
 			matched := false
 			for _, option := range result.Options {
-				if confirmedMode && option.ID == "mode" && option.Current != mode {
-					return errors.New("ACP agent changed the selected mode")
-				}
-				if confirmedModel && option.ID == "model" && option.Current != model {
-					return errors.New("ACP agent changed the selected model")
-				}
 				if option.ID == name {
 					if option.Current != value {
 						return fmt.Errorf("ACP agent did not select %s %q", name, value)
@@ -851,14 +830,7 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			} else if stage == 4 {
 				confirmedEffort = true
 			}
-			if stage == 6 && model != "" {
-				setStage(3)
-			} else if (stage == 3 || stage == 6) && effort != "" {
-				setStage(4)
-			} else {
-				setStage(5)
-			}
-			if err := advance(); err != nil {
+			if err := advanceTo(false, stage == 6, stage == 3 || stage == 6); err != nil {
 				return err
 			}
 		case 5:

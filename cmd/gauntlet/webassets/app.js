@@ -182,6 +182,19 @@
       return n === 1 ? "one" : "other";
     }
   }
+  function mkEl(tag, className, text) {
+    var el = document.createElement(tag);
+    if (className) {
+      el.className = className;
+    }
+    if (text !== undefined) {
+      el.textContent = text;
+    }
+    return el;
+  }
+  function setPressed(el, on) {
+    el.setAttribute("aria-pressed", on ? "true" : "false");
+  }
   // Two-digit field through the browser-locale formatter, so an elapsed
   // clock shows the reader's digits (05 in Arabic-Indic digits, grouped
   // hours in `fmtCount`) instead of ASCII padding beside them.
@@ -206,6 +219,20 @@
     }
   }
 
+  // Number reads hex ("0x10" as 16); the Go flags read decimal, so a hex
+  // spelling must not become a different value than the field shows.
+  function parseDecimalNumber(value) {
+    var raw = String(value).trim();
+    if (raw === "") {
+      return Number.NaN;
+    }
+    var lower = raw.toLowerCase();
+    if (lower.indexOf("0x") === 0 || lower.indexOf("+0x") === 0 || lower.indexOf("-0x") === 0) {
+      return Number.NaN;
+    }
+    return Number(raw);
+  }
+
   // Whole-string integer read, not parseInt: parseInt("1e3") is 1 and
   // parseInt("12.9") truncates to 12, so a number field holding 1000 (the
   // browser spells it 1e3 at that magnitude) or 12.9 launched a different
@@ -217,18 +244,7 @@
     if (typeof value === "number") {
       return Number.isSafeInteger(value) ? value : fallback;
     }
-    var raw = String(value).trim();
-    if (raw === "") {
-      return fallback;
-    }
-    // Number reads hex ("0x10" as 16); the Go integer flags read decimal
-    // (strconv with base 10 via the flag package), so a hex spelling must
-    // not become a different count than the field shows.
-    var lower = raw.toLowerCase();
-    if (lower.indexOf("0x") === 0 || lower.indexOf("+0x") === 0 || lower.indexOf("-0x") === 0) {
-      return fallback;
-    }
-    var n = Number(raw);
+    var n = parseDecimalNumber(value);
     return Number.isSafeInteger(n) ? n : fallback;
   }
 
@@ -237,18 +253,7 @@
   // to Infinity like "1e400") is no limit, 0. A finite out-of-range
   // value is kept so the server names the 0..100 refusal.
   function usageLimitValue() {
-    var raw = String($("usageLimit").value).trim();
-    if (raw === "") {
-      return 0;
-    }
-    // Number reads hex ("0x50" as 80); the flag parser refuses that
-    // spelling, so it is no limit here rather than an argv the server
-    // must refuse.
-    var lower = raw.toLowerCase();
-    if (lower.indexOf("0x") === 0 || lower.indexOf("+0x") === 0 || lower.indexOf("-0x") === 0) {
-      return 0;
-    }
-    var n = Number(raw);
+    var n = parseDecimalNumber($("usageLimit").value);
     return Number.isFinite(n) ? n : 0;
   }
 
@@ -749,21 +754,35 @@
     el.value = preserved && seen[preserved] ? preserved : "";
   }
 
+  function branchPairs(firstLabel, branches) {
+    var pairs = [["", firstLabel]];
+    for (var i = 0; i < (branches || []).length; i++) {
+      var b = String(branches[i]);
+      pairs.push([b, b]);
+    }
+    return pairs;
+  }
+
+  function clearPendingSuggestions() {
+    pendingSuggestions = [];
+    pendingSuggestionChecks = [];
+    suggestListEl.textContent = "";
+    suggestResultsEl.hidden = true;
+    suggestApplyBtnEl.disabled = true;
+    suggestStatusEl.textContent = "";
+  }
+
   function buildTargetBranches(cfg) {
     currentBranch = cfg.branch ? String(cfg.branch) : "";
-    var pairs = [
-      [
-        "",
+    repopulateSelect(
+      targetBranchEl,
+      branchPairs(
         currentBranch
           ? `Current checkout (${currentBranch})`
           : "Current checkout (detached HEAD)",
-      ],
-    ];
-    var branches = cfg.branches || [];
-    for (var i = 0; i < branches.length; i++) {
-      pairs.push([String(branches[i]), String(branches[i])]);
-    }
-    repopulateSelect(targetBranchEl, pairs);
+        cfg.branches,
+      ),
+    );
     renderBranchCommands();
   }
 
@@ -771,12 +790,7 @@
     // Previewed suggestions describe the repository they were read from:
     // Apply must not carry them over to another one.
     if (cfg.dir && String(cfg.dir) !== currentConfigDir) {
-      pendingSuggestions = [];
-      pendingSuggestionChecks = [];
-      suggestListEl.textContent = "";
-      suggestResultsEl.hidden = true;
-      suggestApplyBtnEl.disabled = true;
-      suggestStatusEl.textContent = "";
+      clearPendingSuggestions();
     }
     if (cfg.dir) {
       dirInputEl.value = String(cfg.dir);
@@ -814,9 +828,7 @@
     // prints the same lines to stderr.
     configWarningsEl.textContent = "";
     for (var w = 0; w < warnings.length; w++) {
-      var warningEl = document.createElement("li");
-      warningEl.textContent = warnings[w];
-      configWarningsEl.appendChild(warningEl);
+      configWarningsEl.appendChild(mkEl("li", "", warnings[w]));
     }
     configWarningsEl.hidden = warnings.length === 0;
 
@@ -1066,28 +1078,22 @@
 
       var nameTd = document.createElement("td");
       nameTd.appendChild(agentMark(tool).el);
-      var nameEl = document.createElement("span");
-      nameEl.className = "a-name";
-      nameEl.textContent = shown;
-      nameTd.appendChild(nameEl);
+      nameTd.appendChild(mkEl("span", "a-name", shown));
       if (label && label !== tool) {
-        var labelEl = document.createElement("span");
-        labelEl.className = "a-label";
-        labelEl.textContent = label;
-        nameTd.appendChild(labelEl);
+        nameTd.appendChild(mkEl("span", "a-label", label));
       }
       if (agent.custom) {
-        var tagEl = document.createElement("span");
-        tagEl.className = "tag";
-        tagEl.textContent = "custom";
-        nameTd.appendChild(tagEl);
+        nameTd.appendChild(mkEl("span", "tag", "custom"));
       }
       var hasTemplate = !!agent.argvTemplate?.length;
       if (hasTemplate || agent.custom) {
-        var templateEl = document.createElement("code");
-        templateEl.className = "a-template";
-        templateEl.textContent = `Argv template: ${hasTemplate ? agent.argvTemplate.join(" ") : "n/a"}`;
-        nameTd.appendChild(templateEl);
+        nameTd.appendChild(
+          mkEl(
+            "code",
+            "a-template",
+            `Argv template: ${hasTemplate ? agent.argvTemplate.join(" ") : "n/a"}`,
+          ),
+        );
       }
       tr.appendChild(nameTd);
 
@@ -1114,12 +1120,7 @@
   }
 
   function buildMergeInto(cfg) {
-    var pairs = [["", "Stay on current branch"]];
-    var branches = cfg.branches || [];
-    for (var i = 0; i < branches.length; i++) {
-      pairs.push([String(branches[i]), String(branches[i])]);
-    }
-    repopulateSelect(mergeIntoEl, pairs);
+    repopulateSelect(mergeIntoEl, branchPairs("Stay on current branch", cfg.branches));
   }
 
   // Semantic match: a curated phrase containing the whole query wins
@@ -1218,10 +1219,7 @@
       reviewsClearFilterEl.hidden = !(rawQuery || activeSet);
     }
     for (var c = 0; c < setChipButtons.length; c++) {
-      setChipButtons[c].el.setAttribute(
-        "aria-pressed",
-        setChipButtons[c].name === activeSet ? "true" : "false",
-      );
+      setPressed(setChipButtons[c].el, setChipButtons[c].name === activeSet);
     }
     refreshReviews();
   }
@@ -1289,14 +1287,12 @@
   }
 
   function setChip(name, label, count) {
-    var btn = document.createElement("button");
+    var btn = mkEl("button", "", label);
     btn.type = "button";
-    btn.textContent = label;
     // The visible count is visual context; name the total so a screen
     // reader hears "Acme, 12 reviews" through the pressed state (4.1.2).
     btn.setAttribute("aria-label", `${label}, ${fmtCount(count)} reviews`);
-    var n = document.createElement("span");
-    n.className = "n";
+    var n = mkEl("span", "n");
     n.setAttribute("aria-hidden", "true");
     n.textContent = fmtCount(count);
     btn.appendChild(n);
@@ -1378,10 +1374,8 @@
       rowEl.appendChild(toggleEl);
 
       // The name is a real button: it is the keyboard's way into the detail.
-      var nameBtn = document.createElement("button");
+      var nameBtn = mkEl("button", "r-name", reviewName);
       nameBtn.type = "button";
-      nameBtn.className = "r-name";
-      nameBtn.textContent = reviewName;
       nameBtn.title = reviewName;
       rowEl.appendChild(nameBtn);
 
@@ -1530,22 +1524,15 @@
     }
     runSummaryEl.textContent = text;
     for (var i = 0; i < s.unsafe.length; i++) {
-      var bad = document.createElement("span");
-      bad.className = "bad";
-      bad.textContent = ` ${s.unsafe[i]}`;
-      runSummaryEl.appendChild(bad);
+      runSummaryEl.appendChild(mkEl("span", "bad", ` ${s.unsafe[i]}`));
     }
     renderRail();
   }
 
   function confirmRow(term, text) {
     var div = document.createElement("div");
-    var dt = document.createElement("dt");
-    dt.textContent = term;
-    var dd = document.createElement("dd");
-    dd.textContent = text;
-    div.appendChild(dt);
-    div.appendChild(dd);
+    div.appendChild(mkEl("dt", "", term));
+    div.appendChild(mkEl("dd", "", text));
     confirmListEl.appendChild(div);
   }
 
@@ -1569,9 +1556,7 @@
     confirmRow("Command", argvPreviewEl.textContent || "");
     confirmWarnEl.textContent = "";
     for (var i = 0; i < warnings.length; i++) {
-      var li = document.createElement("li");
-      li.textContent = warnings[i];
-      confirmWarnEl.appendChild(li);
+      confirmWarnEl.appendChild(mkEl("li", "", warnings[i]));
     }
     confirmGoEl.textContent = s.unsafe.length ? "Start with safeguards off" : "Start run";
     confirmGoEl.classList.toggle("unsafe", s.unsafe.length > 0);
@@ -1700,31 +1685,26 @@
             var name = suggestion.name ? String(suggestion.name) : "n/a";
             pendingSuggestions.push(name);
             var li = document.createElement("li");
-            var includeEl = document.createElement("input");
+            var includeEl = mkEl("input", "suggestion-include");
             includeEl.type = "checkbox";
-            includeEl.className = "suggestion-include";
             includeEl.checked = true;
             includeEl.setAttribute("aria-label", `Include ${name}`);
             pendingSuggestionChecks.push({ name: name, el: includeEl });
             li.appendChild(includeEl);
-            var nameEl = document.createElement("span");
-            nameEl.className = "suggestion-name";
-            nameEl.textContent = name;
-            li.appendChild(nameEl);
+            li.appendChild(mkEl("span", "suggestion-name", name));
             if (suggestion.reason) {
-              var reasonEl = document.createElement("span");
-              reasonEl.className = "suggestion-reason";
-              reasonEl.textContent = String(suggestion.reason);
-              li.appendChild(reasonEl);
+              li.appendChild(mkEl("span", "suggestion-reason", String(suggestion.reason)));
             }
-            var weightEl = document.createElement("span");
-            weightEl.className = "suggestion-weight";
-            weightEl.textContent =
-              "weight " +
-              (suggestion.weight === null || suggestion.weight === undefined
-                ? "n/a"
-                : fmtCount(suggestion.weight));
-            li.appendChild(weightEl);
+            li.appendChild(
+              mkEl(
+                "span",
+                "suggestion-weight",
+                "weight " +
+                  (suggestion.weight === null || suggestion.weight === undefined
+                    ? "n/a"
+                    : fmtCount(suggestion.weight)),
+              ),
+            );
             suggestListEl.appendChild(li);
           }
           suggestResultsEl.hidden = false;
@@ -1953,6 +1933,32 @@
     return true;
   }
 
+  function feedLineText(line) {
+    // The "!" says error without relying on the colour.
+    return (
+      (line.kind === "Error" ? "! " : "") +
+      line.text +
+      (line.repeat > 1 ? ` (x${fmtCount(line.repeat)})` : "")
+    );
+  }
+
+  function syncFeedRow(index, line) {
+    var li = liveFeedRows.get(index);
+    if (!li) {
+      li = document.createElement("li");
+      li.appendChild(mkEl("span", "who"));
+      li.appendChild(mkEl("span", "txt"));
+      liveFeedRows.set(index, li);
+      liveFeedEl.appendChild(li);
+    }
+    // The same index with new text (a repeated line folds into its
+    // count) updates in place; untouched rows keep their nodes, so a
+    // reader browsing them keeps their place.
+    setText(li.firstChild, line.review || "");
+    setText(li.lastChild, feedLineText(line));
+    li.setAttribute("data-k", line.kind);
+  }
+
   function renderLiveFeed() {
     if (!live || live.feedPaused) {
       return;
@@ -1982,65 +1988,19 @@
         continue;
       }
       shown++;
-      var li = liveFeedRows.get(i);
-      if (!li) {
-        li = document.createElement("li");
-        li.setAttribute("data-k", line.kind);
-        var who = document.createElement("span");
-        who.className = "who";
-        var txt = document.createElement("span");
-        txt.className = "txt";
-        li.appendChild(who);
-        li.appendChild(txt);
-        liveFeedRows.set(i, li);
-        liveFeedEl.appendChild(li);
-      }
-      // The same index with new text (a repeated line folds into its
-      // count) updates in place; untouched rows keep their nodes, so a
-      // reader browsing them keeps their place.
-      var whoEl = li.firstChild;
-      var txtEl = li.lastChild;
-      if (whoEl.textContent !== (line.review || "")) {
-        whoEl.textContent = line.review || "";
-      }
-      // The "!" says error without relying on the colour.
-      var txtText =
-        (line.kind === "Error" ? "! " : "") +
-        line.text +
-        (line.repeat > 1 ? ` (x${fmtCount(line.repeat)})` : "");
-      if (txtEl.textContent !== txtText) {
-        txtEl.textContent = txtText;
-      }
-      li.setAttribute("data-k", line.kind);
+      syncFeedRow(i, line);
     }
     // Rows past the retained window (the feed is spliced from the front,
     // shifting every index) no longer name their line: rebuild against
     // the shifted indexes rather than paint one line under another's row.
-    var stale = liveFeedRows.size > 0 && live.feed.length > 0 && !liveFeedRows.has(0);
-    if (stale) {
+    if (liveFeedRows.size > 0 && live.feed.length > 0 && !liveFeedRows.has(0)) {
       liveFeedEl.textContent = "";
       liveFeedRows.clear();
       liveFeedKey = key;
       for (var j = 0; j < live.feed.length; j++) {
-        var line2 = live.feed[j];
-        if (!liveFeedMatches(line2)) {
-          continue;
+        if (liveFeedMatches(live.feed[j])) {
+          syncFeedRow(j, live.feed[j]);
         }
-        var li2 = document.createElement("li");
-        li2.setAttribute("data-k", line2.kind);
-        var who2 = document.createElement("span");
-        who2.className = "who";
-        who2.textContent = line2.review || "";
-        var txt2 = document.createElement("span");
-        txt2.className = "txt";
-        txt2.textContent =
-          (line2.kind === "Error" ? "! " : "") +
-          line2.text +
-          (line2.repeat > 1 ? ` (x${fmtCount(line2.repeat)})` : "");
-        li2.appendChild(who2);
-        li2.appendChild(txt2);
-        liveFeedRows.set(j, li2);
-        liveFeedEl.appendChild(li2);
       }
     }
     // A narrowed feed that matches nothing is blank under a heading that
@@ -2356,11 +2316,9 @@
 
   function buildLiveTabs() {
     for (var i = 0; i < LIVE_TABS.length; i++) {
-      var btn = document.createElement("button");
+      var btn = mkEl("button", "", LIVE_TABS[i][1]);
       btn.type = "button";
-      btn.textContent = LIVE_TABS[i][1];
-      var n = document.createElement("span");
-      n.className = "n";
+      var n = mkEl("span", "n");
       n.setAttribute("aria-hidden", "true");
       btn.appendChild(n);
       btn.addEventListener(
@@ -2415,16 +2373,11 @@
       var row = liveReviewRows.get(name);
       if (!row) {
         var li = document.createElement("li");
-        var st = document.createElement("span");
-        st.className = "st";
-        var nm = document.createElement("span");
-        nm.className = "nm";
+        var st = mkEl("span", "st");
+        var nm = mkEl("span", "nm");
         nm.title = name;
-        var by = document.createElement("span");
-        by.className = "by";
-        li.appendChild(st);
-        li.appendChild(nm);
-        li.appendChild(by);
+        var by = mkEl("span", "by");
+        li.append(st, nm, by);
         row = { li: li, st: st, nm: nm, by: by };
         liveReviewRows.set(name, row);
       }
@@ -2478,7 +2431,7 @@
         "aria-label",
         `${liveTabButtons[key].el.childNodes[0].textContent}, ${fmtCount(tally[key])} reviews`,
       );
-      liveTabButtons[key].el.setAttribute("aria-pressed", live.tab === key ? "true" : "false");
+      setPressed(liveTabButtons[key].el, live.tab === key);
       liveTabButtons[key].el.classList.toggle("bad", key === "failed" && tally.failed > 0);
     }
   }
@@ -3004,7 +2957,7 @@
     liveStatusEl.textContent = "";
     // The new state shows every line, live: the feed buttons say so too.
     liveFeedPauseBtnEl.textContent = "Pause feed";
-    liveFeedPauseBtnEl.setAttribute("aria-pressed", "false");
+    setPressed(liveFeedPauseBtnEl, false);
     setLiveFeedFilter("all");
     renderLive();
     connectLive();
@@ -3016,12 +2969,7 @@
     // returns, Pause said nothing until the server replied, so a slow
     // round trip read as a dead click and invited a second press that
     // would resume a run the reader meant to pause.
-    var pendingNote = "";
-    if (action === "pause") {
-      pendingNote = "Pausing…";
-    } else if (action === "resume") {
-      pendingNote = "Resuming…";
-    }
+    var pendingNote = action === "pause" ? "Pausing…" : action === "resume" ? "Resuming…" : "";
     if (pendingNote) {
       liveStatusEl.textContent = pendingNote;
     }
@@ -3049,8 +2997,8 @@
       return;
     }
     live.feedFilter = f;
-    liveFeedAllBtnEl.setAttribute("aria-pressed", f === "all" ? "true" : "false");
-    liveFeedErrBtnEl.setAttribute("aria-pressed", f === "err" ? "true" : "false");
+    setPressed(liveFeedAllBtnEl, f === "all");
+    setPressed(liveFeedErrBtnEl, f === "err");
     renderLiveFeed();
   }
 
@@ -3137,24 +3085,15 @@
       lastConfigSection = name;
     }
     document.body.setAttribute("data-mode", mode);
-    var modeButtons = document.querySelectorAll(".modes [data-mode-btn]");
-    for (var m = 0; m < modeButtons.length; m++) {
-      modeButtons[m].setAttribute(
-        "aria-pressed",
-        modeButtons[m].getAttribute("data-mode-btn") === mode ? "true" : "false",
-      );
-    }
-    var buttons = document.querySelectorAll("[data-section]");
-    for (var i = 0; i < buttons.length; i++) {
-      buttons[i].setAttribute(
-        "aria-pressed",
-        buttons[i].getAttribute("data-section") === name ? "true" : "false",
-      );
-    }
-    var panels = document.querySelectorAll("[data-panel]");
-    for (var j = 0; j < panels.length; j++) {
-      panels[j].hidden = panels[j].getAttribute("data-panel") !== name;
-    }
+    document.querySelectorAll(".modes [data-mode-btn]").forEach((btn) => {
+      setPressed(btn, btn.getAttribute("data-mode-btn") === mode);
+    });
+    document.querySelectorAll("[data-section]").forEach((btn) => {
+      setPressed(btn, btn.getAttribute("data-section") === name);
+    });
+    document.querySelectorAll("[data-panel]").forEach((panelEl) => {
+      panelEl.hidden = panelEl.getAttribute("data-panel") !== name;
+    });
     // Returning to Run repaints from state: renders that fired while
     // it was hidden were skipped (renderLiveReviews, renderLiveFeed,
     // renderLiveAgents).
@@ -3228,27 +3167,16 @@
   });
   $("errorDismiss").addEventListener("click", hideError);
 
-  var navButtons = document.querySelectorAll("[data-section]");
-  for (var nb = 0; nb < navButtons.length; nb++) {
-    navButtons[nb].addEventListener(
-      "click",
-      ((btn) => () => {
-        switchSection(btn.getAttribute("data-section"), true);
-      })(navButtons[nb]),
-    );
-  }
-  var modeButtons = document.querySelectorAll("[data-mode-btn]");
-  for (var mb = 0; mb < modeButtons.length; mb++) {
-    modeButtons[mb].addEventListener(
-      "click",
-      ((btn) => () => {
-        switchSection(
-          btn.getAttribute("data-mode-btn") === "run" ? "live" : lastConfigSection,
-          true,
-        );
-      })(modeButtons[mb]),
-    );
-  }
+  document.querySelectorAll("[data-section]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchSection(btn.getAttribute("data-section"), true);
+    });
+  });
+  document.querySelectorAll("[data-mode-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchSection(btn.getAttribute("data-mode-btn") === "run" ? "live" : lastConfigSection, true);
+    });
+  });
 
   // A row's own checkbox, and the copy of it in the detail column.
   reviewGroupsEl.addEventListener("change", refreshReviews);
@@ -3305,10 +3233,7 @@
   suggestAgentEl.addEventListener("change", () => {
     updateSuggestPreviewState();
     if (suggestAgentEl.value !== fileSignalName) {
-      pendingSuggestions = [];
-      suggestResultsEl.hidden = true;
-      suggestApplyBtnEl.disabled = true;
-      suggestStatusEl.textContent = "";
+      clearPendingSuggestions();
     }
   });
   suggestPreviewBtnEl.addEventListener("click", previewSuggestions);

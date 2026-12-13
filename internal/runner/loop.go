@@ -719,12 +719,12 @@ func delta(before, after gitx.Stats) (ins, del int) {
 	after.Ins, after.Del = max(after.Ins, 0), max(after.Del, 0)
 	dIns := subSat(after.Ins, before.Ins)
 	dDel := subSat(after.Del, before.Del)
-	ins = addSat(max(dIns, 0), max(negSat(dDel), 0))
+	ins = saturatingAdd(max(dIns, 0), max(negSat(dDel), 0))
 	// Saturating subtraction for the same reason subSat exists: a plain
 	// negSat(dIns)-paired wraps if negSat returns MaxInt at MinInt and
 	// the paired part is negative in some future Stats shape, which
 	// would read as no unpaired deletion instead of a saturated one.
-	del = addSat(max(dDel, 0), max(subSat(negSat(dIns), max(dDel, 0)), 0))
+	del = saturatingAdd(max(dDel, 0), max(subSat(negSat(dIns), max(dDel, 0)), 0))
 	return ins, del
 }
 
@@ -747,12 +747,4 @@ func negSat(a int) int {
 		return math.MaxInt
 	}
 	return -a
-}
-
-// addSat is a+b for non-negative addends, saturated at MaxInt. delta adds
-// two movements that can each be MaxInt on saturated samples (Ins 0 to
-// MaxInt while Del falls MaxInt to 0); a plain sum wraps negative and the
-// journal would record a review that added lines as deleting them.
-func addSat(a, b int) int {
-	return satAdd(a, b, math.MaxInt)
 }

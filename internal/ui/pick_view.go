@@ -351,10 +351,7 @@ func (p *picker) renderStatus() string {
 		}
 	}
 	if p.boundMsg != "" {
-		if p.boundMsg == "motion still (m toggles it)" || p.boundMsg == "motion on (m toggles it)" {
-			return clipEllipsis(renderPalette(paletteDim, p.boundMsg), p.w)
-		}
-		return clipEllipsis(renderPalette(paletteWarn, "⚠ "+p.boundMsg), p.w)
+		return clipEllipsis(p.boundStatus(), p.w)
 	}
 	if p.typing {
 		// A reason the run cannot start outranks the filter line: it is what
@@ -371,6 +368,13 @@ func (p *picker) renderStatus() string {
 		return clipEllipsis(renderPalette(paletteWarn, "⚠ "+why), p.w)
 	}
 	return clipEllipsis(renderPalette(paletteDim, p.hint()), p.w)
+}
+
+func (p *picker) boundStatus() string {
+	if p.boundMsg == "motion still (m toggles it)" || p.boundMsg == "motion on (m toggles it)" {
+		return renderPalette(paletteDim, p.boundMsg)
+	}
+	return renderPalette(paletteWarn, "⚠ "+p.boundMsg)
 }
 
 // otherQuitKey is the key that takes an armed quit back: the one of the two
@@ -460,7 +464,7 @@ func (p *picker) renderKeys() string {
 		// a reader cannot tell from a broken one. Move goes with it, since
 		// move() cannot step a list of zero rows either; tab and the arrows
 		// still leave the pane, and stay named.
-		keys = slices.DeleteFunc(slices.Clone(keys), func(k keyHint) bool {
+		keys = slices.DeleteFunc(keys, func(k keyHint) bool {
 			return k.k == "space" || k.k == "j/k"
 		})
 	}
@@ -472,7 +476,7 @@ func (p *picker) renderKeys() string {
 		keys = []keyHint{{"⏎", "keep"}, {"esc", "clear"}, {"↑↓", "move"}}
 	case p.filter != "" && !p.quitArmed:
 		// A live filter keeps the run keys and adds the one that clears it.
-		keys = slices.Insert(slices.Clone(keys), 2, keyHint{"esc", "clear"})
+		keys = slices.Insert(keys, 2, keyHint{"esc", "clear"})
 	}
 	// A pane that offers a to take carries ten segments, which two spaces
 	// apart will not fit on a hundred columns. The gap tightens first, then
@@ -535,11 +539,8 @@ func joinSegs(pairs [][2]string, gap string, w int, tight bool) (string, bool) {
 	// segments, the same trap footerLegend already avoids.
 	gapW := cellWidth(gap)
 	prefixW := cellWidth(segs[0])
-	for i, seg := range segs {
-		if i == 0 {
-			continue
-		}
-		segW := cellWidth(seg)
+	for i := 1; i < len(segs); i++ {
+		segW := cellWidth(segs[i])
 		if prefixW+gapW+segW > w {
 			return strings.Join(segs[:i], gap), false
 		}
@@ -620,11 +621,7 @@ func (p *picker) renderNarrow() string {
 		// This view has no status line either, so a bound +/- or a run-pane
 		// a press answers here, the way blocked answers enter above. The
 		// motion line carries no warning: a successful toggle is not one.
-		if p.boundMsg == "motion still (m toggles it)" || p.boundMsg == "motion on (m toggles it)" {
-			rows = append(rows, renderPalette(paletteDim, p.boundMsg))
-		} else {
-			rows = append(rows, renderPalette(paletteWarn, "⚠ "+p.boundMsg))
-		}
+		rows = append(rows, p.boundStatus())
 	}
 	// The panes are what show which reviews a filter kept, and this view
 	// draws none of them. Without a count, / changes the command and the
@@ -648,9 +645,9 @@ func (p *picker) renderNarrow() string {
 		// so a line too narrow for all of them drops help and the filter
 		// before it drops the answer to the question on screen. Typing
 		// disarms on every keystroke, so an armed quit is never typing.
-		keys = []string{"⏎ run", fmt.Sprintf("%s discard", p.quitKey), fmt.Sprintf("%s keep", otherQuitKey(p.quitKey)), "/ filter", "? help"}
+		keys = []string{"⏎ run", p.quitKey + " discard", otherQuitKey(p.quitKey) + " keep", "/ filter", "? help"}
 		if p.filter != "" {
-			keys = []string{"⏎ run", fmt.Sprintf("%s discard", p.quitKey), fmt.Sprintf("%s keep", otherQuitKey(p.quitKey)), "/ filter", "esc clear", "? help"}
+			keys = slices.Insert(keys, 4, "esc clear")
 		}
 	} else if p.typing {
 		// No arrow keys here: this view draws no pane, so the cursor they
@@ -659,7 +656,7 @@ func (p *picker) renderNarrow() string {
 		// from a broken one (WCAG 3.3.2).
 		keys = []string{"⏎ keep", "esc clear"}
 	} else if p.filter != "" {
-		keys = []string{"⏎ run", "/ filter", "esc clear", "q cancel", "? help"}
+		keys = slices.Insert(keys, 2, "esc clear")
 	}
 	rows = append(rows, renderPalette(paletteDim, fitSegments(keys, "  ", p.w)))
 	if p.h > 0 && len(rows) > p.h {
@@ -1230,11 +1227,7 @@ func pickLine(cursor bool, w int, left, right string) string {
 	} else if lw > bodyW {
 		left = clipEllipsis(left, bodyW)
 	}
-	body := spread(left, right, bodyW)
-	if right == "" {
-		body = spread(left, "", bodyW)
-	}
-	return renderPalette(paletteInfo, "cursor:❯ ") + body
+	return renderPalette(paletteInfo, "cursor:❯ ") + spread(left, right, bodyW)
 }
 
 // threeFifths is w*3/5 without the intermediate product: splitting

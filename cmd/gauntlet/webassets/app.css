@@ -487,39 +487,32 @@ body.has-detail[data-mode="configure"] .stage {
   align-self: center;
   cursor: pointer;
 }
-.r-name {
-  font: 700 0.86rem var(--mono);
+.r-name,
+.r-sum {
   border: 0;
   background: none;
   padding: 0;
-  /* WCAG 2.5.8: the name is a target; 24px minimum height. */
+  /* WCAG 2.5.8: the name and summary are keyboard targets; 24px minimum height. */
   min-height: 24px;
   text-align: start;
-  color: var(--fg);
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.r-name:hover:not(:disabled) {
-  background: none;
-  text-decoration: underline;
+.r-name {
+  font: 700 0.86rem var(--mono);
+  color: var(--fg);
 }
 .r-sum {
   /* The summary is a native button now (the row's second way into the
      detail); keep its text presentation: borderless, muted, truncated.
      The 24px floor is the button's (SC 2.5.8). */
   font: inherit;
-  border: 0;
-  background: none;
-  padding: 0;
-  text-align: start;
   color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  min-height: 24px;
   align-content: center;
 }
+.r-name:hover:not(:disabled),
 .r-sum:hover:not(:disabled) {
   background: none;
   text-decoration: underline;
@@ -789,9 +782,7 @@ body.has-detail[data-mode="configure"] .stage {
 .danger .opt {
   border-color: color-mix(in srgb, var(--warn) 30%, transparent);
 }
-.suggest .opt:last-child {
-  border-bottom: 0;
-}
+.suggest .opt:last-child,
 .danger .opt:last-child {
   border-bottom: 0;
 }

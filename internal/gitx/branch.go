@@ -274,12 +274,16 @@ func (r *Repo) abortMerge(ctx context.Context) error {
 	return nil
 }
 
+func appendMergeDetail(detail, note string) string {
+	return strings.TrimSpace(strings.TrimSuffix(detail, ".") + " (" + note + ")")
+}
+
 // withAbort appends a failed abortMerge to a merge result's detail, so a tree
 // left holding the review's staged changes is named rather than reported as
 // restored.
 func withAbort(mr MergeResult, abortErr error) MergeResult {
 	if abortErr != nil {
-		mr.Detail = strings.TrimSpace(strings.TrimSuffix(mr.Detail, ".") + " (" + abortErr.Error() + ")")
+		mr.Detail = appendMergeDetail(mr.Detail, abortErr.Error())
 	}
 	return mr
 }
@@ -339,7 +343,7 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 				mr.Detail = strings.TrimSpace(mr.Detail + " (merged, but " + leftover + ")")
 				return
 			}
-			mr.Detail = strings.TrimSpace(strings.TrimSuffix(mr.Detail, ".") + " (" + leftover + ")")
+			mr.Detail = appendMergeDetail(mr.Detail, leftover)
 		}
 	}()
 
@@ -363,7 +367,7 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 	if _, tipErr := sub.Tip(context.WithoutCancel(ctx), "MERGE_HEAD"); tipErr == nil {
 		if abortOut, abortErr := sub.run(context.WithoutCancel(ctx), gitNormal, "merge", "--abort"); abortErr != nil {
 			abortFail := withDetail(fmt.Errorf("cannot abort the failed merge in the scratch checkout: git merge --abort: %w", abortErr), abortOut)
-			mr.Detail = strings.TrimSpace(strings.TrimSuffix(mr.Detail, ".") + " (" + abortFail.Error() + ")")
+			mr.Detail = appendMergeDetail(mr.Detail, abortFail.Error())
 		}
 	}
 	return mr
@@ -487,25 +491,19 @@ func (r *Repo) FastForward(ctx context.Context, tip string) error {
 	return nil
 }
 
+func hasControlOrForbidden(s, forbidden string) bool {
+	return strings.ContainsFunc(s, func(c rune) bool { return c <= ' ' || c == 0x7f }) || strings.ContainsAny(s, forbidden)
+}
+
 // remoteNameUsable reports whether remote is a plain configured remote
 // name. Git's <repository> position accepts a URL or a local path as well
 // as a remote name, so a value shaped that way (ext::, file://, /path,
 // host:path, -option) would fetch or push to an arbitrary source instead
 // of the named remote. Every transport here takes only the name.
 func remoteNameUsable(remote string) bool {
-	if remote == "" || strings.HasPrefix(remote, "-") || strings.Contains(remote, "..") || strings.HasSuffix(remote, ".lock") {
-		return false
-	}
-	for _, c := range remote {
-		if c <= ' ' || c == 0x7f {
-			return false
-		}
-		switch c {
-		case '/', '\\', ':', '~', '^', '?', '*', '[':
-			return false
-		}
-	}
-	return remote != "."
+	return remote != "" && remote != "." &&
+		!strings.HasPrefix(remote, "-") && !strings.Contains(remote, "..") && !strings.HasSuffix(remote, ".lock") &&
+		!hasControlOrForbidden(remote, `/\: ~^*?[`)
 }
 
 func errRemoteName(remote string) error {
@@ -551,19 +549,8 @@ func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
 // resolves it to a commit before pushing (Tip), so a revision expression
 // such as "HEAD~1" still resolves, but it cannot smuggle a second refspec.
 func pushRefspecSideUsable(ref string) bool {
-	if ref == "" || strings.HasPrefix(ref, "+") || strings.HasPrefix(ref, "-") {
-		return false
-	}
-	for _, c := range ref {
-		if c <= ' ' || c == 0x7f {
-			return false
-		}
-		switch c {
-		case ':', '*', '?', '[', '\\':
-			return false
-		}
-	}
-	return true
+	return ref != "" && !strings.HasPrefix(ref, "+") && !strings.HasPrefix(ref, "-") &&
+		!hasControlOrForbidden(ref, `:*?[\`)
 }
 
 func errPushRefspecSide(ref string) error {
@@ -1019,20 +1006,17 @@ func (r *Repo) attachJobsTarget(ctx context.Context, branch, tip, knownBase stri
 		return nil
 	}
 	ref := "refs/heads/" + branch
+	var ffErr error
 	if knownBase != "" {
-		if err := r.advanceRefFrom(ctx, ref, tip, knownBase); err != nil {
-			if errors.Is(err, errRefMoved) {
-				// The branch moved after the landing checkout was cut;
-				// fall back to the ancestor check rather than failing.
-				if ferr := r.fastForwardRef(ctx, ref, tip); ferr != nil {
-					return ferr
-				}
-			} else {
-				return err
-			}
-		}
-	} else if err := r.fastForwardRef(ctx, ref, tip); err != nil {
-		return err
+		ffErr = r.advanceRefFrom(ctx, ref, tip, knownBase)
+	}
+	if knownBase == "" || errors.Is(ffErr, errRefMoved) {
+		// The branch moved after the landing checkout was cut;
+		// fall back to the ancestor check rather than failing.
+		ffErr = r.fastForwardRef(ctx, ref, tip)
+	}
+	if ffErr != nil {
+		return ffErr
 	}
 	out, err := r.run(context.WithoutCancel(ctx), gitNormal, "update-ref", "--no-deref", "-d", JobsTargetRef(branch), tip)
 	if err != nil {

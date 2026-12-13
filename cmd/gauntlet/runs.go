@@ -21,7 +21,6 @@ import (
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
-	"github.com/maci0/gauntlet/internal/runx"
 )
 
 // cmdRuns lists recent runs from the state root's index.jsonl, with a page
@@ -323,12 +322,8 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("cannot read the pruned run list: %v", err))
 	}
-	if pruned == nil {
-		pruned = []string{}
-	}
-	if entries == nil {
-		entries = []journal.Summary{}
-	}
+	pruned = nonNil(pruned)
+	entries = nonNil(entries)
 	// The two state paths name where this install keeps its tree, which is a
 	// fact about the machine and not about any run, so nothing matches on them
 	// and no consumer needs the account to use them. The home directory is
@@ -422,7 +417,6 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 	// copies at all. The previous shape allocated a fresh Dirs and Agents
 	// slice for every entry (plus the outer slice) even when every string
 	// came back identical, at the --limit the JSON listing exists for.
-	redactEntry := func(s string) string { return redactJournalText(runx.RedactSecrets(s)) }
 	out := make([]journal.Summary, len(entries))
 	for i, e := range entries {
 		e.Path = normalize.RedactHome(e.Path)
@@ -435,8 +429,8 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 		// write-side pass, or rebuilt from a journal, carries it raw.
 		// The rendered copy is redacted here; the row on disk that
 		// writeSummary writes passes the same redaction first.
-		e.Agents = mapSliceCOW(e.Agents, redactEntry)
-		e.Args = mapSliceCOW(e.Args, redactEntry)
+		e.Agents = mapSliceCOW(e.Agents, redactJournalEntry)
+		e.Args = mapSliceCOW(e.Args, redactJournalEntry)
 		out[i] = e
 	}
 	return out
@@ -732,31 +726,26 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 // it might otherwise read as one.
 const runsGap = "  "
 
-func (cs runsColumns) header() string {
+func (cs runsColumns) joinLine(cell func(int) string) string {
 	var b strings.Builder
 	for i := range cs {
 		if i > 0 {
 			b.WriteString(runsGap)
 		}
-		b.WriteString(cs[i].headField(cs[i].w))
-	}
-	// The last column's padding is the only trailing space; strip it as
-	// trimRunsGap did on the joined line.
-	return strings.TrimRight(b.String(), " ")
-}
-
-func (cs runsColumns) row(i int, pal report.Palette) string {
-	var b strings.Builder
-	for j := range cs {
-		if j > 0 {
-			b.WriteString(runsGap)
-		}
-		b.WriteString(cs[j].field(i, cs[j].w, pal))
+		b.WriteString(cell(i))
 	}
 	// The last column's padding is the only trailing space a joined
 	// line can carry; strip it as trimRunsGap did, including when the
 	// last cell is empty and the line ends in the gap itself.
 	return strings.TrimRight(b.String(), " ")
+}
+
+func (cs runsColumns) header() string {
+	return cs.joinLine(func(i int) string { return cs[i].headField(cs[i].w) })
+}
+
+func (cs runsColumns) row(i int, pal report.Palette) string {
+	return cs.joinLine(func(j int) string { return cs[j].field(i, cs[j].w, pal) })
 }
 
 // startCell renders a run's start for the listing: local wall clock with the
@@ -833,7 +822,9 @@ func showTime(s string) string {
 }
 
 // showRedactKeys are the event fields cmdShow redacts per replayed event.
-var showRedactKeys = [...]string{"text", "agent", "url", "branch", "base", "review"}
+// dir carries the reviewed tree's absolute path (and possibly an address- or
+// URL-shaped directory name), so it takes the same pass as the free-text keys.
+var showRedactKeys = [...]string{"dir", "text", "agent", "url", "branch", "base", "review"}
 
 // cmdShow replays one run's journal. Text mode is a timestamp, the event
 // kind, and the remaining fields. JSON mode is one object per event,
@@ -851,21 +842,9 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 			return
 		}
 		events++
-		// The event carries the reviewed tree's absolute path because the run
-		// matches its own locks and index rows against it. A replay is a copy
-		// people paste into an issue or a chat, and a resolved path under
-		// /home/<account> names the operator in every one of them, so the
-		// rendered line says "~" where the field on disk stays resolved.
-		if dir, ok := ev["dir"].(string); ok {
-			// redactJournalText, not RedactHome alone: a reviewed tree
-			// under an address-shaped directory name (…/alice@myhost/…)
-			// or a URL-shaped dir carries the address/userinfo a bare
-			// home trim leaves standing in the pasted copy.
-			ev["dir"] = redactJournalText(runx.RedactSecrets(dir))
-		}
 		for _, k := range showRedactKeys {
 			if s, ok := ev[k].(string); ok {
-				ev[k] = redactJournalText(runx.RedactSecrets(s))
+				ev[k] = redactJournalEntry(s)
 			}
 		}
 		if change, ok := ev["control"].(map[string]any); ok {
@@ -881,29 +860,19 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		if agents, ok := ev["agents"].([]any); ok {
 			for i, a := range agents {
 				if s, ok := a.(string); ok {
-					agents[i] = redactJournalText(runx.RedactSecrets(s))
+					agents[i] = redactJournalEntry(s)
 				}
 			}
 		}
-		if asJSON {
-			rest, merr := json.Marshal(ev)
-			if merr != nil {
-				werr = merr
-				return
+		var ts, kind string
+		if !asJSON {
+			if s, ok := ev["ts"].(string); ok {
+				ts = showTime(s)
 			}
-			// json.Marshal escapes controls. Sanitize strips bidi and the
-			// other formatting characters the encoder leaves in place, and a
-			// compact JSON line has no tab for it to widen.
-			_, werr = fmt.Fprintln(bw, normalize.Sanitize(string(rest)))
-			return
+			kind, _ = ev["ev"].(string)
+			delete(ev, "ts")
+			delete(ev, "ev")
 		}
-		ts := ""
-		if s, ok := ev["ts"].(string); ok {
-			ts = showTime(s)
-		}
-		kind, _ := ev["ev"].(string)
-		delete(ev, "ts")
-		delete(ev, "ev")
 		rest, merr := json.Marshal(ev)
 		if merr != nil {
 			werr = merr
@@ -915,7 +884,12 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		// overrides and other formatting characters through, and this line
 		// goes straight to a terminal: strip them here, where every other
 		// display surface already does.
-		_, werr = fmt.Fprintf(bw, "%s  %-13s %s\n", ts, kind, normalize.Sanitize(string(rest)))
+		safe := normalize.Sanitize(string(rest))
+		if asJSON {
+			_, werr = fmt.Fprintln(bw, safe)
+		} else {
+			_, werr = fmt.Fprintf(bw, "%s  %-13s %s\n", ts, kind, safe)
+		}
 	})
 	if flushErr := bw.Flush(); err == nil && werr == nil && flushErr != nil {
 		werr = flushErr

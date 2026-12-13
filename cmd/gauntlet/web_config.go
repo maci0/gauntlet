@@ -146,12 +146,8 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 	if set.Len() == 0 {
 		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, fmt.Errorf("no reviews found for %s", dir)
 	}
-	if warnings == nil {
-		warnings = []string{}
-	}
-	if targets == nil {
-		targets = []string{}
-	}
+	warnings = nonNil(warnings)
+	targets = nonNil(targets)
 
 	// Set membership per review, static sets only (dynamic all/project
 	// would decorate every row identically).
@@ -163,10 +159,6 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 	}
 	reviewDoc := func(name string) webReviewDoc {
 		rev, _ := set.Get(name)
-		sets := memberOf[name]
-		if sets == nil {
-			sets = []string{}
-		}
 		// One Metadata call derives both fields from one body read: a
 		// project or prompt-dir review otherwise pays a read per
 		// accessor, per review, per config request.
@@ -174,22 +166,14 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		// List fields are [] in every state, never null: a review with
 		// no semantic vocabulary (project/prompt-dir origin) reads the
 		// same shape as a bundled one, as snapshot's argv does.
-		keywords := rev.Keywords()
-		if keywords == nil {
-			keywords = []string{}
-		}
-		phrases := rev.Phrases()
-		if phrases == nil {
-			phrases = []string{}
-		}
 		return webReviewDoc{
 			Name:     name,
 			Summary:  summary,
 			Desc:     desc,
 			Origin:   webOriginString(rev.Origin),
-			Sets:     sets,
-			Keywords: keywords,
-			Phrases:  phrases,
+			Sets:     nonNil(memberOf[name]),
+			Keywords: nonNil(rev.Keywords()),
+			Phrases:  nonNil(rev.Phrases()),
 			Layman:   rev.Layman(),
 		}
 	}
@@ -209,12 +193,10 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 				dg.Reviews = append(dg.Reviews, webReviewDoc{Name: r.Name, Sets: []string{}, Keywords: []string{}, Phrases: []string{}})
 			} else {
 				dg.Reviews = append(dg.Reviews, reviewDoc(r.Name))
-			}
-			bg.Reviews = append(bg.Reviews, r.Name)
-			if !seen[r.Name] {
 				seen[r.Name] = true
 				bctx.Known = append(bctx.Known, r.Name)
 			}
+			bg.Reviews = append(bg.Reviews, r.Name)
 		}
 		docGroups = append(docGroups, dg)
 		bctx.Groups = append(bctx.Groups, bg)

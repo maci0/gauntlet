@@ -154,7 +154,10 @@ func splitShards(files []string, n int) [][]string {
 	// the finish the shortcut above named for that case: one glob unit per
 	// extension, dealt like any other unit, so a shard may carry the glob
 	// beside its neighbours and still sit under the cap.
-	if len(units)/splitEntriesMax > n || len(units)/splitEntriesMax == n && len(units)%splitEntriesMax != 0 {
+	exceedsShardCap := func(count int) bool {
+		return count/splitEntriesMax > n || count/splitEntriesMax == n && count%splitEntriesMax != 0
+	}
+	if exceedsShardCap(len(units)) {
 		type rootGroup struct {
 			unit  unit
 			count int
@@ -220,8 +223,7 @@ func splitShards(files []string, n int) [][]string {
 			break
 		}
 		children := group(units[i].name, units[i].files)
-		count := len(units) - 1 + len(children)
-		if count/splitEntriesMax > n || count/splitEntriesMax == n && count%splitEntriesMax != 0 {
+		if exceedsShardCap(len(units) - 1 + len(children)) {
 			// Kept whole, and the next largest is tried: one flat directory
 			// must not stop a deep one from being split.
 			whole[units[i].name] = true
@@ -446,13 +448,7 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 			panic(p)
 		}
 	}()
-	sub := r.repo
-	if sub != nil {
-		sub = sub.SubRepo(wt.Dir)
-	} else {
-		sub = gitx.Open(wt.Dir)
-	}
-	files, err := sub.ListFilesAtMost(ctx, splitMaxFiles)
+	files, err := r.subRepoFor(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
 	if err != nil {
 		cut.err = err
 	} else {
@@ -473,6 +469,13 @@ func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) 
 		return nil, err
 	}
 	return clone(cut.shards)
+}
+
+func (r *Runner) subRepoFor(dir string) *gitx.Repo {
+	if r.repo != nil {
+		return r.repo.SubRepo(dir)
+	}
+	return gitx.Open(dir)
 }
 
 func (r *Runner) splitScopeFor(lane int, wt *gitx.Worktree) []string {

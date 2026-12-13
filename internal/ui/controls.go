@@ -189,10 +189,14 @@ func (m *model) submitControl(cmd runner.ControlCommand) tea.Cmd {
 	return nil
 }
 
-func (p *controlPanel) rows() []runner.ControlRow {
-	rows := [controlTabCount][]runner.ControlRow{
+func (p *controlPanel) tabRows() []runner.ControlRow {
+	return [controlTabCount][]runner.ControlRow{
 		p.snapshot.Reviews, p.snapshot.Agents, p.snapshot.Workers, p.snapshot.Settings,
 	}[p.tab]
+}
+
+func (p *controlPanel) rows() []runner.ControlRow {
+	rows := p.tabRows()
 	if p.reviewSets {
 		rows = p.snapshot.Groups
 	}
@@ -322,7 +326,7 @@ func controlText(value string, msg tea.KeyMsg) string {
 func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	p, key := m.controls, msg.String()
 	if key == "ctrl+c" {
-		p.open, p.searching, p.input, p.menu, p.page = false, false, nil, nil, ""
+		p.open, p.searching, p.input, p.menu, p.page, p.confirm = false, false, nil, nil, "", nil
 		return false, nil
 	}
 	if p.input != nil {
@@ -364,22 +368,15 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		return true, nil
 	}
 	// A pending confirmation owns the next key: enter acts on the
-	// stored choice, ctrl+c declines and closes (its usual job), and
-	// any other key declines without acting.
+	// stored choice, and any other key declines without acting.
 	if p.confirm != nil {
 		choice := *p.confirm
 		p.confirm = nil
-		switch key {
-		case "enter":
+		if key == "enter" {
 			return true, m.dispatchControl(choice)
-		case "ctrl+c":
-			p.feedback = controlActionLabel(choice.Action) + " cancelled"
-			p.open = false
-			return false, nil
-		default:
-			p.feedback = controlActionLabel(choice.Action) + " cancelled"
-			return true, nil
 		}
+		p.feedback = controlActionLabel(choice.Action) + " cancelled"
+		return true, nil
 	}
 	switch key {
 	case "[":
@@ -491,9 +488,7 @@ func (p *controlPanel) showPage(title string, lines []string) {
 }
 
 func (p *controlPanel) refreshRowDetails() {
-	rows := [controlTabCount][]runner.ControlRow{
-		p.snapshot.Reviews, p.snapshot.Agents, p.snapshot.Workers, p.snapshot.Settings,
-	}[p.tab]
+	rows := p.tabRows()
 	i := slices.IndexFunc(rows, func(row runner.ControlRow) bool { return row.ID == p.detailRowID })
 	if i < 0 {
 		p.showPage("Row details", []string{"Row no longer available"})
@@ -730,30 +725,19 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 		if p.tab == controlReviews && row.ID != "" {
 			return m.chooseControl(controlOption("review-split", row.ID, "Split count"))
 		}
+		p.feedback = "s splits a review: use the Reviews tab"
 	case "l":
 		if p.tab == controlAgents && row.ID != "" {
 			return m.chooseControl(controlOption("agent-limit", row.ID, "Limit"))
 		}
+		p.feedback = "l sets an agent limit: use the Agents tab"
 	case "d":
 		if (p.tab == controlAgents || p.tab == controlWorkers) && row.ID != "" {
 			return m.submitControl(controlOption(prefix+"drain", row.ID, "").ControlCommand)
 		}
-	case "+", "=", "-":
-		return m.adjustControl(row, key != "-")
-	}
-	// A shortcut aimed at another tab's row (l for an agent limit while on
-	// Reviews, s off it, d off Agents/Workers) used to answer nothing: the
-	// press looked dead. Name the tab the key belongs to, on the same
-	// status line every other refusal uses.
-	switch key {
-	case "s":
-		p.feedback = "s splits a review: use the Reviews tab"
-	case "l":
-		p.feedback = "l sets an agent limit: use the Agents tab"
-	case "d":
 		p.feedback = "d drains an agent or worker: use the Agents or Workers tab"
 	case "+", "=", "-":
-		p.feedback = "+/- adjusts weight here; on Settings it adjusts jobs"
+		return m.adjustControl(row, key != "-")
 	}
 	return nil
 }

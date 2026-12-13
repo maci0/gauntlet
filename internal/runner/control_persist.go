@@ -351,16 +351,17 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 			}
 		}
 	} else if !r.cfg.StackedPRs {
-		for _, name := range h.Next[:min(len(h.Next), maxPendingControlItems)] {
-			if r.allowedControlReview(name) && !r.live.reviews[name].disabled {
-				r.live.next = append(r.live.next, name)
+		restoreQueued := func(src []string, cap int) []string {
+			var out []string
+			for _, name := range src[:min(len(src), cap)] {
+				if r.allowedControlReview(name) && !r.live.reviews[name].disabled {
+					out = append(out, name)
+				}
 			}
+			return out
 		}
-		for _, name := range h.Once[:min(len(h.Once), maxPendingControlItems-len(r.live.next))] {
-			if r.allowedControlReview(name) && !r.live.reviews[name].disabled {
-				r.live.once = append(r.live.once, name)
-			}
-		}
+		r.live.next = restoreQueued(h.Next, maxPendingControlItems)
+		r.live.once = restoreQueued(h.Once, maxPendingControlItems-len(r.live.next))
 	}
 	r.restorePool(h)
 	r.restoreSettings(h)
@@ -379,6 +380,16 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 	}
 }
 
+func (r *Runner) runStart() time.Time {
+	if !r.cfg.Started.IsZero() {
+		return r.cfg.Started
+	}
+	if r.st != nil {
+		return r.st.Start
+	}
+	return time.Time{}
+}
+
 // restoreInstant translates one persisted duration deadline into this
 // process's run clock. The predecessor wrote wall instants on its own run
 // clock, anchored at the Anchor its handoff recorded; this process anchors
@@ -390,14 +401,8 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 // exec rightly moves it. All anchor arithmetic is wall-only: subtraction
 // mixing a monotonic-carrying anchor with a wall reading saturates.
 func (r *Runner) restoreInstant(h ControlHandoff, t time.Time) time.Time {
-	if t.IsZero() || h.Anchor.IsZero() {
-		return t
-	}
-	start := r.cfg.Started
-	if start.IsZero() && r.st != nil {
-		start = r.st.Start
-	}
-	if start.IsZero() {
+	start := r.runStart()
+	if t.IsZero() || h.Anchor.IsZero() || start.IsZero() {
 		return t
 	}
 	return t.Add(start.Round(0).Sub(h.Anchor.Round(0)))
@@ -420,14 +425,8 @@ func (r *Runner) restoreDeadline(h ControlHandoff, t time.Time) time.Time {
 		}
 		return translated
 	}
-	start := r.cfg.Started
-	if start.IsZero() && r.st != nil {
-		start = r.st.Start
-	}
-	if start.IsZero() {
-		return translated
-	}
-	if !translated.Round(0).After(start.Add(h.Elapsed).Round(0)) {
+	start := r.runStart()
+	if !start.IsZero() && !translated.Round(0).After(start.Add(h.Elapsed).Round(0)) {
 		return time.Time{}
 	}
 	return translated

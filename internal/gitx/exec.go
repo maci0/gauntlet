@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,21 +47,16 @@ var safeConfig = []string{
 // tests can shrink it. Lanes run concurrent git calls that read it, so tests
 // write it through setWaitGrace: a plain write racing a lane's read is a data
 // race. Same guard as retryDelays in internal/runner.
-var waitGrace = runx.WaitGrace
+var waitGrace atomic.Int64
 
-var waitGraceMu sync.RWMutex
-
-func getWaitGrace() time.Duration {
-	waitGraceMu.RLock()
-	defer waitGraceMu.RUnlock()
-	return waitGrace
+func init() {
+	waitGrace.Store(int64(runx.WaitGrace))
+	gitOutputMax.Store(32 << 20)
 }
 
-func setWaitGrace(d time.Duration) {
-	waitGraceMu.Lock()
-	defer waitGraceMu.Unlock()
-	waitGrace = d
-}
+func getWaitGrace() time.Duration { return time.Duration(waitGrace.Load()) }
+
+func setWaitGrace(d time.Duration) { waitGrace.Store(int64(d)) }
 
 // How long one git command may take, by what it has to do. A query answers
 // from the index or a ref; a normal command writes one; a slow one walks the
@@ -620,21 +616,11 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, extraEnv []strin
 // not fill RAM. A var so tests can shrink it; production always sees this.
 // Concurrent git calls read it, so tests write it through setGitOutputMax:
 // a plain write racing a lane's read is a data race.
-var gitOutputMax = 32 << 20
+var gitOutputMax atomic.Int64
 
-var gitOutputMaxMu sync.RWMutex
+func getGitOutputMax() int { return int(gitOutputMax.Load()) }
 
-func getGitOutputMax() int {
-	gitOutputMaxMu.RLock()
-	defer gitOutputMaxMu.RUnlock()
-	return gitOutputMax
-}
-
-func setGitOutputMax(n int) {
-	gitOutputMaxMu.Lock()
-	defer gitOutputMaxMu.Unlock()
-	gitOutputMax = n
-}
+func setGitOutputMax(n int) { gitOutputMax.Store(int64(n)) }
 
 // gitLocale pins git's messages to the C locale. Git translates its own
 // output, and the runner puts that output in the journal, in an event's Text,

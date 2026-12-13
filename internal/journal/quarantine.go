@@ -167,6 +167,15 @@ func removeQuarantineDuplicate(path string) error {
 	return safefile.SyncDir(filepath.Dir(path))
 }
 
+// groupByID groups journals by run id in walk order.
+func groupByID(all []namedJournal) map[string][]namedJournal {
+	byID := make(map[string][]namedJournal, len(all))
+	for _, j := range all {
+		byID[j.id] = append(byID[j.id], j)
+	}
+	return byID
+}
+
 // copiesByID groups every journal file under root by run id, in walk order
 // (top of root, then shards in ReadDir order). Callers with many ids to look
 // up walk once here rather than re-walking the tree per id: a prune that
@@ -175,12 +184,8 @@ func removeQuarantineDuplicate(path string) error {
 // the whole tree drops copies the walk never reached (a prune unlinks them
 // as strays, a restore leaves one behind), so callers must refuse on error.
 func copiesByID(root string) (map[string][]namedJournal, error) {
-	all, err := walkShards(root, journalsInDir)
-	byID := make(map[string][]namedJournal, len(all))
-	for _, j := range all {
-		byID[j.id] = append(byID[j.id], j)
-	}
-	return byID, err
+	all, err := walkJournals(root)
+	return groupByID(all), err
 }
 
 func quarantineCopies(runID string) ([]namedJournal, error) {
@@ -213,7 +218,7 @@ func trimQuarantine(keep int) (int, error) {
 	// recover copies the listing had already dropped. sortNewestFirst
 	// dedupes in place over its own backing, so all still holds every
 	// copy for the grouping below.
-	all, err := walkShards(prunedDir(), journalsInDir)
+	all, err := walkJournals(prunedDir())
 	if err != nil {
 		return 0, err
 	}
@@ -224,10 +229,7 @@ func trimQuarantine(keep int) (int, error) {
 	// Every copy of an evicted run goes: held dedupes by id, so
 	// unlinking only the listed copy would leave its duplicates behind,
 	// past every keep, and the next trim would count the run as held again.
-	byID := make(map[string][]namedJournal, len(all))
-	for _, j := range all {
-		byID[j.id] = append(byID[j.id], j)
-	}
+	byID := groupByID(all)
 	touched := make(map[string]struct{}, 4)
 	evicted := 0
 	for _, q := range slices.Backward(held[keep:]) {
@@ -303,24 +305,12 @@ func Pruned(runID string) bool {
 // stop, and would tell a user after a prune that a run they can still restore
 // is not quarantined.
 func listQuarantined() ([]namedJournal, error) {
-	// pruned/ itself is walked as well as its shards, by walkShards: a
-	// journal whose run id names no shard, which a hand-named run or a
-	// rearranged tree produces, is filed at the top of the directory, and a
-	// quarantine that could not see it would leave it there past every keep,
-	// which is the unbounded history Prune exists to stop, and would tell a
-	// user after a prune that a run they can still restore is not
-	// quarantined.
-	//
 	// An id is held once however many files carry it, the rule allJournals
 	// applies to runs/ and for the same reason: the keep window trims by
 	// position, so a second copy spends a slot and can push a real
 	// quarantined run out, and a user is told about a run they can restore
-	// once. sortNewestFirst applies both rules.
-	out, err := walkShards(prunedDir(), journalsInDir)
-	if err != nil {
-		return nil, err
-	}
-	return sortNewestFirst(out), nil
+	// once. allJournalsIn walks pruned/ and its shards and applies both rules.
+	return allJournalsIn(prunedDir())
 }
 
 // The two ways a restore has nothing to move. ErrNotPruned is an argument
