@@ -57,15 +57,53 @@ func sanitizeFrom(s string, idx int) string {
 	// which expands it to four.
 	var b strings.Builder
 	b.Grow(len(s))
-	b.WriteString(s[:at])
-	for _, r := range s[at:] {
-		switch {
-		case r == '\t':
-			b.WriteByte(' ')
-		case isControl(r):
-		default:
-			b.WriteRune(r)
+	runStart := 0
+	for i := at; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c <= 0x7e {
+			i++
+			continue
 		}
+		if c == '\t' {
+			if runStart < i {
+				b.WriteString(s[runStart:i])
+			}
+			b.WriteByte(' ')
+			i++
+			runStart = i
+			continue
+		}
+		if c < 0x80 {
+			// ASCII control byte other than tab: drop.
+			if runStart < i {
+				b.WriteString(s[runStart:i])
+			}
+			i++
+			runStart = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if runStart < i {
+				b.WriteString(s[runStart:i])
+			}
+			b.WriteRune(utf8.RuneError)
+			i++
+			runStart = i
+			continue
+		}
+		if isControl(r) {
+			if runStart < i {
+				b.WriteString(s[runStart:i])
+			}
+			i += size
+			runStart = i
+			continue
+		}
+		i += size
+	}
+	if runStart < len(s) {
+		b.WriteString(s[runStart:])
 	}
 	return b.String()
 }

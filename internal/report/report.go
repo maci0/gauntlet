@@ -417,7 +417,7 @@ func (r *Reporter) paint(k normalize.Kind, text string) string {
 		// exists to surface read as ordinary narration (SC 1.4.1). This is the
 		// path a screen reader and a monochrome terminal actually read, so the
 		// mark cannot live only on the dashboard.
-		return r.Pal.Red("!" + text)
+		return r.Pal.wrap2("31", "!", text)
 	default:
 		return text
 	}
