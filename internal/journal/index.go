@@ -2551,6 +2551,14 @@ func summarizeFile(runID, path string) (Summary, error) {
 		return Summary{}, scanErr
 	}
 	s.End = lastTS
+	// A journal with no dir-carrying line (empty, or crashed before its
+	// first event) folds to no dirs: name that as an empty list, not the
+	// null a nil slice marshals to. Dirs is the one Summary list field
+	// without omitempty, so every row this rebuild writes carries it, and
+	// a consumer reading dirs as []string meets one shape per field.
+	if s.Dirs == nil {
+		s.Dirs = []string{}
+	}
 	return s, nil
 }
 

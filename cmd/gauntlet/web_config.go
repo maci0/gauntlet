@@ -203,7 +203,10 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		bg := webReviewGroup{Name: g.Name}
 		for _, r := range g.Reviews {
 			if seen[r.Name] {
-				dg.Reviews = append(dg.Reviews, webReviewDoc{Name: r.Name})
+				// Name-only stub: the list fields are [] in every state,
+				// never null, as reviewDoc guarantees for a first
+				// occurrence (see the note there).
+				dg.Reviews = append(dg.Reviews, webReviewDoc{Name: r.Name, Sets: []string{}, Keywords: []string{}, Phrases: []string{}})
 			} else {
 				dg.Reviews = append(dg.Reviews, reviewDoc(r.Name))
 			}

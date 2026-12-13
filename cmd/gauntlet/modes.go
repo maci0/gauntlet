@@ -132,7 +132,16 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 			if rev.IsProject() {
 				origin = " [project]"
 			}
-			w.Printf("  %s%s\n", padded[i], origin)
+			suffix := ""
+			// A split review runs as N copies at once, not one pass:
+			// name the copies here, or the schedule reads as a single
+			// run the real loop never does. A part with no files is
+			// skipped at run time, so the copies are the plan, not a
+			// promise that every part runs.
+			if ncopies := d.split[n]; ncopies > 1 {
+				suffix = fmt.Sprintf(" (%d copies, split)", ncopies)
+			}
+			w.Printf("  %s%s%s\n", padded[i], origin, suffix)
 		}
 		w.Println()
 		// Repeat count inline: uniq builds a deduped copy just to count
