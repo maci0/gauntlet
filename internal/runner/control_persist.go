@@ -42,6 +42,10 @@ func controlText(s string) string {
 	// is. RedactEmails before Display missed it, and the journaled
 	// row then redacted a second time on restore.
 	s = normalize.RedactEmails(normalize.Display(normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s)))))
+	// The same join hides a credential name from RedactSecrets:
+	// "tok\x00en=..." reads "token=..." only once Display stripped the
+	// byte, so the secret passes below Display scrub it too.
+	s = normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s)))
 	// The cap is in code points, as every other text cap in this tree
 	// (conflictPathMax, subjectMax): a byte count dropped 600 CJK
 	// characters (1800 bytes) that this limit meant to admit.

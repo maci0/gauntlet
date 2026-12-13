@@ -224,6 +224,13 @@ func cleanReportedLine(s string, maxRunes int) string {
 		}
 		return r
 	}, s)
+	// Dropping a hidden rune joins the runes on either side of it, so an
+	// address or credential name the passes above could not see whole
+	// ("alice@<NUL>example.com", "tok<US>en=...") reads whole now. Re-run
+	// both passes on the joined text, or a second application would
+	// redact what the first persisted — the subject and the PR body are
+	// written once, from this pass.
+	s = normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s)))
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) > maxRunes {
 		s = strings.TrimSpace(normalize.Clip(s, maxRunes))

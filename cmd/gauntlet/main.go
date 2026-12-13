@@ -1694,7 +1694,10 @@ func journaledEvent(ev runner.Event) runner.Event {
 }
 
 func redactControlText(target string) string {
-	return normalize.Display(redactJournalText(runx.RedactSecrets(target)))
+	// Display last would join a credential name or address it strips a
+	// control byte out of ("tok<US>en=...", "0@<DC2>0") only after the
+	// passes ran, persisting it whole; scrub the joined text again.
+	return redactJournalText(runx.RedactSecrets(normalize.Display(redactJournalText(runx.RedactSecrets(target)))))
 }
 
 // journaledArgs is the command line as the index keeps it, for the same
