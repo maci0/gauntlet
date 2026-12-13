@@ -1705,6 +1705,13 @@ func TestAgentHuesPreferTheVendorColor(t *testing.T) {
 	if a, b := h.get(nfcName), h.get(nfdName); a != b {
 		t.Fatalf("NFC and NFD spellings of one name took different hues: %v and %v", a, b)
 	}
+	// The vendor row folds case too: "CLAUDE" is the agent whose labels
+	// ParseSpecs folds to "claude", so it takes claude's brand hue rather
+	// than a rotation slot.
+	h2 := newHueMap()
+	if got := h2.get("CLAUDE"); got != brandHues["claude"] {
+		t.Fatalf("CLAUDE got %v, want the vendor color", got)
+	}
 }
 
 // The graceful quit is a request, not an exit: the screen says it is

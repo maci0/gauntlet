@@ -525,13 +525,17 @@ func sameContent(prev Review, path string) bool {
 	if !ok {
 		return false
 	}
-	// Body strips a UTF-8 BOM, so a file that is the body plus that mark is
-	// the same text. Any other size cannot match.
-	if size != int64(len(want)) && size != int64(len(want)+len("\xef\xbb\xbf")) {
+	// Body strips a UTF-8 BOM (and decodes a UTF-16 BOM), so a file that is
+	// the body plus that mark is the same text. A UTF-16 twin is about
+	// twice the bytes, plus its BOM: admit sizes a decoding could produce
+	// and let the decoded comparison below decide, rather than refusing
+	// the twin unread.
+	if !(size == int64(len(want)) || size == int64(len(want))+int64(len("\xef\xbb\xbf")) ||
+		(size >= 2 && size <= 2*int64(len(want))+2)) {
 		return false
 	}
 	got, ok := readBounded(path, size+1)
-	return ok && stripBOM(string(got)) == want
+	return ok && decodePromptText(string(got)) == want
 }
 
 // sameFile reports whether two prompt copies are byte-identical.

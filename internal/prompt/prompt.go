@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
 
@@ -72,12 +73,12 @@ func (r Review) Body() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		text := stripBOM(string(b))
+		text := decodePromptText(string(b))
 		bundledBodyCache.Store(r.Name, text)
 		return text, nil
 	}
 	b, err := readNoFollow(r.Path)
-	return stripBOM(b), err
+	return decodePromptText(b), err
 }
 
 // Fingerprint is the stable identity of one review's effective text: the
@@ -102,6 +103,44 @@ func Fingerprint(body string) string {
 // match that extracts its description.
 func stripBOM(s string) string {
 	return strings.TrimPrefix(s, "\xef\xbb\xbf")
+}
+
+// decodePromptText returns the prompt's text in UTF-8. A leading BOM
+// declares the encoding, so it is honored rather than assumed away: UTF-8
+// BOM is stripped (stripBOM), UTF-16LE/BE BOM is decoded with the standard
+// library (unicode/utf16, paired surrogates combined, an unpaired half or
+// a dangling trailing byte becoming U+FFFD). Without this a UTF-16 file —
+// Windows Notepad's default save — reached Compose as interleaved NULs,
+// and Summary/Desc read empty because no line ever matched its prefix.
+func decodePromptText(s string) string {
+	switch {
+	case strings.HasPrefix(s, "\xff\xfe"):
+		return decodeUTF16(s[2:], false)
+	case strings.HasPrefix(s, "\xfe\xff"):
+		return decodeUTF16(s[2:], true)
+	default:
+		return stripBOM(s)
+	}
+}
+
+func decodeUTF16(s string, bigEndian bool) string {
+	n := len(s) / 2
+	if n == 0 {
+		return ""
+	}
+	u := make([]uint16, 0, n)
+	for i := 0; i+1 < len(s); i += 2 {
+		if bigEndian {
+			u = append(u, uint16(s[i])<<8|uint16(s[i+1]))
+		} else {
+			u = append(u, uint16(s[i])|uint16(s[i+1])<<8)
+		}
+	}
+	text := string(utf16.Decode(u))
+	if len(s)%2 == 1 {
+		text += "\ufffd"
+	}
+	return text
 }
 
 func descFromBody(body string) string {

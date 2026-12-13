@@ -119,7 +119,11 @@ var brandHues = map[string]lipgloss.AdaptiveColor{
 func brandHue(label string) (lipgloss.AdaptiveColor, bool) {
 	tool, _, _ := strings.Cut(label, ":")
 	tool, _, _ = strings.Cut(tool, "@")
-	c, ok := brandHues[tool]
+	// Folded the way agent names fold elsewhere (NFC, lowercase, NFC via
+	// fuzzy.FoldKey): a label built by hand as "CLAUDE" or decomposed
+	// must hit the same brand row as the folded "claude" ParseSpecs
+	// produces, not fall through to the rotation hue.
+	c, ok := brandHues[fuzzy.FoldKey(tool)]
 	return c, ok
 }
 

@@ -34,8 +34,12 @@ type Spec struct {
 
 // Label is the display and map-key form of a spec. It round-trips through
 // ParseSpecs: "tool", "tool:model", "tool@effort", "tool:model@effort".
+// The tool is rendered folded (foldName), so a Spec built by hand with an
+// unfolded spelling ("CLAUDE", "claude ") labels as the same pool entry
+// ParseSpecs would fold it to; without this the journal, cost-rate and
+// pool keys kept the raw spelling while every text lookup folded.
 func (s Spec) Label() string {
-	l := s.Tool
+	l := foldName(s.Tool)
 	if s.Model != "" {
 		l += ":" + s.Model
 	}
@@ -162,7 +166,7 @@ func takesModelDef(tool string, d Custom, custom bool) bool {
 	if custom {
 		return len(d.Model) > 0 || containsPlaceholder(d.Argv, modelPlaceholder)
 	}
-	return !noModel[tool]
+	return !noModel[foldName(tool)]
 }
 
 // effortFlags is the per-CLI flag that pins a reasoning effort. Every entry
@@ -187,7 +191,7 @@ func takesEffortDef(tool string, d Custom, custom bool) bool {
 	if custom {
 		return len(d.Effort) > 0 || containsPlaceholder(d.Argv, effortPlaceholder)
 	}
-	return effortFlags[tool] != ""
+	return effortFlags[foldName(tool)] != ""
 }
 
 func containsPlaceholder(argv []string, want string) bool {
@@ -196,7 +200,7 @@ func containsPlaceholder(argv []string, want string) bool {
 
 // IsOptIn reports whether the agent must be named explicitly to be used.
 func IsOptIn(tool string) bool {
-	if optIn[tool] {
+	if optIn[foldName(tool)] {
 		return true
 	}
 	if d, ok := CustomDef(tool); ok {
@@ -210,7 +214,7 @@ func IsOptIn(tool string) bool {
 // builtin optIn table still wins for a tool with no definition, exactly as
 // IsOptIn's does.
 func isOptInDef(tool string, d Custom, custom bool) bool {
-	if optIn[tool] {
+	if optIn[foldName(tool)] {
 		return true
 	}
 	return custom && d.OptIn
@@ -229,7 +233,10 @@ func binaryOfDef(tool string, d Custom, custom bool) (bin string, ok bool) {
 		}
 		return bin, true
 	}
-	return tool, false
+	// Folded, so Binary("CLAUDE") is the executable "claude", not the raw
+	// spelling: a hand-built Spec's tool is the same identity ParseSpecs
+	// folds (see Label).
+	return foldName(tool), false
 }
 
 // Empty PATH slots and "." mean cwd, and relative slots mean $CWD/<slot>:
@@ -626,6 +633,14 @@ func validateSpecDef(spec Spec, def Custom, custom bool) error {
 
 // BuildCmd returns the argv that runs one prompt headlessly through spec.
 func BuildCmd(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
+	// Canonicalize the tool the way ParseSpecs does (foldName: trim, NFC,
+	// lowercase, NFC). A Spec is a plain struct a caller can build directly
+	// (the runner's Config.Agents is one); without this a hand-built
+	// Spec{Tool: "CLAUDE"} passed CustomDef's folded lookup, then missed
+	// every raw-keyed table below (noModel, effortFlags, streamFlags,
+	// subcommand, and buildBuiltin's switch) and was refused as unknown,
+	// while the same name parsed from text launched fine.
+	spec.Tool = foldName(spec.Tool)
 	def, custom := CustomDef(spec.Tool)
 	if err := validateSpecDef(spec, def, custom); err != nil {
 		return nil, err
@@ -961,7 +976,7 @@ func openCodeV2(parent context.Context, binary, dir string) (bool, error) {
 // flagInsertAt is where output and session flags go: directly after the
 // executable, or after its subcommand when the CLI takes one.
 func flagInsertAt(tool string) int {
-	if _, sub := subcommand[tool]; sub {
+	if _, sub := subcommand[foldName(tool)]; sub {
 		return 2
 	}
 	return 1
