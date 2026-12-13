@@ -123,6 +123,15 @@ func FuzzRedactSecrets(f *testing.F) {
 		if got, want := redactUserinfo(in), userinfoRe.ReplaceAllString(in, "$1"); got != want {
 			t.Fatalf("redactUserinfo(%q) = %q, want %q (userinfoRe)", in, got, want)
 		}
+		if got, want := redactFlag(in), replaceSubmatch(in, secretFlagRe); got != want {
+			t.Fatalf("redactFlag(%q) = %q, want %q (secretFlagRe)", in, got, want)
+		}
+		if got, want := redactAssign(in), replaceAssign(in); got != want {
+			t.Fatalf("redactAssign(%q) = %q, want %q (secretAssignRe)", in, got, want)
+		}
+		if got, want := redactAuth(in), replaceSubmatch(in, secretAuthRe); got != want {
+			t.Fatalf("redactAuth(%q) = %q, want %q (secretAuthRe)", in, got, want)
+		}
 		if got, want := redactSecretPrefix(in), secretPrefixRe.ReplaceAllString(in, Redacted); got != want {
 			t.Fatalf("redactSecretPrefix(%q) = %q, want %q (secretPrefixRe)", in, got, want)
 		}

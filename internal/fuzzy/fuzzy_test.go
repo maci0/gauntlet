@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/collate"
@@ -222,8 +223,8 @@ func foldRunes(s string) []rune {
 }
 
 func editDistance(a, b string) int {
-	var prevArr, curArr [32]int
-	d, _, _ := editDistanceFoldedWithin(foldRunes(a), foldRunes(b), prevArr[:], curArr[:], maxInt)
+	var dpArr [64]int
+	d, _ := editDistanceFoldedWithin(foldRunes(a), foldRunes(b), dpArr[:], maxInt)
 	return d
 }
 
@@ -926,6 +927,70 @@ func TestIsASCII(t *testing.T) {
 	for _, c := range cases {
 		if got := IsASCII(c.in); got != c.want {
 			t.Errorf("IsASCII(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+	// Verify SWAR 8-byte, 4-byte, and overlapping tail checks at every length and position.
+	for n := 0; n <= 33; n++ {
+		buf := make([]byte, n)
+		for i := range buf {
+			buf[i] = 'a'
+		}
+		if !IsASCII(string(buf)) {
+			t.Fatalf("IsASCII(len=%d all ASCII) = false, want true", n)
+		}
+		for pos := 0; pos < n; pos++ {
+			buf[pos] = 0x80
+			if IsASCII(string(buf)) {
+				t.Fatalf("IsASCII(len=%d non-ASCII at %d) = true, want false", n, pos)
+			}
+			buf[pos] = 'a'
+		}
+	}
+}
+
+func TestLatinTablesMatchReference(t *testing.T) {
+	for r := rune(0x80); r <= 0x17f; r++ {
+		s := string(r)
+		if got, want := Fold(s), string(foldRuneSlow(r)); got != want {
+			t.Errorf("Fold(%U) = %q, want %q", r, got, want)
+		}
+		// Reference SearchFold: NFD, strip Mn, foldRuneSlow.
+		decomposed := norm.NFD.String(s)
+		var b strings.Builder
+		for _, dr := range decomposed {
+			if !unicode.Is(unicode.Mn, dr) {
+				b.WriteRune(foldRuneSlow(dr))
+			}
+		}
+		if got, want := SearchFold(s), b.String(); got != want {
+			t.Errorf("SearchFold(%U) = %q, want %q", r, got, want)
+		}
+		// Also verify idempotence and 0-alloc unchanged path.
+		if got := SearchFold(b.String()); got != b.String() {
+			t.Errorf("SearchFold not idempotent on %U: %q -> %q", r, b.String(), got)
+		}
+	}
+}
+
+func TestEditDistanceASCIIWithinMatchesRune(t *testing.T) {
+	pairs := [][2]string{
+		{"", ""},
+		{"a", ""},
+		{"abc", "ABC"},
+		{"secreview", "sec-review"},
+		{"code-reveiw", "code-review"},
+		{"kitten", "sitting"},
+		{"zzzzzz", "standard"},
+		{"a11y-review", "API-REVIEW"},
+	}
+	var dp1, dp2 [64]int
+	for _, p := range pairs {
+		for _, bound := range []int{0, 1, 2, 3, 4, 10, maxInt} {
+			da, _ := editDistanceASCIIWithin(p[0], p[1], dp1[:], bound)
+			dr, _ := editDistanceFoldedWithin(foldRunes(p[0]), foldRunes(p[1]), dp2[:], bound)
+			if (da < bound) != (dr < bound) || (da < bound && da != dr) {
+				t.Errorf("pair (%q, %q) bound=%d: ASCII=%d, rune=%d", p[0], p[1], bound, da, dr)
+			}
 		}
 	}
 }

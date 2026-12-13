@@ -56,20 +56,20 @@ func chart(vals []float64, w, h int) string {
 	cellBytes := max(len(glyphs[0][1]), 1)
 	var b strings.Builder
 	b.Grow(h*(w*cellBytes+1) - 1)
-	var levelsBuf [256]float64
+	var dotsBuf [256]int
 	var stepsBuf [256]uint8
-	levels, steps := prepareChartCols(vals, w, h, levelsBuf[:], stepsBuf[:])
+	dots, steps := prepareChartCols(vals, w, h, dotsBuf[:], stepsBuf[:])
 	dotH := h * 4
 	for cy := range h {
 		if cy > 0 {
 			b.WriteByte('\n')
 		}
-		writeChartRow(&b, glyphs, levels, steps, w, float64(dotH-cy*4), cy == h-1)
+		writeChartRow(&b, glyphs, dots, steps, w, dotH-(cy+1)*4, cy == h-1)
 	}
 	return b.String()
 }
 
-func prepareChartCols(vals []float64, w, h int, levelsBuf []float64, stepsBuf []uint8) ([]float64, []uint8) {
+func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8) ([]int, []uint8) {
 	vs := vals
 	if len(vs) > w {
 		vs = vs[len(vs)-w:]
@@ -83,75 +83,132 @@ func prepareChartCols(vals []float64, w, h int, levelsBuf []float64, stepsBuf []
 	if peak <= 0 {
 		peak = 1
 	}
-	var levels []float64
+	var dots []int
 	var steps []uint8
-	if w <= len(levelsBuf) {
-		levels = levelsBuf[:w]
+	if w <= len(dotsBuf) {
+		dots = dotsBuf[:w]
 		steps = stepsBuf[:w]
-		clear(levels)
+		clear(dots)
 		clear(steps)
 	} else {
-		levels = make([]float64, w)
+		dots = make([]int, w)
 		steps = make([]uint8, w)
 	}
 	off := w - len(vs)
-	dotH := float64(h * 4)
+	dotHInt := h * 4
+	dotH := float64(dotHInt)
 	for cx := off; cx < w; cx++ {
-		sample := cleanSample(vs[cx-off])
-		frac := clamp01(sample / peak)
-		levels[cx] = frac * dotH
+		v := vs[cx-off]
+		if !(v > 0) || v > peak {
+			continue
+		}
+		frac := v / peak
 		steps[cx] = uint8(heatIndex(frac))
+		lvl := frac * dotH
+		if lvl >= dotH {
+			dots[cx] = dotHInt
+			continue
+		}
+		if lvl > 0 {
+			bandBottom := (int(lvl) / 4) * 4
+			rem := float64(bandBottom+4) - lvl
+			var lit int
+			switch {
+			case rem > 3.0:
+				lit = 0
+			case rem > 2.0:
+				lit = 1
+			case rem > 1.0:
+				lit = 2
+			case rem > 0.0:
+				lit = 3
+			default:
+				lit = 4
+			}
+			dots[cx] = bandBottom + lit
+		}
 	}
-	return levels, steps
+	return dots, steps
 }
 
-func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][5]string, levels []float64, steps []uint8, w int, rowBase float64, isBottom bool) {
-	levels = levels[:w]
+func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][5]string, dots []int, steps []uint8, w, rowBottom int, isBottom bool) {
+	dots = dots[:w]
 	steps = steps[:w]
-	rowBottom := rowBase - 4
+	var buf [512]byte
+	pos := 0
 	if isBottom {
 		empty := glyphs[len(heatSteps)][1]
-		for cx, lvl := range levels {
-			var lit int
-			if lvl >= rowBase {
-				lit = 4
-			} else if lvl <= rowBottom {
-				out.WriteString(empty)
-				continue
+		for cx, d := range dots {
+			var g string
+			lit := d - rowBottom
+			if lit <= 0 {
+				g = empty
 			} else {
-				lit = 4 - int(math.Ceil(rowBase-lvl))
-				if lit <= 0 {
-					out.WriteString(empty)
+				if lit > 4 {
+					lit = 4
+				}
+				g = glyphs[steps[cx]][lit]
+			}
+			if pos+len(g) > len(buf) {
+				if pos > 0 {
+					out.Write(buf[:pos])
+					pos = 0
+				}
+				if len(g) > len(buf) {
+					out.WriteString(g)
 					continue
 				}
 			}
-			out.WriteString(glyphs[steps[cx]][lit])
+			if len(g) == 3 {
+				buf[pos] = g[0]
+				buf[pos+1] = g[1]
+				buf[pos+2] = g[2]
+				pos += 3
+			} else {
+				pos += copy(buf[pos:], g)
+			}
+		}
+		if pos > 0 {
+			out.Write(buf[:pos])
 		}
 		return
 	}
-	spaceRun := 0
-	for cx, lvl := range levels {
-		var lit int
-		if lvl >= rowBase {
-			lit = 4
-		} else if lvl <= rowBottom {
-			spaceRun++
+	for cx, d := range dots {
+		lit := d - rowBottom
+		if lit <= 0 {
+			if pos == len(buf) {
+				out.Write(buf[:pos])
+				pos = 0
+			}
+			buf[pos] = ' '
+			pos++
 			continue
-		} else {
-			lit = 4 - int(math.Ceil(rowBase-lvl))
-			if lit <= 0 {
-				spaceRun++
+		}
+		if lit > 4 {
+			lit = 4
+		}
+		g := glyphs[steps[cx]][lit]
+		if pos+len(g) > len(buf) {
+			if pos > 0 {
+				out.Write(buf[:pos])
+				pos = 0
+			}
+			if len(g) > len(buf) {
+				out.WriteString(g)
 				continue
 			}
 		}
-		if spaceRun > 0 {
-			out.WriteString(spaces(spaceRun))
-			spaceRun = 0
+		if len(g) == 3 {
+			buf[pos] = g[0]
+			buf[pos+1] = g[1]
+			buf[pos+2] = g[2]
+			pos += 3
+		} else {
+			pos += copy(buf[pos:], g)
 		}
-		out.WriteString(glyphs[steps[cx]][lit])
 	}
-	if spaceRun > 0 {
-		out.WriteString(spaces(spaceRun))
+	if pos > 0 {
+		out.Write(buf[:pos])
 	}
 }
 
@@ -174,13 +231,13 @@ func writeChartPanelRows(out *strings.Builder, f *frameParts, vals []float64, in
 		return limit
 	}
 	glyphs := chartGlyphTable()
-	var levelsBuf [256]float64
+	var dotsBuf [256]int
 	var stepsBuf [256]uint8
-	levels, steps := prepareChartCols(vals, innerW, innerH, levelsBuf[:], stepsBuf[:])
+	dots, steps := prepareChartCols(vals, innerW, innerH, dotsBuf[:], stepsBuf[:])
 	dotH := innerH * 4
 	for cy := range limit {
 		out.WriteString(f.left)
-		writeChartRow(out, glyphs, levels, steps, innerW, float64(dotH-cy*4), cy == innerH-1)
+		writeChartRow(out, glyphs, dots, steps, innerW, dotH-(cy+1)*4, cy == innerH-1)
 		out.WriteString(f.right)
 		out.WriteByte('\n')
 	}
@@ -220,27 +277,80 @@ func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
 	b.Grow(limit * cellBytes)
 	empty := glyphs[len(heatSteps)][1]
 	pad := min(off, limit)
+	var buf [512]byte
+	pos := 0
 	for range pad {
-		b.WriteString(empty)
-	}
-	for cx := pad; cx < limit; cx++ {
-		sample := cleanSample(vs[cx-off])
-		if sample <= 0 {
-			b.WriteString(empty)
-			continue
-		}
-		frac := clamp01(sample / peak)
-		var lit int
-		if frac >= 1.0 {
-			lit = 4
-		} else {
-			lit = 4 - int(math.Ceil(4.0-frac*4.0))
-			if lit <= 0 {
+		if pos+len(empty) > len(buf) {
+			if pos > 0 {
+				b.Write(buf[:pos])
+				pos = 0
+			}
+			if len(empty) > len(buf) {
 				b.WriteString(empty)
 				continue
 			}
 		}
-		b.WriteString(glyphs[heatIndex(frac)][lit])
+		if len(empty) == 3 {
+			buf[pos] = empty[0]
+			buf[pos+1] = empty[1]
+			buf[pos+2] = empty[2]
+			pos += 3
+		} else {
+			pos += copy(buf[pos:], empty)
+		}
+	}
+	for cx := pad; cx < limit; cx++ {
+		v := vs[cx-off]
+		var g string
+		if !(v > 0) || v > peak {
+			g = empty
+		} else {
+			frac := v / peak
+			var lit int
+			if frac >= 1.0 {
+				lit = 4
+			} else {
+				rem := 4.0 - frac*4.0
+				switch {
+				case rem > 3.0:
+					lit = 0
+				case rem > 2.0:
+					lit = 1
+				case rem > 1.0:
+					lit = 2
+				case rem > 0.0:
+					lit = 3
+				default:
+					lit = 4
+				}
+			}
+			if lit <= 0 {
+				g = empty
+			} else {
+				g = glyphs[heatIndex(frac)][lit]
+			}
+		}
+		if pos+len(g) > len(buf) {
+			if pos > 0 {
+				b.Write(buf[:pos])
+				pos = 0
+			}
+			if len(g) > len(buf) {
+				b.WriteString(g)
+				continue
+			}
+		}
+		if len(g) == 3 {
+			buf[pos] = g[0]
+			buf[pos+1] = g[1]
+			buf[pos+2] = g[2]
+			pos += 3
+		} else {
+			pos += copy(buf[pos:], g)
+		}
+	}
+	if pos > 0 {
+		b.Write(buf[:pos])
 	}
 }
 

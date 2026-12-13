@@ -205,15 +205,16 @@ type laneState struct {
 	// to laneOrd, so renderLanes reads the sanitized form back instead
 	// of re-running Sanitize(trim) per lane per frame; a test that
 	// rewrites laneOrd in place misses on labelRaw and re-sanitizes.
-	labelRaw string
-	label    string
-	review   string
-	start    time.Time
-	done     int
-	failed   int
-	tokens   int       // finished reviews only
-	lines    []float64 // output lines per second, newest last
-	pending  float64
+	labelRaw   string
+	label      string
+	labelASCII bool
+	review     string
+	start      time.Time
+	done       int
+	failed     int
+	tokens     int       // finished reviews only
+	lines      []float64 // output lines per second, newest last
+	pending    float64
 	// lineRate is the last sampled output rate, the figure the lane's
 	// sparkline draws. A sparkline is a shape, so the number beside it is
 	// what says the same thing in text (SC 1.1.1); it stays zero for a lane
@@ -249,21 +250,23 @@ const (
 	feedFilters                   // count, for cycling
 )
 
+const signalKindMask uint16 = 1<<normalize.Error |
+	1<<normalize.Result |
+	1<<normalize.DiffAdd |
+	1<<normalize.DiffDel |
+	1<<normalize.DiffMeta
+
+func isSignalKind(k normalize.Kind) bool {
+	return k < 16 && (signalKindMask&(1<<k)) != 0
+}
+
 // keep reports whether a line survives the current filter.
 func (f feedFilter) keep(l feedLine) bool {
 	return f.keepKind(l.kind)
 }
 
 func (f feedFilter) keepKind(k normalize.Kind) bool {
-	if f == feedAll {
-		return true
-	}
-	switch k {
-	case normalize.Error, normalize.Result,
-		normalize.DiffAdd, normalize.DiffDel, normalize.DiffMeta:
-		return true
-	}
-	return false
+	return f == feedAll || isSignalKind(k)
 }
 
 func (f feedFilter) label() string {
