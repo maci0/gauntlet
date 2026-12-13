@@ -157,10 +157,12 @@ type picker struct {
 	enterBlocked bool
 
 	// boundMsg is set when a press cannot do what it asks: +/- at the
-	// concurrency ceiling, where the meter is already full, or a on the run
-	// pane, which holds switches rather than a selection to take. Either
-	// press looked dead, indistinguishable from a hung key. The status line
-	// names what stopped it, until any other key takes it back, the way
+	// concurrency ceiling, where the meter is already full, +/- under
+	// stacked PRs, which own the count, a space or arrow on a row that
+	// cannot apply yet, or a on the run pane, which holds switches rather
+	// than a selection to take. Either press looked dead,
+	// indistinguishable from a hung key. The status line names what
+	// stopped it, until any other key takes it back, the way
 	// enterBlocked is taken back.
 	boundMsg string
 
@@ -518,10 +520,18 @@ func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// nothing to run on, so + stops where the pane's own toggle
 			// stops.
 			p.stepConcurrency(+1)
+		} else {
+			// Stacked PRs own the count, so the legend drops +/- and the
+			// row draws dim: a press anyway (the reviews pane taught it)
+			// must say whose it is instead of looking dead, the way the
+			// web jobs stepper names the same owner on its status line.
+			p.boundMsg = "concurrency is off with stacked PRs: turn those off to change it"
 		}
 	case "-", "_":
 		if !p.stacked() {
 			p.stepConcurrency(-1)
+		} else {
+			p.boundMsg = "concurrency is off with stacked PRs: turn those off to change it"
 		}
 	}
 	// A key that is neither of the two the arm waits for takes it back, so an
@@ -850,6 +860,12 @@ func (p *picker) stepConcurrency(d int) {
 func (p *picker) adjust(d int) {
 	o := &p.opts[p.cursor[paneOptions]]
 	if p.optionDisabled(o) {
+		// The arrow is the run pane's change key, so a press on a row
+		// that cannot apply yet must name why, not answer nothing: the
+		// hint line already says it for the cursor row, and this is the
+		// press that asked. boundMsg outranks the hint until the next
+		// key, the way a +/- at its bound does.
+		p.boundMsg = p.inertReason(o)
 		return
 	}
 	switch o.kind {
@@ -895,6 +911,7 @@ func (p *picker) toggle() {
 	case paneOptions:
 		o := &p.opts[p.cursor[paneOptions]]
 		if p.optionDisabled(o) {
+			p.boundMsg = p.inertReason(o)
 			return
 		}
 		switch o.kind {
@@ -1231,6 +1248,24 @@ func (p *picker) inertNote(o *option) string {
 		return " (commit off)"
 	}
 	return ""
+}
+
+// inertReason is why a disabled run-pane row cannot apply right now, in a
+// full sentence for the status line: the same words hint() carries for the
+// cursor row, so a press on the row and the row's own hint agree. It is
+// only asked of a row optionDisabled already holds, so the fallthrough is
+// unreachable; it still answers with the row's label rather than nothing.
+func (p *picker) inertReason(o *option) string {
+	switch {
+	case p.optionInert(o):
+		return "stacked PRs own this; turn that off to change it"
+	case o.flag == "--suggest-agent" && !p.suggest:
+		return "suggest is off; tick suggest in reviews to choose who suggests"
+	case o.flag == "--merge-into" && !p.committing():
+		return "commits are off; turn on commit or push to choose a merge target"
+	default:
+		return o.label + " cannot apply right now"
+	}
 }
 
 // committing reports whether the composed run produces commits at all, which

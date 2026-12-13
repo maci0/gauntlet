@@ -268,8 +268,10 @@ func (p *picker) hint() string {
 	switch p.focus {
 	case paneOptions:
 		o := p.opts[p.cursor[paneOptions]]
-		if p.optionInert(&o) {
-			return "stacked PRs own this; turn that off to change it"
+		if p.optionDisabled(&o) {
+			// One sentence for both the hint and a press on the row
+			// (inertReason), so the two cannot drift apart.
+			return p.inertReason(&o)
 		}
 		if o.flag == "--suggest-agent" {
 			switch {

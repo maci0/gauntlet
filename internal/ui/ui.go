@@ -325,6 +325,11 @@ type model struct {
 	reloading    bool
 	quitArmed    bool // q/esc was pressed once; a second press stops the run
 	rerunArmed   bool // r was pressed; y starts the same command again, n declines
+	// deadMsg answers a press whose handler this run was never given
+	// (r with no OnRerun): the footer and help drop such a key, so
+	// without a line the press looked dead. Header stateLabel carries
+	// it until the next key, the way the launcher's boundMsg does.
+	deadMsg string
 
 	loop   int
 	counts map[string]int
@@ -639,6 +644,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		key := msg.String()
+		// Any other key takes a dead-key answer back, the way the
+		// launcher's boundMsg goes: the line answers its own press only.
+		m.deadMsg = ""
 		// The rerun ask owns the screen the way the help overlay does: a key
 		// that also pauses or stops would answer a question the reader has
 		// not decided. y starts the same command again, n and esc decline,
@@ -738,6 +746,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.cfg.OnRerun != nil {
 					m.quitArmed = false
 					m.rerunArmed = true
+				} else {
+					m.deadMsg = "r: this run cannot be run again"
 				}
 			case "m":
 				// The fallback still repaints on the ten-per-second tick:
@@ -791,10 +801,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.helpScroll = 0
 		case "r":
 			// One press asks. The same command starts again only on y, so a
-			// stray r cannot stop the reviews that are running.
+			// stray r cannot stop the reviews that are running. With no
+			// rerun wired the press answers why on the header instead of
+			// looking dead: the footer and help already drop the key.
 			if m.cfg.OnRerun != nil {
 				m.quitArmed = false
 				m.rerunArmed = true
+			} else {
+				m.deadMsg = "r: this run cannot be run again"
 			}
 		}
 	}

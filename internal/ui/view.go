@@ -292,6 +292,11 @@ func (m *model) stateLabel() (string, paletteStyle) {
 		// the one that has to be pressed a second time, which the launcher's
 		// own armed line says in as many words.
 		return "● q AGAIN TO STOP", paletteBad
+	case m.deadMsg != "":
+		// A press with no handler (r on a run that cannot rerun): the
+		// answer lives on the header for one keystroke, next to the
+		// state it changes nothing about.
+		return "● " + m.deadMsg, paletteWarn
 	case m.done:
 		return "● DONE", paletteDim
 	case m.finishing:
