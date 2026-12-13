@@ -156,6 +156,12 @@ type picker struct {
 	// takes it back, the way an armed quit is taken back.
 	enterBlocked bool
 
+	// boundMsg is set when +/- cannot move concurrency: at the ceiling the
+	// meter is already full, so the press looked dead and indistinguishable
+	// from a hung key. The status line names the bound that stopped it, until
+	// any other key takes it back, the way enterBlocked is taken back.
+	boundMsg string
+
 	suggest  bool            // let an agent pick the reviews instead
 	filter   string          // narrows the review tree by name or description
 	typing   bool            // keys are going into the filter, not the panes
@@ -383,6 +389,7 @@ func (p *picker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (p *picker) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	p.boundMsg = ""
 	if p.help {
 		// Same overlay contract as the dashboard: q/esc close help, they do
 		// not leave the launcher. h stays a navigation key here.
@@ -821,7 +828,12 @@ func (p *picker) expand(open bool) {
 // moves the count comes through here, so none of them can step past M.
 func (p *picker) stepConcurrency(d int) {
 	o := p.concurrency()
-	o.n = min(max(1, o.n+d), max(p.cfg.CPUs, 1))
+	next := min(max(1, o.n+d), max(p.cfg.CPUs, 1))
+	if next == o.n {
+		p.boundMsg = fmt.Sprintf("concurrency already at %d", o.n)
+		return
+	}
+	o.n = next
 }
 
 func (p *picker) adjust(d int) {

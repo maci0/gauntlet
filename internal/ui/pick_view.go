@@ -355,6 +355,9 @@ func (p *picker) renderStatus() string {
 				fmt.Sprintf("⚠ cannot start yet: %s", why)), p.w)
 		}
 	}
+	if p.boundMsg != "" {
+		return clipEllipsis(renderPalette(paletteWarn, "⚠ "+p.boundMsg), p.w)
+	}
 	if p.typing {
 		// A reason the run cannot start outranks the filter line: it is what
 		// makes enter dead, and it does not stop being true because the reader

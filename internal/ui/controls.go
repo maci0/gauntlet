@@ -57,6 +57,11 @@ type controlPanel struct {
 	pageScroll                int
 	detailRowID               string
 	feedback                  string
+	// confirm is a destructive action awaiting a second enter: reset and
+	// agent-remove discard operator state, so the menu press that would
+	// dispatch them only asks, and enter again acts. Any other key
+	// declines and says so.
+	confirm *controlChoice
 }
 
 type controlChoice struct {
@@ -166,7 +171,7 @@ func (m *model) submitControl(cmd runner.ControlCommand) tea.Cmd {
 		p.input, p.menu = nil, nil
 		p.revision++
 		p.pending = true
-		p.feedback = "Applying " + normalize.Display(cmd.Action) + "…"
+		p.feedback = "Applying " + controlActionLabel(cmd.Action) + "…"
 		dir, apply, read := m.controlDir(), m.cfg.Control, m.cfg.Controls
 		return func() tea.Msg {
 			err := apply(dir, cmd)
@@ -350,6 +355,24 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return true, nil
 	}
+	// A pending confirmation owns the next key: enter acts on the
+	// stored choice, ctrl+c declines and closes (its usual job), and
+	// any other key declines without acting.
+	if p.confirm != nil {
+		choice := *p.confirm
+		p.confirm = nil
+		switch key {
+		case "enter":
+			return true, m.dispatchControl(choice)
+		case "ctrl+c":
+			p.feedback = controlActionLabel(choice.Action) + " cancelled"
+			p.open = false
+			return false, nil
+		default:
+			p.feedback = controlActionLabel(choice.Action) + " cancelled"
+			return true, nil
+		}
+	}
 	switch key {
 	case "[":
 		return true, m.switchControlDir(-1)
@@ -399,6 +422,8 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		if p.tab == controlReviews {
 			p.reviewSets = !p.reviewSets
 			p.cursor, p.query = 0, ""
+		} else {
+			p.feedback = "g toggles review sets: use the Reviews tab"
 		}
 	case "tab", "right":
 		p.switchTab((p.tab + 1) % controlTabCount)
@@ -416,6 +441,8 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 				p.detailRowID = row.ID
 				p.showPage("Row details", controlDetails(p.tab, row))
 			}
+		} else {
+			p.feedback = "Select a row first"
 		}
 	case "H":
 		p.showPage(controlHistoryPage, p.snapshot.History)
@@ -423,10 +450,14 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		row := p.selected()
 		if menu := p.choices(row); len(menu) > 0 {
 			p.menu, p.menuCursor, p.menuLabel = menu, 0, controlRowLabel(row)
+		} else {
+			p.feedback = "Select a row first"
 		}
 	case "f":
 		if p.tab == controlWorkers {
 			m.selectFeedLane(p.selected())
+		} else {
+			p.feedback = "f follows a worker's feed: use the Workers tab"
 		}
 	case " ", "p", "+", "=", "-", "s", "l", "d", "a":
 		return true, m.controlShortcut(key)
@@ -465,7 +496,27 @@ func (p *controlPanel) refreshRowDetails() {
 	p.pageScroll = scroll
 }
 
+// controlConfirmable reports whether an action discards operator
+// state and so asks before it acts: reset restores every setting and
+// pool to its starting state, agent-remove drops the agent for good.
+// Dispatching either on the same enter that opens a harmless action
+// loses work to one stray press; the second enter is the click's
+// confirmation.
+func controlConfirmable(action string) bool {
+	return action == "reset" || action == "agent-remove"
+}
+
 func (m *model) chooseControl(choice controlChoice) tea.Cmd {
+	if controlConfirmable(choice.Action) {
+		m.controls.confirm = &choice
+		m.controls.menu = nil
+		m.controls.feedback = controlActionLabel(choice.Action) + ": press enter again to confirm, any other key cancels"
+		return nil
+	}
+	return m.dispatchControl(choice)
+}
+
+func (m *model) dispatchControl(choice controlChoice) tea.Cmd {
 	if choice.prompt != "" {
 		m.controls.input = &choice
 		m.controls.value = choice.Value
@@ -611,6 +662,7 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 		if row := p.selected(); key == "p" && row.ID != "" {
 			return m.chooseControl(controlOption("group-pause", row.ID, "Duration (blank for indefinite)"))
 		}
+		p.feedback = "Review sets take p only here: enter opens the full menu"
 		return nil
 	}
 	if key == "a" && p.tab == controlAgents {
@@ -618,6 +670,7 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 	}
 	row := p.selected()
 	if row.ID == "" && p.tab != controlWorkers && p.tab != controlSettings {
+		p.feedback = "Select a row first"
 		return nil
 	}
 	prefix := [controlTabCount]string{"review-", "agent-", "worker-", ""}[p.tab]
@@ -638,14 +691,20 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 			case "true", "false":
 				return m.submitControl(runner.ControlCommand{Action: row.ID, Target: row.ID, Value: strconv.FormatBool(row.State == "false")})
 			}
-			key = "p"
+			p.feedback = "space toggles a true/false setting: use enter for this one"
+			return nil
 		case controlWorkers:
+			if row.ID != "" {
+				p.feedback = "space does nothing for a worker: p pauses or resumes it"
+				return nil
+			}
 			key = "p"
 		}
 	}
 	switch key {
 	case "p":
-		if p.tab == controlWorkers && row.ID == "" {
+		if p.tab == controlWorkers && row.ID == "" && p.jobs == 0 {
+			p.feedback = "Select a row first"
 			return nil
 		}
 		target, action := row.ID, prefix+"pause"
@@ -685,6 +744,8 @@ func (m *model) controlShortcut(key string) tea.Cmd {
 		p.feedback = "l sets an agent limit: use the Agents tab"
 	case "d":
 		p.feedback = "d drains an agent or worker: use the Agents or Workers tab"
+	case "+", "=", "-":
+		p.feedback = "+/- adjusts weight here; on Settings it adjusts jobs"
 	}
 	return nil
 }
@@ -700,6 +761,7 @@ func (m *model) adjustControl(row runner.ControlRow, increase bool) tea.Cmd {
 		cmd = controlOption("agent-weight", row.ID, "").ControlCommand
 	case controlWorkers, controlSettings:
 		if p.tab == controlSettings && row.ID != "jobs" {
+			p.feedback = "+/- adjusts jobs on Settings: select the jobs row"
 			return nil
 		}
 		var known bool

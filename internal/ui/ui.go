@@ -608,7 +608,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.input, p.value = msg.input, msg.value
 			}
 		} else {
-			p.feedback = normalize.Display(msg.command.Action) + " applied"
+			p.feedback = controlActionLabel(msg.command.Action) + " applied"
 			if msg.command.Action == "jobs" {
 				p.jobs, _ = strconv.Atoi(msg.command.Value)
 			}

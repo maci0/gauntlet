@@ -156,7 +156,12 @@ func TestControlsContextAndFeedback(t *testing.T) {
 	controlPress(m, "quiet-nights")
 	controlApply(t, m, controlPress(m, "enter"))
 	controlApply(t, m, controlMenu(t, m, "copy-command"))
-	pending := controlMenu(t, m, "reset")
+	// Reset asks first now: the menu press arms the confirmation, and
+	// the enter that follows it is the one that dispatches.
+	if cmd := controlMenu(t, m, "reset"); cmd != nil {
+		t.Fatal("reset dispatched without confirmation")
+	}
+	pending := controlPress(m, "enter")
 	m.Update(eventMsg(runner.Event{Kind: runner.EvOutput, Text: "still collecting"}))
 	if len(m.feed) != 1 || !m.controls.pending || len(got) != 7 {
 		t.Fatalf("pending command blocked output or ran synchronously: %+v", got)
@@ -512,7 +517,7 @@ func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
 		controlApply(t, m, controlPress(m, "enter"))
 		row := r.Controls().Agents[0]
 		if strings.Contains(row.Detail, "0/3 consecutive failures") != (value == "3") ||
-			m.controls.feedback != "agent-failure-threshold applied" {
+			m.controls.feedback != "failure threshold applied" {
 			t.Fatalf("unexpected threshold or feedback for %s: %+v, %s", value, row, m.controls.feedback)
 		}
 	}

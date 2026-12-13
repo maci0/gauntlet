@@ -25,6 +25,7 @@ var controlHelp = []string{
 	"l: agent limit   d: drain an agent or worker   a: add an agent",
 	"f: show selected worker's feed   Dashboard Esc at live edge: all lanes",
 	"Settings actions include finish loop, save preset, copy command and reset.",
+	"Reset and remove agent ask first: press enter again to confirm.",
 	"Ctrl+C: dashboard stop   q/r from the list: dashboard quit/rerun",
 }
 
