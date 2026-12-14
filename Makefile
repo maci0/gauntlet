@@ -241,11 +241,11 @@ GOTAGS  := $(if $(TAGS),-tags $(TAGS),)
 GO_VERSION := 1.27.5
 
 # Scripts job pins, matching .github/workflows/ci.yml (TestScriptsToolPinsMatchCI).
-RUFF_VERSION := 0.16.4
-TY_VERSION := 1.3.0
+RUFF_VERSION := 0.17.7
+TY_VERSION := 1.4.0
 RICH_VERSION := 15.0.0
 YAMLLINT_VERSION := 1.38.0
-UV_VERSION := 0.12.6
+UV_VERSION := 0.13.15
 # The lint tools that are not installed by uvx: shellcheck and node are PATH
 # binaries, because those are the copies the Ubuntu runner already carries
 # and pinning them here is a record of what CI runs, not something the job
