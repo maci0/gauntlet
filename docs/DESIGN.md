@@ -1,6 +1,6 @@
 # gauntlet design
 
-The Go implementation of gauntlet: run 71 specialized review prompts through installed
+The Go implementation of gauntlet: run 73 specialized review prompts through installed
 AI coding agents, which apply fixes directly to the working tree.
 
 Reviews run sequentially in place, in parallel lane worktrees with serialized
@@ -838,6 +838,15 @@ existing scores and thresholds. The preview, additive manual repeats and
   packaging and build/deployment wiring, while Kubernetes needs its own files.
   Multi-file source justifies architecture and implementation design. Source
   justifies the general code-quality reviews; prose justifies slop-review.
+- **Perceived performance.** UI components, terminal and desktop frameworks,
+  browser DOM code, native views and game input give strong evidence for
+  responsiveness. Client routing and UI query hooks also suggest prefetching.
+  Explicit prefetch APIs carry strong weight even in a shared data module.
+  Fetch, paging and local storage calls need an interactive surface in the
+  same tree. Requests and mock routes in tests do not count. Static markup,
+  generic cache clients and release downloads alone establish neither
+  review. These signals reuse the bounded file scan. The review checks
+  whether preparing data early reduces the wait.
 - **Games, graphics, and machine-level performance.** These reviews have a
   subject only some trees hold, so none follows from source files. Every rule
   for them is one specific piece of evidence, or an ordinary piece together

@@ -178,6 +178,54 @@ func TestFastSuggestFollowsTheFiles(t *testing.T) {
 	}
 }
 
+func TestFastSuggestPerceivedPerformance(t *testing.T) {
+	const response, prefetch = "responsiveness-review", "prefetch-review"
+	pool := []string{response, prefetch}
+	for _, tc := range []struct {
+		name        string
+		files, want []string
+	}{
+		{"terminal", []string{"app.rs\x00use ratatui::Frame;"}, []string{response}},
+		{"unrelated download", []string{"app.rs\x00use ratatui::Frame;", "release.sh\x00curl -O \"$url\""}, []string{response}},
+		{"test HTTP request", []string{"App.tsx", "metrics_test.go\x00http.Get(url)"}, []string{response}},
+		{"router mock", []string{"main.ts", "routes.test.ts\x00import 'vue-router'\nrouter.prefetch('/next')"}, nil},
+		{"test alongside real load", []string{"App.tsx", "a.test.js\x00fetch('/mock')", "b.js\x00fetch('/items')"}, pool},
+		{"desktop", []string{"Views/Main.qml"}, []string{response}},
+		{"game input", []string{"input.cpp\x00SDL_PollEvent(&event);"}, []string{response}},
+		{"android", []string{"Main.kt\x00import androidx.compose.runtime.Composable"}, []string{response}},
+		{"flutter", []string{"main.dart\x00import 'package:flutter/material.dart';"}, []string{response}},
+		{"DOM", []string{"app.js\x00document.querySelector('button')"}, []string{response}},
+		{"keyboard", []string{"editor.js\x00document.addEventListener('keydown', handleKey)"}, []string{response}},
+		{"component and cache", []string{"Feed.vue", "store.ts\x00indexedDB.open('items')"}, pool},
+		{"app data", []string{"App.tsx", "api.ts\x00fetch('/items')"}, pool},
+		{"navigation", []string{"routes.js\x00import { Link } from 'react-router-dom'"}, pool},
+		{"client query", []string{"feed.js\x00import { useQuery } from '@tanstack/react-query'"}, pool},
+		{"native list", []string{"List.swift\x00import UIKit\nclass Feed: UICollectionViewDataSourcePrefetching {}"}, pool},
+		{"explicit prediction", []string{"cache.ts\x00client.prefetchQuery(options)"}, []string{prefetch}},
+		{"unrelated CLI", []string{"cli.py\x00import argparse\nrequests.get(url)\ncache.get(key)"}, nil},
+		{"headless", []string{"api.ts\x00fetch(url)", "cache.py\x00import redis"}, nil},
+		{"CPU lookahead", []string{"loop.c\x00int prefetchDistance = 8;"}, nil},
+		{"markup only", []string{"index.html", "site.css"}, nil},
+		{"dependencies only", []string{"package.json\x00{\"dependencies\":{\"react-router\":\"1\",\"@tanstack/react-query\":\"1\"}}"}, nil},
+		{"fixture", []string{"main.go", "fixtures/Feed.tsx\x00router.prefetch('/profile')"}, nil},
+		{"identifier boundaries", []string{"util.ts\x00notPrefetchQuery(opts); oldNavigationStack()"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := reviews(t, tree(t, tc.files...), pool, prompt.Set{})
+			if !slices.Equal(pickedNames(got), tc.want) {
+				t.Fatalf("suggested %+v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	dir := tree(t, "App.tsx\x00useQuery(opts)\nclient.prefetchQuery(opts)")
+	got := reviews(t, dir, []string{prefetch}, prompt.Set{})
+	if len(got) != 1 || got[0].Name != prefetch || got[0].Weight != 2 ||
+		!namesReason(got[0].Reason, "explicit client prefetching") || !namesReason(got[0].Reason, "client data loading in an interactive app") {
+		t.Fatalf("combined evidence in restricted pool = %+v", got)
+	}
+}
+
 // Only reviews in the pool are proposed: --exclude and a project's own prompt
 // set decide what exists, and the suggester does not get to widen that.
 func TestFastSuggestStaysInThePool(t *testing.T) {

@@ -60,6 +60,7 @@ Review the following:
 - Content that depends on a specific viewport and doesn't adapt
 
 7. Motion, timing, and sensory
+- Verify loading, refresh, failure and rollback with keyboard and screen reader. Preserve focus and reading position, announce useful milestones once, keep decorative skeletons silent and offer equivalent feedback with motion reduced.
 - Autoplaying animation/video with no pause; parallax/large motion ignoring `prefers-reduced-motion`
 - Time limits with no way to extend/disable; auto-advancing carousels
 - Anything that flashes more than 3x/sec (seizure risk)

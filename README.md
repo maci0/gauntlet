@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <em>Run your codebase through the gauntlet: 71 specialized review prompts,
+  <em>Run your codebase through the gauntlet: 73 specialized review prompts,
   dispatched to whichever AI coding agents you have installed, applying fixes
   directly to the working tree.</em>
 </p>
@@ -31,7 +31,7 @@
   </picture>
 </p>
 
-One binary loops 71 review prompts over your repository, hands each one
+One binary loops 73 review prompts over your repository, hands each one
 to an agent CLI you already have installed, and applies what it finds.
 
 - **Isolation when it runs in parallel.** `--jobs N` gives N persistent lane
@@ -168,7 +168,8 @@ keep it (see
 Every review is one prompt file. Run all of them, a named set (`-r quick`,
 `-r standard`, `-r security`, `-r backend`, `-r frontend`, `-r shipping`,
 `-r agents`, `-r devops`, `-r 3d-graphics`, `-r gpu-performance`,
-`-r cpu-performance`, `-r game-development`, `-r build-ci-speed`, `-r ocd`,
+`-r cpu-performance`, `-r perceived-performance`, `-r game-development`,
+`-r build-ci-speed`, `-r ocd`,
 plus the discovered `all` and `project`), or any list you like.
 `gauntlet --list` prints this table with what is scheduled.
 
@@ -227,11 +228,13 @@ plus the discovered `all` and `project`), or any list you like.
 | `perf-review` | algorithms, memory, I/O, startup: measured, not guessed |
 | `perfectionism-review` | the missing half, the last case, the known shortcut |
 | `pkg-review` | deb, rpm, Flatpak, wheels, images: what actually ships |
+| `prefetch-review` | cache readiness, predictive loading and wasted work |
 | `privacy-review` | personal data collected, shared, retained, deleted |
 | `prompt-review` | whether these prompts work as instructions to an agent |
 | `release-review` | semver honesty, breaking changes, changelog, migration |
 | `render-review` | color, depth, winding, resize, lifetimes, pixel checks |
 | `resource-review` | handles, goroutines, listeners, maps that only grow |
+| `responsiveness-review` | input to feedback, usable content, stalls and frame pacing |
 | `sdk-review` | the integrating developer's experience of the surface |
 | `sec-review` | exploitable vulnerabilities and missing controls |
 | `simd-review` | vector lanes and threaded loops: same bits, shipped ISA |

@@ -57,6 +57,7 @@ Review the following:
 - Missing connection pool tuning
 
 6. Caching
+- For predictive loading, prefetch-review owns intent and readiness. Here compare computation saved with construction, lookup and maintenance cost.
 (cache-review owns caching correctness: invalidation, coherence, stampedes, key collisions. Here own whether caching exists where it should and pays for its memory.)
 - Missing caches for expensive or frequently accessed data
 - Caches without eviction policies or TTLs (note only; cache-review owns the fix)
@@ -64,6 +65,7 @@ Review the following:
 - Cache key design that causes low hit rates
 
 7. Startup and initialization
+- Trace dependencies blocking usable content. Separate required initialization from deferrable work. Check whether lazy initialization moves the stall to first input, or a warm-up monopolizes the foreground queue. responsiveness-review owns the end-to-end delay.
 - Expensive initialization that could be deferred or lazy-loaded
 - Blocking startup on non-critical resources
 - Redundant initialization across modules

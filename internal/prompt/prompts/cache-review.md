@@ -36,6 +36,7 @@ Review the following:
 - Refresh-ahead or background refresh that silently stops on error, leaving expiry to do the stampede later
 
 5. Coherence across layers and instances
+- Trace speculative fills through expiry, account changes, writes and logout. Reject late generations and verify revalidation cannot resurrect stale data. Check that unused predictions cannot evict the active working set. prefetch-review owns the decision to speculate.
 - Per-instance in-process caches for mutable shared data with no cross-instance invalidation, serving different answers per instance beyond the stated tolerance
 - Multiple layers (in-process over distributed over materialized) with contradictory TTLs, so an inner layer resurrects data an outer layer invalidated
 - Cache-aside race: read-miss computes stale value and writes it back after a newer write already invalidated (no versioning/CAS)

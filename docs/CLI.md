@@ -340,11 +340,23 @@ A shorthand takes its value glued on, spaced, or with an equals sign: `-j3`,
 
 Sets: `all`, `project`, `quick`, `standard`, `security`, `frontend`,
 `backend`, `agents`, `shipping`, `devops`, `3d-graphics`, `gpu-performance`,
-`cpu-performance`, `game-development`, `build-ci-speed`, `ocd`. A `*-review.md` file
+`cpu-performance`, `perceived-performance`, `game-development`, `build-ci-speed`,
+`ocd`. A `*-review.md` file
 in the reviewed tree is picked up automatically and overrides a bundled prompt
 of the same name. A bare word that is a set name selects the set, so a project
 review whose stem is a set name (`security-review.md`) is reached by its full
 name (`--reviews security-review`); this holds for every set name.
+
+Use `-r perceived-performance` to trace input through visible feedback to the
+next usable action, including cold, cached and mispredicted loads. For a
+focused pass use `-r responsiveness,prefetch`. Both belong to `frontend` and
+`responsiveness` also belongs to `game-development`.
+
+Preview built-in picks with `gauntlet --suggest --list`. Interactive views or
+input handling suggest `responsiveness`. Client navigation, UI data hooks,
+explicit prefetching or data loading alongside a UI suggest `prefetch`.
+A cache or HTTP client alone selects neither. The reviews use existing
+traces and flag missing measurements unless a workload is authorized.
 
 TDD suggestions require production source, contract evidence, and an existing
 test runner. Native Go/Rust modules, framework imports, and recognized test

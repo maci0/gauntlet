@@ -23,6 +23,7 @@ Review the following:
 - Stale cache served indefinitely with no revalidation
 
 3. Battery, data, and resource budgets
+- Check whether prefetch work respects metering, power saver, thermal pressure, background limits and memory warnings. On reversal or reuse, cancel obsolete collection-view requests and bound paging distance and retained pages. Verify cells still load when no prefetch callback fires.
 - Polling where push or platform sync (WorkManager, BGTaskScheduler) belongs
 - Location, sensors, or wakelocks held longer or at higher accuracy than the feature needs
 - Large downloads without Wi-Fi/metered-connection awareness or resumability
@@ -44,6 +45,8 @@ Review the following:
 (Deeper accessibility, TalkBack/VoiceOver traversal, belongs to a11y-review.)
 
 6. App size and startup
+- Separate cold, warm, hot and resume paths, including process death. Compare initial display with restored, actionable content. Trace the first input after launch to catch deferred stalls. Check whether startup instrumentation declares readiness before that action works.
+- Use saved or explicitly authorized device measurements. On Android compare Macrobenchmark startup and frame overruns, Perfetto FrameTimeline (`trace_processor_shell`) and JankStats by screen. On Apple platforms use XCTest launch metrics, Instruments with signposts and Core Animation, Xcode Organizer or MetricKit for hangs and hitches. Prefer release-like builds on representative hardware. responsiveness-review owns the cross-screen journey.
 (webperf-review owns web delivery; here cover native app artifacts and cold start.)
 - Unstripped assets: uncompressed images, all-density resources shipped to every device, unused fonts
 - Missing app-bundle/split-APK or on-demand delivery for large optional content
