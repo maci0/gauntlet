@@ -144,7 +144,6 @@ if [ "$1" = acp ]; then
   read -r config
   printf '%s\n' '{"id":3,"error":{"code":-32601,"message":"unsupported"}}'
   while read -r line; do exit 42; done
-  sleep 30
 else
   echo 'RESULT: changed=0'
 fi
