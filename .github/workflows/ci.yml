@@ -280,7 +280,7 @@ jobs:
         with:
           # Pin uv itself, not just the tools it runs: this job's verdict must
           # depend on the commit, not on what uv released this week.
-          version: "0.12.6"
+          version: "0.13.15"
           # The interpreter is pinned to the patch too: .python-version
           # declares a full version and ty checks against it, but without
           # this uvx discovery falls to the runner image's system Python or
@@ -309,20 +309,20 @@ jobs:
       # (TestScriptsStepsAreStampedLikeTheGoGate).
       - run: |
           started=$(date +%s)
-          rc=0; uvx ruff@0.16.4 check scripts || rc=$?
+          rc=0; uvx ruff@0.17.7 check scripts || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "scripts ruff check: wall ${elapsed}s started ${started}"
           exit "$rc"
       - run: |
           started=$(date +%s)
-          rc=0; uvx ruff@0.16.4 format --check scripts || rc=$?
+          rc=0; uvx ruff@0.17.7 format --check scripts || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "scripts ruff format: wall ${elapsed}s started ${started}"
           exit "$rc"
       # rich has type information, so ty needs it installed to see it.
       - run: |
           started=$(date +%s)
-          rc=0; uvx --with rich==15.0.0 ty@1.3.0 check scripts || rc=$?
+          rc=0; uvx --with rich==15.0.0 ty@1.4.0 check scripts || rc=$?
           elapsed=$(( $(date +%s) - started ))
           echo "scripts ty: wall ${elapsed}s started ${started}"
           exit "$rc"
