@@ -39,8 +39,9 @@ var goldenReviewNames = []string{
 	"lint-review", "llm-review", "memory-review",
 	"minimalism-review", "mobile-review", "netcode-review", "numerics-review",
 	"o11y-review", "perf-review", "perfectionism-review",
-	"pkg-review", "privacy-review",
+	"pkg-review", "prefetch-review", "privacy-review",
 	"prompt-review", "release-review", "render-review", "resource-review",
+	"responsiveness-review",
 	"sdk-review", "sec-review", "simd-review", "skills-review", "slop-review",
 	"specs-review", "tdd-review", "test-review", "threat-review", "time-review",
 	"uislop-review", "unicode-review", "ux-review", "webperf-review",
@@ -51,8 +52,8 @@ var goldenReviewNames = []string{
 var goldenSetNames = []string{
 	"3d-graphics", "agents", "all", "backend", "build-ci-speed",
 	"cpu-performance", "devops", "frontend", "game-development",
-	"gpu-performance", "ocd", "project", "quick", "security", "shipping",
-	"standard",
+	"gpu-performance", "ocd", "perceived-performance", "project", "quick",
+	"security", "shipping", "standard",
 }
 
 func TestBundledReviewNamesMatchTheContract(t *testing.T) {
@@ -85,7 +86,7 @@ func TestEverySetMemberIsABundledReview(t *testing.T) {
 
 // A bare word that is a set name selects the set, and a project review whose
 // stem is that word is reached only by its full name; this holds for every set
-// name. The five hyphenated set names resolve as sets, never through the
+// name. The hyphenated set names resolve as sets, never through the
 // "-review" fallback, and leave the short stems they replaced (gpu, cpu) to a
 // project's own review.
 func TestSetNameShadowsAProjectReviewStem(t *testing.T) {
@@ -116,7 +117,7 @@ func TestSetNameShadowsAProjectReviewStem(t *testing.T) {
 	if got := expand("gpu"); !slices.Equal(got, []string{"gpu-review"}) {
 		t.Errorf("--reviews gpu = %v, want the project's gpu-review", got)
 	}
-	for _, name := range []string{"3d-graphics", "gpu-performance", "cpu-performance", "game-development", "build-ci-speed"} {
+	for _, name := range []string{"3d-graphics", "gpu-performance", "cpu-performance", "perceived-performance", "game-development", "build-ci-speed"} {
 		if got, want := expand(name), Sets[name]; len(want) == 0 || !slices.Equal(got, want) {
 			t.Errorf("--reviews %s = %v, want the set %v", name, got, want)
 		}

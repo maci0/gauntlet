@@ -38,6 +38,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- `responsiveness-review` traces input to usable results. `prefetch-review` checks
+  readiness, freshness and the cost of preparing data early. Both join
+  `frontend` and the new `perceived-performance` set. `game-development` also
+  includes responsiveness. Built-in `--suggest` selects each from UI and
+  data-loading evidence.
+
 ### Changed
 
 - Performance reviews cover workload-scoped eBPF profiling, memory traffic, I/O, worker limits, GPU compute kernels and host/device timelines. Scaling checks distinguish measurements from projections.

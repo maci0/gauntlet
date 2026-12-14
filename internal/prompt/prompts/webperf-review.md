@@ -23,6 +23,7 @@ Review the following:
 - Client-side rendering where the first meaningful content could have been in the HTML
 
 3. Loading strategy
+- Trace a client-side navigation from intent through route code, data and hydration. Check serial waterfalls and controls that look usable before handlers attach. Distinguish preload for this page, Speculation Rules for future documents and router or query prefetch for in-page transitions. Verify consumption, request priority and matching URL, credentials and destination. prefetch-review owns the prediction and budget.
 - Heavy libraries (syntax highlighters, charting, editors, maps, date/locale data) loaded up front when they are needed only on interaction
 - No code splitting: one bundle carrying every route's code to every visitor
 - `preload`/`preconnect`/`dns-prefetch` missing for resources genuinely on the critical path, or sprayed at resources that are not
@@ -30,6 +31,7 @@ Review the following:
 - Waterfalls: resources discovered only after a parent finishes, where they could have been requested in parallel
 
 4. Caching and revalidation
+- Compare first load, reload and back/forward navigation. Check bfcache eligibility and pageshow restoration, including sensitive or stale views, duplicated subscriptions and lost state. Distinguish browser history restoration from HTTP, service-worker and application data hits.
 (api-review owns ETag/Cache-Control as an API contract on JSON/RPC responses; here own what the browser caches: pages, assets, and document responses.)
 - No `ETag` or `Last-Modified` on expensive document or asset responses, so unchanged data is re-sent in full instead of answered with a 304
 - `Cache-Control` that does not match the resource: `no-store` on content that revalidates fine, or long `max-age` on URLs whose content can change
@@ -65,6 +67,8 @@ Review the following:
 - Assets served from an origin that requires a fresh connection when the main origin would do
 
 9. Measurement
+- Separate field INP by mobile and desktop at p75 (good at or below 200 ms) from individual samples. Attribute input delay, processing and presentation delay using Event Timing and supported Long Animation Frame entries. Measure scroll, hover, async results and route readiness separately. A paint after input can show only a spinner.
+- For saved or authorized local traces, use Chrome DevTools Performance and speculation diagnostics, Firefox Profiler, Safari Web Inspector, web-vitals attribution, User Timing and Resource Timing. Correlate waterfall, LCP, CLS and interaction traces with useful content. Feature-detect APIs and mark unavailable detail.
 - No page-load measurement at all: nothing that would notice a regression before users do
 - Metrics collected only in the lab, with no field data from real devices and networks
 - Load performance judged on a fast machine and fast network with no throttled comparison

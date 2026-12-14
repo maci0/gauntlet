@@ -11,6 +11,7 @@ Sections 2, 3, 4, 6 and 7 judge a GPU-time figure something rests on: a gate, a 
 Review the following:
 
 1. What is timed
+- For latency claims correlate input sampling, submission, queued frames, GPU completion and actual presentation. Account for discarded frames, buffering, vsync and variable refresh. PresentMon and compositor traces can estimate software intervals. Require a synchronized high-speed camera or an input trigger and photodiode (such as LDAT) for physical input-to-photon claims. responsiveness-review owns the action reflected on screen.
 - Frame rate, CPU frame time or wall time reported, named or gated as GPU cost (a "GPU" column, a GPU budget, a claim that a shader or pass got cheaper); it counts the CPU, waiting, vsync and other programs' jobs. A frame-time or throughput gate named as such is bench-review's
 - Begin timestamps at the top of the pipe, which can count the tail of earlier work; write both where prior work has completed (low unless saved runs show a difference)
 - The span from the frame's first start to its last end used as the number instead of the sum of the program's own command buffers or passes; keep the span only as a witness

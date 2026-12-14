@@ -25,6 +25,7 @@ import (
 // too and the assertion below stays a closed set instead of restating whatever
 // the table happens to hold today.
 var builtinMarkKeys = map[string]bool{
+	"appui": true, "uipath": true, "uidata": true, "prefetch": true,
 	"auth": true, "cache": true, "cli": true, "clock": true, "cloud": true,
 	"concurrent": true, "config": true, "dependency": true, "dom": true,
 	"exec": true, "gui": true, "http": true, "httpclient": true, "logging": true,
@@ -177,6 +178,7 @@ func FuzzScanFileSignals(f *testing.F) {
 		{"cargo.toml", "[package]\nname = \"x\"\n[profile.release]\nlto = true\n"},
 		{"bench_test.go", "package x\nfunc BenchmarkX(b *testing.B) {}\n"},
 		{"viewer.c", "#include <SDL2/SDL.h>\n#include <portaudio.h>\nvoid pump(void) { while (SDL_PollEvent(&e)) {} }\n"},
+		{"Feed.tsx", "import { Link } from 'react-router-dom'\nuseQuery(opts)\nclient.prefetchQuery(opts)\n"},
 		{"games.py", "def load_game(game_id):\n    return db.fetch(game_id)\n"},
 		{"net.gd", "@rpc(\"any_peer\")\nfunc move(dir):\n\tvar peer = ENetMultiplayerPeer.new()\n"},
 		{"tests/fixtures/player.gd", "func _physics_process(delta):\n\tmove_and_slide()\n"},

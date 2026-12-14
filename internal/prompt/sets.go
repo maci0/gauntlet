@@ -38,6 +38,7 @@ var Sets = map[string][]string{
 	},
 	"frontend": {
 		"ux-review", "a11y-review", "uislop-review", "i18n-review",
+		"responsiveness-review", "prefetch-review",
 		"webperf-review", "mobile-review", "memory-review", "unicode-review",
 	},
 	"backend": {
@@ -76,9 +77,15 @@ var Sets = map[string][]string{
 		"hotpath-review", "simd-review", "bench-review", "perf-review",
 		"concurrency-review", "numerics-review", "memory-review",
 	},
+	// User-visible delay from input to usable content.
+	"perceived-performance": {
+		"responsiveness-review", "prefetch-review", "ux-review", "webperf-review",
+		"mobile-review", "perf-review", "cache-review", "memory-review",
+		"concurrency-review", "bench-review", "o11y-review", "a11y-review",
+	},
 	// Games: rules, loop, netcode, drawing, assets, speed and seeded replay.
 	"game-development": {
-		"gamearch-review", "gameloop-review", "netcode-review",
+		"gamearch-review", "gameloop-review", "responsiveness-review", "netcode-review",
 		"render-review", "assetpipe-review", "animation-review",
 		"gfxassets-review", "gpuperf-review", "hotpath-review", "simd-review",
 		"bench-review", "dst-review", "concurrency-review", "numerics-review",

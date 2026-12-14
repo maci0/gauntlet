@@ -269,6 +269,11 @@ var semanticTerms = map[string]semanticEntry{
 		Phrases:  []string{"check our deb and rpm packaging", "review the Flatpak and Snap manifests", "is our Docker image packaging bloated or unsafe", "audit what files our package actually ships", "check install upgrade and remove lifecycle for our package", "review wheel and npm package contents before publishing", "look for package metadata and dependency declaration problems", "check container image permissions and sandbox permissions"},
 		Layman:   "This review checks every installable package the project ships, from deb and rpm to Docker images and app stores, to make sure it installs, upgrades, and removes cleanly without extra files or unsafe permissions.",
 	},
+	"prefetch": {
+		Keywords: []string{"prefetch", "prefetching", "speculative loading", "cache readiness", "prerender", "preload", "lookahead", "infinite scroll", "cache-first", "stale-while-revalidate", "zero wait", "route data"},
+		Phrases:  []string{"load the next page before I scroll there", "make navigation instant with cached data", "warm up the next screen without slowing this one", "stop wasting bandwidth on unused predictions"},
+		Layman:   "Checks whether likely next screens are ready in time and whether preparing them wastes resources or serves stale data.",
+	},
 	"privacy": {
 		Keywords: []string{"privacy", "pii", "personal-data", "gdpr", "consent", "retention", "deletion", "erasure", "anonymization", "tracking", "analytics", "third-party", "data-minimization", "breach"},
 		Phrases:  []string{"audit how we collect and store personal data", "check for PII leaking into logs and analytics", "review consent and user data deletion rights", "are we keeping personal data longer than needed", "check privacy and GDPR compliance risks", "look for personal data shared with third parties", "review data retention and the right to be forgotten", "check if anonymized data can be re-identified"},
@@ -293,6 +298,11 @@ var semanticTerms = map[string]semanticEntry{
 		Keywords: []string{"leak", "memory-leak", "handles", "file-descriptors", "goroutine", "listeners", "timers", "subscriptions", "unbounded-growth", "sockets", "pools", "cleanup", "zombie-processes"},
 		Phrases:  []string{"find resource leaks in our long-running server", "check for file handles that are never closed", "look for goroutines and tasks that leak per request", "audit listeners timers and subscriptions that are never removed", "find maps and queues that only grow until the process dies", "check connection pools and sockets leaking under errors", "look for zombie processes and temp files left behind", "review cleanup on every exit path including errors and timeouts"},
 		Layman:   "This review finds leaks and unbounded growth, like unclosed files, stuck tasks, and listeners never removed, that accumulate until a long-running process runs out of resources.",
+	},
+	"responsiveness": {
+		Keywords: []string{"perceived performance", "snappiness", "input lag", "input latency", "time to usable", "interaction latency", "jank", "hitches", "stutter", "freezes", "input to photon", "inp"},
+		Phrases:  []string{"make the app feel snappy", "typing and scrolling lag", "buttons respond but the screen stays frozen", "how long before I can use the app", "terminal input feels slow"},
+		Layman:   "Traces the wait from a click, tap or keystroke to visible feedback and the next action that works.",
 	},
 	"sdk": {
 		Keywords: []string{"sdk", "client library", "library api", "public api", "developer experience", "integration friction", "type stubs", "type safety", "backward compatibility", "deprecation", "mocking", "pagination", "defaults", "upgrade guide"},

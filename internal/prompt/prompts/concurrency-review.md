@@ -62,6 +62,7 @@ Review the following:
 - Unbounded creation of threads, goroutines, or tasks without pooling or limits
 
 6. Synchronization primitives
+- Trace UI waits on worker pools, priority inversion behind background jobs, synchronous callbacks to a blocked UI thread and cancellation races. Check that superseded work releases capacity and cannot publish into the next view. responsiveness-review measures the visible stall.
 - In saved or authorized traces, correlate mutex, semaphore and futex waits with owners and wakeups. Split acquisition latency into time blocked and time runnable before rescheduling. Check for unnecessary serialization, worker starvation and thread creation under load.
 - Separate lock wait time from hold time under load. Before moving expensive work outside a lock, identify the protected invariant and revalidate any snapshot before publishing results.
 - Wrong primitive for the use case (mutex where rwlock would reduce contention, spinlock where mutex would avoid busy-waiting)

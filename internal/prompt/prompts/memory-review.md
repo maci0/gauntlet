@@ -22,6 +22,7 @@ Review the following:
 - Measure elapsed time and, where available, cache misses and bandwidth on representative hardware. Distinguish lower traffic from lower memory footprint.
 
 3. Peak memory
+- Count retained screens, offscreen rows, decoded thumbnails, speculative batches and staging or GPU copies at the same instant. Compare cold, warm and post-eviction footprints after repeated navigation. prefetch-review owns which data to prepare.
 - From saved or explicitly authorized workload profiles, group allocation sizes, rates and lifetimes by call site. Separate minor from major faults, mapping and unmapping costs, page cache hits and evictions, reclaim stalls, fragmentation and pressure. Compare local and remote NUMA traffic against thread placement and first touch.
 - Reconcile peak RSS with static storage, thread stacks, live and peak heap, mapped pages and the active working set. Attribute cumulative bytes and allocation counts to subsystems, functions and allocation sites. Where profiles lack precision, identify the smallest allocation counter that would separate competing causes.
 - Check whether peak space can stay bounded as input grows. Compare page faults, cache misses and bytes transferred at each working-set boundary. A smaller heap can still touch more pages.

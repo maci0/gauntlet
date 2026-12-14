@@ -57,6 +57,7 @@ Review the following:
 - A drawing-thread step whose recorded cost is a large share of the interval: report the figure
 
 6. Input timing
+- Count ticks and queued frames between sampling input and presenting the first resulting state. Check interpolation, catch-up bursts and sleeps before submission under different refresh rates. Preserve deterministic step order. gpubench-review owns presentation measurement.
 - A press or release edge derived by comparing polled state between frames, or a held state filled from events and sampled only at the step, so a tap between two samples is lost. Polled state for a held control is correct
 - An edge flag that belongs to the presented frame read in a fixed callback, missed when no step runs that frame and seen twice when two run (Unity `Input.GetKeyDown`, `GetButtonDown` in `FixedUpdate`; for Unity's Input System read its update mode first). Godot tracks `is_action_just_pressed` per physics step, so it is correct in `_physics_process`
 - With a fixed step, a press flag applied in every step of a catch-up iteration (a doubled jump) or cleared before any step ran (a lost one)

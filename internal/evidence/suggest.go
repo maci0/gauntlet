@@ -280,6 +280,27 @@ var marks = []markEntry{
 	prefixMark("createwindow", "gui"), prefixMark("dialogbox", "gui"), mark("wm_paint", "gui"),
 	mark("qapplication", "gui"), mark("gtk_", "gui"), mark("imgui", "gui"),
 	mark("system.windows.forms", "gui"), mark("swiftui", "gui"),
+	// Interactive surfaces, routes and demand are independent signals.
+	// A CLI parser or a server's HTTP/cache client proves none of them.
+	mark("import uikit", "appui"), mark("import appkit", "appui"), mark("uiviewcontroller", "appui"),
+	mark("androidx.compose", "appui"), mark("android.app.activity", "appui"), mark("appcompatactivity", "appui"),
+	mark("package:flutter/", "appui"), mark("react-native", "appui"), mark("browserwindow(", "appui"),
+	mark("qmainwindow", "appui"), mark("qtwidgets", "appui"), mark("tkinter", "appui"),
+	mark("microsoft.ui.xaml", "appui"), mark("javafx.scene", "appui"), mark("fyne.io/fyne", "appui"),
+	mark("document.addeventlistener(", "appui"), mark("onpointerdown", "appui"), mark("onkeydown", "appui"),
+	mark("sdl_pollevent(", "appui"), mark("glfwgetkey(", "appui"), mark("input.getbuttondown(", "appui"),
+	mark("react-router", "uipath"), mark("vue-router", "uipath"), mark("@angular/router", "uipath"),
+	mark("next/navigation", "uipath"), mark("next/router", "uipath"), mark("next/link", "uipath"),
+	mark("@react-navigation/", "uipath"), mark("navigationstack", "uipath"),
+	mark("androidx.navigation", "uipath"), mark("navigator.push(", "uipath"), mark("pagingdataadapter", "uipath"),
+	mark("react-query", "uipath"), mark("vue-query", "uipath"), mark("svelte-query", "uipath"),
+	mark("useinfinitequery(", "uipath"), mark("useswr(", "uipath"),
+	mark("usequery(", "uidata"), mark("indexeddb.open(", "uidata"), mark("caches.match(", "uidata"),
+	mark("pagingconfig(", "uidata"), mark("urlcache", "uidata"), mark("urlsession.", "uidata"),
+	mark("fetch(", "uidata"), mark("axios.get(", "uidata"), mark("http.get(", "uidata"),
+	mark("router.prefetch(", "prefetch"), mark("prefetchquery(", "prefetch"), mark("prefetchinfinitequery(", "prefetch"),
+	mark("speculationrules", "prefetch"), mark("uicollectionviewdatasourceprefetching", "prefetch"),
+	mark("uitableviewdatasourceprefetching", "prefetch"), mark("prefetchdistance", "uidata"),
 	mark("sys.argv", "cli"), mark("os.args", "cli"), mark("getopt", "cli"), mark("getopt_", "cli"),
 	mark("process.argv", "cli"),
 	mark("date.now(", "clock"), mark("new date(", "clock"), mark("settimeout(", "clock"),
@@ -531,6 +552,7 @@ var marks = []markEntry{
 var (
 	builtinKindID         map[string]uint8
 	builtinKindCounted    uint64
+	clientKinds           uint64
 	defaultWantedBuckets  markBuckets
 	defaultInTestsBuckets markBuckets
 	emptyMarkBuckets      markBuckets
@@ -551,6 +573,10 @@ func init() {
 			builtinKindID[says] = id
 			if countedKinds[says] {
 				builtinKindCounted |= uint64(1) << (id - 1)
+			}
+			switch says {
+			case "appui", "uipath", "uidata", "prefetch":
+				clientKinds |= uint64(1) << (id - 1)
 			}
 		}
 		marks[i].kindID = id
@@ -631,7 +657,7 @@ func (s signals) anyNameFunc(slot func(*ruleCache) *memoBool, match func(string)
 	})
 }
 
-// owned is the tree as the shader, texture and art rules count it.
+// owned counts the project's own UI, shader, texture and art files.
 func (s signals) owned() signals {
 	s.ext = s.own
 	return s
@@ -864,6 +890,13 @@ func isSpecFileName(name string) bool {
 		strings.HasSuffix(name, "-adr.md") || strings.HasSuffix(name, ".prd.md") || name == "requirements.md"
 }
 
+// Component files count outside tests and examples. A stylesheet or a
+// static page by itself says nothing about input handling.
+func interactiveUI(s signals) bool {
+	return s.anyMark("tui", "gui", "dom", "appui", "uipath") ||
+		s.owned().count(".xaml", ".qml", ".storyboard", ".xib", ".tsx", ".jsx", ".vue", ".svelte") > 0
+}
+
 // The predicates several rules share.
 var (
 	// hasBenchmarks is a benchmark suite: its directory, a benchmark source's
@@ -1074,6 +1107,12 @@ var fastRules = []rule{
 	{"floating-point or decimal arithmetic", weightNormal, hasMark("numeric"), []string{"numerics-review"}},
 	{"procedural geometry", weightNormal, lang(".scad"), []string{"numerics-review"}},
 	{"a command line interface", weightStrong, hasMark("cli"), []string{"cli-review", "threat-review"}},
+	{"interactive views or input handling", weightStrong, present(interactiveUI), []string{"responsiveness-review"}},
+	{"client navigation or UI data hooks", weightNormal, hasMark("uipath"), []string{"prefetch-review"}},
+	{"explicit client prefetching", weightStrong, hasMark("prefetch"), []string{"prefetch-review"}},
+	{"client data loading in an interactive app", weightNormal, present(func(s signals) bool {
+		return s.anyMark("uidata") && interactiveUI(s)
+	}), []string{"prefetch-review"}},
 	{"a terminal interface", weightStrong, hasMark("tui"), []string{"ux-review", "design-review", "a11y-review", "uislop-review"}},
 	{"a graphical interface", weightStrong, present(func(s signals) bool { return s.anyMark("gui") || s.count(".xaml", ".qml") > 0 }),
 		[]string{"ux-review", "design-review", "a11y-review", "uislop-review", "resource-review"}},
@@ -1828,7 +1867,13 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			if !program {
 				search = inTestsBuckets
 			}
-			markFoundBucketed(s, search, asciiFold(scratch[:0], head))
+			// Named tests can demonstrate engine use, but their requests
+			// and mock routes say nothing about data loaded by the UI.
+			var skip uint64
+			if !program || kinds.testFile || !sourceExts[ext] {
+				skip = clientKinds
+			}
+			markFoundBucketed(s, search, asciiFold(scratch[:0], head), skip)
 		}
 		if buildFile && !legacy {
 			// A Make or Meson head is build configuration, not code: record the
@@ -1844,7 +1889,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		if name == "package.json" || name == "plugin.json" || name == "pyproject.toml" || name == "cargo.toml" || name == "setup.cfg" {
 			packageMetadata(s, rel, head)
 			if declaredOnlyBuckets.count > 0 {
-				markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head))
+				markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head), 0)
 			}
 		} else {
 			if sourceExts[ext] {
@@ -1956,10 +2001,10 @@ func bucketMarks(wanted []markEntry) markBuckets {
 // and fuzz seeds use.
 func markFound(s *signals, wanted []markEntry, head []byte) {
 	b := bucketMarks(wanted)
-	markFoundBucketed(s, &b, head)
+	markFoundBucketed(s, &b, head, 0)
 }
 
-func markFoundBucketed(s *signals, buckets *markBuckets, head []byte) {
+func markFoundBucketed(s *signals, buckets *markBuckets, head []byte, satisfied uint64) {
 	if buckets.count == 0 {
 		return
 	}
@@ -1967,7 +2012,6 @@ func markFoundBucketed(s *signals, buckets *markBuckets, head []byte) {
 	// needle loop checks a bit instead of querying s.mark per entry (~580 per
 	// file). Built-in counted kinds also set their bit on first hit in this
 	// file, enforcing the once-per-file cap without scanning done.
-	var satisfied uint64
 	for k, v := range s.mark {
 		if v <= 0 {
 			continue

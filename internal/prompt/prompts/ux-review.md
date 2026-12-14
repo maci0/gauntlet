@@ -89,13 +89,14 @@ Review the following:
 - Date, time, number, or currency formatting inconsistencies
 
 9. Performance perception
-- Perceived slowness due to missing optimistic UI updates
+(responsiveness-review measures the wait. Here check what users see and can do while waiting.)
+- Optimistic feedback without a distinct pending state, failure recovery or rollback. Prefer immediate local acknowledgement where safe. Never imply an irreversible action succeeded before confirmation.
 - Layout shifts that cause users to click the wrong element
-- Content that loads incrementally without placeholders causing jank
+- Usable content replaced by a blank screen during refresh, placeholders that move targets, or spinners flashing on brief waits. Check progressive results, stable geometry and continuity of focus, selection and scroll position.
 - Large images or media that block rendering (note only; webperf-review owns load and render-blocking)
 - Interactions that feel unresponsive due to missing immediate feedback
 - Pages that appear blank before content loads
-- Animations that delay task completion instead of enhancing it
+- Animations or loading overlays that delay the next action, prevent cancellation or obstruct reversal. Compare the flow with motion reduced.
 
 10. Mobile and responsive design
 (Native lifecycle, offline, battery, permissions, platform idioms, and store readiness belong to mobile-review. Here own small-viewport layout and touch usability.)
