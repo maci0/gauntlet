@@ -26,8 +26,8 @@ github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXl
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/lucasb-eyer/go-colorful v1.2.0 h1:1nnpGOrhyZZuNyfu1QjKiUICQ74+3FNCN69Aj6K7nkY=
 github.com/lucasb-eyer/go-colorful v1.2.0/go.mod h1:R4dSotOR9KMtayYi1e77YzuveK+i7ruzyGqttikkLy0=
-github.com/maci0/toktop v0.29.0 h1:V30F1OZlLhxeN1aEa/o2WehC7hXdpT/E6yOEt4LYbv0=
-github.com/maci0/toktop v0.29.0/go.mod h1:C77q9W7pAAt8ILfWjCCfJlFBWnOkqf5APh2Xit0btZ0=
+github.com/maci0/toktop v0.31.0 h1:yQ6ZZXge/lnwknZ2+1ZN032ZEPvP+AbjcwbqNwpYC8U=
+github.com/maci0/toktop v0.31.0/go.mod h1:ohVxdKW8FQ5f/XlGo6rw9K9r5dd3TQMrYBtZoClqrbQ=
 github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsReI=
 github.com/mattn/go-isatty v0.0.24/go.mod h1:nMCL3Zebbrt45jsMDgnfIwz6ydEQApk5oEI3HqDio6A=
 github.com/mattn/go-localereader v0.0.1 h1:ygSAOl7ZXTx4RdPYinUpg6W99U8jWvWi9Ye2JC/oIi4=
