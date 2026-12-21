@@ -1,11 +1,11 @@
 module github.com/maci0/gauntlet
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
-	github.com/maci0/toktop v0.29.0
+	github.com/maci0/toktop v0.31.0
 	github.com/muesli/termenv v0.16.0
 	github.com/rivo/uniseg v0.4.7
 	golang.org/x/sys v0.51.0

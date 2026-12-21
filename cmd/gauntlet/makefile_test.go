@@ -1230,9 +1230,10 @@ func TestMakefileToolchainMinNamesTheGoRequirement(t *testing.T) {
 		version string
 		wantErr bool
 	}{
-		{version: "go1.27.0"},
+		{version: "go1.27.5"},
+		{version: "go1.27.4", wantErr: true},
 		{version: "go1.28.1"},
-		{version: "go1.27.1-X:nodwarf5"},
+		{version: "go1.27.5-X:nodwarf5"},
 		{version: "go1.26.3", wantErr: true},
 		{version: "go1.26.3-X:nodwarf5", wantErr: true},
 	} {
@@ -1248,7 +1249,7 @@ func TestMakefileToolchainMinNamesTheGoRequirement(t *testing.T) {
 				if err == nil {
 					t.Fatalf("toolchain-min accepted %s:\n%s", tc.version, out)
 				}
-				if !strings.Contains(string(out), "1.27.0") {
+				if !strings.Contains(string(out), "1.27.5") {
 					t.Fatalf("the failure must name the minimum:\n%s", out)
 				}
 				return
