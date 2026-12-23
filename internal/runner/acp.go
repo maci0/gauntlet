@@ -316,14 +316,14 @@ func runProbeCtx[T any](ctx context.Context, store map[acpProbeKey]T, key acpPro
 }
 
 // probeHelp runs argv in dir under a five-second timeout and returns its
-// combined stdout and stderr. ok is false, with the settled verdict for a
-// failed run, when the command does not run to completion. A probe of the
+// combined stdout and stderr, empty when the command fails. settled is false
+// when it was cut short rather than failed (see probeSettled). A probe of the
 // bunx dsh fallback fetches the pinned package too, so it runs under the
 // same registry pin as the launch and the --dump-config probe: without it
 // an ambient BUN_CONFIG_REGISTRY/npm_config_registry from a reviewed
 // tree's environment (or a planted bunfig) decides which registry serves
 // the code that then executes (see agent.DshFetchEnv).
-func probeHelp(parent context.Context, binary, dir string, argv ...string) (help string, ok, settled bool) {
+func probeHelp(parent context.Context, binary, dir string, argv ...string) (help string, settled bool) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, argv...)
@@ -334,9 +334,9 @@ func probeHelp(parent context.Context, binary, dir string, argv ...string) (help
 	out, errOut := runx.Bound(cmd, 64<<10, runx.WaitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	if cmd.Run() != nil {
-		return "", false, probeSettled(ctx, parent)
+		return "", probeSettled(ctx, parent)
 	}
-	return out.String() + "\n" + errOut.String(), true, true
+	return out.String() + "\n" + errOut.String(), true
 }
 
 // probeExecs counts probe fn runs process-wide. Memoization is proved by
@@ -358,11 +358,8 @@ func probeSettled(ctx, parent context.Context) bool {
 
 func probeHelpBool(parent context.Context, binary, dir string, match func(string) bool, args ...string) bool {
 	return runProbeCtx(parent, acpProbes.ans, probeKey(binary, dir, args...), func() (bool, bool) {
-		help, ok, settled := probeHelp(parent, binary, dir, args...)
-		if !ok {
-			return false, settled
-		}
-		return match(help), true
+		help, settled := probeHelp(parent, binary, dir, args...)
+		return match(help), settled
 	})
 }
 
@@ -402,25 +399,19 @@ func subcommandACP(parent context.Context, binary, dir string) bool {
 // acpFlag selects a documented ACP flag only when the installed CLI lists it.
 func acpFlag(parent context.Context, binary, dir string) string {
 	return runProbeCtx(parent, acpProbes.strs, probeKey(binary, dir, "--help"), func() (string, bool) {
-		help, ok, settled := probeHelp(parent, binary, dir, "--help")
-		if !ok {
-			return "", settled
-		}
+		help, settled := probeHelp(parent, binary, dir, "--help")
 		// --acp wins wherever it appears, so an earlier --experimental-acp is
 		// only remembered.
-		experimental := false
+		flag := ""
 		for field := range strings.FieldsSeq(help) {
 			switch strings.TrimRight(field, ",") {
 			case "--acp":
-				return "--acp", true
+				return "--acp", settled
 			case "--experimental-acp":
-				experimental = true
+				flag = "--experimental-acp"
 			}
 		}
-		if experimental {
-			return "--experimental-acp", true
-		}
-		return "", true
+		return flag, settled
 	})
 }
 
@@ -759,16 +750,12 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 			if session == "" {
 				return errors.New("ACP session has no id")
 			}
-			legacyModeAdvertised = mode != "" && slices.ContainsFunc(result.Modes.Available, func(a struct {
-				ID string `json:"id"`
-			}) bool {
-				return a.ID == mode
-			})
-			legacyModelAdvertised = model != "" && slices.ContainsFunc(result.Models.Available, func(a struct {
-				ID string `json:"modelId"`
-			}) bool {
-				return a.ID == model
-			})
+			for _, m := range result.Modes.Available {
+				legacyModeAdvertised = legacyModeAdvertised || m.ID == mode
+			}
+			for _, m := range result.Models.Available {
+				legacyModelAdvertised = legacyModelAdvertised || m.ID == model
+			}
 			if sessionID != nil {
 				sessionID(session)
 			}
