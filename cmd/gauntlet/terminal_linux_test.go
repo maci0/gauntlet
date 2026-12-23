@@ -290,6 +290,26 @@ func TestSignalsReachARunBehindTheDashboard(t *testing.T) {
 	}
 }
 
+// A run that ignores SIGHUP outlives its terminal. Nobody can close the finished
+// dashboard then, and waiting for that would hold the directory's lock for good.
+func TestDashboardWithoutItsTerminalEndsWithTheRun(t *testing.T) {
+	f := newHeldRun(t)
+	term := newTerminal(t, answersDark)
+	cmd := childCLI(t, t.TempDir(), append(f.argv(), "--tui")...)
+	cmd.Args = append([]string{"sh", "-c", `trap '' HUP; exec "$@"`, "sh", cmd.Path}, cmd.Args[1:]...)
+	cmd.Path = "/bin/sh"
+	term.start(t, cmd)
+	waitForPid(t, f.pid)
+	term.ptmx.Close()
+	if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The run's last line has nowhere to go, which is a failure of its own.
+	if code := exitWithin(t, cmd, "its last review was released"); code != exitFail {
+		t.Errorf("exit code %d, want %d", code, exitFail)
+	}
+}
+
 func TestSignalsCloseTheLauncher(t *testing.T) {
 	defaultHangup(t)
 	repo, _ := gitRepo(t, "package main\n")

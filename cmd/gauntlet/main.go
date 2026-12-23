@@ -1073,9 +1073,10 @@ func run(argv []string) (code int) {
 			workers.Wait()
 			ranToEnd.Store(true)
 			dash.Finish()
-			// A reload needs the terminal back, and a graceful quit was a
-			// request to leave: neither should wait for a keypress.
-			if p := reloadPath.Load(); (p != nil && *p != "") || graceful.asking() {
+			// A reload needs the terminal back, a graceful quit was a request
+			// to leave, and a terminal that closed under a run that ignores
+			// SIGHUP sends no keypress to wait for.
+			if p := reloadPath.Load(); (p != nil && *p != "") || graceful.asking() || !stdinIsTerminal() {
 				dash.Quit()
 			}
 		}()
