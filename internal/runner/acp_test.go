@@ -150,7 +150,7 @@ else
 fi
 `)
 	o := withACP(context.Background(), procOpts{Argv: []string{bin, "run", "--standalone", "prompt"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}, agent.Spec{Tool: "opencode", Model: "provider/model"}, "prompt", false, "")
-	out, result := captureProc(context.Background(), o)
+	out, result := new(helperCap).capture(context.Background(), o)
 	if result.ExitCode != 0 || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("fallback = %+v, output = %q", result, out)
 	}
@@ -190,7 +190,7 @@ fi
 					resume = "existing-session"
 				}
 				o := withACP(context.Background(), procOpts{Argv: []string{bin, "run", "--standalone", "prompt"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}, agent.Spec{Tool: "opencode"}, "prompt", continuing, resume)
-				out, result := captureProc(context.Background(), o)
+				out, result := new(helperCap).capture(context.Background(), o)
 				if tc.fallback && !continuing {
 					if result.ExitCode != 0 || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0") {
 						t.Fatalf("fallback = %+v, output = %q", result, out)
@@ -221,7 +221,7 @@ fi
 			resume = "s"
 		}
 		o := withACP(context.Background(), procOpts{Tool: "kimi", Argv: []string{"kimi", "-p", "prompt"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}, agent.Spec{Tool: "kimi"}, "prompt", continuing, resume)
-		out, result := captureProc(context.Background(), o)
+		out, result := new(helperCap).capture(context.Background(), o)
 		if !continuing && (result.ExitCode != 0 || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0")) {
 			t.Fatalf("new session fallback = %+v, output %q", result, out)
 		}
@@ -765,11 +765,11 @@ fi
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	base := procOpts{Tool: "dsh", Argv: []string{"dsh", "--profile", "headless", "--patch", "expected-patch", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}
 	spec := agent.Spec{Tool: "dsh", Model: "provider/model"}
-	out, result := captureProc(context.Background(), withACP(context.Background(), base, spec, "review", false, ""))
+	out, result := new(helperCap).capture(context.Background(), withACP(context.Background(), base, spec, "review", false, ""))
 	if result.Err != nil || result.StreamErr != nil || result.ExitCode != 0 || !strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("headless fallback = %+v, output %q", result, out)
 	}
-	out, result = captureProc(context.Background(), withACP(context.Background(), base, spec, "review", true, "s"))
+	out, result = new(helperCap).capture(context.Background(), withACP(context.Background(), base, spec, "review", true, "s"))
 	if !errors.Is(result.StreamErr, errACPInvalidModel) || strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("continued session fell back = %+v, output %q", result, out)
 	}
@@ -786,7 +786,7 @@ fi
 `)
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	base := procOpts{Tool: "dsh", Argv: []string{"dsh", "--profile", "headless", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 100 * time.Millisecond}
-	out, result := captureProc(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "dsh", Model: "provider/model"}, "review", false, ""))
+	out, result := new(helperCap).capture(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "dsh", Model: "provider/model"}, "review", false, ""))
 	if !result.TimedOut || strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("timed-out ACP fell back = %+v, output %q", result, out)
 	}
@@ -810,7 +810,7 @@ fi
 `)
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	base := procOpts{Tool: "dsh", Argv: []string{"dsh", "--profile", "headless", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}
-	out, result := captureProc(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "dsh", Model: "provider/model"}, "review", false, ""))
+	out, result := new(helperCap).capture(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "dsh", Model: "provider/model"}, "review", false, ""))
 	if !errors.Is(result.StreamErr, errACPPromptFailed) || strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("prompt error triggered fallback = %+v, output %q", result, out)
 	}
@@ -1037,7 +1037,7 @@ echo '{"id":5,"result":{"stopReason":"end_turn"}}'
 	if o.ACPPrompt == nil {
 		t.Fatal("Grok did not select ACP")
 	}
-	_, result := captureProc(ctx, o)
+	_, result := new(helperCap).capture(ctx, o)
 	if result.Err != nil || result.StreamErr != nil || result.ExitCode != 0 {
 		t.Fatalf("automatic model session failed: %+v", result)
 	}
@@ -1309,7 +1309,7 @@ func TestCustomACPMissingServerUsesNativeOnlyForNewSession(t *testing.T) {
 	if got.ACPPrompt != nil {
 		t.Fatalf("missing server selected for a new session: %+v", got)
 	}
-	if output, result := captureProc(context.Background(), got); result.Err != nil || result.ExitCode != 0 || !strings.Contains(output, "RESULT: changed=0") {
+	if output, result := new(helperCap).capture(context.Background(), got); result.Err != nil || result.ExitCode != 0 || !strings.Contains(output, "RESULT: changed=0") {
 		t.Fatalf("native fallback = %+v, output %q", result, output)
 	}
 	if got := withACP(context.Background(), base, spec, "P", true, "existing"); got.ACPPrompt == nil || got.ACPResume != "existing" {
@@ -1358,7 +1358,7 @@ printf '%s\n' '{"id":5,"result":{"stopReason":"end_turn"}}'
 	}
 	t.Cleanup(func() { agent.Unregister("sandbox-acp-test") })
 	o := withACP(context.Background(), procOpts{Tool: "sandbox-acp-test", Argv: []string{"custom-native", "P"}, Dir: dir, Timeout: 5 * time.Second}, agent.Spec{Tool: "sandbox-acp-test"}, "P", false, "")
-	out, result := captureProc(context.Background(), o)
+	out, result := new(helperCap).capture(context.Background(), o)
 	if result.ExitCode != 0 || result.Err != nil || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("sandboxed ACP = %+v, output = %q", result, out)
 	}
@@ -1588,7 +1588,7 @@ fi
 `)
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	o := withACP(context.Background(), procOpts{Argv: []string{"copilot", "--allow-all", "-p", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}, agent.Spec{Tool: "copilot"}, "review", false, "")
-	out, result := captureProc(context.Background(), o)
+	out, result := new(helperCap).capture(context.Background(), o)
 	if result.ExitCode != 0 || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("fallback = %+v, output = %q", result, out)
 	}

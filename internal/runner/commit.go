@@ -103,22 +103,18 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 			o.Out(l.Text)
 		}
 	}
-	helperStats, helperCap := helperTally(o.TokenBudget, o.RunTokens, o.Now)
-	pr, overBudget := cappedLaunch(ctx, withACP(ctx, procOpts{
+	helper := newHelperCap(o.TokenBudget, o.RunTokens)
+	pr := helper.launch(ctx, withACP(ctx, procOpts{
 		Tool: o.Agent.Tool, NoSandbox: o.NoSandbox, SandboxWrite: o.SandboxWrite,
 		Argv: argv, Dir: o.Dir, Timeout: timeout,
 		MaxLinesPerSec: outputRateLimit, Sink: sink, Now: o.Now, After: o.After,
 		Stream: o.Stream,
-	}, o.Agent, commitPrompt, false, ""), helperCap, helperStats)
-	if overBudget {
-		pr.OverBudget = true
-	}
+	}, o.Agent, commitPrompt, false, ""))
 	tailText := string(tail.Bytes())
 	switch {
 	case pr.OverBudget:
-		spent := helperStats.Tokens() - helperStats.helperStart
 		return errors.New(withNote(
-			fmt.Sprintf("commit step stopped after spending %d tokens, its token budget", spent), tailText))
+			fmt.Sprintf("commit step stopped after spending %d tokens, its token budget", helper.spent), tailText))
 	case pr.Err != nil:
 		return fmt.Errorf("commit step could not launch %s: %w", o.Agent.Label(), pr.Err)
 	case pr.TimedOut:

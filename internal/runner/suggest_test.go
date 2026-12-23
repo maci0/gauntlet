@@ -5,7 +5,10 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +188,29 @@ exit 0`),
 	}
 	if got := run.Total(); got < 1000 {
 		t.Fatalf("run tally = %d, want the helper spend counted (>=1000)", got)
+	}
+}
+
+// An agent that reports its usage in its last lines spends the ceiling
+// without tripping it. The next agent has nothing left, so it is not launched.
+func TestSuggestDoesNotLaunchPastASpentCeiling(t *testing.T) {
+	set, _ := promptSet(t, "sec-review")
+	binDir, launches := t.TempDir(), filepath.Join(t.TempDir(), "launches")
+	script := `printf x >> "` + launches + `"; echo "Total tokens: 5000"; exit 1`
+	_, _, err := Suggest(t.Context(), SuggestConfig{
+		Dir: t.TempDir(), Set: set, Pool: []string{"sec-review"},
+		Agents: []agent.Spec{{Tool: "claude"}, {Tool: "codex"}},
+		Bin: map[string]string{
+			"claude": fakeAgent(t, binDir, "claude", script),
+			"codex":  fakeAgent(t, binDir, "codex", script),
+		},
+		Timeout: 30 * time.Second, Seed: 1, TokenBudget: 1000,
+	})
+	if !errors.Is(err, ErrNoSuggestion) || !strings.Contains(err.Error(), "stopped after spending 5000 tokens") {
+		t.Fatalf("err = %v, want the spent budget named", err)
+	}
+	if got, _ := os.ReadFile(launches); string(got) != "x" {
+		t.Fatalf("%d agents launched, want 1", len(got))
 	}
 }
 
