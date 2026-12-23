@@ -206,8 +206,8 @@ type markEntry struct {
 	// counted kinds are recorded once per file, up to langMinFiles files, so a
 	// rule can ask how much of the tree spells them.
 	counted bool
-	// kindID is 1..64 for built-in says kinds (assigned at init) so
-	// markFoundBucketed can track satisfied kinds in a uint64 bitmask;
+	// kindID is 1..128 for built-in says kinds (assigned at init) so
+	// markFoundBucketed can track satisfied kinds in a [2]uint64 bitset;
 	// 0 for declared or test-constructed marks.
 	kindID uint8
 }
@@ -544,19 +544,23 @@ var marks = []markEntry{
 	mark("hyperfine -", "benchmark"), mark("hyperfine '", "benchmark"), mark("hyperfine \"", "benchmark"),
 }
 
-// Built-in mark metadata and default buckets computed once at init: assigning
-// each built-in says kind a dense ID (1..64) lets markFoundBucketed track
-// satisfied kinds in a uint64 bitmask instead of querying s.mark per needle,
-// and precomputing defaultWantedBuckets/defaultInTestsBuckets avoids re-bucketing
-// ~580 marks on every scan with no declared marks.
+// Built-in mark metadata and default Aho–Corasick automata computed once at
+// init: assigning each built-in says kind a dense ID (1..128) lets
+// markFoundBucketed track satisfied kinds in a persistent [2]uint64 bitset
+// instead of querying s.mark per needle or rebuilding the mask per file head.
 var (
 	builtinKindID         map[string]uint8
-	builtinKindCounted    uint64
-	clientKinds           uint64
+	builtinKindCounted    [2]uint64
+	clientKinds           [2]uint64
 	defaultWantedBuckets  markBuckets
 	defaultInTestsBuckets markBuckets
 	emptyMarkBuckets      markBuckets
 )
+
+func kindBit(id uint8) (word uint8, bit uint64) {
+	id--
+	return id >> 6, uint64(1) << (id & 63)
+}
 
 func init() {
 	builtinKindID = make(map[string]uint8, 64)
@@ -565,24 +569,25 @@ func init() {
 		says := marks[i].says
 		id, ok := builtinKindID[says]
 		if !ok {
-			if nextID >= 64 {
-				panic("evidence: more than 64 built-in mark kinds")
+			if nextID >= 128 {
+				panic("evidence: more than 128 built-in mark kinds")
 			}
 			nextID++
 			id = nextID
 			builtinKindID[says] = id
+			w, b := kindBit(id)
 			if countedKinds[says] {
-				builtinKindCounted |= uint64(1) << (id - 1)
+				builtinKindCounted[w] |= b
 			}
 			switch says {
 			case "appui", "uipath", "uidata", "prefetch":
-				clientKinds |= uint64(1) << (id - 1)
+				clientKinds[w] |= b
 			}
 		}
 		marks[i].kindID = id
 	}
-	defaultWantedBuckets = bucketMarks(marks)
-	defaultInTestsBuckets = bucketMarks(withoutProgramKinds(marks))
+	defaultWantedBuckets = compileMarkBuckets(marks)
+	defaultInTestsBuckets = compileMarkBuckets(withoutProgramKinds(marks))
 }
 
 // signals is what one pass over a tree found. Counts, not booleans: how much
@@ -594,6 +599,7 @@ type signals struct {
 	name      map[string]bool
 	path      map[string]bool
 	mark      map[string]int
+	satisfied [2]uint64      // built-in kinds already satisfied (uncounted >0, counted >=langMinFiles)
 	hot       map[string]int // extension to files changed inside the churn window
 	churn     bool           // the repository reported recent commits
 	tests     bool
@@ -623,6 +629,34 @@ type signals struct {
 	rules *ruleCache
 }
 
+// setMark records a presence mark and keeps s.satisfied in sync for built-in
+// kinds so peek never has to rebuild the bitset from s.mark per file head.
+func (s *signals) setMark(k string) {
+	s.mark[k] = 1
+	if id := builtinKindID[k]; id != 0 {
+		w, b := kindBit(id)
+		if builtinKindCounted[w]&b == 0 {
+			s.satisfied[w] |= b
+		}
+	}
+}
+
+// syncSatisfied populates s.satisfied from s.mark for callers (tests, fuzzers)
+// that construct s.mark directly before calling markFound.
+func (s *signals) syncSatisfied() {
+	for k, v := range s.mark {
+		if v <= 0 {
+			continue
+		}
+		if id := builtinKindID[k]; id != 0 {
+			w, b := kindBit(id)
+			if builtinKindCounted[w]&b == 0 || v >= langMinFiles {
+				s.satisfied[w] |= b
+			}
+		}
+	}
+}
+
 type memoBool struct{ set, val bool }
 
 func (m *memoBool) get(fn func() bool) bool {
@@ -634,9 +668,9 @@ func (m *memoBool) get(fn func() bool) bool {
 }
 
 type ruleCache struct {
-	bench, benchName, specsName, ske, promptFiles, cfg, draws memoBool
-	shaderSet                                                 bool
-	shaderVal                                                 float64
+	bench, benchName, specsName, ske, promptFiles, cfg, draws, interactive memoBool
+	shaderSet                                                              bool
+	shaderVal                                                              float64
 }
 
 func (s signals) memo(slot func(*ruleCache) *memoBool, fn func() bool) bool {
@@ -893,8 +927,10 @@ func isSpecFileName(name string) bool {
 // Component files count outside tests and examples. A stylesheet or a
 // static page by itself says nothing about input handling.
 func interactiveUI(s signals) bool {
-	return s.anyMark("tui", "gui", "dom", "appui", "uipath") ||
-		s.owned().count(".xaml", ".qml", ".storyboard", ".xib", ".tsx", ".jsx", ".vue", ".svelte") > 0
+	return s.memo(func(r *ruleCache) *memoBool { return &r.interactive }, func() bool {
+		return s.anyMark("tui", "gui", "dom", "appui", "uipath") ||
+			s.owned().count(".xaml", ".qml", ".storyboard", ".xib", ".tsx", ".jsx", ".vue", ".svelte") > 0
+	})
 }
 
 // The predicates several rules share.
@@ -1300,15 +1336,52 @@ type reason struct {
 // sorting below it, and a NaN weight (scoreUnits maps it to MinInt64) sorts
 // last instead of tying every weight cmp.Compare sees it against.
 func (s scored) topReasons(n int) string {
-	ordered := slices.Clone(s.reasons)
-	slices.SortStableFunc(ordered, func(a, b reason) int {
-		return cmp.Compare(scoreUnits(b.weight), scoreUnits(a.weight))
-	})
-	texts := make([]string, 0, min(len(ordered), max(n, 0)))
-	for _, r := range ordered[:min(len(ordered), max(n, 0))] {
-		texts = append(texts, r.text)
+	k := min(len(s.reasons), max(n, 0))
+	if k == 0 {
+		return ""
 	}
-	return strings.Join(texts, ", ")
+	type ranked struct {
+		text  string
+		units int64
+	}
+	var buf [4]ranked
+	var top []ranked
+	if k <= len(buf) {
+		top = buf[:0]
+	} else {
+		top = make([]ranked, 0, k)
+	}
+	for _, r := range s.reasons {
+		u := scoreUnits(r.weight)
+		// Ties keep rule order: only strictly greater weights displace an entry.
+		if len(top) < k {
+			pos := len(top)
+			for pos > 0 && u > top[pos-1].units {
+				pos--
+			}
+			top = append(top, ranked{})
+			copy(top[pos+1:], top[pos:])
+			top[pos] = ranked{text: r.text, units: u}
+		} else if u > top[k-1].units {
+			pos := k - 1
+			for pos > 0 && u > top[pos-1].units {
+				pos--
+			}
+			copy(top[pos+1:], top[pos:k-1])
+			top[pos] = ranked{text: r.text, units: u}
+		}
+	}
+	if k == 1 {
+		return top[0].text
+	}
+	var b strings.Builder
+	for i, r := range top {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(r.text)
+	}
+	return b.String()
 }
 
 // Reviews reads the tree and returns the reviews its files justify, best
@@ -1785,21 +1858,15 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		return fmt.Errorf("cannot open %s to read its files: %w", root, err)
 	}
 	defer dir.Close()
-	// Bucketed once per scan (or reused from init when declared is empty):
-	// markFoundBucketed gates each needle on its first two bytes appearing
-	// in the head, passed by pointer to avoid copying ~6 KiB per file.
-	var wantedBuckets, inTestsBuckets, declaredOnlyBuckets *markBuckets
-	if len(declared) == 0 {
-		wantedBuckets = &defaultWantedBuckets
-		inTestsBuckets = &defaultInTestsBuckets
-		declaredOnlyBuckets = &emptyMarkBuckets
-	} else {
+	// Built-in marks always use the init-compiled Aho–Corasick automata;
+	// declared marks run through the small fallback bucket beside them so
+	// dynamic marks never disable the compiled automaton.
+	wantedBuckets := &defaultWantedBuckets
+	inTestsBuckets := &defaultInTestsBuckets
+	declaredOnlyBuckets := &emptyMarkBuckets
+	if len(declared) > 0 {
 		wanted := markSearch(declared)
-		wb := bucketMarks(wanted)
-		itb := bucketMarks(withoutProgramKinds(wanted))
 		dob := bucketMarks(wanted[len(marks):])
-		wantedBuckets = &wb
-		inTestsBuckets = &itb
 		declaredOnlyBuckets = &dob
 	}
 	buf := make([]byte, peekBytes)
@@ -1869,11 +1936,15 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			}
 			// Named tests can demonstrate engine use, but their requests
 			// and mock routes say nothing about data loaded by the UI.
-			var skip uint64
+			var skip [2]uint64
 			if !program || kinds.testFile || !sourceExts[ext] {
 				skip = clientKinds
 			}
-			markFoundBucketed(s, search, asciiFold(scratch[:0], head), skip)
+			folded := asciiFold(scratch[:0], head)
+			markFoundBucketed(s, search, folded, skip)
+			if declaredOnlyBuckets.count > 0 {
+				markFoundBucketed(s, declaredOnlyBuckets, folded, [2]uint64{})
+			}
 		}
 		if buildFile && !legacy {
 			// A Make or Meson head is build configuration, not code: record the
@@ -1887,13 +1958,13 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 			continue
 		}
 		if name == "package.json" || name == "plugin.json" || name == "pyproject.toml" || name == "cargo.toml" || name == "setup.cfg" {
-			packageMetadata(s, rel, head)
+			packageMetadataFolded(s, name, kinds.fixture, head)
 			if declaredOnlyBuckets.count > 0 {
-				markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head), 0)
+				markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head), [2]uint64{})
 			}
 		} else {
 			if sourceExts[ext] {
-				sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture)
+				sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture, scratch[:0])
 				if needDomain {
 					domainSignalsFolded(s, rel, head, code, lower, domPath, true)
 				}
@@ -1954,36 +2025,182 @@ func markBoundaryOK(head []byte, m markEntry, i, end int) bool {
 		(!m.right || end == len(head) || !identifierByte(head[end]))
 }
 
-// markBuckets groups a markSearch table by its needle's first byte, so
-// markFound can skip every needle whose first byte the head never spells.
-// ASCII needles are already lowercased (the head is asciiFolded in peek, and
-// mark() stores fuzzy.IsASCII(text) needles verbatim — its callers spell
-// them lowercase). Non-ASCII needles have no needle and take the folded
-// strings.Contains path unchanged. A bucket is searched in table order, so
-// the recorded marks and their counts are identical to the flat scan.
-//
-// The gate is the needle's first two bytes: markFoundBucketed builds the
-// adjacent-pair set of the head and searches only needles whose pair
-// occurs. One-byte needles are gated on their single byte instead. The
-// pair is derived at search time, never stored on markEntry, so the
-// package table is untouched.
+// markAC is an immutable ASCII Aho–Corasick automaton
+// (https://en.wikipedia.org/wiki/Aho%E2%80%93Corasick_algorithm) compiled once
+// at init for built-in ASCII marks. Invariant: alpha, stride, next, out,
+// outPats, and pats never change after compileMarkAC returns, so concurrent
+// scans read it without locking. Dynamic insertion is unsupported; non-ASCII
+// and declared marks take markFoundBucketed's small fallback loop.
+type markAC struct {
+	alpha   [256]uint8  // byte -> 1..stride for bytes appearing in any needle; 0 resets to root
+	stride  int32       // distinct ASCII bytes across compiled needles
+	next    []int32     // flat complete DFA transitions: next[state*stride+int32(cls-1)]
+	out     []int32     // state -> start index in outPats, or -1 if no pattern ends at state
+	outPats []int32     // -1-terminated lists of indices into pats per accepting state
+	pats    []markACPat // metadata for each compiled ASCII needle
+}
+
+type markACPat struct {
+	length int32
+	word   uint8  // index into [2]uint64 satisfied bitset
+	bit    uint64 // precomputed bit for kindID
+	left   bool
+	right  bool
+	says   string
+}
+
+func compileMarkAC(entries []markEntry) *markAC {
+	var alpha [256]uint8
+	var stride int32
+	var pats []markACPat
+	for _, m := range entries {
+		if m.needle == nil || m.kindID == 0 {
+			continue
+		}
+		w, b := kindBit(m.kindID)
+		pats = append(pats, markACPat{
+			length: int32(len(m.needle)),
+			word:   w,
+			bit:    b,
+			left:   m.left,
+			right:  m.right,
+			says:   m.says,
+		})
+		for _, ch := range m.needle {
+			if alpha[ch] == 0 {
+				stride++
+				alpha[ch] = uint8(stride)
+			}
+		}
+	}
+	if len(pats) == 0 || stride == 0 {
+		return nil
+	}
+	next := make([]int32, stride)
+	nodeOut := make([][]int32, 1)
+	var pi int32
+	for _, m := range entries {
+		if m.needle == nil || m.kindID == 0 {
+			continue
+		}
+		cur := int32(0)
+		for _, ch := range m.needle {
+			idx := cur*stride + int32(alpha[ch]-1)
+			if next[idx] == 0 {
+				id := int32(len(nodeOut))
+				next = append(next, make([]int32, stride)...)
+				nodeOut = append(nodeOut, nil)
+				next[idx] = id
+			}
+			cur = next[idx]
+		}
+		nodeOut[cur] = append(nodeOut[cur], pi)
+		pi++
+	}
+	fail := make([]int32, len(nodeOut))
+	queue := make([]int32, 0, len(nodeOut))
+	for col := range stride {
+		if child := next[col]; child != 0 {
+			queue = append(queue, child)
+		}
+	}
+	for qi := 0; qi < len(queue); qi++ {
+		u := queue[qi]
+		uRow := u * stride
+		fRow := fail[u] * stride
+		for col := range stride {
+			child := next[uRow+col]
+			if child != 0 {
+				f := next[fRow+col]
+				fail[child] = f
+				nodeOut[child] = append(nodeOut[child], nodeOut[f]...)
+				queue = append(queue, child)
+			} else {
+				next[uRow+col] = next[fRow+col]
+			}
+		}
+	}
+	out := make([]int32, len(nodeOut))
+	var outPats []int32
+	for s, list := range nodeOut {
+		if len(list) == 0 {
+			out[s] = -1
+			continue
+		}
+		out[s] = int32(len(outPats))
+		outPats = append(outPats, list...)
+		outPats = append(outPats, -1)
+	}
+	return &markAC{
+		alpha:   alpha,
+		stride:  stride,
+		next:    next,
+		out:     out,
+		outPats: outPats,
+		pats:    pats,
+	}
+}
+
+func (ac *markAC) scan(s *signals, head []byte, satisfied *[2]uint64) {
+	state := int32(0)
+	stride := ac.stride
+	for i, b := range head {
+		cls := ac.alpha[b]
+		if cls == 0 {
+			state = 0
+			continue
+		}
+		state = ac.next[state*stride+int32(cls-1)]
+		oi := ac.out[state]
+		if oi < 0 {
+			continue
+		}
+		end := i + 1
+		for ; ; oi++ {
+			pi := ac.outPats[oi]
+			if pi < 0 {
+				break
+			}
+			p := ac.pats[pi]
+			if satisfied[p.word]&p.bit != 0 {
+				continue
+			}
+			start := end - int(p.length)
+			if (!p.left || start == 0 || !identifierByte(head[start-1])) &&
+				(!p.right || end == len(head) || !identifierByte(head[end])) {
+				s.mark[p.says]++
+				satisfied[p.word] |= p.bit
+				if builtinKindCounted[p.word]&p.bit == 0 || s.mark[p.says] >= langMinFiles {
+					s.satisfied[p.word] |= p.bit
+				}
+			}
+		}
+	}
+}
+
+// markBuckets holds an optional init-compiled Aho–Corasick automaton for
+// built-in ASCII marks plus any entries searched by the small fallback loop
+// (non-ASCII needles, and all needles for declared/dynamic tables).
 type markBuckets struct {
-	byFirst [256][]markEntry
-	other   []markEntry // non-ASCII needles (nil needle), searched via folded string
+	ac      *markAC
+	entries []markEntry
 	count   int
 }
 
-func bucketMarks(wanted []markEntry) markBuckets {
+func compileMarkBuckets(wanted []markEntry) markBuckets {
 	var b markBuckets
+	b.ac = compileMarkAC(wanted)
 	for _, m := range wanted {
-		if m.needle != nil {
-			b.byFirst[m.needle[0]] = append(b.byFirst[m.needle[0]], m)
-		} else {
-			b.other = append(b.other, m)
+		if b.ac == nil || m.needle == nil || m.kindID == 0 {
+			b.entries = append(b.entries, m)
 		}
 		b.count++
 	}
 	return b
+}
+
+func bucketMarks(wanted []markEntry) markBuckets {
+	return markBuckets{entries: wanted, count: len(wanted)}
 }
 
 // markFound records which of the given searches a file head satisfies. A kind
@@ -1991,84 +2208,56 @@ func bucketMarks(wanted []markEntry) markBuckets {
 // unseen; a counted kind is recorded once per file until it reaches
 // langMinFiles files.
 //
-// The scan is bucketed by needle first byte (markBuckets): present[] is built
-// in one pass over the head, and only needles in buckets the head contains
-// pay a bytes.Index. That replaces ~580 whole-head scans per file with one
-// scan plus the present buckets. Order within a bucket is table order, so
-// recorded counts match the flat scan exactly. Callers on the peek hot path
-// pass pre-bucketed tables (markFoundBucketed) so the bucketing cost is paid
-// once per scan, not once per file; this wrapper keeps the signature tests
-// and fuzz seeds use.
+// Callers on the peek hot path pass init-compiled automata (markFoundBucketed)
+// and maintain s.satisfied incrementally; this wrapper syncs s.satisfied from
+// s.mark so tests and fuzz seeds can construct s.mark directly.
 func markFound(s *signals, wanted []markEntry, head []byte) {
+	s.syncSatisfied()
 	b := bucketMarks(wanted)
-	markFoundBucketed(s, &b, head, 0)
+	markFoundBucketed(s, &b, head, [2]uint64{})
 }
 
-func markFoundBucketed(s *signals, buckets *markBuckets, head []byte, satisfied uint64) {
+func markFoundBucketed(s *signals, buckets *markBuckets, head []byte, skip [2]uint64) {
 	if buckets.count == 0 {
 		return
 	}
-	// Snapshot already-satisfied built-in kinds into a uint64 bitmask so the
-	// needle loop checks a bit instead of querying s.mark per entry (~580 per
-	// file). Built-in counted kinds also set their bit on first hit in this
-	// file, enforcing the once-per-file cap without scanning done.
-	for k, v := range s.mark {
-		if v <= 0 {
-			continue
-		}
-		if id := builtinKindID[k]; id != 0 {
-			bit := uint64(1) << (id - 1)
-			if builtinKindCounted&bit == 0 || v >= langMinFiles {
-				satisfied |= bit
-			}
-		}
+	// Local copy so per-file skip bits (e.g. clientKinds on test files)
+	// suppress matches for this head without mutating s.satisfied.
+	satisfied := [2]uint64{s.satisfied[0] | skip[0], s.satisfied[1] | skip[1]}
+	if buckets.ac != nil {
+		buckets.ac.scan(s, head, &satisfied)
 	}
-	// One pass builds both gates: which single bytes occur and which
-	// adjacent pairs occur. A needle is searched only when its first two
-	// bytes occur adjacently (or, for one-byte needles, its byte occurs).
-	// The head is at most peekBytes, so pair[] (65,536 bools, 64 KiB stack)
-	// is the larger gate; a bitmap keeps it cache-resident in two words per
-	// first byte instead. pairSeen[c] is a 256-bit set of second bytes that
-	// follow c somewhere in the head.
-	var pairSeen [256][4]uint64
+	if len(buckets.entries) == 0 {
+		return
+	}
 	var present [256]bool
-	if len(head) > 0 {
-		prev := head[0]
-		present[prev] = true
-		for _, n := range head[1:] {
-			present[n] = true
-			pairSeen[prev][n>>6] |= 1 << (n & 63)
-			prev = n
-		}
-	}
-	pairHit := func(m markEntry) bool {
-		if len(m.needle) < 2 {
-			return present[m.needle[0]]
-		}
-		n := m.needle[1]
-		return pairSeen[m.needle[0]][n>>6]&(1<<(n&63)) != 0
-	}
+	presentReady := false
 	var folded string
 	hasFolded := false
 	var doneBuf [2]string
 	done := doneBuf[:0]
-	try := func(m markEntry) {
+	for _, m := range buckets.entries {
 		if m.kindID != 0 {
-			if satisfied&(uint64(1)<<(m.kindID-1)) != 0 {
-				return
+			w, b := kindBit(m.kindID)
+			if satisfied[w]&b != 0 {
+				continue
 			}
 		} else if m.counted {
 			if s.mark[m.says] >= langMinFiles || slices.Contains(done, m.says) {
-				return
+				continue
 			}
 		} else if s.mark[m.says] > 0 {
-			return
+			continue
 		}
 		hit := false
 		if m.needle != nil {
-			// Pair gate already proved the needle's first two bytes
-			// occur adjacently; the full scan runs only past it.
-			if pairHit(m) {
+			if !presentReady {
+				for _, b := range head {
+					present[b] = true
+				}
+				presentReady = true
+			}
+			if present[m.needle[0]] {
 				hit = containsMark(head, m)
 			}
 		} else {
@@ -2085,25 +2274,15 @@ func markFoundBucketed(s *signals, buckets *markBuckets, head []byte, satisfied 
 		if hit {
 			s.mark[m.says]++
 			if m.kindID != 0 {
-				satisfied |= uint64(1) << (m.kindID - 1)
+				w, b := kindBit(m.kindID)
+				satisfied[w] |= b
+				if builtinKindCounted[w]&b == 0 || s.mark[m.says] >= langMinFiles {
+					s.satisfied[w] |= b
+				}
 			} else if m.counted {
 				done = append(done, m.says)
 			}
 		}
-	}
-	// Ascending byte order, not map order: a counted mark caps at
-	// langMinFiles, so which needle reaches the cap first must not
-	// depend on Go's randomized map iteration if this pass is replayed.
-	for c := range 256 {
-		if !present[c] {
-			continue
-		}
-		for _, m := range buckets.byFirst[byte(c)] {
-			try(m)
-		}
-	}
-	for _, m := range buckets.other {
-		try(m)
 	}
 }
 

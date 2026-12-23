@@ -1227,6 +1227,83 @@ func (t *Telemetry) Close() error {
 	return t.closeErr
 }
 
+type otlpTracesRequest struct {
+	ResourceSpans []otlpResourceSpans `json:"resourceSpans"`
+}
+
+type otlpResourceSpans struct {
+	Resource   otlpResource     `json:"resource"`
+	ScopeSpans []otlpScopeSpans `json:"scopeSpans"`
+}
+
+type otlpResource struct {
+	Attributes []kv `json:"attributes"`
+}
+
+type otlpScopeSpans struct {
+	Scope map[string]string `json:"scope"`
+	Spans []span            `json:"spans"`
+}
+
+type otlpMetricsRequest struct {
+	ResourceMetrics []otlpResourceMetrics `json:"resourceMetrics"`
+}
+
+type otlpResourceMetrics struct {
+	Resource     otlpResource       `json:"resource"`
+	ScopeMetrics []otlpScopeMetrics `json:"scopeMetrics"`
+}
+
+type otlpScopeMetrics struct {
+	Scope   map[string]string `json:"scope"`
+	Metrics []otlpMetric      `json:"metrics"`
+}
+
+type otlpMetric struct {
+	Name      string         `json:"name"`
+	Unit      string         `json:"unit"`
+	Sum       *otlpSum       `json:"sum,omitempty"`
+	Histogram *otlpHistogram `json:"histogram,omitempty"`
+}
+
+type otlpSum struct {
+	AggregationTemporality int               `json:"aggregationTemporality"`
+	IsMonotonic            bool              `json:"isMonotonic"`
+	DataPoints             []otlpNumberPoint `json:"dataPoints"`
+}
+
+type otlpNumberPoint struct {
+	Attributes        []kv           `json:"attributes,omitempty"`
+	StartTimeUnixNano string         `json:"startTimeUnixNano"`
+	TimeUnixNano      string         `json:"timeUnixNano"`
+	AsInt             string         `json:"asInt"`
+	Exemplars         []otlpExemplar `json:"exemplars,omitempty"`
+}
+
+type otlpHistogram struct {
+	AggregationTemporality int                  `json:"aggregationTemporality"`
+	DataPoints             []otlpHistogramPoint `json:"dataPoints"`
+}
+
+type otlpHistogramPoint struct {
+	Attributes        []kv           `json:"attributes"`
+	StartTimeUnixNano string         `json:"startTimeUnixNano"`
+	TimeUnixNano      string         `json:"timeUnixNano"`
+	Count             string         `json:"count"`
+	Sum               float64        `json:"sum"`
+	BucketCounts      []string       `json:"bucketCounts"`
+	ExplicitBounds    []float64      `json:"explicitBounds"`
+	Exemplars         []otlpExemplar `json:"exemplars,omitempty"`
+}
+
+type otlpExemplar struct {
+	FilteredAttributes []kv    `json:"filteredAttributes"`
+	Value              float64 `json:"value"`
+	TimeUnixNano       string  `json:"timeUnixNano"`
+	SpanID             string  `json:"spanId"`
+	TraceID            string  `json:"traceId"`
+}
+
 func (t *Telemetry) exportSpans(ctx context.Context) error {
 	t.mu.Lock()
 	batch := t.spans
@@ -1235,10 +1312,12 @@ func (t *Telemetry) exportSpans(ctx context.Context) error {
 	if len(batch) == 0 {
 		return nil
 	}
-	return t.post(ctx, t.tracesURL, map[string]any{"resourceSpans": []any{map[string]any{
-		"resource":   map[string]any{"attributes": t.resource},
-		"scopeSpans": []any{map[string]any{"scope": t.scope, "spans": batch}},
-	}}})
+	return t.post(ctx, t.tracesURL, otlpTracesRequest{
+		ResourceSpans: []otlpResourceSpans{{
+			Resource:   otlpResource{Attributes: t.resource},
+			ScopeSpans: []otlpScopeSpans{{Scope: t.scope, Spans: batch}},
+		}},
+	})
 }
 
 func (t *Telemetry) exportMetrics(ctx context.Context) error {
@@ -1265,33 +1344,42 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 	// only meaningful when spans are exported: a metrics-only push with
 	// traces off would name spans no backend holds.
 	withExemplars := t.Tracing()
-	otlpExemplar := func(ex exemplar) []any {
+	otlpExemplars := func(ex exemplar) []otlpExemplar {
 		if !withExemplars || ex.traceID == "" {
 			return nil
 		}
-		return []any{map[string]any{
-			"filteredAttributes": []kv{},
-			"value":              ex.value,
-			"timeUnixNano":       nanos(ex.at),
-			"spanId":             ex.spanID,
-			"traceId":            ex.traceID,
+		return []otlpExemplar{{
+			FilteredAttributes: []kv{},
+			Value:              ex.value,
+			TimeUnixNano:       nanos(ex.at),
+			SpanID:             ex.spanID,
+			TraceID:            ex.traceID,
 		}}
 	}
-	sum := func(name, unit, label string, values map[point]int64) map[string]any {
+	sum := func(name, unit, label string, values map[point]int64) otlpMetric {
 		// Pre-sized to the series count: the growth copies amortized
 		// nothing at export scale and reallocated log2(n) times per
 		// interval for a count known before the loop.
-		pts := make([]any, 0, len(values))
+		pts := make([]otlpNumberPoint, 0, len(values))
 		for _, p := range sortedPoints(values) {
-			pt := map[string]any{"attributes": attrs(p, label),
-				"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(max(values[p], 0), 10)}
-			if ex := otlpExemplar(lastSpan[p]); ex != nil {
-				pt["exemplars"] = ex
+			pt := otlpNumberPoint{
+				Attributes:        attrs(p, label),
+				StartTimeUnixNano: start,
+				TimeUnixNano:      now,
+				AsInt:             strconv.FormatInt(max(values[p], 0), 10),
+				Exemplars:         otlpExemplars(lastSpan[p]),
 			}
 			pts = append(pts, pt)
 		}
-		return map[string]any{"name": name, "unit": unit, "sum": map[string]any{
-			"aggregationTemporality": temporalityCum, "isMonotonic": true, "dataPoints": pts}}
+		return otlpMetric{
+			Name: name,
+			Unit: unit,
+			Sum: &otlpSum{
+				AggregationTemporality: temporalityCum,
+				IsMonotonic:            true,
+				DataPoints:             pts,
+			},
+		}
 	}
 	// A metric with no series yet is left out rather than sent empty; the
 	// in-flight gauge always has its one series.
@@ -1303,38 +1391,59 @@ func (t *Telemetry) exportMetrics(ctx context.Context) error {
 	// Consume's endReview takes the same lock per finished review, and
 	// holding it across the sorts and allocations below charged every
 	// export interval's build to the event path.
-	metrics := []any{map[string]any{"name": "gauntlet.reviews.in_flight", "unit": "{review}", "sum": map[string]any{
-		"aggregationTemporality": temporalityCum, "isMonotonic": false, "dataPoints": []any{map[string]any{
-			"startTimeUnixNano": start, "timeUnixNano": now, "asInt": strconv.FormatInt(inFlight, 10)}}}}}
+	metrics := []otlpMetric{{
+		Name: "gauntlet.reviews.in_flight",
+		Unit: "{review}",
+		Sum: &otlpSum{
+			AggregationTemporality: temporalityCum,
+			IsMonotonic:            false,
+			DataPoints: []otlpNumberPoint{{
+				StartTimeUnixNano: start,
+				TimeUnixNano:      now,
+				AsInt:             strconv.FormatInt(inFlight, 10),
+			}},
+		},
+	}}
 	if len(tokens) > 0 {
 		metrics = append(metrics, sum("gauntlet.tokens", "{token}", "gauntlet.token.type", tokens))
 	}
 	if len(reviews) > 0 {
 		metrics = append(metrics, sum("gauntlet.reviews", "{review}", "gauntlet.status", reviews))
 		if len(durations) > 0 {
-			hist := make([]any, 0, len(durations))
+			hist := make([]otlpHistogramPoint, 0, len(durations))
 			for _, p := range sortedPoints(durations) {
 				h := durations[p]
 				buckets := make([]string, len(h.buckets))
 				for i, n := range h.buckets {
 					buckets[i] = strconv.FormatInt(n, 10)
 				}
-				pt := map[string]any{"attributes": attrs(p, ""),
-					"startTimeUnixNano": start, "timeUnixNano": now, "count": strconv.FormatInt(h.count, 10),
-					"sum": h.sum, "bucketCounts": buckets, "explicitBounds": durationBounds}
-				if ex := otlpExemplar(h.exemplar); ex != nil {
-					pt["exemplars"] = ex
-				}
-				hist = append(hist, pt)
+				hist = append(hist, otlpHistogramPoint{
+					Attributes:        attrs(p, ""),
+					StartTimeUnixNano: start,
+					TimeUnixNano:      now,
+					Count:             strconv.FormatInt(h.count, 10),
+					Sum:               h.sum,
+					BucketCounts:      buckets,
+					ExplicitBounds:    durationBounds,
+					Exemplars:         otlpExemplars(h.exemplar),
+				})
 			}
-			metrics = append(metrics, map[string]any{"name": "gauntlet.review.duration", "unit": "s", "histogram": map[string]any{
-				"aggregationTemporality": temporalityCum, "dataPoints": hist}})
+			metrics = append(metrics, otlpMetric{
+				Name: "gauntlet.review.duration",
+				Unit: "s",
+				Histogram: &otlpHistogram{
+					AggregationTemporality: temporalityCum,
+					DataPoints:             hist,
+				},
+			})
 		}
 	}
-	return t.post(ctx, t.metricsURL, map[string]any{"resourceMetrics": []any{map[string]any{
-		"resource":     map[string]any{"attributes": t.resource},
-		"scopeMetrics": []any{map[string]any{"scope": t.scope, "metrics": metrics}},
-	}}})
+	return t.post(ctx, t.metricsURL, otlpMetricsRequest{
+		ResourceMetrics: []otlpResourceMetrics{{
+			Resource:     otlpResource{Attributes: t.resource},
+			ScopeMetrics: []otlpScopeMetrics{{Scope: t.scope, Metrics: metrics}},
+		}},
+	})
 }
 
 // post sends one OTLP/JSON request. The error names the URL and status,

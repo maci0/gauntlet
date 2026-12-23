@@ -74,7 +74,7 @@ func hasModuleVersionDelim(b []byte) bool {
 
 func markReleaseVersion(s *signals, b []byte, isTest bool) {
 	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(b) && moduleVersion.Match(b) {
-		s.mark["release"] = 1
+		s.setMark("release")
 	}
 }
 
@@ -107,7 +107,7 @@ func importedFolded(s *signals, rel, module string, inFixture bool) {
 	// peekMaxFiles files.
 	for rest := module; ; {
 		if subject, ok := importSubjects[rest]; ok && (subject != "test_runner" || !inFixture) {
-			s.mark[subject] = 1
+			s.setMark(subject)
 		}
 		i := max(strings.LastIndexByte(rest, '.'), strings.LastIndexByte(rest, '/'))
 		if i < 0 {
@@ -118,15 +118,16 @@ func importedFolded(s *signals, rel, module string, inFixture bool) {
 }
 
 func sourceImports(s *signals, rel string, head []byte) {
-	sourceImportsFolded(s, rel, head, foldKey(fileExt(rel)), isTestFile(filepath.Base(rel)), testFixture(rel))
+	sourceImportsFolded(s, rel, head, foldKey(fileExt(rel)), isTestFile(filepath.Base(rel)), testFixture(rel), nil)
 }
 
 // sourceImportsFolded is sourceImports over the folds peek already made
 // for this head: ext is its folded extension. isTest is isTestFile over
 // the file base, split out so peek's one stem scan serves both scans; a
 // wrapper recomputes it. inFixture is testFixtureFolded(lower), the gate
-// for the test_runner import subjects.
-func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest, inFixture bool) {
+// for the test_runner import subjects. codeBuf is a reusable scratch buffer
+// for non-Go/non-Python heads (nil allocates per call).
+func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest, inFixture bool, codeBuf []byte) {
 	if ext == ".go" {
 		// A partial AST preserves complete imports and top-level declarations
 		// before a cut-off body. Comments and strings never become declarations.
@@ -150,7 +151,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 				publicRoot := file.Name.Name != "main" && filepath.Dir(rel) == "."
 				for _, decl := range file.Decls {
 					if fn, ok := decl.(*ast.FuncDecl); publicRoot && ok && fn.Name.IsExported() {
-						s.mark["library"] = 1
+						s.setMark("library")
 					}
 					group, ok := decl.(*ast.GenDecl)
 					if !ok {
@@ -158,7 +159,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 					}
 					for _, spec := range group.Specs {
 						if kind, ok := spec.(*ast.TypeSpec); publicRoot && ok && kind.Name.IsExported() {
-							s.mark["library"] = 1
+							s.setMark("library")
 						}
 						value, ok := spec.(*ast.ValueSpec)
 						if !ok {
@@ -170,7 +171,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 							}
 							if literal, ok := value.Values[i].(*ast.BasicLit); ok && literal.Kind == token.STRING {
 								if text, err := strconv.Unquote(literal.Value); err == nil && text != "" {
-									s.mark["release"] = 1
+									s.setMark("release")
 								}
 							}
 						}
@@ -185,12 +186,16 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	}
 	// These languages use bounded declaration recognition, not full parsers.
 	// Skip standalone block comments and docstrings before considering imports.
-	// Filtered lines keep their bytes in a head-sized buffer: grow-on-append
-	// paid a reallocation copy per file, and the kept code never exceeds the
-	// head. Python is scanned line-by-line and never appends to code.
+	// Filtered lines reuse codeBuf when it can hold the head so peek avoids
+	// allocating a head-sized slice per file. Python scans line-by-line and
+	// never appends to code.
 	var code []byte
 	if ext != ".py" {
-		code = make([]byte, 0, len(head))
+		if cap(codeBuf) >= len(head) {
+			code = codeBuf[:0]
+		} else {
+			code = make([]byte, 0, len(head))
+		}
 	}
 	var quoted []byte
 	for line := range bytes.SplitSeq(head, impNewline) {
@@ -284,12 +289,12 @@ func packageTarget(raw json.RawMessage) bool {
 // packageMetadata decodes complete JSON heads and recognizes bounded TOML/INI
 // section declarations. A truncated JSON manifest supplies no invented fields.
 func packageMetadata(s *signals, rel string, head []byte) {
-	name := foldKey(filepath.Base(rel))
-	// Hoisted out of the section loop below and the JSON branch: testFixture
-	// folds the full path (NFC+lower+NFC) and the TOML loop called it once per
-	// section heading, so a manifest with many sections paid the fold per
-	// heading for a value that cannot change within one file.
-	inFixture := testFixture(rel)
+	packageMetadataFolded(s, foldKey(filepath.Base(rel)), testFixture(rel), head)
+}
+
+// packageMetadataFolded is packageMetadata over the folded file base name and
+// fixture verdict peek already computed for the head.
+func packageMetadataFolded(s *signals, name string, inFixture bool, head []byte) {
 	switch name {
 	case "package.json", "plugin.json":
 		var pkg struct {
@@ -310,22 +315,22 @@ func packageMetadata(s *signals, rel string, head []byte) {
 			return
 		}
 		if !inFixture && testCommand(pkg.Scripts["test"]) {
-			s.mark["test_runner"] = 1
+			s.setMark("test_runner")
 		}
 		if pkg.Version != "" {
-			s.mark["release"] = 1
+			s.setMark("release")
 		}
 		if !pkg.Private && (pkg.Types != "" || pkg.Typings != "" || packageTarget(pkg.Exports)) {
-			s.mark["library"] = 1
+			s.setMark("library")
 		}
 		if len(pkg.Files) > 0 {
-			s.mark["package"] = 1
+			s.setMark("package")
 		}
 		if packageTarget(pkg.Bin) {
-			s.mark["cli"] = 1
+			s.setMark("cli")
 		}
 		if len(pkg.Dependencies)+len(pkg.DevDependencies)+len(pkg.PeerDependencies)+len(pkg.OptionalDependencies) > 0 {
-			s.mark["dependency"] = 1
+			s.setMark("dependency")
 		}
 	case "pyproject.toml", "cargo.toml", "setup.cfg":
 		section := ""
@@ -334,10 +339,10 @@ func packageMetadata(s *signals, rel string, head []byte) {
 			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 				section = line
 				if !inFixture && (section == "[tool.pytest.ini_options]" || section == "[tool:pytest]") {
-					s.mark["test_runner"] = 1
+					s.setMark("test_runner")
 				}
 				if section == "[build-system]" || section == "[metadata]" {
-					s.mark["package"] = 1
+					s.setMark("package")
 				}
 				continue
 			}
@@ -346,13 +351,13 @@ func packageMetadata(s *signals, rel string, head []byte) {
 				continue
 			}
 			if strings.TrimSpace(key) == "version" && strings.TrimSpace(value) != "" && (section == "[project]" || section == "[package]" || section == "[metadata]" || section == "[tool.poetry]") {
-				s.mark["release"] = 1
+				s.setMark("release")
 			}
 			dependencySection := section == "[dependencies]" || section == "[dev-dependencies]" || section == "[build-dependencies]" || strings.HasPrefix(section, "[dependencies.") ||
 				strings.HasPrefix(section, "[target.") && strings.HasSuffix(section, ".dependencies]") || section == "[project.optional-dependencies]" || section == "[dependency-groups]" || section == "[tool.poetry.dependencies]" ||
 				strings.HasPrefix(section, "[tool.poetry.group.") && strings.HasSuffix(section, ".dependencies]")
 			if dependencySection || section == "[project]" && strings.TrimSpace(key) == "dependencies" || section == "[options]" && strings.TrimSpace(key) == "install_requires" {
-				s.mark["dependency"] = 1
+				s.setMark("dependency")
 			}
 		}
 	}

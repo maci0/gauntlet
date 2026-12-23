@@ -154,6 +154,26 @@ func formatCount(buf *[26]byte, n int) []byte {
 	if neg {
 		u = uint64(-(n + 1)) + 1
 	}
+	if u < 1000 {
+		if u < 10 {
+			pos--
+			buf[pos] = byte('0' + u)
+		} else if u < 100 {
+			pos -= 2
+			buf[pos] = byte('0' + u/10)
+			buf[pos+1] = byte('0' + u%10)
+		} else {
+			pos -= 3
+			buf[pos] = byte('0' + u/100)
+			buf[pos+1] = byte('0' + (u/10)%10)
+			buf[pos+2] = byte('0' + u%10)
+		}
+		if neg {
+			pos--
+			buf[pos] = '-'
+		}
+		return buf[pos:]
+	}
 	for i := 0; u > 0; i++ {
 		if i > 0 && i%3 == 0 {
 			pos--

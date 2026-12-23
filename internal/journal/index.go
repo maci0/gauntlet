@@ -317,39 +317,15 @@ func cacheIndexID(runID string) {
 	cacheIndexIDs([]string{runID})
 }
 
-// cacheIndexItems parks non-empty ids extracted from items in one cache update.
-// Empty batches return before resolving Home(), and a fresh cache is seeded
-// outside mu (see cachedIndexKnown); a concurrent seeder that landed first
-// wins, and these ids join its map.
-func cacheIndexItems[T any](items []T, idOf func(T) string) {
-	hasAny := false
-	for _, it := range items {
-		if idOf(it) != "" {
-			hasAny = true
-			break
-		}
-	}
-	if !hasAny {
-		return
-	}
-	add := func() {
-		for _, it := range items {
-			if id := idOf(it); id != "" {
-				cachedIndexState.ids[id] = struct{}{}
-			}
-		}
-	}
+func lockIndexCacheForUpdate() {
 	home := Home()
 	cachedIndexState.Lock()
 	if cachedIndexState.ids != nil && cachedIndexState.home == home {
-		add()
-		cachedIndexState.Unlock()
 		return
 	}
 	cachedIndexState.Unlock()
 	gen, err := indexGeneration()
 	cachedIndexState.Lock()
-	defer cachedIndexState.Unlock()
 	if cachedIndexState.ids == nil || cachedIndexState.home != home {
 		cachedIndexState.ids = map[string]struct{}{}
 		cachedIndexState.home = home
@@ -362,7 +338,30 @@ func cacheIndexItems[T any](items []T, idOf func(T) string) {
 		cachedIndexState.ids = map[string]struct{}{}
 		cachedIndexState.gen = gen
 	}
-	add()
+}
+
+// cacheIndexItems parks non-empty ids extracted from items in one cache update.
+// Empty batches return before resolving Home(), and a fresh cache is seeded
+// outside mu (see cachedIndexKnown); a concurrent seeder that landed first
+// wins, and these ids join its map.
+func cacheIndexItems[T any](items []T, idOf func(T) string) {
+	first := -1
+	for i, it := range items {
+		if idOf(it) != "" {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return
+	}
+	lockIndexCacheForUpdate()
+	for _, it := range items[first:] {
+		if id := idOf(it); id != "" {
+			cachedIndexState.ids[id] = struct{}{}
+		}
+	}
+	cachedIndexState.Unlock()
 }
 
 // cacheIndexIDs parks every id in one cache update. Home() resolves the
@@ -371,7 +370,23 @@ func cacheIndexItems[T any](items []T, idOf func(T) string) {
 // that resolution, and one lock round-trip, per row for ids that all
 // share one home.
 func cacheIndexIDs(runIDs []string) {
-	cacheIndexItems(runIDs, func(id string) string { return id })
+	first := -1
+	for i, id := range runIDs {
+		if id != "" {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return
+	}
+	lockIndexCacheForUpdate()
+	for _, id := range runIDs[first:] {
+		if id != "" {
+			cachedIndexState.ids[id] = struct{}{}
+		}
+	}
+	cachedIndexState.Unlock()
 }
 
 // marshalIndexLine encodes s as one bounded, newline-terminated index row.
@@ -727,6 +742,8 @@ func runIDNeedle(runID string) []byte {
 // file rather than gathered first, so a rewrite costs the size of the index
 // once instead of holding it, and a copy of it, in memory. The caller holds
 // the index lock.
+var nlByte = [1]byte{'\n'}
+
 func rewriteIndexDropping(runID string, newLine []byte) error {
 	needle := runIDNeedle(runID)
 	return commitIndex(func(w io.Writer) error {
@@ -741,7 +758,9 @@ func rewriteIndexDropping(runID string, newLine []byte) error {
 				if namesRun(line, needle, runID) {
 					return true // drop this row and keep walking the rest
 				}
-				_, writeErr = w.Write(append(line, '\n'))
+				if _, writeErr = w.Write(line); writeErr == nil {
+					_, writeErr = w.Write(nlByte[:])
+				}
 				return writeErr == nil
 			})
 			if writeErr != nil {
@@ -1064,14 +1083,27 @@ func readIndexWindow(f *os.File, start, size int64, n int) (out []Summary, enoug
 	return out, enough, nil
 }
 
+var indexTailBufs = sync.Pool{New: func() any {
+	b := make([]byte, 0, recentChunk)
+	return &b
+}}
+
 // walkIndexBackward decodes summaries in [start, size) newest first in pieces
 // of at most recentChunk, reusing a single read buffer across pieces. It stops
 // early and returns stopped=true when visit returns false.
 func walkIndexBackward(f *os.File, start, size int64, visit func(Summary) bool) (stopped bool, err error) {
-	// buf is reused across pieces and grown only when a straddling tail
-	// needs extra capacity; tail holds the bytes before the first newline
-	// of the previous (newer) piece.
-	var buf, tail []byte
+	// buf is borrowed from indexTailBufs and reused across pieces, grown only
+	// when a straddling tail needs extra capacity; tail holds the bytes before
+	// the first newline of the previous (newer) piece.
+	bp := indexTailBufs.Get().(*[]byte)
+	buf := *bp
+	defer func() {
+		if cap(buf) <= 2*recentChunk {
+			*bp = buf[:0]
+			indexTailBufs.Put(bp)
+		}
+	}()
+	var tail []byte
 	end := size
 	for end > start {
 		from := max(end-recentChunk, start)
@@ -1211,7 +1243,7 @@ func newestFirstNPass(root string, n int, namesOnlyShards bool) ([]namedJournal,
 		seq       int
 		fromShard bool
 	}
-	heap := make([]kept, 0, min(n, 64))
+	heap := make([]kept, 0, min(n, maxTailHint))
 	prefOf := func(h *kept) int {
 		if h.pref < 0 {
 			h.pref = journalPreferenceKeyDir(h.key, h.dir)
@@ -1348,17 +1380,16 @@ func newestFirstNPass(root string, n int, namesOnlyShards bool) ([]namedJournal,
 			}
 		}
 	}
-	// Order the survivors newest first, ties in read order: the stable sort
-	// over a seq-ordered slice keeps read order for equal ranks (same id,
-	// same preference), as sortNewestFirst's index sort does.
+	// Order the survivors newest first, ties in read order via unique seq,
+	// matching sortNewestFirst's index sort in a single pass.
 	slices.SortFunc(heap, func(a, b kept) int {
-		return cmp.Compare(a.seq, b.seq)
-	})
-	slices.SortStableFunc(heap, func(a, b kept) int {
 		if c := b.key.compare(a.key); c != 0 {
 			return c
 		}
-		return prefOf(&a) - prefOf(&b)
+		if ap, bp := prefOf(&a), prefOf(&b); ap != bp {
+			return ap - bp
+		}
+		return cmp.Compare(a.seq, b.seq)
 	})
 	result := make([]namedJournal, len(heap))
 	for i, h := range heap {
@@ -1407,24 +1438,32 @@ func indexLookup(want []namedJournal, listed []Summary) (map[string]Summary, err
 	}
 	record(listed)
 	// A hole sits behind a later Close, so it is older than the tail of
-	// n rows. Widen until every wanted id is present or the file ends;
-	// first occurrence still wins, because each wider read is newest-first.
-	for limit := max(len(listed)*2, 32); len(wantSet) > 0; {
-		rows, err := readIndex(limit)
+	// n rows. Walk backward once until every wanted id is present or the
+	// file ends; first occurrence still wins because the walk is newest-first.
+	if len(wantSet) > 0 {
+		f, _, err := safefile.OpenRead(indexPath())
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return lookup, nil
+			}
+			return nil, err
+		}
+		defer f.Close()
+		fi, err := f.Stat()
 		if err != nil {
 			return nil, err
 		}
-		record(rows)
-		if len(wantSet) == 0 || len(rows) < limit {
-			break
-		}
-		if limit > math.MaxInt/2 {
-			limit = math.MaxInt
-			if len(rows) == limit {
-				break
+		if _, err := walkIndexBackward(f, 0, fi.Size(), func(s Summary) bool {
+			if s.RunID == "" {
+				return true
 			}
-		} else {
-			limit *= 2
+			if _, ok := wantSet[s.RunID]; ok {
+				lookup[s.RunID] = s
+				delete(wantSet, s.RunID)
+			}
+			return len(wantSet) > 0
+		}); err != nil {
+			return nil, err
 		}
 	}
 	return lookup, nil
@@ -1582,13 +1621,70 @@ func allJournals() ([]namedJournal, error) {
 }
 
 func allJournalsIn(root string) ([]namedJournal, error) {
+	rf, err := os.Open(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var shards []string
 	var out []namedJournal
 	var keys []runIDKey
-	err := streamJournals(root, false, func(dir, name string, k runIDKey, _ bool) {
-		out = append(out, namedJournal{id: k.id, path: joinDirEntry(dir, name)})
-		keys = append(keys, k)
-	})
-	return sortNewestFirstWithKeys(out, keys), err
+	var unread []error
+	for {
+		entries, rerr := rf.ReadDir(128)
+		for _, e := range entries {
+			if e.IsDir() {
+				shards = append(shards, e.Name())
+				continue
+			}
+			if k, name, ok := validJournalEntryKey(root, e, &unread); ok {
+				out = append(out, namedJournal{id: k.id, path: joinDirEntry(root, name)})
+				keys = append(keys, k)
+			}
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				rf.Close()
+				return nil, rerr
+			}
+			break
+		}
+		if len(entries) == 0 {
+			break
+		}
+	}
+	if cerr := rf.Close(); cerr != nil {
+		return nil, cerr
+	}
+	for _, shard := range shards {
+		dir := joinDirEntry(root, shard)
+		df, oerr := os.Open(dir)
+		if oerr != nil {
+			unread = append(unread, oerr)
+			continue
+		}
+		files, rerr := df.ReadDir(-1)
+		cerr := df.Close()
+		if rerr != nil {
+			unread = append(unread, rerr)
+			continue
+		}
+		if cerr != nil {
+			unread = append(unread, cerr)
+			continue
+		}
+		out = slices.Grow(out, len(files))
+		keys = slices.Grow(keys, len(files))
+		for _, f := range files {
+			if k, name, ok := validJournalEntryKey(dir, f, &unread); ok {
+				out = append(out, namedJournal{id: k.id, path: joinDirEntry(dir, name)})
+				keys = append(keys, k)
+			}
+		}
+	}
+	return sortNewestFirstWithKeys(out, keys), errors.Join(unread...)
 }
 
 // sortNewestFirst orders journals newest first by run id, one entry per id.
@@ -2420,7 +2516,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 			}
 			if len(dirRaw) > 0 {
 				if !seenDir[string(dirRaw)] {
-					recordDir(string(dirRaw))
+					dir := string(dirRaw)
+					seenDir[dir] = true
+					s.Dirs = append(s.Dirs, dir)
 				}
 			} else {
 				recordDir(dirStr)

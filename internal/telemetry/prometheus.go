@@ -5,7 +5,6 @@ package telemetry
 
 import (
 	"crypto/subtle"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,9 +14,6 @@ import (
 
 // promContentType is the Prometheus text exposition format, version 0.0.4.
 const promContentType = "text/plain; version=0.0.4; charset=utf-8"
-
-// labelValue escapes a label value as the exposition format requires.
-var labelValue = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
 // durationBoundLabels is the exposition spelling of each duration bound, in
 // durationBounds order. The bounds are constants, so a scrape formats each
@@ -101,6 +97,31 @@ func (t *Telemetry) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, t.exposition()) // a scraper that hung up has nothing to tell
 }
 
+func writeEscapedLabel(b *strings.Builder, s string) {
+	start := 0
+	for i := 0; i < len(s); i++ {
+		var esc string
+		switch s[i] {
+		case '\\':
+			esc = `\\`
+		case '"':
+			esc = `\"`
+		case '\n':
+			esc = `\n`
+		default:
+			continue
+		}
+		if start < i {
+			b.WriteString(s[start:i])
+		}
+		b.WriteString(esc)
+		start = i + 1
+	}
+	if start < len(s) {
+		b.WriteString(s[start:])
+	}
+}
+
 func (t *Telemetry) exposition() string {
 	// Formatted after snapshotSeries drops the lock, as exportMetrics
 	// does: a scrape otherwise holds the lock Consume takes per review
@@ -109,47 +130,88 @@ func (t *Telemetry) exposition() string {
 
 	var b strings.Builder
 	b.Grow(512 + len(tokens)*160 + len(reviews)*160 + len(durations)*(len(durationBounds)+3)*120)
+	var numBuf [64]byte
+
+	writeInt := func(v int64) {
+		b.Write(strconv.AppendInt(numBuf[:0], v, 10))
+	}
+	writeFloat := func(v float64) {
+		b.Write(strconv.AppendFloat(numBuf[:0], v, 'g', -1, 64))
+	}
 	family := func(name, kind, help string) {
-		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
+		b.WriteString("# HELP ")
+		b.WriteString(name)
+		b.WriteByte(' ')
+		b.WriteString(help)
+		b.WriteString("\n# TYPE ")
+		b.WriteString(name)
+		b.WriteByte(' ')
+		b.WriteString(kind)
+		b.WriteByte('\n')
 	}
-	series := func(p point, label string) string {
-		s := `gen_ai_agent_name="` + labelValue.Replace(p.agent) + `",gauntlet_review="` + labelValue.Replace(p.review) + `"`
+	writeSeries := func(p point, label string) {
+		b.WriteString(`gen_ai_agent_name="`)
+		writeEscapedLabel(&b, p.agent)
+		b.WriteString(`",gauntlet_review="`)
+		writeEscapedLabel(&b, p.review)
+		b.WriteByte('"')
 		if label != "" {
-			s += "," + label + `="` + labelValue.Replace(p.label) + `"`
+			b.WriteByte(',')
+			b.WriteString(label)
+			b.WriteString(`="`)
+			writeEscapedLabel(&b, p.label)
+			b.WriteByte('"')
 		}
-		return s
 	}
-	float := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
 
 	family("target_info", "gauge", "Target metadata")
-	var info []string
+	b.WriteString("target_info{")
 	// The scrape is readable by any local process on the loopback port, so
 	// it carries only the identity labels a scraper needs: operator-set
 	// resource attributes (which stay on the OTLP push to the operator's
 	// own collector) are not repeated here. The run id stays, as the pivot
 	// between a scrape and the journal.
+	firstInfo := true
 	for _, a := range t.resource {
 		if a.Key != "service.name" && a.Key != "service.version" && a.Key != "gauntlet.run_id" {
 			continue
 		}
-		info = append(info, labelName(a.Key)+`="`+labelValue.Replace(a.Value.StringValue)+`"`)
+		if !firstInfo {
+			b.WriteByte(',')
+		}
+		firstInfo = false
+		b.WriteString(labelName(a.Key))
+		b.WriteString(`="`)
+		writeEscapedLabel(&b, a.Value.StringValue)
+		b.WriteByte('"')
 	}
-	fmt.Fprintf(&b, "target_info{%s} 1\n", strings.Join(info, ","))
+	b.WriteString("} 1\n")
 
 	// Exemplars link a series to its trace when spans are exported; a
 	// metrics-only run names no span its backend holds, so none is emitted.
 	withExemplars := t.Tracing()
-	promExemplar := func(ex exemplar, value string) string {
+	writeExemplar := func(ex exemplar, value int64) {
 		if !withExemplars || ex.traceID == "" {
-			return ""
+			return
 		}
-		return " # {" + `trace_id="` + ex.traceID + `",span_id="` + ex.spanID + `"} ` + value
+		b.WriteString(` # {trace_id="`)
+		b.WriteString(ex.traceID)
+		b.WriteString(`",span_id="`)
+		b.WriteString(ex.spanID)
+		b.WriteString(`"} `)
+		writeInt(value)
 	}
 	writeCounter := func(name, help, label string, values map[point]int64) {
 		family(name, "counter", help)
 		for _, p := range sortedPoints(values) {
-			v := strconv.FormatInt(max(values[p], 0), 10)
-			fmt.Fprintf(&b, "%s{%s} %s%s\n", name, series(p, label), v, promExemplar(lastSpan[p], v))
+			v := max(values[p], 0)
+			b.WriteString(name)
+			b.WriteByte('{')
+			writeSeries(p, label)
+			b.WriteString("} ")
+			writeInt(v)
+			writeExemplar(lastSpan[p], v)
+			b.WriteByte('\n')
 		}
 	}
 	if len(tokens) > 0 {
@@ -165,19 +227,38 @@ func (t *Telemetry) exposition() string {
 			family("gauntlet_review_duration_seconds", "histogram", "Review attempt wall time.")
 		}
 		for _, p := range sortedPoints(durations) {
-			h, s := durations[p], series(p, "")
+			h := durations[p]
 			var cum int64
 			for i := range durationBounds {
 				cum = saturatingAdd64(cum, h.buckets[i])
-				fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"%s\"} %d\n", s, durationBoundLabels[i], cum)
+				b.WriteString("gauntlet_review_duration_seconds_bucket{")
+				writeSeries(p, "")
+				b.WriteString(`,le="`)
+				b.WriteString(durationBoundLabels[i])
+				b.WriteString(`"} `)
+				writeInt(cum)
+				b.WriteByte('\n')
 			}
-			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_bucket{%s,le=\"+Inf\"} %d%s\n", s, h.count, promExemplar(h.exemplar, strconv.FormatInt(h.count, 10)))
-			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_sum{%s} %s\n", s, float(h.sum))
-			fmt.Fprintf(&b, "gauntlet_review_duration_seconds_count{%s} %d\n", s, h.count)
+			b.WriteString("gauntlet_review_duration_seconds_bucket{")
+			writeSeries(p, "")
+			b.WriteString(`,le="+Inf"} `)
+			writeInt(h.count)
+			writeExemplar(h.exemplar, h.count)
+			b.WriteString("\ngauntlet_review_duration_seconds_sum{")
+			writeSeries(p, "")
+			b.WriteString("} ")
+			writeFloat(h.sum)
+			b.WriteString("\ngauntlet_review_duration_seconds_count{")
+			writeSeries(p, "")
+			b.WriteString("} ")
+			writeInt(h.count)
+			b.WriteByte('\n')
 		}
 	}
 	family("gauntlet_reviews_in_flight", "gauge", "Review attempts running now.")
-	fmt.Fprintf(&b, "gauntlet_reviews_in_flight %d\n", inFlight)
+	b.WriteString("gauntlet_reviews_in_flight ")
+	writeInt(inFlight)
+	b.WriteByte('\n')
 	return b.String()
 }
 

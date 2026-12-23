@@ -236,7 +236,9 @@ func (h *hueMap) slot(label string) uint8 {
 	if p := h.snap.Load(); p != nil {
 		prev = *p
 	}
-	next := append(slices.Clone(prev), hueSlotPair{label: label, slot: slot})
+	next := make([]hueSlotPair, len(prev)+1)
+	copy(next, prev)
+	next[len(prev)] = hueSlotPair{label: label, slot: slot}
 	h.snap.Store(&next)
 	return slot
 }

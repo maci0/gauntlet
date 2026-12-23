@@ -96,10 +96,14 @@ func (m *model) initControlDirs() {
 		duplicateBasenames = duplicateBasenames || basenames[base]
 		basenames[base] = true
 	}
-	if duplicateBasenames {
+	if len(m.cfg.Dirs) >= 2 {
 		m.dirTags = make(map[string]string, len(m.cfg.Dirs))
 		for i, dir := range m.cfg.Dirs {
-			m.dirTags[dir] = "#" + itoa(i+1) + " " + filepath.Base(dir)
+			if duplicateBasenames {
+				m.dirTags[dir] = "#" + itoa(i+1) + " " + filepath.Base(dir)
+			} else {
+				m.dirTags[dir] = filepath.Base(dir)
+			}
 		}
 	}
 	if len(m.cfg.Dirs) == 0 {

@@ -183,16 +183,21 @@ func (r *Repo) buildExtraSafe() []string {
 	var extra []string
 	r.safeConfig = r.localConfigPath()
 	r.safeWatched = nil
-	out, err := r.execGit(context.Background(), bytes.NewReader(nil), gitQuick,
-		staticArgv("hash-object", "-t", "tree", "--stdin")...)
-	if err == nil {
-		if oid := strings.TrimSpace(string(out)); isHex(oid) {
-			// attr.tree=empty disables in-tree .gitattributes: smudge filters
-			// and merge drivers named there cannot run. Git 2.40+; older git
-			// ignores the unknown key and the local-config blanks below cover
-			// it. The empty-tree object is well-known and needs no -w.
-			extra = append(extra, "-c", "attr.tree="+oid)
+	if r.emptyTree == "" {
+		out, err := r.execGit(context.Background(), bytes.NewReader(nil), gitQuick,
+			staticArgv("hash-object", "-t", "tree", "--stdin")...)
+		if err == nil {
+			if oid := strings.TrimSpace(string(out)); isHex(oid) {
+				r.emptyTree = oid
+			}
 		}
+	}
+	if r.emptyTree != "" {
+		// attr.tree=empty disables in-tree .gitattributes: smudge filters
+		// and merge drivers named there cannot run. Git 2.40+; older git
+		// ignores the unknown key and the local-config blanks below cover
+		// it. The empty-tree object is well-known and needs no -w.
+		extra = append(extra, "-c", "attr.tree="+r.emptyTree)
 	}
 	// `git config --local --list` does not follow include.path, so a driver
 	// key in an included file reads at local scope yet never appears there.

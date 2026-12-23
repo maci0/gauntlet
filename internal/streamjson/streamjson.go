@@ -150,10 +150,6 @@ const (
 const validLongKeyLenMask uint32 = 1<<11 | 1<<12 | 1<<13 | 1<<14 | 1<<15 | 1<<16 | 1<<17 | 1<<18 |
 	1<<20 | 1<<23
 
-// validLongFirstByteMask marks the ASCII letters (lowercased, offset from 'a')
-// that can start a recognized key of length >= 11: c, o, r, t.
-const validLongFirstByteMask uint32 = 1<<('c'-'a') | 1<<('o'-'a') | 1<<('r'-'a') | 1<<('t'-'a')
-
 const (
 	key4Type = uint32('t') | uint32('y')<<8 | uint32('p')<<16 | uint32('e')<<24
 	key4Kind = uint32('k') | uint32('i')<<8 | uint32('n')<<16 | uint32('d')<<24
@@ -232,34 +228,101 @@ func classifyKeyBytes(raw []byte) keyKind {
 	if n > 23 || validLongKeyLenMask&(1<<uint(n)) == 0 {
 		return keyOther
 	}
-	c0 := (raw[0] | 0x20) - 'a'
-	if c0 >= 26 || validLongFirstByteMask&(1<<c0) == 0 {
-		return keyOther
-	}
-	if kk := classifyLowerKey(unsafe.String(unsafe.SliceData(raw), n)); kk != keyOther {
-		return kk
-	}
-	return classifyKeyBytesFold(raw)
-}
-
-func classifyKeyBytesFold(raw []byte) keyKind {
-	n := len(raw)
-	for i := range n {
-		if c := raw[i]; c >= 'A' && c <= 'Z' {
-			var buf [24]byte
-			copy(buf[:i], raw[:i])
-			buf[i] = c + ('a' - 'A')
-			for j := i + 1; j < n; j++ {
-				cj := raw[j]
-				if cj >= 'A' && cj <= 'Z' {
-					cj += 'a' - 'A'
-				}
-				buf[j] = cj
+	switch n {
+	case 11:
+		if eqFoldBytesASCII(raw, "totaltokens") {
+			return keyUsageTotal
+		}
+	case 12:
+		switch raw[0] | 0x20 {
+		case 'o':
+			if eqFoldBytesASCII(raw, "outputtokens") {
+				return keyUsageOutput
 			}
-			return classifyLowerKey(unsafe.String(&buf[0], n))
+		case 't':
+			if eqFoldBytesASCII(raw, "total_tokens") {
+				return keyUsageTotal
+			}
+		}
+	case 13:
+		if eqFoldBytesASCII(raw, "output_tokens") {
+			return keyUsageOutput
+		}
+	case 14:
+		if eqFoldBytesASCII(raw, "thinkingtokens") {
+			return keyUsageThinking
+		}
+	case 15:
+		switch raw[0] | 0x20 {
+		case 't':
+			if eqFoldBytesASCII(raw, "thinking_tokens") {
+				return keyUsageThinking
+			}
+			if eqFoldBytesASCII(raw, "totaltokencount") {
+				return keyUsageTotal
+			}
+		case 'r':
+			if eqFoldBytesASCII(raw, "reasoningtokens") {
+				return keyUsageThinking
+			}
+		}
+	case 16:
+		switch raw[0] | 0x20 {
+		case 'c':
+			if eqFoldBytesASCII(raw, "completiontokens") {
+				return keyUsageOutput
+			}
+		case 'o':
+			if eqFoldBytesASCII(raw, "outputtokencount") {
+				return keyUsageOutput
+			}
+		case 'r':
+			if eqFoldBytesASCII(raw, "reasoning_tokens") {
+				return keyUsageThinking
+			}
+		}
+	case 17:
+		switch raw[0] | 0x20 {
+		case 'c':
+			if eqFoldBytesASCII(raw, "completion_tokens") {
+				return keyUsageOutput
+			}
+		case 'r':
+			if eqFoldBytesASCII(raw, "reasoning_content") {
+				return keyThinkingText
+			}
+		}
+	case 18:
+		if eqFoldBytesASCII(raw, "thoughtstokencount") {
+			return keyUsageThinking
+		}
+	case 20:
+		if eqFoldBytesASCII(raw, "candidatestokencount") {
+			return keyUsageOutput
+		}
+	case 23:
+		if eqFoldBytesASCII(raw, "reasoning_output_tokens") {
+			return keyUsageThinking
 		}
 	}
 	return keyOther
+}
+
+func eqFoldBytesASCII(raw []byte, lower string) bool {
+	if len(raw) != len(lower) {
+		return false
+	}
+	for i := range len(lower) {
+		c := raw[i]
+		if c == lower[i] {
+			continue
+		}
+		if c >= 'A' && c <= 'Z' && c+('a'-'A') == lower[i] {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func classifyLowerKey(k string) keyKind {
@@ -293,8 +356,11 @@ func classifyLowerKey(k string) keyKind {
 const maxDepth = 8
 
 type textFrag struct {
-	s        string
-	thinking bool
+	start       int
+	end         int
+	hasEsc      bool
+	hasNonASCII bool
+	thinking    bool
 }
 
 type scanMeta struct {
@@ -345,61 +411,99 @@ func (s *jsonScanner) markThinkingFrom(start int) {
 	}
 }
 
-func (s *jsonScanner) joinFragments(thinking bool) string {
-	var total, count int
-	var single string
+func (s *jsonScanner) decodeFrag(f textFrag) string {
+	return decodeString(s.b[f.start:f.end], f.hasEsc, f.hasNonASCII)
+}
+
+func (s *jsonScanner) writeFrag(b *strings.Builder, f textFrag) {
+	writeDecodedString(b, s.b[f.start:f.end], f.hasEsc, f.hasNonASCII)
+}
+
+func (s *jsonScanner) joinFragments() (text, thinking string) {
+	var textCount, thinkCount int
+	var textTotal, thinkTotal int
+	var textSingle, thinkSingle textFrag
+	visit := func(f textFrag) {
+		n := f.end - f.start
+		if f.thinking {
+			if thinkCount == 0 {
+				thinkSingle = f
+			}
+			thinkTotal += n
+			thinkCount++
+		} else {
+			if textCount == 0 {
+				textSingle = f
+			}
+			textTotal += n
+			textCount++
+		}
+	}
 	for i := range s.fragLen {
-		f := s.fragBuf[i]
-		if f.thinking != thinking || f.s == "" {
-			continue
-		}
-		if count == 0 {
-			single = f.s
-		}
-		total += len(f.s)
-		count++
+		visit(s.fragBuf[i])
 	}
 	for _, f := range s.extraFrags {
-		if f.thinking != thinking || f.s == "" {
-			continue
-		}
-		if count == 0 {
-			single = f.s
-		}
-		total += len(f.s)
-		count++
+		visit(f)
 	}
-	if count == 0 {
-		return ""
-	}
-	if count == 1 {
-		return single
-	}
-	var b strings.Builder
-	b.Grow(total + count - 1)
-	wrote := false
-	for i := range s.fragLen {
-		f := s.fragBuf[i]
-		if f.thinking != thinking || f.s == "" {
-			continue
+	if textCount == 1 {
+		text = s.decodeFrag(textSingle)
+	} else if textCount > 1 {
+		var b strings.Builder
+		b.Grow(textTotal + textCount - 1)
+		wrote := false
+		for i := range s.fragLen {
+			f := s.fragBuf[i]
+			if f.thinking {
+				continue
+			}
+			if wrote {
+				b.WriteByte('\n')
+			}
+			s.writeFrag(&b, f)
+			wrote = true
 		}
-		if wrote {
-			b.WriteByte('\n')
+		for _, f := range s.extraFrags {
+			if f.thinking {
+				continue
+			}
+			if wrote {
+				b.WriteByte('\n')
+			}
+			s.writeFrag(&b, f)
+			wrote = true
 		}
-		b.WriteString(f.s)
-		wrote = true
+		text = b.String()
 	}
-	for _, f := range s.extraFrags {
-		if f.thinking != thinking || f.s == "" {
-			continue
+	if thinkCount == 1 {
+		thinking = s.decodeFrag(thinkSingle)
+	} else if thinkCount > 1 {
+		var b strings.Builder
+		b.Grow(thinkTotal + thinkCount - 1)
+		wrote := false
+		for i := range s.fragLen {
+			f := s.fragBuf[i]
+			if !f.thinking {
+				continue
+			}
+			if wrote {
+				b.WriteByte('\n')
+			}
+			s.writeFrag(&b, f)
+			wrote = true
 		}
-		if wrote {
-			b.WriteByte('\n')
+		for _, f := range s.extraFrags {
+			if !f.thinking {
+				continue
+			}
+			if wrote {
+				b.WriteByte('\n')
+			}
+			s.writeFrag(&b, f)
+			wrote = true
 		}
-		b.WriteString(f.s)
-		wrote = true
+		thinking = b.String()
 	}
-	return b.String()
+	return text, thinking
 }
 
 // Parse reads one line of an agent's JSON stream. ok is false when the line is
@@ -432,13 +536,12 @@ func Parse(line []byte) (Event, bool) {
 	var text, thinking string
 	if s.fragLen == 1 && len(s.extraFrags) == 0 {
 		if s.fragBuf[0].thinking {
-			thinking = s.fragBuf[0].s
+			thinking = s.decodeFrag(s.fragBuf[0])
 		} else {
-			text = s.fragBuf[0].s
+			text = s.decodeFrag(s.fragBuf[0])
 		}
 	} else if s.fragLen > 0 {
-		text = s.joinFragments(false)
-		thinking = s.joinFragments(true)
+		text, thinking = s.joinFragments()
 	}
 	ev := Event{
 		Text:             text,
@@ -661,17 +764,25 @@ func (s *jsonScanner) extractObject(depth int, inThinking bool) (scanMeta, bool)
 				case keyText:
 					hasDirectText = true
 					if len(rawVal) > 0 {
-						v := decodeString(rawVal, vEsc, vNonASCII)
-						if v != "" {
-							s.addFrag(textFrag{s: v, thinking: inThinking})
-						}
+						end := s.pos - 1
+						s.addFrag(textFrag{
+							start:       end - len(rawVal),
+							end:         end,
+							hasEsc:      vEsc,
+							hasNonASCII: vNonASCII,
+							thinking:    inThinking,
+						})
 					}
 				case keyThinkingText, keyThinkingBoth:
 					if len(rawVal) > 0 {
-						v := decodeString(rawVal, vEsc, vNonASCII)
-						if v != "" {
-							s.addFrag(textFrag{s: v, thinking: true})
-						}
+						end := s.pos - 1
+						s.addFrag(textFrag{
+							start:       end - len(rawVal),
+							end:         end,
+							hasEsc:      vEsc,
+							hasNonASCII: vNonASCII,
+							thinking:    true,
+						})
 					}
 				}
 			}
@@ -910,6 +1021,9 @@ func (s *jsonScanner) scanStringSlow(start, pos int) (raw []byte, hasEsc, hasNon
 		case 4: // non-ASCII
 			hasNonASCII = true
 			pos++
+			for pos < len(b) && b[pos] >= 0x80 {
+				pos++
+			}
 		default: // control < 0x20
 			s.pos = pos
 			return nil, false, false, false
@@ -925,76 +1039,24 @@ func (s *jsonScanner) skipString() bool {
 }
 
 func decodeString(raw []byte, hasEsc, hasNonASCII bool) string {
-	if !hasEsc {
-		if !hasNonASCII || utf8.Valid(raw) {
-			return string(raw)
-		}
-		var b strings.Builder
-		b.Grow(len(raw))
-		for i := 0; i < len(raw); {
-			if raw[i] < utf8.RuneSelf {
-				b.WriteByte(raw[i])
-				i++
-				continue
-			}
-			r, size := utf8.DecodeRune(raw[i:])
-			if r == utf8.RuneError && size == 1 {
-				b.WriteRune(utf8.RuneError)
-				i++
-				continue
-			}
-			b.Write(raw[i : i+size])
-			i += size
-		}
-		return b.String()
+	if !hasEsc && (!hasNonASCII || utf8.Valid(raw)) {
+		return string(raw)
 	}
 	var b strings.Builder
 	b.Grow(len(raw))
+	writeDecodedString(&b, raw, hasEsc, hasNonASCII)
+	return b.String()
+}
+
+func writeRepairedUTF8(b *strings.Builder, raw []byte) {
 	for i := 0; i < len(raw); {
-		c := raw[i]
-		if c == '\\' {
+		if raw[i] < utf8.RuneSelf {
+			start := i
 			i++
-			switch raw[i] {
-			case '"', '\\', '/':
-				b.WriteByte(raw[i])
+			for i < len(raw) && raw[i] < utf8.RuneSelf {
 				i++
-			case 'b':
-				b.WriteByte('\b')
-				i++
-			case 'f':
-				b.WriteByte('\f')
-				i++
-			case 'n':
-				b.WriteByte('\n')
-				i++
-			case 'r':
-				b.WriteByte('\r')
-				i++
-			case 't':
-				b.WriteByte('\t')
-				i++
-			case 'u':
-				r := parseHex4(raw[i+1 : i+5])
-				i += 5
-				if utf16.IsSurrogate(r) {
-					if i+6 <= len(raw) && raw[i] == '\\' && raw[i+1] == 'u' {
-						r2 := parseHex4(raw[i+2 : i+6])
-						if dec := utf16.DecodeRune(r, r2); dec != unicode.ReplacementChar {
-							b.WriteRune(dec)
-							i += 6
-							continue
-						}
-					}
-					b.WriteRune(utf8.RuneError)
-					continue
-				}
-				b.WriteRune(r)
 			}
-			continue
-		}
-		if c < utf8.RuneSelf {
-			b.WriteByte(c)
-			i++
+			b.Write(raw[start:i])
 			continue
 		}
 		r, size := utf8.DecodeRune(raw[i:])
@@ -1006,7 +1068,72 @@ func decodeString(raw []byte, hasEsc, hasNonASCII bool) string {
 		b.Write(raw[i : i+size])
 		i += size
 	}
-	return b.String()
+}
+
+func writeDecodedString(b *strings.Builder, raw []byte, hasEsc, hasNonASCII bool) {
+	if !hasEsc {
+		if !hasNonASCII || utf8.Valid(raw) {
+			b.Write(raw)
+			return
+		}
+		writeRepairedUTF8(b, raw)
+		return
+	}
+	for i := 0; i < len(raw); {
+		rel := bytes.IndexByte(raw[i:], '\\')
+		end := len(raw)
+		if rel >= 0 {
+			end = i + rel
+		}
+		if end > i {
+			if !hasNonASCII || utf8.Valid(raw[i:end]) {
+				b.Write(raw[i:end])
+			} else {
+				writeRepairedUTF8(b, raw[i:end])
+			}
+			i = end
+			if rel < 0 {
+				break
+			}
+		}
+		i++
+		switch raw[i] {
+		case '"', '\\', '/':
+			b.WriteByte(raw[i])
+			i++
+		case 'b':
+			b.WriteByte('\b')
+			i++
+		case 'f':
+			b.WriteByte('\f')
+			i++
+		case 'n':
+			b.WriteByte('\n')
+			i++
+		case 'r':
+			b.WriteByte('\r')
+			i++
+		case 't':
+			b.WriteByte('\t')
+			i++
+		case 'u':
+			r := parseHex4(raw[i+1 : i+5])
+			i += 5
+			if utf16.IsSurrogate(r) {
+				if i+6 <= len(raw) && raw[i] == '\\' && raw[i+1] == 'u' {
+					r2 := parseHex4(raw[i+2 : i+6])
+					if dec := utf16.DecodeRune(r, r2); dec != unicode.ReplacementChar {
+						b.WriteRune(dec)
+						i += 6
+						continue
+					}
+				}
+				b.WriteRune(utf8.RuneError)
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
 }
 
 func (s *jsonScanner) scanNumber() ([]byte, bool) {

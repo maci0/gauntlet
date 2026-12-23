@@ -4,6 +4,7 @@
 package evidence
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -3053,5 +3054,147 @@ func TestScoreUnitsSaturate(t *testing.T) {
 	}
 	if !scoreAtLeast(math.Inf(1), 8) || scoreAtLeast(math.Inf(-1), minScore) {
 		t.Fatal("infinite scores do not saturate to the cutoff extremes")
+	}
+}
+
+func TestMarkACMatchesReference(t *testing.T) {
+	refScan := func(wanted []markEntry, head []byte, skip [2]uint64) map[string]int {
+		s := signals{mark: map[string]int{}}
+		done := map[string]bool{}
+		for _, m := range wanted {
+			if m.kindID != 0 {
+				w, b := kindBit(m.kindID)
+				if skip[w]&b != 0 {
+					continue
+				}
+			}
+			if m.counted {
+				if s.mark[m.says] >= langMinFiles || done[m.says] {
+					continue
+				}
+			} else if s.mark[m.says] > 0 {
+				continue
+			}
+			hit := false
+			if m.needle != nil {
+				hit = containsMark(head, m)
+			} else {
+				hit = strings.Contains(foldKey(string(head)), m.text)
+			}
+			if hit {
+				s.mark[m.says]++
+				if m.counted {
+					done[m.says] = true
+				}
+			}
+		}
+		return s.mark
+	}
+	if defaultWantedBuckets.ac == nil || defaultInTestsBuckets.ac == nil {
+		t.Fatal("expected init-compiled Aho-Corasick automata for built-in marks")
+	}
+	heads := [][]byte{
+		[]byte(""),
+		// Duplicate needle: fetch( must emit both uidata and httpclient (or only httpclient when clientKinds skipped).
+		[]byte("const res = await fetch(url);\n"),
+		// Identifier boundaries around start/end of head and glued neighbors.
+		[]byte("fetch("),
+		[]byte("myfetch(x)"),
+		[]byte("redis"),
+		[]byte("rediscover"),
+		[]byte("myredis"),
+		[]byte("redis1"),
+		[]byte("_mm256_add_ps(a, b)"),
+		[]byte("x_mm256_add_ps(a, b)"),
+		[]byte("#include <immintrin.h>\n_mm_add_ps only\n"),
+		// Counted kinds appearing multiple times in one head must increment only once.
+		[]byte("unityengine monobehaviour gameobject transform collider rigidbody\n"),
+		// Adversarial: repeated partial prefixes, NUL bytes, high bytes (>127), UTF-8 NFC/NFD.
+		bytes.Repeat([]byte("_mm256_"), 500),
+		bytes.Repeat([]byte("vkcreate"), 200),
+		[]byte("\x00\xff\x80fetch(\x00redis\xffcaf\xc3\xa9 CAF\xc3\x89 cafe\xcc\x81\n"),
+		[]byte(strings.Repeat("a", 4096) + "pytest_benchmark" + strings.Repeat("z", 4096)),
+	}
+	for _, l := range gamePerfLines {
+		heads = append(heads, []byte(l.line+"\n"))
+	}
+	tables := []struct {
+		name    string
+		buckets *markBuckets
+		wanted  []markEntry
+		skip    [2]uint64
+	}{
+		{"wanted_no_skip", &defaultWantedBuckets, marks, [2]uint64{}},
+		{"wanted_skip_client", &defaultWantedBuckets, marks, clientKinds},
+		{"in_tests_skip_client", &defaultInTestsBuckets, withoutProgramKinds(marks), clientKinds},
+	}
+	for _, tb := range tables {
+		for _, raw := range heads {
+			head := asciiFold(nil, raw)
+			got := signals{mark: map[string]int{}}
+			markFoundBucketed(&got, tb.buckets, head, tb.skip)
+			want := refScan(tb.wanted, head, tb.skip)
+			if len(got.mark) != len(want) {
+				t.Fatalf("%s head %q: got %v, want %v", tb.name, raw, got.mark, want)
+			}
+			for k, wv := range want {
+				if got.mark[k] != wv {
+					t.Errorf("%s head %q: kind %s = %d, want %d", tb.name, raw, k, got.mark[k], wv)
+				}
+			}
+		}
+	}
+	// Verify persistent s.satisfied enforces counted-kind langMinFiles cap across heads.
+	var s signals
+	s.mark = map[string]int{}
+	unityHead := asciiFold(nil, []byte("unityengine monobehaviour gameobject\n"))
+	for i := range langMinFiles + 2 {
+		markFoundBucketed(&s, &defaultWantedBuckets, unityHead, [2]uint64{})
+		want := min(i+1, langMinFiles)
+		if got := s.mark["unitytype"]; got != want {
+			t.Fatalf("after %d heads: unitytype = %d, want %d", i+1, got, want)
+		}
+	}
+}
+
+func BenchmarkMarkFoundBucketed(b *testing.B) {
+	// Representative Go/JS-like head (~8 KiB) with common identifiers and no
+	// early saturation, plus a dense hit head and a non-matching filler head.
+	goHead := bytes.Repeat([]byte("package main\nfunc handle(w http.ResponseWriter, r *http.Request) { _ = r.URL.Path }\n"), 100)
+	if len(goHead) > peekBytes {
+		goHead = goHead[:peekBytes]
+	}
+	goHead = asciiFold(nil, goHead)
+
+	missHead := bytes.Repeat([]byte("0123456789abcdefghijklmnopqrstuvwxyz \n"), 220)
+	if len(missHead) > peekBytes {
+		missHead = missHead[:peekBytes]
+	}
+	missHead = asciiFold(nil, missHead)
+
+	denseHead := bytes.Repeat([]byte("fetch(x) redis sql grpc mutex atomic _mm256_add_ps vkcreateinstance pytest_benchmark "), 100)
+	if len(denseHead) > peekBytes {
+		denseHead = denseHead[:peekBytes]
+	}
+	denseHead = asciiFold(nil, denseHead)
+
+	cases := []struct {
+		name string
+		head []byte
+	}{
+		{"go_head_8k", goHead},
+		{"miss_head_8k", missHead},
+		{"dense_head_8k", denseHead},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			s := signals{mark: make(map[string]int, 16)}
+			b.ResetTimer()
+			for b.Loop() {
+				clear(s.mark)
+				s.satisfied = [2]uint64{}
+				markFoundBucketed(&s, &defaultWantedBuckets, tc.head, [2]uint64{})
+			}
+		})
 	}
 }

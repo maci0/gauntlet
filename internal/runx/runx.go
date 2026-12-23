@@ -345,21 +345,22 @@ type secretHints struct {
 	prefix bool // sk-/gh?_*/git/glp/xox/aki: the fixed-prefix pass can match (case-sensitive ASCII)
 }
 
-// secretTrigScan scans s branchlessly for the 16 hint trigrams and non-ASCII
-// bytes using one 2 KB table lookup per byte. Returned bits 0..15 are the
-// matched trigrams and bit 16 indicates any non-ASCII byte in s.
+// secretTrigScan scans s branchlessly for the 16 hint trigrams, non-ASCII
+// bytes, and pass-gating separators using one 2 KB table lookup per byte.
+// Returned bits 0..15 are matched trigrams, bit 16 indicates non-ASCII, and
+// bits 17..20 indicate ':'/'=', '-', '@', and RE2 whitespace respectively.
 func secretTrigScan(s string) uint32 {
 	if len(s) < 3 {
-		var nonASCII uint64
+		var meta uint64
 		for i := range len(s) {
-			nonASCII |= secretTrigTbl[s[i]]
+			meta |= secretTrigTbl[s[i]]
 		}
-		return uint32((nonASCII >> 32) & 0x10000)
+		return uint32((meta >> 32) & 0x1F0000)
 	}
 	v0 := secretTrigTbl[s[0]]
 	v1 := secretTrigTbl[s[1]]
 	var hits uint64
-	nonASCII := v0 | v1
+	meta := v0 | v1
 	for len(s) >= 6 {
 		v2 := secretTrigTbl[s[2]]
 		v3 := secretTrigTbl[s[3]]
@@ -369,26 +370,27 @@ func secretTrigScan(s string) uint32 {
 			(v1 & (v2 >> 16) & (v3 >> 32)) |
 			(v2 & (v3 >> 16) & (v4 >> 32)) |
 			(v3 & (v4 >> 16) & (v5 >> 32))
-		nonASCII |= v2 | v3 | v4 | v5
+		meta |= v2 | v3 | v4 | v5
 		v0, v1 = v4, v5
 		s = s[4:]
 	}
 	for len(s) >= 3 {
 		v2 := secretTrigTbl[s[2]]
 		hits |= v0 & (v1 >> 16) & (v2 >> 32)
-		nonASCII |= v2
+		meta |= v2
 		v0, v1 = v1, v2
 		s = s[1:]
 	}
-	return uint32(hits&0xFFFF) | uint32((nonASCII>>32)&0x10000)
+	return uint32(hits&0xFFFF) | uint32((meta>>32)&0x1F0000)
 }
 
 func secretHintsOf(s string) secretHints {
 	hits := secretTrigScan(s)
-	if hits == 0 {
+	trig := hits & secretTrigAllMask
+	if trig == 0 {
 		return secretHints{}
 	}
-	if hits&^secretTrigPrefixMask == 0 {
+	if trig&^secretTrigPrefixMask == 0 {
 		return secretHints{prefix: true}
 	}
 	return secretHintsSlow(s)
@@ -536,15 +538,24 @@ func secretHintsSlow(s string) secretHints {
 	return h
 }
 
-// secretTrigTbl packs the 16 hint trigram position masks and a non-ASCII bit
-// per byte:
+// secretTrigTbl packs the 16 hint trigram position masks, a non-ASCII bit,
+// and separator presence bits per byte:
 //   - bits  0..15: trigrams whose 1st byte is b
 //   - bits 16..31: trigrams whose 2nd byte is b
 //   - bits 32..47: trigrams whose 3rd byte is b
 //   - bit      48: b >= 0x80 (non-ASCII)
+//   - bit      49: ':' or '='
+//   - bit      50: '-'
+//   - bit      51: '@'
+//   - bit      52: RE2 whitespace (' ', '\t', '\n', '\f', '\r')
 const (
 	secretTrigURLMask    uint32 = 1 << 0
 	secretTrigNonASCII   uint32 = 1 << 16
+	secretTrigSepAssign  uint32 = 1 << 17
+	secretTrigSepDash    uint32 = 1 << 18
+	secretTrigSepAt      uint32 = 1 << 19
+	secretTrigSepSpace   uint32 = 1 << 20
+	secretTrigAllMask    uint32 = 0x1FFFF
 	secretTrigPrefixMask uint32 = 0b1111_1100_0000_0000
 	secretTrigAuthMask   uint32 = (1 << 7) | secretTrigNonASCII
 	secretTrigAssignMask uint32 = 0b0000_0000_0111_1110 | secretTrigNonASCII
@@ -586,6 +597,13 @@ var secretTrigTbl = func() [256]uint64 {
 	add(15, "xX", "oO", "xX")
 	for b := 0x80; b < 256; b++ {
 		t[b] = 1 << 48
+	}
+	t[':'] |= 1 << 49
+	t['='] |= 1 << 49
+	t['-'] |= 1 << 50
+	t['@'] |= 1 << 51
+	for _, b := range []byte{' ', '\t', '\n', '\f', '\r'} {
+		t[b] |= 1 << 52
 	}
 	return t
 }()
@@ -631,7 +649,7 @@ func mayCarrySecret(s string) bool {
 // this one.
 func RedactSecrets(s string) string {
 	hits := secretTrigScan(s)
-	if hits == 0 {
+	if hits&secretTrigAllMask == 0 {
 		return s
 	}
 	// A URL carrying a password is a credential whoever wrote the line, and the
@@ -641,28 +659,29 @@ func RedactSecrets(s string) string {
 	// around it are kept and only the part that authenticates is not.
 	//
 	// Each pass runs only when its trigram bit (or non-ASCII for (?i) passes)
-	// is set. When a pass modifies s, rescanning with secretTrigScan preserves
-	// the guarantee that a rewrite joining bytes on either side of a removed
-	// span can never bypass a later pass while skipping un-hinted passes.
-	if hits&secretTrigURLMask != 0 {
+	// and required ASCII separator bits are set. When a pass modifies s,
+	// rescanning with secretTrigScan preserves the guarantee that a rewrite
+	// joining bytes on either side of a removed span can never bypass a later
+	// pass while skipping un-hinted passes.
+	if hits&secretTrigURLMask != 0 && hits&secretTrigSepAt != 0 {
 		if next := redactUserinfo(s); next != s {
 			s = next
 			hits = secretTrigScan(s)
 		}
 	}
-	if hits&secretTrigFlagMask != 0 {
+	if hits&secretTrigFlagMask != 0 && hits&secretTrigSepDash != 0 && hits&secretTrigSepSpace != 0 {
 		if next := redactFlag(s); next != s {
 			s = next
 			hits = secretTrigScan(s)
 		}
 	}
-	if hits&secretTrigAssignMask != 0 {
+	if hits&secretTrigAssignMask != 0 && hits&secretTrigSepAssign != 0 {
 		if next := redactAssign(s); next != s {
 			s = next
 			hits = secretTrigScan(s)
 		}
 	}
-	if hits&secretTrigAuthMask != 0 {
+	if hits&secretTrigAuthMask != 0 && hits&secretTrigSepAssign != 0 && hits&secretTrigSepSpace != 0 {
 		if next := redactAuth(s); next != s {
 			s = next
 			hits = secretTrigScan(s)
@@ -710,10 +729,12 @@ func redactSecretPrefix(s string) string {
 	last := 0
 	redacted := false
 	for i := 0; i <= n-19; i++ {
-		c := s[i]
-		if c != 's' && c != 'g' && c != 'x' && c != 'A' {
-			continue
+		rel := strings.IndexAny(s[i:n-18], "sgxA")
+		if rel < 0 {
+			break
 		}
+		i += rel
+		c := s[i]
 		if i > 0 && isWordByte(s[i-1]) {
 			continue
 		}
@@ -1072,13 +1093,11 @@ func redactAssign(s string) string {
 	pos := 0
 	redacted := false
 	for pos < n {
-		sep := pos
-		for sep < n && s[sep] != ':' && s[sep] != '=' {
-			sep++
-		}
-		if sep >= n {
+		rel := strings.IndexAny(s[pos:], ":=")
+		if rel < 0 {
 			break
 		}
+		sep := pos + rel
 		j := sep - 1
 		for j >= pos && isRE2Space(s[j]) {
 			j--
@@ -1149,13 +1168,11 @@ func redactAuth(s string) string {
 	pos := 0
 	redacted := false
 	for pos <= n-17 {
-		i := pos
-		for i <= n-17 && s[i] != 'a' && s[i] != 'A' {
-			i++
-		}
-		if i > n-17 {
+		rel := strings.IndexAny(s[pos:n-16], "aA")
+		if rel < 0 {
 			break
 		}
+		i := pos + rel
 		if (i > 0 && isWordByte(s[i-1])) || !eqFoldASCII(s[i:i+13], "authorization") {
 			pos = i + 1
 			continue

@@ -174,6 +174,7 @@ type Repo struct {
 	safeConfig  string
 	safeStamp   configStamp
 	safeWatched []watchedConfig
+	emptyTree   string
 
 	// Now is the clock Sample debounces its cache against and stamps it
 	// with, and the clock commit-creating verbs stamp their author and
@@ -345,4 +346,5 @@ func (r *Repo) adoptSafeConfig(parent *Repo) {
 	r.safeConfig = parent.safeConfig
 	r.safeStamp = parent.safeStamp
 	r.safeWatched = slices.Clone(parent.safeWatched)
+	r.emptyTree = parent.emptyTree
 }

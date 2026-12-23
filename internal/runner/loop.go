@@ -67,6 +67,7 @@ func (r *Runner) prepareWorktreeMode(ctx context.Context) error {
 
 func (r *Runner) pinJobsTarget(ctx context.Context) error {
 	branch := r.cfg.JobsTarget
+	cur := ""
 	if branch == "HEAD" {
 		var err error
 		branch, err = r.repo.CurrentBranch(ctx)
@@ -76,6 +77,7 @@ func (r *Runner) pinJobsTarget(ctx context.Context) error {
 		if branch == "" {
 			return errors.New("--jobs-target HEAD requires a checked-out branch")
 		}
+		cur = branch
 	}
 	if err := r.repo.ValidateBranchName(ctx, branch); err != nil {
 		return fmt.Errorf("--jobs-target: %w", err)
@@ -96,7 +98,10 @@ func (r *Runner) pinJobsTarget(ctx context.Context) error {
 		}
 		r.jobsPushRemote, r.jobsPushRef = remote, ref
 	}
-	if cur, err := r.repo.CurrentBranch(ctx); err == nil && cur == branch {
+	if cur == "" {
+		cur, _ = r.repo.CurrentBranch(ctx)
+	}
+	if cur == branch {
 		r.log("%s stays checked out here, so this checkout's HEAD and files stay put; reviews land beside it until it leaves %s", branch, branch)
 	}
 	return nil

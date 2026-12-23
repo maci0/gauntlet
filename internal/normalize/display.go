@@ -5,7 +5,9 @@ package normalize
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
+	"math/bits"
 	"os"
 	"strings"
 	"sync"
@@ -28,10 +30,61 @@ func Sanitize(s string) string {
 	if idx == len(s) {
 		return s
 	}
-	return sanitizeFrom(s, idx, " ")
+	return sanitizeFrom(s, idx, " ", false)
 }
 
-func sanitizeFrom(s string, idx int, tab string) string {
+// ansiSeqEnd returns the end index of the ANSI/OSC/single-char escape sequence
+// starting at s[i] == 0x1b, or i+1 when no sequence matches (dropping ESC).
+// Mirrors:
+//
+//	\x1b\[[0-9;?]*[ -/]*[@-~]
+//	|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
+//	|\x1b\][^\x07\x1b]*$
+//	|\x1b[@-Z\\-_]
+func ansiSeqEnd(s string, i int) int {
+	n := len(s)
+	if i+1 >= n {
+		return n
+	}
+	switch s[i+1] {
+	case '[':
+		j := i + 2
+		for j < n && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';' || s[j] == '?') {
+			j++
+		}
+		for j < n && s[j] >= ' ' && s[j] <= '/' {
+			j++
+		}
+		if j < n && s[j] >= '@' && s[j] <= '~' {
+			return j + 1
+		}
+		return i + 1
+	case ']':
+		j := i + 2
+		for j < n && s[j] != 0x07 && s[j] != 0x1b {
+			j++
+		}
+		if j == n {
+			return n
+		}
+		if s[j] == 0x07 {
+			return j + 1
+		}
+		if j+1 < n && s[j+1] == '\\' {
+			return j + 2
+		}
+		// Unterminated OSC stopped by a non-ST ESC: the fourth alternative
+		// (\x1b[@-Z\\-_]) still consumes "\x1b]".
+		return i + 2
+	default:
+		if c := s[i+1]; (c >= '@' && c <= 'Z') || (c >= '\\' && c <= '_') {
+			return i + 2
+		}
+		return i + 1
+	}
+}
+
+func sanitizeFrom(s string, idx int, tab string, stripANSI bool) string {
 	// Slow path: rebuild rune by rune starting from the first non-printable
 	// ASCII byte at idx. Printable-ASCII runs (the common shape: a long path
 	// with one hostile byte near the end) are skipped in one pass.
@@ -70,10 +123,14 @@ func sanitizeFrom(s string, idx int, tab string) string {
 		}
 		if c < 0x80 {
 			flush(i)
-			if c == '\t' {
-				b.WriteString(tab)
+			if stripANSI && c == 0x1b {
+				i = ansiSeqEnd(s, i)
+			} else {
+				if c == '\t' {
+					b.WriteString(tab)
+				}
+				i++
 			}
-			i++
 			runStart = i
 			continue
 		}
@@ -107,11 +164,7 @@ func Display(s string) string {
 	if idx == len(s) {
 		return s
 	}
-	if strings.IndexByte(s[idx:], 0x1b) >= 0 {
-		s = ansiRe.ReplaceAllString(s, "")
-		return Sanitize(s)
-	}
-	return sanitizeFrom(s, idx, " ")
+	return sanitizeFrom(s, idx, " ", true)
 }
 
 // Document is Display for text that is more than one line: every line is
@@ -595,7 +648,23 @@ func FirstClusterCap(s string, max int) string {
 // firstNonPrintableASCII returns the byte index of the first byte outside
 // printable ASCII (0x20..0x7e), or len(s) when every byte is printable ASCII.
 func firstNonPrintableASCII(s string) int {
-	for i := 0; i < len(s); i++ {
+	const (
+		lo = 0x0101010101010101
+		hi = 0x8080808080808080
+	)
+	i := 0
+	for i+8 <= len(s) {
+		w := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
+		// Non-printable iff b < 0x20 (w-0x20 borrows/sets bit 7), b >= 0x80
+		// (bit 7 already set in w), or b == 0x7f (w+1 sets bit 7). Borrows
+		// and carries only propagate upward, so the lowest set high bit is
+		// always the first non-printable byte.
+		if mask := (w | (w - lo*0x20) | (w + lo)) & hi; mask != 0 {
+			return i + bits.TrailingZeros64(mask)>>3
+		}
+		i += 8
+	}
+	for ; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] > 0x7e {
 			return i
 		}

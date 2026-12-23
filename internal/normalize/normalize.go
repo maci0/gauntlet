@@ -50,15 +50,6 @@ type Line struct {
 }
 
 var (
-	// CSI, OSC (BEL- or ST-terminated, plus an unterminated OSC to end of
-	// line so its payload never survives as visible text), single-char
-	// escapes, and DEC private sequences. Anything left is stripped as a
-	// control rune below.
-	ansiRe = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]" +
-		"|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)" +
-		"|\x1b\\][^\x07\x1b]*$" +
-		"|\x1b[@-Z\\\\-_]")
-
 	// A line made only of spinner glyphs, block/braille noise, or bullets
 	// carries no information once the animation is gone.
 	spinnerRe = regexp.MustCompile(`^[\s\p{Z}⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒⠁⠂⠄⡀⢀⠠⠐⠈|/\-\\●○◎◌⣿▁▂▃▄▅▆▇█▏▎▍▌▋▊▉·．]*$`)
@@ -253,12 +244,7 @@ func clean(raw string) (string, bool) {
 	}
 	idx := firstNonPrintableASCII(s)
 	if idx < len(s) {
-		if strings.IndexByte(s[idx:], 0x1b) >= 0 {
-			s = ansiRe.ReplaceAllString(s, "")
-			s = stripControl(s)
-		} else {
-			s = sanitizeFrom(s, idx, "    ")
-		}
+		s = sanitizeFrom(s, idx, "    ", true)
 	}
 	// Drop the decorative left gutter, then judge what is left. Doing this
 	// before the emptiness checks is what turns opencode's "|" continuation
@@ -297,7 +283,7 @@ func stripControl(s string) string {
 	if idx == len(s) {
 		return s
 	}
-	return sanitizeFrom(s, idx, "    ")
+	return sanitizeFrom(s, idx, "    ", false)
 }
 
 // needsStripControl is isControl plus the tab, which stripControl rewrites
@@ -310,8 +296,13 @@ func isControl(r rune) bool {
 	if r < 0x80 {
 		return r != '\t' && (r < ' ' || r == 0x7f)
 	}
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) ||
-		unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+	if r <= 0x9f || r == 0x2028 || r == 0x2029 {
+		return true
+	}
+	if r >= 0x0600 || r == 0x00ad {
+		return unicode.Is(unicode.Cf, r)
+	}
+	return false
 }
 
 // classify labels one line, tracking diff state across calls. The second
@@ -545,42 +536,90 @@ func hasASCIILetter(s string) bool {
 // Tripping on every non-ASCII byte instead ran errorRe on every line
 // carrying an accented letter or an emoji.
 
-// errorTrigRound marks lowered first bytes that can start an errorRe
-// trigram. Digits and punctuation fold onto letters under |32, so the
-// table is checked on the lowered byte and the switch still decides.
-var errorTrigRound = [256]bool{
-	'd': true, 'e': true, 'f': true, 'p': true, 'r': true, 't': true,
-}
+// errorTrigTbl packs the 9 errorRe trigram position masks and a non-ASCII bit
+// per byte:
+//   - bits  0..8:  trigrams whose 1st byte is b
+//   - bits  9..17: trigrams whose 2nd byte is b
+//   - bits 18..26: trigrams whose 3rd byte is b
+//   - bit      27: b >= 0x80 (non-ASCII)
+var errorTrigTbl = func() [256]uint32 {
+	var t [256]uint32
+	add := func(bit uint, c0, c1, c2 string) {
+		m0 := uint32(1) << bit
+		m1 := m0 << 9
+		m2 := m0 << 18
+		for i := range len(c0) {
+			t[c0[i]] |= m0
+		}
+		for i := range len(c1) {
+			t[c1[i]] |= m1
+		}
+		for i := range len(c2) {
+			t[c2[i]] |= m2
+		}
+	}
+	add(0, "eE", "rR", "rR")
+	add(1, "fF", "aA", "iI")
+	add(2, "pP", "aA", "nN")
+	add(3, "fF", "aA", "tT")
+	add(4, "dD", "eE", "nN")
+	add(5, "rR", "eE", "fF")
+	add(6, "tT", "iI", "mM")
+	add(7, "eE", "xX", "cC")
+	add(8, "tT", "rR", "aA")
+	for b := 0x80; b < 256; b++ {
+		t[b] = 1 << 27
+	}
+	return t
+}()
 
 func maybeError(s string) bool {
-	// One pass. A non-ASCII byte is decoded once: ſ and K (the only
-	// fold-to-ASCII runes) and invalid bytes trip outright, every other
-	// rune is skipped at its width so the trigram test never starts
-	// inside it. Bytes that cannot start an error trigram leave after
-	// the range test (errorTrigRound), so plain narration pays one
-	// lookup per byte rather than three lowered loads and a nine-arm
-	// compare.
+	if len(s) < 3 {
+		return false
+	}
+	v0 := errorTrigTbl[s[0]]
+	v1 := errorTrigTbl[s[1]]
+	var hits uint32
+	nonASCII := v0 | v1
+	rest := s
+	for len(rest) >= 6 {
+		v2 := errorTrigTbl[rest[2]]
+		v3 := errorTrigTbl[rest[3]]
+		v4 := errorTrigTbl[rest[4]]
+		v5 := errorTrigTbl[rest[5]]
+		hits |= (v0 & (v1 >> 9) & (v2 >> 18)) |
+			(v1 & (v2 >> 9) & (v3 >> 18)) |
+			(v2 & (v3 >> 9) & (v4 >> 18)) |
+			(v3 & (v4 >> 9) & (v5 >> 18))
+		nonASCII |= v2 | v3 | v4 | v5
+		v0, v1 = v4, v5
+		rest = rest[4:]
+	}
+	for len(rest) >= 3 {
+		v2 := errorTrigTbl[rest[2]]
+		hits |= v0 & (v1 >> 9) & (v2 >> 18)
+		nonASCII |= v2
+		v0, v1 = v1, v2
+		rest = rest[1:]
+	}
+	if hits&0x1FF != 0 {
+		return true
+	}
+	if nonASCII&(1<<27) == 0 {
+		return false
+	}
+	// Only ſ (U+017F) and K (U+212A) fold to ASCII letters under Go's (?i);
+	// invalid UTF-8 also trips conservatively.
 	for i := 0; i < len(s); {
-		if s[i] >= 0x80 {
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError || r == 'ſ' || r == 'K' {
-				return true
-			}
-			i += size
-			continue
-		}
-		if i+3 > len(s) || !errorTrigRound[s[i]|32] {
+		if s[i] < 0x80 {
 			i++
 			continue
 		}
-		a, b, c := s[i]|32, s[i+1]|32, s[i+2]|32
-		i++
-		switch [3]byte{a, b, c} {
-		case [3]byte{'e', 'r', 'r'}, [3]byte{'f', 'a', 'i'}, [3]byte{'p', 'a', 'n'},
-			[3]byte{'f', 'a', 't'}, [3]byte{'d', 'e', 'n'}, [3]byte{'r', 'e', 'f'},
-			[3]byte{'t', 'i', 'm'}, [3]byte{'e', 'x', 'c'}, [3]byte{'t', 'r', 'a'}:
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError || r == 'ſ' || r == 'K' {
 			return true
 		}
+		i += size
 	}
 	return false
 }

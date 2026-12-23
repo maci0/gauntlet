@@ -318,6 +318,7 @@ type model struct {
 	controlIndex int
 	controlDirs  map[string]*controlPanel
 	dirTags      map[string]string
+	laneKeys     map[laneKeyPair]string
 	reloading    bool
 	quitArmed    bool // q/esc was pressed once; a second press stops the run
 	rerunArmed   bool // r was pressed; y starts the same command again, n declines
@@ -991,7 +992,10 @@ func (m *model) apply(ev runner.Event) {
 			if !slices.Contains(m.conflicts, entry) {
 				m.conflicts = append(m.conflicts, entry)
 				if len(m.conflicts) > maxConflicts {
-					m.conflicts = m.conflicts[len(m.conflicts)-maxConflicts:]
+					drop := len(m.conflicts) - maxConflicts
+					copy(m.conflicts, m.conflicts[drop:])
+					clear(m.conflicts[maxConflicts:])
+					m.conflicts = m.conflicts[:maxConflicts]
 					m.conflictsDropped++
 				}
 			}
@@ -1102,6 +1106,10 @@ func (m *model) directoryTag(dir string) string {
 	return filepath.Base(dir)
 }
 
+type laneKeyPair struct {
+	agent, dir string
+}
+
 // laneKey identifies the row an event belongs to. One agent working two
 // directories is two lanes: sharing a row would make each overwrite the
 // other's current review.
@@ -1109,7 +1117,16 @@ func (m *model) laneKey(ev runner.Event) string {
 	if len(m.cfg.Dirs) < 2 || ev.Dir == "" {
 		return ev.Agent
 	}
-	return ev.Agent + " @" + m.directoryTag(ev.Dir)
+	k := laneKeyPair{agent: ev.Agent, dir: ev.Dir}
+	if key, ok := m.laneKeys[k]; ok {
+		return key
+	}
+	if m.laneKeys == nil {
+		m.laneKeys = make(map[laneKeyPair]string, len(m.cfg.Dirs))
+	}
+	key := ev.Agent + " @" + m.directoryTag(ev.Dir)
+	m.laneKeys[k] = key
+	return key
 }
 
 func (m *model) lane(label string) *laneState {

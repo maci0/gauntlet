@@ -1824,7 +1824,10 @@
     return k ? String(k) : "Plain";
   }
 
+  var liveFeedSeq = 0;
+
   function pushLiveFeed(line) {
+    line.seq = ++liveFeedSeq;
     live.feed.push(line);
     if (live.feed.length > 300) {
       live.feed.splice(0, live.feed.length - 300);
@@ -1843,10 +1846,11 @@
     }, 120);
   }
 
-  // The feed rows already built, keyed by feed index, so a render appends
-  // only the new lines instead of rebuilding the whole list: rebuilding
-  // destroys any row a reader's focus or selection sits on and forces a
-  // screen reader to re-announce or drop its place (WCAG 2.4.3, 4.1.3).
+  // The feed rows already built, keyed by monotonic seq id, so a render
+  // removes only evicted head nodes and appends only new tail lines instead
+  // of rebuilding the whole list: rebuilding destroys any row a reader's
+  // focus or selection sits on and forces a screen reader to re-announce or
+  // drop its place (WCAG 2.4.3, 4.1.3).
   var liveFeedRows = new Map();
   var liveFeedKey = "";
 
@@ -1869,21 +1873,24 @@
     );
   }
 
-  function syncFeedRow(index, line) {
-    var li = liveFeedRows.get(index);
+  function syncFeedRow(line) {
+    var seq = line.seq;
+    var li = liveFeedRows.get(seq);
     if (!li) {
       li = document.createElement("li");
       li.appendChild(mkEl("span", "who"));
       li.appendChild(mkEl("span", "txt"));
-      liveFeedRows.set(index, li);
+      liveFeedRows.set(seq, li);
       liveFeedEl.appendChild(li);
     }
-    // The same index with new text (a repeated line folds into its
+    // The same seq with new text (a repeated line folds into its
     // count) updates in place; untouched rows keep their nodes, so a
     // reader browsing them keeps their place.
     setText(li.firstChild, line.review || "");
     setText(li.lastChild, feedLineText(line));
-    li.setAttribute("data-k", line.kind);
+    if (li.getAttribute("data-k") !== line.kind) {
+      li.setAttribute("data-k", line.kind);
+    }
   }
 
   function renderLiveFeed() {
@@ -1900,7 +1907,7 @@
       return;
     }
     // A changed filter or worker, or a reset feed, is a new list: rebuild
-    // it. An ordinary render only appends.
+    // it. An ordinary render only drops evicted head nodes and appends.
     var key = `${String(live.feedFilter)}|${String(live.worker || 0)}`;
     var atBottom = liveFeedEl.scrollHeight - liveFeedEl.scrollTop - liveFeedEl.clientHeight < 48;
     var shown = 0;
@@ -1909,40 +1916,35 @@
       liveFeedRows.clear();
       liveFeedKey = key;
     }
+    var firstSeq = live.feed.length > 0 ? live.feed[0].seq : Number.POSITIVE_INFINITY;
+    for (var [seq, row] of liveFeedRows) {
+      if (seq < firstSeq) {
+        row.remove();
+        liveFeedRows.delete(seq);
+      }
+    }
     for (var i = 0; i < live.feed.length; i++) {
       var line = live.feed[i];
       if (!liveFeedMatches(line)) {
         continue;
       }
       shown++;
-      syncFeedRow(i, line);
-    }
-    // Rows past the retained window (the feed is spliced from the front,
-    // shifting every index) no longer name their line: rebuild against
-    // the shifted indexes rather than paint one line under another's row.
-    if (liveFeedRows.size > 0 && live.feed.length > 0 && !liveFeedRows.has(0)) {
-      liveFeedEl.textContent = "";
-      liveFeedRows.clear();
-      liveFeedKey = key;
-      for (var j = 0; j < live.feed.length; j++) {
-        if (liveFeedMatches(live.feed[j])) {
-          syncFeedRow(j, live.feed[j]);
-        }
-      }
+      syncFeedRow(line);
     }
     // A narrowed feed that matches nothing is blank under a heading that
     // promises lines: name the narrowing and the way back, as the Reviews
     // empty state does, instead of leaving the reader to guess whether
     // agents are quiet or the filter hid every line.
     if (shown === 0 && live.feed.length > 0) {
-      liveFeedEmptyEl.textContent = live.worker
-        ? "No lines from this worker yet. Show all workers to see every line."
-        : "No results or errors yet. Show All to see every line.";
+      setText(
+        liveFeedEmptyEl,
+        live.worker
+          ? "No lines from this worker yet. Show all workers to see every line."
+          : "No results or errors yet. Show All to see every line.",
+      );
       liveFeedEmptyEl.hidden = false;
     } else if (shown === 0) {
-      liveFeedEmptyEl.textContent = live.running
-        ? "No agent output yet."
-        : "No agent output this run.";
+      setText(liveFeedEmptyEl, live.running ? "No agent output yet." : "No agent output this run.");
       liveFeedEmptyEl.hidden = false;
     } else {
       liveFeedEmptyEl.hidden = true;
@@ -2123,9 +2125,11 @@
     scheduleLiveRender();
   }
 
-  function laneDisplay(lane) {
+  function laneDisplay(lane, agentCounts) {
     var label = lane.agent || "agent";
-    var same = live.laneOrd.filter((k) => live.lanes[k].agent === lane.agent).length;
+    var same = agentCounts
+      ? agentCounts.get(lane.agent) || 0
+      : live.laneOrd.filter((k) => live.lanes[k].agent === lane.agent).length;
     if (same > 1 && lane.dir) {
       var base = lane.dir.split("/").filter(Boolean).pop();
       if (base) {
@@ -2181,15 +2185,22 @@
     if (currentSection !== "live" && live.laneOrd.length > 0 && live.lanes[live.laneOrd[0]]?.ui) {
       return;
     }
+    var agentCounts = new Map();
+    for (var j = 0; j < live.laneOrd.length; j++) {
+      var ag = live.lanes[live.laneOrd[j]].agent;
+      agentCounts.set(ag, (agentCounts.get(ag) || 0) + 1);
+    }
     for (var i = 0; i < live.laneOrd.length; i++) {
       var lane = live.lanes[live.laneOrd[i]];
       var ui = laneRow(lane);
       var work = lane.review
         ? lane.review + (lane.attempt > 1 ? ` ↻${fmtCount(lane.attempt)}` : "")
         : "—";
-      setText(ui.label, laneDisplay(lane));
+      setText(ui.label, laneDisplay(lane, agentCounts));
       setText(ui.cells[1], work);
-      ui.cells[1].title = work;
+      if (ui.cells[1].title !== work) {
+        ui.cells[1].title = work;
+      }
       setText(ui.cells[2], lane.review && lane.start ? fmtElapsed(monoNow() - lane.start) : "—");
       setText(ui.cells[3], fmtCount(lane.done));
       setText(ui.cells[4], fmtCount(lane.failed));
@@ -2269,7 +2280,7 @@
     }
     var tally = { all: 0, running: 0, failed: 0, ok: 0 };
     var shown = 0;
-    var wantedNodes = new Set();
+    var cursor = liveReviewListEl.firstElementChild;
     for (var r = 0; r < live.reviewOrd.length; r++) {
       var name = live.reviewOrd[r];
       var rev = live.reviews[name];
@@ -2292,9 +2303,14 @@
         row = { li: li, st: st, nm: nm, by: by };
         liveReviewRows.set(name, row);
       }
-      wantedNodes.add(row.li);
-      row.li.setAttribute("data-s", rev.status || "");
-      row.li.className = bucket === "failed" ? "bad" : "";
+      var statusAttr = rev.status || "";
+      if (row.li.getAttribute("data-s") !== statusAttr) {
+        row.li.setAttribute("data-s", statusAttr);
+      }
+      var rowClass = bucket === "failed" ? "bad" : "";
+      if (row.li.className !== rowClass) {
+        row.li.className = rowClass;
+      }
       setText(
         row.st,
         Object.hasOwn(STATUS_TEXT, rev.status) ? STATUS_TEXT[rev.status] : rev.status || "n/a",
@@ -2302,20 +2318,24 @@
       setText(row.nm, name);
       var byText = (rev.agent || "") + (rev.runs > 1 ? ` ×${fmtCount(rev.runs)}` : "");
       setText(row.by, byText);
-      row.by.title = byText;
-      // Append in review order: appending an already-connected row
-      // moves it, so the list stays in reviewOrd order across renders
-      // and tab switches without rebuilding any node.
-      liveReviewListEl.appendChild(row.li);
+      if (row.by.title !== byText) {
+        row.by.title = byText;
+      }
+      // Cursor-diff in reviewOrd order: skip already-positioned nodes and
+      // only move/insert nodes that differ from cursor.
+      if (cursor === row.li) {
+        cursor = cursor.nextElementSibling;
+      } else {
+        liveReviewListEl.insertBefore(row.li, cursor);
+      }
       shown++;
     }
-    // Rows the tab now hides leave the DOM here; their nodes stay
-    // cached above for the tab that shows them again. Dropping the
-    // hidden rows keeps the visible list exactly the shown set.
-    for (var child of Array.from(liveReviewListEl.children)) {
-      if (!wantedNodes.has(child)) {
-        child.remove();
-      }
+    // Rows the tab now hides remain past the cursor; detach them while
+    // keeping their cached nodes for the tab that shows them again.
+    while (cursor) {
+      var next = cursor.nextElementSibling;
+      cursor.remove();
+      cursor = next;
     }
     // A tab that matches nothing leaves the list blank under a heading that
     // says the run has reviews: name the tab and the way back to All on the
@@ -2323,22 +2343,26 @@
     if (tally.all > 0 && shown === 0) {
       var activeTab = liveTabButtons[live.tab];
       var tabName = activeTab ? activeTab.el.childNodes[0].textContent : live.tab;
-      liveReviewEmptyEl.textContent = `No ${tabName.toLocaleLowerCase()} reviews. Show All to see every review.`;
+      setText(
+        liveReviewEmptyEl,
+        `No ${tabName.toLocaleLowerCase()} reviews. Show All to see every review.`,
+      );
       liveReviewEmptyEl.hidden = false;
     } else if (tally.all === 0 && live.running) {
-      liveReviewEmptyEl.textContent = "No reviews have started yet.";
+      setText(liveReviewEmptyEl, "No reviews have started yet.");
       liveReviewEmptyEl.hidden = false;
     } else {
       liveReviewEmptyEl.hidden = true;
     }
     for (var key in liveTabButtons) {
-      liveTabButtons[key].n.textContent = fmtCount(tally[key]);
+      var countText = fmtCount(tally[key]);
+      setText(liveTabButtons[key].n, countText);
       // Name the tally: the visible count alone reads as a bare number
       // after the label, with no unit (WCAG 4.1.2).
-      liveTabButtons[key].el.setAttribute(
-        "aria-label",
-        `${liveTabButtons[key].el.childNodes[0].textContent}, ${fmtCount(tally[key])} reviews`,
-      );
+      var ariaLabel = `${liveTabButtons[key].el.childNodes[0].textContent}, ${countText} reviews`;
+      if (liveTabButtons[key].el.getAttribute("aria-label") !== ariaLabel) {
+        liveTabButtons[key].el.setAttribute("aria-label", ariaLabel);
+      }
       setPressed(liveTabButtons[key].el, live.tab === key);
       liveTabButtons[key].el.classList.toggle("bad", key === "failed" && tally.failed > 0);
     }
@@ -2346,15 +2370,15 @@
 
   function renderLiveElapsed() {
     if (!live?.startedAtMono) {
-      liveElapsedEl.textContent = "";
+      setText(liveElapsedEl, "");
       return;
     }
     // The clock stops with the run; the tick keeps firing after it.
     if (!live.running && live.endedAtMono) {
-      liveElapsedEl.textContent = fmtElapsed(live.endedAtMono - live.startedAtMono);
+      setText(liveElapsedEl, fmtElapsed(live.endedAtMono - live.startedAtMono));
       return;
     }
-    liveElapsedEl.textContent = fmtElapsed(monoNow() - live.startedAtMono);
+    setText(liveElapsedEl, fmtElapsed(monoNow() - live.startedAtMono));
   }
 
   // Finished, failed and running counts, and the denominator when the run
@@ -2380,6 +2404,8 @@
     }
     return t;
   }
+
+  var lastDocTitle = "";
 
   function resetLiveUi() {
     liveAgentsBodyEl.textContent = "";
@@ -2422,9 +2448,11 @@
       }
     }
     setText(liveStateEl, state);
-    liveStateEl.setAttribute("data-state", ds);
-    liveRunIdEl.textContent = L.runId ? `run ${L.runId}` : "";
-    liveArgvEl.textContent = L.argv.length ? `gauntlet ${L.argv.join(" ")}` : "";
+    if (liveStateEl.getAttribute("data-state") !== ds) {
+      liveStateEl.setAttribute("data-state", ds);
+    }
+    setText(liveRunIdEl, L.runId ? `run ${L.runId}` : "");
+    setText(liveArgvEl, L.argv.length ? `gauntlet ${L.argv.join(" ")}` : "");
     var hasRun = L.running || L.startedAt > 0;
     liveEmptyEl.hidden = hasRun;
     liveBodyEl.hidden = !hasRun;
@@ -2437,12 +2465,15 @@
       panel.open = false;
     }
     livePauseBtnEl.disabled = !L.running || L.finishing;
-    livePauseBtnEl.textContent = L.paused ? "Resume" : "Pause";
-    livePauseBtnEl.setAttribute("aria-pressed", L.paused ? "true" : "false");
+    setText(livePauseBtnEl, L.paused ? "Resume" : "Pause");
+    var pausedAttr = L.paused ? "true" : "false";
+    if (livePauseBtnEl.getAttribute("aria-pressed") !== pausedAttr) {
+      livePauseBtnEl.setAttribute("aria-pressed", pausedAttr);
+    }
     liveFinishBtnEl.disabled = !L.running || L.finishing;
     liveStopBtnEl.disabled = !L.running;
     if (!L.stopArmed) {
-      liveStopBtnEl.textContent = "Stop now";
+      setText(liveStopBtnEl, "Stop now");
       liveStopBtnEl.classList.remove("armed");
     }
     // The run controls leave with the run: three dead buttons beside the
@@ -2459,38 +2490,53 @@
     var rerunVisible = !L.running && L.startedAt > 0;
     liveRerunBtnEl.hidden = !rerunVisible;
     liveRerunBtnEl.disabled = launchBusy || !!effectiveBlockedText();
-    liveRerunBtnEl.title = liveRerunBtnEl.disabled
+    var rerunTitle = liveRerunBtnEl.disabled
       ? "Fix the blocked reason in Configure, then run again."
       : "";
+    if (liveRerunBtnEl.title !== rerunTitle) {
+      liveRerunBtnEl.title = rerunTitle;
+    }
     if (controlFocused) {
       liveBackBtnEl.focus();
     }
     runBadgeEl.hidden = !L.running;
 
     var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
-    liveTitleEl.textContent =
+    setText(
+      liveTitleEl,
       progress +
-      (pluralCategory(t.done) === "one" && !t.of ? " review finished" : " reviews finished");
+        (pluralCategory(t.done) === "one" && !t.of ? " review finished" : " reviews finished"),
+    );
     liveMeterEl.hidden = !t.of;
     if (t.of) {
-      liveMeterEl.setAttribute("aria-valuemax", String(t.of));
-      liveMeterEl.setAttribute("aria-valuenow", String(t.done));
+      var ofText = String(t.of);
+      if (liveMeterEl.getAttribute("aria-valuemax") !== ofText) {
+        liveMeterEl.setAttribute("aria-valuemax", ofText);
+      }
+      var doneAttr = String(t.done);
+      if (liveMeterEl.getAttribute("aria-valuenow") !== doneAttr) {
+        liveMeterEl.setAttribute("aria-valuenow", doneAttr);
+      }
       // Name/text value: bare numbers read as "5" with no unit (4.1.2).
-      liveMeterEl.setAttribute(
-        "aria-valuetext",
-        `${fmtCount(t.done)} of ${fmtCount(t.of)} reviews finished, ${fmtCount(t.failed)} failed`,
-      );
+      var valueText = `${fmtCount(t.done)} of ${fmtCount(t.of)} reviews finished, ${fmtCount(t.failed)} failed`;
+      if (liveMeterEl.getAttribute("aria-valuetext") !== valueText) {
+        liveMeterEl.setAttribute("aria-valuetext", valueText);
+      }
       setMeter((100 * (t.done - t.failed)) / t.of, (100 * t.failed) / t.of);
     }
-    statDoneEl.textContent = fmtCount(t.done);
-    statFailEl.textContent = fmtCount(t.failed);
+    setText(statDoneEl, fmtCount(t.done));
+    setText(statFailEl, fmtCount(t.failed));
     statFailEl.classList.toggle("bad", t.failed > 0);
-    statRunEl.textContent = fmtCount(t.running);
-    statTokEl.textContent = fmtCount(t.tokens);
+    setText(statRunEl, fmtCount(t.running));
+    setText(statTokEl, fmtCount(t.tokens));
     var left = t.of - t.done - t.running;
-    liveWaitingEl.textContent = L.running && left > 0 ? `${fmtCount(left)} not started yet.` : "";
+    setText(liveWaitingEl, L.running && left > 0 ? `${fmtCount(left)} not started yet.` : "");
     // The tab says how the run is going while the reader is elsewhere.
-    document.title = `${hasRun ? `${(L.running ? `(${progress}) ` : "") + state} — ` : ""}gauntlet`;
+    var nextTitle = `${hasRun ? `${(L.running ? `(${progress}) ` : "") + state} — ` : ""}gauntlet`;
+    if (nextTitle !== lastDocTitle) {
+      lastDocTitle = nextTitle;
+      document.title = nextTitle;
+    }
     renderLiveElapsed();
     renderBlocked();
   }
