@@ -1297,18 +1297,6 @@ func TestTailWriteLineKeepsLinesWhole(t *testing.T) {
 
 var tailLineRe = regexp.MustCompile(`^\[w[0-3]\] line \d+ padded$`)
 
-// WriteString appends s without the newline WriteLine adds, to reach ring
-// offsets a whole line cannot.
-func (t *Tail) WriteString(s string) (int, error) {
-	if t == nil || t.size <= 0 {
-		return 0, nil
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.writeLocked(s)
-	return len(s), nil
-}
-
 func TestTailKeepsLastBytes(t *testing.T) {
 	tl := NewTail(8)
 	tl.WriteString("abcdef")
@@ -3951,11 +3939,9 @@ func TestMayCarryUsage(t *testing.T) {
 	}
 }
 
-var okenRe = regexp.MustCompile(`(?i)oken`)
-
-// MayCarryUsage is a scan standing in for the usage patterns' own case fold:
-// it must pass every spelling they equate, the Kelvin sign in the K orbit
-// included, and refuse the rest.
+// MayCarryUsage is a scan, not a fold of the line: its answer must match
+// the fold-and-search it replaced on every spelling the fold equates,
+// the Kelvin sign in the K orbit included, and on lines with no hit.
 func TestMayCarryUsageMatchesFold(t *testing.T) {
 	for _, in := range []string{
 		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
@@ -3966,8 +3952,9 @@ func TestMayCarryUsageMatchesFold(t *testing.T) {
 		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
 		"TOKE", "okEN",
 	} {
-		if got, want := MayCarryUsage(in), okenRe.MatchString(in); got != want {
-			t.Errorf("MayCarryUsage(%q) = %v, want %v", in, got, want)
+		want := strings.Contains(fuzzy.Fold(in), "OKEN")
+		if got := MayCarryUsage(in); got != want {
+			t.Errorf("MayCarryUsage(%q) = %v, want %v (folded %q)", in, got, want, fuzzy.Fold(in))
 		}
 	}
 }
@@ -3985,8 +3972,8 @@ func TestParseUsageGateMatchesMayCarryUsage(t *testing.T) {
 		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
 		"TOKE", "okEN", "tokens used: 12345", "no usage here",
 	} {
-		if got, want := mayCarryUsage([]byte(in)), MayCarryUsage(in); got != want {
-			t.Errorf("mayCarryUsage([]byte(%q)) = %v, MayCarryUsage = %v", in, got, want)
+		if got, want := mayCarryUsageBytes([]byte(in)), MayCarryUsage(in); got != want {
+			t.Errorf("mayCarryUsageBytes(%q) = %v, MayCarryUsage = %v", in, got, want)
 		}
 		if !MayCarryUsage(in) {
 			if u := ParseUsage([]byte(in)); u.Output != -1 || u.Thinking != -1 || u.Total != -1 {
