@@ -461,6 +461,15 @@ test("a review is running until its last worker ends", async () => {
   assert.equal(page.timers.size, 0, "a finished run leaves a timer");
 });
 
+test("a retry on another agent ends the first agent's run", async () => {
+  const page = new Page();
+  await page.send("start", "first ends", "last ends", "another agent retries");
+  assert.deepEqual(page.reviews(), ["Running|doc-review|codex ×2"]);
+  assert.match(page.agents()[0], /^claude\|—\|—\|/);
+  await page.send("retry passes");
+  assert.deepEqual(page.reviews(), ["Passed|doc-review|codex ×3"]);
+});
+
 test("a page opened during a run draws the whole run", async () => {
   const page = new Page();
   await page.send("open late");

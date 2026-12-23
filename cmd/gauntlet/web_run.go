@@ -144,15 +144,8 @@ type webTally struct {
 	started, ended time.Time // started is zero before the first launch
 	total, loop    int
 	agents         []string
-	done           []webReviewsDone // latest last
-	running        map[webWorker]webReviewRunning
-}
-
-// webWorker is one place a review runs: an agent and the worker it is on (0 for
-// none). A browser launch has one directory.
-type webWorker struct {
-	Agent string `json:"agent"`
-	Lane  int    `json:"lane"`
+	done           []webReviewsDone         // latest last
+	running        map[int]webReviewRunning // by worker, which runs one review at a time
 }
 
 type webReviewsDone struct {
@@ -164,7 +157,8 @@ type webReviewsDone struct {
 }
 
 type webReviewRunning struct {
-	webWorker
+	Agent     string `json:"agent"`
+	Lane      int    `json:"lane"` // the worker, 0 for none
 	Review    string `json:"review"`
 	Attempt   int    `json:"attempt"`
 	Tokens    int    `json:"tokens"` // 0 until the agent reports
@@ -173,7 +167,6 @@ type webReviewRunning struct {
 }
 
 func (t *webTally) apply(ev runner.Event, now time.Time) {
-	worker := webWorker{Agent: ev.Agent, Lane: ev.Lane}
 	switch ev.Kind {
 	case runner.EvRunStart:
 		t.total, t.agents = ev.Total, ev.Agents
@@ -181,16 +174,17 @@ func (t *webTally) apply(ev runner.Event, now time.Time) {
 		t.loop, t.total = ev.Loop, cmp.Or(ev.Total, t.total)
 	case runner.EvReviewStart:
 		if t.running == nil {
-			t.running = map[webWorker]webReviewRunning{}
+			t.running = map[int]webReviewRunning{}
 		}
-		t.running[worker] = webReviewRunning{webWorker: worker, Review: ev.Review, Attempt: ev.Attempt, started: now}
+		// A retry on another agent starts without an end for the first.
+		t.running[ev.Lane] = webReviewRunning{Agent: ev.Agent, Lane: ev.Lane, Review: ev.Review, Attempt: ev.Attempt, started: now}
 	case runner.EvUsage:
-		if r, ok := t.running[worker]; ok {
+		if r, ok := t.running[ev.Lane]; ok {
 			r.Tokens = ev.Tokens
-			t.running[worker] = r
+			t.running[ev.Lane] = r
 		}
 	case runner.EvReviewEnd:
-		delete(t.running, worker)
+		delete(t.running, ev.Lane)
 		end := webReviewsDone{Agent: ev.Agent, Review: ev.Review, Status: ev.Status}
 		if i := slices.IndexFunc(t.done, func(d webReviewsDone) bool {
 			return d.Agent == end.Agent && d.Review == end.Review && d.Status == end.Status

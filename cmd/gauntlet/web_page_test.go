@@ -56,6 +56,11 @@ func TestWebPage(t *testing.T) {
 	usage, moreUsage := onLane(runner.EvUsage, 2), onLane(runner.EvUsage, 2)
 	usage.Tokens, moreUsage.Tokens = 1000, 2000
 
+	onAgent := func(ev runner.Event, agent string, attempt int) runner.Event {
+		ev.Agent, ev.Attempt = agent, attempt
+		return ev
+	}
+
 	step("connect", webRun.publishMeta)
 	step("start", func() {
 		webRun.start([]string{"--append", "don't stop", "--once"}, runner.NewPauseGate(), now)
@@ -77,6 +82,8 @@ func TestWebPage(t *testing.T) {
 	step("usage", events(usage))
 	step("more usage", events(moreUsage))
 	step("last ends", events(lastEnd))
+	step("another agent retries", events(onLane(runner.EvReviewStart, 1), onAgent(onLane(runner.EvReviewStart, 1), "codex", 2)))
+	step("retry passes", events(onAgent(firstEnd, "codex", 2)))
 	step("finish", func() { webRun.finish(1, now) })
 	step("restart", func() {
 		webRun.start([]string{"--once"}, runner.NewPauseGate(), now)

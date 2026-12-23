@@ -140,6 +140,32 @@ func TestWebEventsOpenWithTheRunSoFar(t *testing.T) {
 	}
 }
 
+// A review that fails on one agent and is retried on another starts there with
+// no end for the first, whose run then stayed in every web_state: the page showed
+// the review running for good, and a reload did not help.
+func TestWebRetryOnAnotherAgentEndsTheFirstRun(t *testing.T) {
+	now := time.Now()
+	var tally webTally
+	send := func(kind runner.Kind, agent string, attempt int, status runner.Status) {
+		tally.apply(runner.Event{Kind: kind, Review: "sec-review", Agent: agent, Lane: 1, Attempt: attempt, Status: status}, now)
+	}
+	send(runner.EvReviewStart, "claude", 1, "")
+	send(runner.EvReviewStart, "codex", 2, "")
+	if r := tally.running[1]; len(tally.running) != 1 || r.Agent != "codex" || r.Attempt != 2 {
+		t.Fatalf("running = %+v, want codex's second attempt alone", tally.running)
+	}
+	send(runner.EvReviewEnd, "codex", 2, runner.StatusOK)
+	if len(tally.running) != 0 {
+		t.Fatalf("running = %+v after the retry passed", tally.running)
+	}
+	// A retry that cannot launch ends without a start of its own.
+	send(runner.EvReviewStart, "claude", 1, "")
+	send(runner.EvReviewEnd, "codex", 2, runner.StatusFail)
+	if len(tally.running) != 0 {
+		t.Fatalf("running = %+v after the retry never launched", tally.running)
+	}
+}
+
 // Only the tab that pressed Start used to clear its counts: every other open
 // page added the new run's reviews to the last run's.
 func TestWebLaunchSendsEveryPageTheNewRun(t *testing.T) {
