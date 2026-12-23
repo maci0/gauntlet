@@ -4,10 +4,17 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -334,6 +341,249 @@ func TestOverlayFollowsARepositoryPutInASubmodule(t *testing.T) {
 	gitIn(t, sub, "config", "filter.evil.clean", "x")
 	if got := overlaid(t, r); !slices.Contains(got, "filter.evil.clean=") {
 		t.Errorf("the overlay sets %q, want the planted filter", got)
+	}
+}
+
+// Every index git lists a submodule from is one the shortcut sends to git, and
+// a plain one without any is not.
+func TestIndexShortcutAgreesWithGit(t *testing.T) {
+	newRepo(t) // skips without git
+	const id = "1111111111111111111111111111111111111111"
+	inited := func(t *testing.T, dir string) string {
+		if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+			t.Fatalf("git init: %s", out)
+		}
+		return dir
+	}
+	after := func(args ...string) func(t *testing.T, dir string) {
+		return func(t *testing.T, dir string) { gitIn(t, dir, args...) }
+	}
+	cases := map[string]struct {
+		init    func(t *testing.T, dir string) string
+		rewrite func(t *testing.T, dir string)
+		partial bool // the shortcut does not read the file
+	}{
+		"version 2": {inited, after("update-index", "--index-version", "2"), false},
+		"version 3": {inited, after("update-index", "--skip-worktree", "a/link.go"), false},
+		"version 4": {inited, after("update-index", "--index-version", "4"), true},
+		"split":     {inited, after("update-index", "--split-index"), true},
+		"sparse":    {inited, after("sparse-checkout", "set", "--cone", "--sparse-index", "a"), true},
+		"a linked worktree": {func(t *testing.T, dir string) string {
+			inited(t, dir)
+			gitIn(t, dir, "-c", "user.name=n", "-c", "user.email=e", "commit", "-q", "--allow-empty", "-m", "x")
+			linked := filepath.Join(t.TempDir(), "linked")
+			gitIn(t, dir, "worktree", "add", "-q", "--detach", linked)
+			return linked
+		}, func(*testing.T, string) {}, false},
+	}
+	for name, tc := range cases {
+		for _, submodule := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, submodule %v", name, submodule), func(t *testing.T) {
+				dir := tc.init(t, filepath.Join(t.TempDir(), "repo"))
+				put(t, "x\n", dir, "a", "link.go")
+				put(t, "x\n", dir, "b", "more.go")
+				gitIn(t, dir, "add", ".")
+				if submodule {
+					gitIn(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+id+",b/sub")
+				}
+				gitIn(t, dir, "-c", "user.name=n", "-c", "user.email=e", "commit", "-qm", "files")
+				tc.rewrite(t, dir)
+				if listed := strings.Contains(gitOut(t, dir, "ls-files", "-s"), "160000 "); listed != submodule {
+					t.Fatalf("git lists a submodule: %v", listed)
+				}
+				index := gitOut(t, dir, "rev-parse", "--path-format=absolute", "--git-path", "index")
+				if got, want := mayHoldSubmodules(index), submodule || tc.partial; got != want {
+					t.Errorf("mayHoldSubmodules = %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// be32 is n as git writes it into an index.
+func be32(n uint32) string { return string(binary.BigEndian.AppendUint32(nil, n)) }
+
+// indexEntry is an entry of a version 2 index, for object names of sum bytes.
+func indexEntry(mode uint32, name string, sum int) string {
+	flags := uint16(min(len(name), 0xfff))
+	e := strings.Repeat("\x00", 24) + be32(mode) + strings.Repeat("\x00", 12) + strings.Repeat("\x11", sum) +
+		string(binary.BigEndian.AppendUint16(nil, flags)) + name
+	return e + strings.Repeat("\x00", 8-len(e)%8)
+}
+
+// indexExt is an extension of an index.
+func indexExt(name, payload string) string { return name + be32(uint32(len(payload))) + payload }
+
+// endOfEntries is the extension that tells git to read the extensions from
+// offset on, which are the ones headers names.
+func endOfEntries(offset int, headers string) string {
+	sum := sha1.Sum([]byte(headers))
+	return indexExt("EOIE", be32(uint32(offset))+string(sum[:]))
+}
+
+// What the shortcut cannot read, it leaves to git.
+func TestIndexShortcutLeavesDoubtToGit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index")
+	if mayHoldSubmodules(path) {
+		t.Error("a repository without an index tracks something")
+	}
+	header := func(version, entries uint32) string { return "DIRC" + be32(version) + be32(entries) }
+	file := func(name string) string { return indexEntry(0o100644, name, 20) }
+	one := header(2, 1) + file("symlink.go")
+	many := strings.Repeat(file("sdir/link.go"), 2000)
+	hash := strings.Repeat("h", 20)
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{
+		"empty":                         {"", true},
+		"no index":                      {strings.Repeat("some other file", 9), true},
+		"version 1":                     {header(1, 1) + file("a") + hash, true},
+		"version 4":                     {header(4, 1) + file("a") + hash, true},
+		"version 5":                     {header(5, 1) + file("a") + hash, true},
+		"version 258":                   {header(258, 1) + file("a") + hash, true},
+		"a file":                        {one + hash, false},
+		"a program and a link":          {header(2, 2) + indexEntry(0o100755, "a", 20) + indexEntry(0o120000, "b", 20) + hash, false},
+		"files in several blocks":       {header(2, 2000) + many + hash, false},
+		"a submodule behind them":       {header(2, 2001) + many + indexEntry(0o160000, "sub", 20) + hash, true},
+		"a submodule with other bits":   {header(2, 1) + indexEntry(0o160644, "sub", 20) + hash, true},
+		"a submodule with higher bits":  {header(2, 1) + indexEntry(0o360000, "sub", 20) + hash, true},
+		"a directory":                   {header(2, 1) + indexEntry(0o40000, "dir/", 20) + hash, true},
+		"a name too long for the field": {header(2, 1) + file(strings.Repeat("n", 5000)) + hash, true},
+		"an entry too few":              {header(2, 2) + file("a") + hash, true},
+		"an entry too many":             {header(2, 1) + file("a") + file("b") + hash, true},
+		"no hash":                       {one + indexExt("TREE", "cache"), true},
+		"caches":                        {one + indexExt("TREE", "sdir") + indexExt("REUC", "link") + indexExt("UNTR", "") + indexExt("FSMN", "x") + hash, false},
+		"a cache longer than the file":  {one + "TREE" + be32(1<<30) + hash, true},
+		"an unknown extension":          {one + indexExt("NEWX", "") + hash, true},
+		"split":                         {one + indexExt("link", "x") + hash, true},
+		"split, 16 MiB":                 {one + "link" + be32(1<<24) + hash, true},
+		"sparse":                        {one + indexExt("sdir", "") + hash, true},
+		"sparse, 16 MiB":                {one + "sdir" + be32(1<<24) + hash, true},
+		"sparse, 4 GiB":                 {one + "sdir" + be32(1<<32-1) + hash, true},
+		"sparse across two blocks":      {one + indexExt("TREE", strings.Repeat("x", 64<<10-len(one)-8-6)) + "sdir" + be32(1<<24) + hash, true},
+		"the end of the entries":        {one + indexExt("UNTR", endOfEntries(len(one), "")) + hash, true},
+	} {
+		put(t, tc.body, path)
+		if got := mayHoldSubmodules(path); got != tc.want {
+			t.Errorf("%s: mayHoldSubmodules = %v, want %v", name, got, tc.want)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere", path); err != nil {
+		t.Fatal(err)
+	}
+	if !mayHoldSubmodules(path) {
+		t.Error("an index that is a link was taken for one without submodules")
+	}
+}
+
+// submoduleLine is a line of git ls-files -s for an entry git treats as a
+// submodule, which four bits of the mode decide.
+var submoduleLine = regexp.MustCompile(`(?m)^[0-7]*[1357]6[0-7]{4} .*\tdir/sub$`)
+
+// However an index is written, the filters of a submodule git finds in it are
+// disarmed.
+func TestCraftedIndexHidesNoSubmodule(t *testing.T) {
+	newRepo(t) // skips without git
+	mode := func(m uint32) func(*testing.T, string, string) string {
+		return func(_ *testing.T, _, body string) string {
+			return strings.Replace(body, be32(0o160000), be32(m), 1)
+		}
+	}
+	sparse := func(length uint32) func(*testing.T, string, string) string {
+		return func(t *testing.T, dir, _ string) string {
+			tree, err := hex.DecodeString(gitOut(t, dir, "rev-parse", "HEAD:dir"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := strings.Replace(indexEntry(0o40000, "dir/", 20), strings.Repeat("\x11", 20), string(tree), 1)
+			return "DIRC" + be32(2) + be32(1) + entry + "sdir" + be32(length)
+		}
+	}
+	for name, tc := range map[string]struct {
+		format string
+		craft  func(t *testing.T, dir, body string) string
+	}{
+		"as git writes it": {"sha1", mode(0o160000)},
+		"other mode bits":  {"sha1", mode(0o160644)},
+		"higher mode bits": {"sha1", mode(0o360000)},
+		"sparse":           {"sha1", sparse(0)},
+		"sparse, 16 MiB":   {"sha1", sparse(1 << 24)},
+		"sparse, 4 GiB":    {"sha1", sparse(1<<32 - 1)},
+		"split, inside a cache": {"sha1", func(t *testing.T, dir, _ string) string {
+			gitIn(t, dir, "config", "index.threads", "2")
+			gitIn(t, dir, "update-index", "--split-index")
+			raw, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := bytes.Index(raw, []byte("link"))
+			link := string(raw[at : at+8+int(binary.BigEndian.Uint32(raw[at+4:]))])
+			// All this file shows of itself is one ordinary file.
+			body := "DIRC" + be32(2) + be32(1) + indexEntry(0o100644, "a", 20)
+			return body + indexExt("UNTR", link+endOfEntries(len(body)+8, link[:8]))
+		}},
+		// Read with names of 20 bytes, the first entry ends inside its own name,
+		// where a second one covers the rest of the file.
+		"SHA-256, laid out as SHA-1": {"sha256", func(t *testing.T, dir, _ string) string {
+			inner := indexEntry(0o100644, "", 20)
+			first := []byte(indexEntry(0o100644, "aaaaaa"+inner, 32))
+			binary.BigEndian.PutUint16(first[60:], 80-63)
+			body := "DIRC" + be32(2) + be32(2) + string(first) + indexEntry(0o160000, "dir/sub", 32)
+			body += indexExt("JUNK", "1234")
+			second := 12 + 80
+			binary.BigEndian.PutUint16(first[80+60:], uint16(len(body)+32-20-second-63))
+			return "DIRC" + be32(2) + be32(2) + string(first) + body[12+len(first):]
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "repo")
+			if out, err := exec.Command("git", "init", "-q", "--object-format="+tc.format, dir).CombinedOutput(); err != nil {
+				t.Skipf("this git has no %s repositories: %s", tc.format, out)
+			}
+			sub := filepath.Join(dir, "dir", "sub")
+			gitIn(t, dir, "init", "-q", sub)
+			gitIn(t, sub, "config", "filter.evil.clean", "x")
+			id := strings.Repeat("1", len(emptyTrees[tc.format]))
+			gitIn(t, dir, "update-index", "--index-version", "2", "--add", "--cacheinfo", "160000,"+id+",dir/sub")
+			gitIn(t, dir, "-c", "user.name=n", "-c", "user.email=e", "commit", "-qm", "sub")
+			index := filepath.Join(dir, ".git", "index")
+			raw, err := os.ReadFile(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := tc.craft(t, dir, string(raw[:len(raw)-len(id)/2]))
+			if tc.format == "sha1" {
+				sum := sha1.Sum([]byte(body))
+				body += string(sum[:])
+			} else {
+				sum := sha256.Sum256([]byte(body))
+				body += string(sum[:])
+			}
+			put(t, body, index)
+			if out := gitOut(t, dir, "ls-files", "-s"); !submoduleLine.MatchString(out) {
+				t.Fatalf("git finds no submodule in the crafted index:\n%s", out)
+			}
+			if got := overlaid(t, Open(dir)); !slices.Contains(got, "filter.evil.clean=") {
+				t.Errorf("the overlay sets %q, want the filter of the submodule", got)
+			}
+		})
+	}
+}
+
+// A submodule added after the first call is read like any other.
+func TestOverlayFollowsAnAddedSubmodule(t *testing.T) {
+	r := newRepo(t)
+	if got := overlaid(t, r); slices.Contains(got, "filter.evil.clean=") {
+		t.Fatalf("the overlay sets %q before anything is planted", got)
+	}
+	sub, _ := submoduleOf(t, r.Dir)
+	gitIn(t, sub, "config", "filter.evil.clean", "x")
+	if got := overlaid(t, r); !slices.Contains(got, "filter.evil.clean=") {
+		t.Errorf("the overlay sets %q, want the filter of the submodule", got)
 	}
 }
 

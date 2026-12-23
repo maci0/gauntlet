@@ -33,7 +33,7 @@ type Totals struct {
 	// this by agentTime, never the run total: untimed tokens have no
 	// seconds behind them, and counting them against timed seconds
 	// alone inflates the rate past any regression the timed work made.
-	// It mirrors Stats.TimedTokens and AgentSummary.TimedTokens.
+	// It mirrors AgentSummary.TimedTokens.
 	//
 	// agentTime is not kept beside it from Stats.Totals: Stats folds an
 	// empty-status publication result by its Elapsed but skips it

@@ -4,7 +4,7 @@
 package report
 
 import (
-	"bytes"
+	"bufio"
 	"fmt"
 	"io"
 	"strings"
@@ -18,13 +18,14 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 	for _, r := range scheduled {
 		weight[r]++
 	}
-	// One write for the whole listing, not one a line.
-	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "Available reviews (%d):\n", set.Len())
+	// Written in 64 KB blocks: few writes, and a long listing is never held
+	// whole.
+	buf := bufio.NewWriterSize(out, 64<<10)
+	fmt.Fprintf(buf, "Available reviews (%d):\n", set.Len())
 	// The marks below are only as readable as their legend: spell them out
 	// once, right where they first appear. WrapIndent indents only its
 	// continuation lines, so the first line carries its own.
-	fmt.Fprintln(&buf, pal.Dim(strings.Repeat(" ", 4)+WrapIndent(
+	fmt.Fprintln(buf, pal.Dim(strings.Repeat(" ", 4)+WrapIndent(
 		"✓ scheduled   ○ available, not selected   xN selected with repeated weight   "+
 			"[project] discovered in the reviewed tree", width, 4)))
 	// "x10" is three columns where every other mark is at most two, and
@@ -53,13 +54,13 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		if desc == "" {
 			desc = "(no description)"
 		}
-		fmt.Fprintln(&buf, "  "+PadCells(ReviewMark(weight[name]), markCol)+" "+PadCells(name, nameCol)+
+		fmt.Fprintln(buf, "  "+PadCells(ReviewMark(weight[name]), markCol)+" "+PadCells(name, nameCol)+
 			origin+pal.Dim(TrimCells(desc, room)))
 	}
 
 	buf.WriteByte('\n')
 	names := prompt.SetNames()
-	fmt.Fprintf(&buf, "Sets usable with --reviews/--exclude (%d):\n", len(names))
+	fmt.Fprintf(buf, "Sets usable with --reviews/--exclude (%d):\n", len(names))
 	setCol := ReviewNameColumn(names)
 	for _, name := range names {
 		if desc, dynamic := prompt.DynamicSets[name]; dynamic {
@@ -67,7 +68,7 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 			if name == "project" {
 				count = len(set.ProjectNames())
 			}
-			fmt.Fprintf(&buf, "  %s %s (%d)\n", PadCells(name, setCol), desc, count)
+			fmt.Fprintf(buf, "  %s %s (%d)\n", PadCells(name, setCol), desc, count)
 			continue
 		}
 		var present []string
@@ -80,10 +81,9 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		if body == "" {
 			body = "(no members in this prompt dir)"
 		}
-		fmt.Fprintf(&buf, "  %s %s\n", PadCells(name, setCol), WrapIndent(body, width, setCol+3))
+		fmt.Fprintf(buf, "  %s %s\n", PadCells(name, setCol), WrapIndent(body, width, setCol+3))
 	}
-	_, err := buf.WriteTo(out)
-	return err
+	return buf.Flush()
 }
 
 // ReviewMark is the leading glyph for a review in the listing: how often it

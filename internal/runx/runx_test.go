@@ -111,6 +111,10 @@ func TestRedactUserinfo(t *testing.T) {
 			"https://github.com/owner/repo.git",
 		},
 		{
+			"https://https://alice:s3cret@github.com/owner/repo.git",
+			"https://https://github.com/owner/repo.git",
+		},
+		{
 			"HTTPS://ALICE:S3CRET@github.com/owner/repo.git",
 			"HTTPS://github.com/owner/repo.git",
 		},

@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -189,6 +188,12 @@ func homeForWrite() error {
 // replaces index.jsonl by rename, so the lock lives in a sibling file: a
 // flock on the index itself would be left on the old inode after the swap.
 func withIndexLock(fn func() error) error {
+	return withIndexLockIn(indexLockWait, fn)
+}
+
+// withIndexLockIn gives up on a lock another process holds after wait, with an
+// error that is syscall.EWOULDBLOCK.
+func withIndexLockIn(wait time.Duration, fn func() error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
@@ -198,7 +203,7 @@ func withIndexLock(fn func() error) error {
 	}
 	// Closing the descriptor releases the lock.
 	defer f.Close()
-	if err := lockIndex(int(f.Fd()), indexLockWait, nil, nil); err != nil {
+	if err := lockIndex(int(f.Fd()), wait, nil, nil); err != nil {
 		return err
 	}
 	return fn()
@@ -248,7 +253,10 @@ func appendIndexLocked(s Summary) error {
 		return err
 	}
 	if !named {
-		return appendLinesLocked(line)
+		return appendRowsLocked(func(w io.Writer) error {
+			_, err := w.Write(line)
+			return err
+		})
 	}
 	needle := runIDNeedle(s.RunID)
 	return commitIndex(func(w io.Writer) error {
@@ -267,9 +275,9 @@ func appendIndexLocked(s Summary) error {
 	})
 }
 
-// appendLinesLocked writes marshalled, newline-terminated index lines in one
-// append and one sync. No line may name a run the index already holds.
-func appendLinesLocked(lines []byte) (err error) {
+// appendRowsLocked appends the marshalled, newline-terminated index rows write
+// produces and syncs once. No row may name a run the index already holds.
+func appendRowsLocked(write func(io.Writer) error) (err error) {
 	f, created, err := openIndexForAppend()
 	if err != nil {
 		return err
@@ -306,7 +314,7 @@ func appendLinesLocked(lines []byte) (err error) {
 			}
 		}
 	}
-	if _, err := f.Write(lines); err != nil {
+	if err := write(f); err != nil {
 		return errors.Join(err, f.Truncate(end))
 	}
 	if err := f.Sync(); err != nil {
@@ -361,39 +369,46 @@ func indexNamesRun(runID string) (bool, error) {
 	return containsNeedle(f, runIDNeedle(runID))
 }
 
-// containsNeedle searches r in chunks, carrying the last len(needle)-1 bytes
-// into the next one so a needle across a chunk boundary is still found.
+// containsNeedle reports whether r holds needle.
 func containsNeedle(r io.Reader, needle []byte) (bool, error) {
-	buf := make([]byte, max(indexBufBytes, 2*len(needle)))
-	held := 0
+	br := borrowReader(r)
+	defer returnReader(br)
+	if len(needle) > br.Size() {
+		br = bufio.NewReaderSize(r, 2*len(needle))
+	}
 	for {
-		n, err := r.Read(buf[held:])
-		chunk := buf[:held+n]
+		chunk, err := br.Peek(br.Size())
 		if bytes.Contains(chunk, needle) {
 			return true, nil
 		}
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
 			return false, err
 		}
-		held = copy(buf, chunk[max(len(chunk)-len(needle)+1, 0):])
+		// The end of the chunk stays: the needle can begin there.
+		_, _ = br.Discard(len(chunk) - len(needle) + 1)
 	}
 }
 
 // runIDNeedle is how a marshalled row spells its run id. The same bytes cannot
 // sit inside another string of the row, where json escapes the quotes.
 func runIDNeedle(runID string) []byte {
+	if ValidRunID(runID) {
+		return []byte(`"run_id":"` + runID + `"`) // nothing to escape
+	}
 	id, _ := json.Marshal(runID) // a string always marshals
 	return append([]byte(`"run_id":`), id...)
 }
+
+var newline = []byte{'\n'}
 
 func writeLine(w io.Writer, line []byte) error {
 	if _, err := w.Write(line); err != nil {
 		return err
 	}
-	_, err := w.Write([]byte{'\n'})
+	_, err := w.Write(newline)
 	return err
 }
 
@@ -424,17 +439,24 @@ var lineReaders = sync.Pool{New: func() any {
 	return bufio.NewReaderSize(nil, indexBufBytes)
 }}
 
+func borrowReader(r io.Reader) *bufio.Reader {
+	br := lineReaders.Get().(*bufio.Reader)
+	br.Reset(r)
+	return br
+}
+
+func returnReader(br *bufio.Reader) {
+	br.Reset(nil)
+	lineReaders.Put(br)
+}
+
 // scanLines hands visit each non-empty line of r, its trailing whitespace cut,
 // until visit returns false. A line longer than maxLen is passed over whole
 // rather than ending the walk, so one corrupt line cannot hide the ones after
 // it. The slice is reused, so a visitor that keeps a line has to copy it.
 func scanLines(r io.Reader, maxLen int, visit func([]byte) bool) error {
-	br := lineReaders.Get().(*bufio.Reader)
-	br.Reset(r)
-	defer func() {
-		br.Reset(nil)
-		lineReaders.Put(br)
-	}()
+	br := borrowReader(r)
+	defer returnReader(br)
 	var long []byte
 	for {
 		line, err := br.ReadSlice('\n')
@@ -532,12 +554,16 @@ func (j *Journal) closeFileLocked() {
 // which runs those are, and the index what each one did, so listing runs costs
 // what the listing shows rather than reading every journal ever recorded.
 //
-// A journal of the page the index does not name (its process flushed events
-// and died before Close, or is still running) has every such journal in the
-// tree appended to the index first. A reconstructed row has no Args, ExitCode,
-// or Elapsed: only Close records those. The row of a run that was still going
-// when a listing reconstructed it is folded again from the journal once that
-// has grown.
+// A run of the page the index does not name (its process flushed events and
+// died before Close, or is still running) is folded from its journal, and so is
+// one that was still going when its row was reconstructed, once the journal has
+// grown. A reconstructed row has no Args, ExitCode, or Elapsed: only Close
+// records those.
+//
+// The listing then appends every run the index lacks, page or not, to spare the
+// next one the work. It shows the same runs without, so a peer that holds the
+// index is not waited for, and an index that cannot be written is only an error
+// when the newest run is what it lacks: it no longer takes new runs.
 //
 // A truncated or partly corrupt index yields what could be parsed rather than
 // an error: this is a convenience log, not a ledger.
@@ -556,33 +582,33 @@ func Recent(n int) ([]Summary, error) {
 		rows, err := readIndex(n)
 		return rows, errors.Join(walkErr, err)
 	}
-	problems := []error{walkErr}
-	unread := map[string]error{} // by run id
 	rows, err := indexLookup(want)
-	// The repair refuses a tree it cannot read whole, which walkErr has
-	// already reported.
-	if err == nil && walkErr == nil && len(rows) < len(want) {
-		problems = append(problems, withIndexLock(func() error { return recoverIndexLocked(unread) }))
-		rows, err = indexLookup(want)
-	}
-	problems = append(problems, err)
+	problems := []error{walkErr, err}
 	out := make([]Summary, 0, len(want))
+	missing := map[string]Summary{}
 	for _, j := range want {
 		s, ok := rows[j.id]
-		if !ok || s.outgrown(j.path) {
-			fresh, err := summarizeFile(j.id, j.path)
-			if err == nil {
-				s, ok = fresh, true
-			} else {
-				unread[j.id] = err
+		if !ok || s.outgrown(j.path()) {
+			fresh, err := summarizeFile(j.id, j.path())
+			switch {
+			case err != nil:
+				problems = append(problems, fmt.Errorf("cannot read run %s: %w", j.id, err))
+			case ok:
+				s = fresh
+			default:
+				s, ok, missing[j.id] = fresh, true, fresh
 			}
 		}
 		if ok {
 			out = append(out, s)
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(unread)) {
-		problems = append(problems, fmt.Errorf("cannot read run %s: %w", id, unread[id]))
+	// A tree or an index that cannot be read whole does not say what is missing.
+	if len(missing) > 0 && walkErr == nil && err == nil {
+		err := withIndexLockIn(0, func() error { return recoverIndexLocked(missing) })
+		if _, newest := missing[want[0].id]; newest && err != nil && !errors.Is(err, syscall.EWOULDBLOCK) {
+			problems = append(problems, fmt.Errorf("cannot add run %s to the index: %w", want[0].id, err))
+		}
 	}
 	return out, errors.Join(problems...)
 }
@@ -637,9 +663,9 @@ func walkIndexBackward(visit func(Summary) bool) error {
 
 // recoverIndexLocked appends a row, oldest run first, for every journal the
 // index does not name, which is all of them when the index is gone. The rows
-// Close wrote stay as they are. A journal that yields no row goes into unread
-// under its run id and does not hold up the others. The caller holds the lock.
-func recoverIndexLocked(unread map[string]error) error {
+// Close wrote stay as they are. folded holds the summaries the caller already
+// made. A journal that yields no row is left out. The caller holds the lock.
+func recoverIndexLocked(folded map[string]Summary) error {
 	journals, err := allJournals()
 	if err != nil {
 		return err
@@ -650,30 +676,40 @@ func recoverIndexLocked(unread map[string]error) error {
 	if err != nil {
 		return err
 	}
-	var lines []byte
-	for _, j := range slices.Backward(journals) {
-		if named[j.id] {
-			continue
+	at := len(journals)
+	next := func() []byte {
+		for at > 0 {
+			at--
+			j := journals[at]
+			if named[j.id] {
+				continue
+			}
+			s, ok := folded[j.id]
+			if !ok {
+				if s, err = summarizeFile(j.id, j.path()); err != nil {
+					continue
+				}
+			}
+			if line, err := marshalIndexLine(s); err == nil {
+				return line
+			}
 		}
-		s, err := summarizeFile(j.id, j.path)
-		if err != nil {
-			unread[j.id] = err
-			continue
-		}
-		line, err := marshalIndexLine(s)
-		if err != nil {
-			unread[j.id] = err
-			continue
-		}
-		lines = append(lines, line...)
-	}
-	if len(lines) == 0 {
 		return nil
 	}
-	if err := appendLinesLocked(lines); err != nil {
-		return fmt.Errorf("cannot append reconstructed runs to the index: %w", err)
+	// With no row to add, the index is neither created nor synced.
+	line := next()
+	if line == nil {
+		return nil
 	}
-	return nil
+	return appendRowsLocked(func(w io.Writer) error {
+		bw := bufio.NewWriterSize(w, indexBufBytes)
+		for ; line != nil; line = next() {
+			if _, err := bw.Write(line); err != nil {
+				return err
+			}
+		}
+		return bw.Flush()
+	})
 }
 
 // indexedRuns is the set of runs the index names.
@@ -711,12 +747,12 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 // notAFile reports whether j names a directory, which a walk by name alone
 // cannot tell from a journal, or nothing at all.
 func notAFile(j namedJournal) bool {
-	fi, err := os.Lstat(j.path)
+	fi, err := os.Lstat(j.path())
 	return err != nil || fi.IsDir()
 }
 
 // newestPage keeps only the runs that can still make the page: whenever the
-// buffer doubles, it is sorted and cut back to n, and from then on a journal
+// buffer fills, it is sorted and cut back to n, and from then on a journal
 // older than the last one kept is passed over without being held.
 func newestPage(root string, n int, namesOnly bool) ([]namedJournal, error) {
 	var page []namedJournal
@@ -729,12 +765,12 @@ func newestPage(root string, n int, namesOnly bool) ([]namedJournal, error) {
 			oldest, full = page[n-1].runIDKey, true
 		}
 	}
-	err := streamJournals(root, namesOnly, func(dir, name string, k runIDKey) {
-		if full && k.compare(oldest) < 0 {
+	err := streamJournals(root, namesOnly, func(j namedJournal) {
+		if full && j.compare(oldest) < 0 {
 			return
 		}
-		page = append(page, namedJournal{runIDKey: k, path: joinDirEntry(dir, name)})
-		if len(page)-n >= max(n, namesOnlyPage) {
+		page = append(page, j)
+		if len(page)-n >= max(n, 4) {
 			cut()
 		}
 	})
@@ -760,21 +796,24 @@ func indexLookup(want []namedJournal) (map[string]Summary, error) {
 	return rows, err
 }
 
-// namedJournal is one journal file and the run its name spells.
+// namedJournal is one journal file: the run its name spells, and the directory
+// it is in.
 type namedJournal struct {
 	runIDKey
-	path string
+	dir string
 }
+
+func (j namedJournal) path() string { return joinDirEntry(j.dir, j.id+".jsonl") }
 
 // misfiled reports whether j sits outside the shard its id names, which is
 // where Open, Restore, and a prune file a run. An id that names none is always
-// misfiled, so its copies are told apart by path alone.
+// misfiled, so its copies are told apart by directory alone.
 func (j namedJournal) misfiled() bool {
-	return filepath.Base(filepath.Dir(j.path)) != shardFromRunID(j.id)
+	return filepath.Base(j.dir) != shardFromRunID(j.id)
 }
 
 // compareJournals orders journals newest first, and the copies of one run best
-// first: the one filed where its id says, then the others by path.
+// first: the one filed where its id says, then the others by directory.
 func compareJournals(a, b namedJournal) int {
 	if c := b.compare(a.runIDKey); c != 0 {
 		return c
@@ -785,7 +824,7 @@ func compareJournals(a, b namedJournal) int {
 		}
 		return -1
 	}
-	return strings.Compare(a.path, b.path)
+	return strings.Compare(a.dir, b.dir)
 }
 
 // sortRuns orders js in place by compareJournals and keeps the best copy of
@@ -807,9 +846,7 @@ func sortRuns(js []namedJournal) []namedJournal {
 // beside the error of any part it could not read.
 func walkJournals(root string) ([]namedJournal, error) {
 	var out []namedJournal
-	err := streamJournals(root, false, func(dir, name string, k runIDKey) {
-		out = append(out, namedJournal{runIDKey: k, path: joinDirEntry(dir, name)})
-	})
+	err := streamJournals(root, false, func(j namedJournal) { out = append(out, j) })
 	return out, err
 }
 
@@ -821,7 +858,7 @@ func walkJournals(root string) ([]namedJournal, error) {
 // namesOnly reads the shards without entry types, which saves an allocation
 // per journal and passes a directory named like a journal to visit, for the
 // caller to refuse.
-func streamJournals(root string, namesOnly bool, visit func(dir, name string, k runIDKey)) error {
+func streamJournals(root string, namesOnly bool, visit func(namedJournal)) error {
 	var shards []string
 	var unread []error
 	entry := func(dir, name string, e os.DirEntry) {
@@ -845,7 +882,7 @@ func streamJournals(root string, namesOnly bool, visit func(dir, name string, k 
 				return
 			}
 		}
-		visit(dir, name, k)
+		visit(namedJournal{k, dir})
 	}
 	err := readDir(root, false, func(name string, e os.DirEntry) {
 		if e.IsDir() {
@@ -1075,6 +1112,13 @@ const (
 	summarizeDecode
 )
 
+// foldedKinds are the event kinds summarizeFile reads more of than the time and
+// the directory.
+var foldedKinds = [][]byte{
+	reviewEndJSON, mergeJSON, pullRequestJSON, runStartJSON, loopEndJSON,
+	[]byte(`"run_end"`), []byte(`"reload"`),
+}
+
 // classifySummarizeLine decides in a single pass whether a journal line can be
 // skipped, read only for ts/dir, or must go to full JSON decoding. Anchored
 // kinds decide by prefix with zero string allocations; lines without an
@@ -1082,21 +1126,22 @@ const (
 // still reach the decoder.
 func classifySummarizeLine(line []byte) summarizeAction {
 	if _, after, ok := bytes.Cut(line, evJSON); ok {
-		if bytes.HasPrefix(after, reviewEndJSON[1:]) ||
-			bytes.HasPrefix(after, mergeJSON[1:]) ||
-			bytes.HasPrefix(after, pullRequestJSON[1:]) ||
-			bytes.HasPrefix(after, runStartJSON[1:]) ||
-			bytes.HasPrefix(after, loopEndJSON[1:]) {
-			return summarizeDecode
+		for _, kind := range foldedKinds {
+			if bytes.HasPrefix(after, kind[1:]) {
+				return summarizeDecode
+			}
 		}
 		if bytes.Contains(after, summarizeTSJSON) {
 			return summarizeTSDir
 		}
 		return summarizeSkip
 	}
-	if bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
-		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) ||
-		bytes.Contains(line, loopEndJSON) || bytes.Contains(line, summarizeTSJSON) {
+	for _, kind := range foldedKinds {
+		if bytes.Contains(line, kind) {
+			return summarizeDecode
+		}
+	}
+	if bytes.Contains(line, summarizeTSJSON) {
 		return summarizeDecode
 	}
 	return summarizeSkip
@@ -1197,7 +1242,6 @@ func summarizeFile(runID, path string) (Summary, error) {
 		return Summary{}, err
 	}
 	defer f.Close()
-	s.journalSize = new(fi.Size())
 	seenDir := map[string]bool{}
 	counted := map[layerKey]bool{}
 	// ended maps a key to the process and instant of the ending that claimed
@@ -1208,6 +1252,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 	// successor appends its own run_start before it re-runs what its
 	// predecessor was interrupted on.
 	proc := 0
+	// ends counts the run_end events. A runner that stops for a reload writes
+	// one too, and its successor goes on.
+	ends, reloaded := 0, false
 	var lastTS time.Time
 	var lastTSBuf []byte
 	recordTS := func(ts time.Time) {
@@ -1297,6 +1344,10 @@ func summarizeFile(runID, path string) (Summary, error) {
 		recordTS(e.TS)
 		recordDir(e.Dir)
 		switch e.Ev {
+		case "run_end":
+			ends++
+		case "reload":
+			reloaded = true
 		case "loop_end":
 			// Saturating, like addCount below: a journal is a file this tool
 			// reads, and a stream repeating loop_end past MaxInt would wrap
@@ -1430,6 +1481,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 		}
 	}
 	s.End = lastTS
+	if ends == 0 || ends < proc || reloaded {
+		s.journalSize = new(fi.Size())
+	}
 	// A journal with no dir-carrying line (empty, or crashed before its
 	// first event) folds to no dirs: name that as an empty list, not the
 	// null a nil slice marshals to. Dirs is the one Summary list field

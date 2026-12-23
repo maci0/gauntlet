@@ -17,6 +17,7 @@ import (
 	"io"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,8 +150,17 @@ func (r *Reporter) timestamped(at time.Time, msg string) string {
 		}
 		at = now()
 	}
-	var clock [16]byte
-	return "[" + string(humanize.AppendClock(clock[:0], at)) + "] " + normalize.Sanitize(msg) + "\n"
+	clean := normalize.Sanitize(msg)
+	var buf [16]byte
+	clock := humanize.AppendClock(buf[:0], at)
+	var b strings.Builder
+	b.Grow(len("[] \n") + len(clock) + len(clean))
+	b.WriteByte('[')
+	b.Write(clock)
+	b.WriteString("] ")
+	b.WriteString(clean)
+	b.WriteByte('\n')
+	return b.String()
 }
 
 func (r *Reporter) write(s string) {
@@ -252,6 +262,13 @@ func (r *Reporter) dirTag(ev runner.Event) string {
 // signs standing out. An error keeps its "!" without color, so its state never
 // rests on hue alone (SC 1.4.1).
 func (r *Reporter) writePainted(k normalize.Kind, text string) {
+	if !r.Pal.On {
+		if k == normalize.Error {
+			r.outBuf.WriteByte('!')
+		}
+		r.outBuf.WriteString(text)
+		return
+	}
 	style := ""
 	switch k {
 	case normalize.DiffAdd:
@@ -266,7 +283,7 @@ func (r *Reporter) writePainted(k normalize.Kind, text string) {
 		style = ansiRed
 		text = "!" + text
 	}
-	if style == "" || !r.Pal.On {
+	if style == "" {
 		r.outBuf.WriteString(text)
 		return
 	}

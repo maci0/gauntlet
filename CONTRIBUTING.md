@@ -281,12 +281,14 @@ Linux with GNU time installed. Use an idle machine:
 uv run --isolated scripts/bench.py micro v1.69.0 HEAD --out .scratch/bench
 uv run --isolated scripts/bench.py sweep v1.69.0 HEAD --out .scratch/bench
 uv run --isolated scripts/bench.py idle v1.69.0 HEAD --out .scratch/bench
+uv run --isolated scripts/bench.py profile v1.69.0 HEAD --out .scratch/bench
 uv run --isolated scripts/bench-charts.py .scratch/bench --out .scratch/bench/index.html
 ```
 
 `micro` runs every Go benchmark both revisions have. `sweep` times the built
 binary on inputs of 1, 10, 100 items and up. `idle` leaves each screen alone
-and counts wakeups and CPU time. The result files are Go benchmark text, so
+and counts wakeups and CPU time. `profile` samples the stacks of the largest
+inputs for the flame graphs. The other result files are Go benchmark text, so
 `benchstat -ignore commit` compares them too.
 
 ## Changelog

@@ -8,17 +8,22 @@
 package gitx
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // safeConfig overrides, in every git call, the settings that name a program
@@ -291,7 +296,7 @@ func (r *Repo) buildOverlay() *overlay {
 	// Watched whether or not they exist, and stamped before they are read.
 	o.watch(filepath.Join(at.gitDir, "config"))
 	o.watch(filepath.Join(at.gitDir, "config.worktree"))
-	o.err = o.read(r.Dir, cmp.Or(at.top, at.gitDir), 0)
+	o.err = o.read(r.Dir, at.gitDir, cmp.Or(at.top, at.gitDir), 0)
 	o.readModules(filepath.Join(RealPath(at.gitDir), "modules"))
 	return o
 }
@@ -328,7 +333,7 @@ var emptyTrees = map[string]string{
 
 // read derives the overlay from the configuration git reads in dir, whose
 // relative origins are relative to top.
-func (o *overlay) read(dir, top string, nested int) error {
+func (o *overlay) read(dir, gitDir, top string, nested int) error {
 	var env []string
 	if nested > 0 {
 		// The way git enters a submodule, which trusts any owner.
@@ -338,7 +343,7 @@ func (o *overlay) read(dir, top string, nested int) error {
 	if err != nil {
 		return fmt.Errorf("cannot read the git configuration of %s: %w", dir, err)
 	}
-	helper, format := false, "sha1"
+	helper, format, namesFormat := false, "sha1", false
 	for _, e := range entries {
 		if !e.repo {
 			continue
@@ -359,7 +364,7 @@ func (o *overlay) read(dir, top string, nested int) error {
 			}
 			o.watch(target)
 		case "extensions.objectformat":
-			format = e.value
+			format, namesFormat = e.value, true
 		case "extensions.worktreeconfig":
 			o.perWorktree = true
 		case "submodule.gitdir":
@@ -393,7 +398,7 @@ func (o *overlay) read(dir, top string, nested int) error {
 			}
 		}
 	}
-	if nested < maxNestedRepos {
+	if nested < maxNestedRepos && (namesFormat || mayHoldSubmodules(filepath.Join(gitDir, "index"))) {
 		if err := o.readSubmodules(top, env, nested+1); err != nil {
 			return err
 		}
@@ -446,7 +451,7 @@ func (o *overlay) readSubmodules(top string, env []string, nested int) error {
 		if err != nil {
 			continue
 		}
-		err = o.read(dir, dir, nested)
+		err = o.read(dir, entry, dir, nested)
 		if failed, ok := errors.AsType[*exec.ExitError](err); ok && failed.Exited() {
 			o.inSubmodule, o.unread = true, true
 		} else if err != nil {
@@ -455,6 +460,79 @@ func (o *overlay) readSubmodules(top string, env []string, nested int) error {
 		o.readModules(filepath.Join(entry, "modules"))
 	}
 	return nil
+}
+
+// mayHoldSubmodules reports whether the index file could list a submodule. The
+// listing readSubmodules asks git for is as long as the tree, so it is only
+// made when an entry is no file, and whenever git could find entries this does
+// not see: in a version with compressed names, behind an extension that leaves
+// entries out (split, sparse) or says where they are (EOIE), or in a file that
+// is not laid out as git writes it. Object names are taken for SHA-1.
+func mayHoldSubmodules(index string) bool {
+	f, fi, err := safefile.OpenRead(index)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist) // without one nothing is tracked
+	}
+	defer f.Close()
+	const sum = 20
+	// Git looks for EOIE at this offset, inside another extension or not.
+	var eoie [4]byte
+	if _, err := f.ReadAt(eoie[:], fi.Size()-sum-32); err != nil || string(eoie[:]) == "EOIE" {
+		return true
+	}
+	br := bufio.NewReaderSize(f, 64<<10)
+	head, err := br.Peek(12)
+	if err != nil || string(head[:7]) != "DIRC\x00\x00\x00" || head[7] != 2 && head[7] != 3 {
+		return true
+	}
+	entries := binary.BigEndian.Uint32(head[8:])
+	_, _ = br.Discard(12)
+	left := fi.Size() - 12
+	for range entries {
+		// 40 bytes of stat with the mode at 24, the object name, the flags.
+		const fixed = 40 + sum + 2
+		entry, err := br.Peek(fixed)
+		if err != nil || !isFileMode(binary.BigEndian.Uint32(entry[24:])) {
+			return true
+		}
+		flags := binary.BigEndian.Uint16(entry[40+sum:])
+		size := fixed + int(flags&0xfff)
+		if flags&0xfff == 0xfff {
+			return true // a name too long for the field
+		}
+		if flags&0x4000 != 0 {
+			size += 2 // more flags
+		}
+		size = (size + 8) &^ 7
+		if _, err := br.Discard(size); err != nil {
+			return true
+		}
+		left -= int64(size)
+	}
+	for left > sum {
+		ext, err := br.Peek(8)
+		if err != nil {
+			return true
+		}
+		switch string(ext[:4]) {
+		case "TREE", "REUC", "UNTR", "FSMN": // caches, which add no entry
+		default:
+			return true
+		}
+		size := 8 + int64(binary.BigEndian.Uint32(ext[4:]))
+		if _, err := br.Discard(int(size)); err != nil {
+			return true
+		}
+		left -= size
+	}
+	return left != sum
+}
+
+// isFileMode reports whether mode is one git gives the index entry of a file or
+// a symbolic link. Git takes an entry for a submodule by four bits of its mode,
+// whatever the others are.
+func isFileMode(mode uint32) bool {
+	return mode == 0o100644 || mode == 0o100755 || mode == 0o120000
 }
 
 // inModules reports whether the git directory a submodule.<name>.gitdir names
@@ -529,7 +607,8 @@ func (g *gitlinks) Write(p []byte) (int, error) {
 		if !ok {
 			return n, nil
 		}
-		if bytes.HasPrefix(g.held, []byte("160000 ")) {
+		octal, _, _ := bytes.Cut(g.held, []byte{' '})
+		if mode, err := strconv.ParseUint(string(octal), 8, 32); err != nil || !isFileMode(uint32(mode)) {
 			_, path, _ := bytes.Cut(g.held, []byte{'\t'})
 			g.paths = append(g.paths, string(path))
 		}
