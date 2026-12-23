@@ -209,10 +209,10 @@ func FuzzScanFileSignals(f *testing.F) {
 		}
 
 		// The gates that spare a head the import regexes never hide a match.
-		if moduleImport.Match(head) && !mayImport(head) {
+		if moduleImport().Match(head) && !mayImport(head) {
 			t.Fatalf("%q holds a module import its gate refuses", head)
 		}
-		if moduleVersion.Match(head) && !hasModuleVersionDelim(head) {
+		if moduleVersion().Match(head) && !hasModuleVersionDelim(head) {
 			t.Fatalf("%q holds a module version its gate refuses", head)
 		}
 

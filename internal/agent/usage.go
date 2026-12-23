@@ -44,22 +44,28 @@ func (u Usage) Reported() int {
 // about how much the agent generated.
 func (u Usage) Known() bool { return u.Output >= 0 || u.Total >= 0 }
 
+// lazyRegexp compiles expr on first use: compiled at package init, every
+// command pays for patterns only a run reads.
+func lazyRegexp(expr string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
+}
+
 // Best-effort counters for headless agent output. Each family is tried in
 // order and every match is collected; the max wins because cumulative per-turn
 // prints only ever grow within one run.
 var (
-	outputTokenRes = []*regexp.Regexp{
-		regexp.MustCompile(`"(?:output_tokens|completion_tokens|outputTokens|completionTokens)"\s*:\s*(\d[\d,_]*)`),
-		regexp.MustCompile(`(?im)^Output tokens?:\s*(\d[\d,_]*)`),
+	outputTokenRes = []func() *regexp.Regexp{
+		lazyRegexp(`"(?:output_tokens|completion_tokens|outputTokens|completionTokens)"\s*:\s*(\d[\d,_]*)`),
+		lazyRegexp(`(?im)^Output tokens?:\s*(\d[\d,_]*)`),
 	}
-	thinkingTokenRes = []*regexp.Regexp{
-		regexp.MustCompile(`"(?:thinking_tokens|reasoning_tokens|reasoning_output_tokens|thoughtsTokenCount|thinkingTokens)"\s*:\s*(\d[\d,_]*)`),
+	thinkingTokenRes = []func() *regexp.Regexp{
+		lazyRegexp(`"(?:thinking_tokens|reasoning_tokens|reasoning_output_tokens|thoughtsTokenCount|thinkingTokens)"\s*:\s*(\d[\d,_]*)`),
 	}
-	totalTokenRes = []*regexp.Regexp{
-		regexp.MustCompile(`"(?:total_tokens|totalTokens|totalTokenCount)"\s*:\s*(\d[\d,_]*)`),
+	totalTokenRes = []func() *regexp.Regexp{
+		lazyRegexp(`"(?:total_tokens|totalTokens|totalTokenCount)"\s*:\s*(\d[\d,_]*)`),
 		// codex exec's end-of-run summary ("tokens used: 12,345", session total).
-		regexp.MustCompile(`(?i)\btokens used\b[^\d\n]{0,20}(\d[\d,_]*)`),
-		regexp.MustCompile(`(?im)^Total tokens?:\s*(\d[\d,_]*)`),
+		lazyRegexp(`(?i)\btokens used\b[^\d\n]{0,20}(\d[\d,_]*)`),
+		lazyRegexp(`(?im)^Total tokens?:\s*(\d[\d,_]*)`),
 	}
 )
 
@@ -203,9 +209,10 @@ var maxInt64 int64 = math.MaxInt
 // where converting the variable is a defined value conversion.
 var maxPlausibleValue int64 = maxPlausible
 
-func maxMatch(pats []*regexp.Regexp, text []byte) int {
+func maxMatch(pats []func() *regexp.Regexp, text []byte) int {
 	best := -1
-	for _, p := range pats {
+	for _, pat := range pats {
+		p := pat()
 		// Scan match by match instead of FindAllSubmatchIndex over the
 		// whole tail: a chatty tail can carry many usage-shaped lines,
 		// and materialising every span cost an allocation per match

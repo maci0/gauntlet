@@ -384,9 +384,15 @@ const (
 // base name, a path fragment, and a substring found in source.
 var signalKinds = map[string]bool{"ext": true, "name": true, "path": true, "mark": true}
 
+// lazyRegexp compiles expr on first use: compiled at package init, every
+// command pays for patterns only a run or a suggestion reads.
+func lazyRegexp(expr string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
+}
+
 // signalValueRe is the charset a value may use: what file names, paths, and
 // short code markers are made of, and nothing that could carry structure.
-var signalValueRe = regexp.MustCompile(`^[\p{L}\p{M}\p{N}._/+-]+$`)
+var signalValueRe = lazyRegexp(`^[\p{L}\p{M}\p{N}._/+-]+$`)
 
 // Signals returns the file signals this review declares, lowercased, as
 // "kind:value" tokens. An undeclared or unparseable line yields none, which
@@ -431,7 +437,7 @@ func signalsFromBody(body string) []string {
 			switch {
 			case !ok, !signalKinds[kind], value == "":
 			case utf8.RuneCountInString(value) > signalValMax:
-			case !signalValueRe.MatchString(value):
+			case !signalValueRe().MatchString(value):
 			default:
 				out = append(out, kind+":"+value)
 			}

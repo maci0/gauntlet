@@ -331,11 +331,11 @@ func FuzzParseSpecs(f *testing.F) {
 				if !takesEffort(sp.Tool, def, custom) {
 					t.Fatalf("ParseSpecs(%q) tool %q does not take effort but got %q", s, sp.Tool, sp.Effort)
 				}
-				if !effortRe.MatchString(sp.Effort) {
+				if !effortRe().MatchString(sp.Effort) {
 					t.Fatalf("ParseSpecs(%q) invalid effort %q", s, sp.Effort)
 				}
 			}
-			if sp.Tool == "dsh" && sp.Model != "" && !dshModelRe.MatchString(sp.Model) {
+			if sp.Tool == "dsh" && sp.Model != "" && !dshModelRe().MatchString(sp.Model) {
 				t.Fatalf("ParseSpecs(%q) invalid dsh model %q", s, sp.Model)
 			}
 		}

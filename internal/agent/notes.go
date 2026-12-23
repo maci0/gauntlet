@@ -4,7 +4,6 @@
 package agent
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -27,7 +26,7 @@ type FileNote struct {
 // fileNoteRe finds the per-file report lines. The payload after "PATH:" is
 // "<file>: <note>"; a line without the second separator names a file and
 // describes nothing, and is dropped rather than guessed at.
-var fileNoteRe = regexp.MustCompile(`(?im)^[ \t]*PATH:[ \t]*(.+?)[ \t]*$`)
+var fileNoteRe = lazyRegexp(`(?im)^[ \t]*PATH:[ \t]*(.+?)[ \t]*$`)
 
 // fileNoteMax bounds one note and filePathMax one path, in code points
 // after cleanReportedLine. Both are untrusted agent output headed for a PR
@@ -55,7 +54,7 @@ func ParseFileNotes(tail []byte) []FileNote {
 	// the ": " cut that drops the lines without one. The spans are the
 	// same bytes the submatch returned, so the paths and notes are
 	// byte-for-byte the same.
-	for _, m := range fileNoteRe.FindAllSubmatchIndex(tail, -1) {
+	for _, m := range fileNoteRe().FindAllSubmatchIndex(tail, -1) {
 		path, note, ok := strings.Cut(string(tail[m[2]:m[3]]), ": ")
 		if !ok {
 			continue
@@ -89,7 +88,7 @@ func ParseFileNotes(tail []byte) []FileNote {
 // The runner writes the commit in worktree mode, and only the agent knows
 // what the change was: without this the history reads "automated fixes" forty
 // times over.
-var subjectRe = regexp.MustCompile(`(?im)^[ \t]*SUBJECT:[ \t]*(.+?)[ \t]*$`)
+var subjectRe = lazyRegexp(`(?im)^[ \t]*SUBJECT:[ \t]*(.+?)[ \t]*$`)
 
 // subjectMax bounds a commit subject. Git wraps a longer one badly, and the
 // line is agent output, which is untrusted text headed for a file people read.
@@ -104,7 +103,7 @@ func ParseSubject(tail []byte) string {
 	// []byte (and its string copy) ahead of the winner. The winner is the
 	// same one the forward scan picked: both take the last match whose
 	// cleaned line is non-empty.
-	for _, m := range slices.Backward(subjectRe.FindAllSubmatchIndex(tail, -1)) {
+	for _, m := range slices.Backward(subjectRe().FindAllSubmatchIndex(tail, -1)) {
 		if s := cleanReportedLine(string(tail[m[2]:m[3]]), subjectMax); s != "" {
 			return s
 		}
@@ -113,7 +112,7 @@ func ParseSubject(tail []byte) string {
 }
 
 // resultRe finds the outcome lines a review prints.
-var resultRe = regexp.MustCompile(`(?im)^[ \t]*RESULT:[ \t]*(.*?)[ \t\r]*$`)
+var resultRe = lazyRegexp(`(?im)^[ \t]*RESULT:[ \t]*(.*?)[ \t\r]*$`)
 
 // skipWord is what the suffix tells a review to print when its subject does
 // not exist in the tree: 'RESULT: skipped (reason)'.
@@ -129,7 +128,7 @@ func ParseSkip(tail []byte) (reason string, ok bool) {
 	// match to guarantee progress.
 	found, start, end := false, 0, 0
 	for off := 0; off < len(tail); {
-		m := resultRe.FindSubmatchIndex(tail[off:])
+		m := resultRe().FindSubmatchIndex(tail[off:])
 		if m == nil {
 			break
 		}

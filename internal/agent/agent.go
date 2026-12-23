@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -402,7 +401,7 @@ func Installed() []Spec {
 	return specs
 }
 
-var dshModelRe = regexp.MustCompile(`^[A-Za-z0-9._/:-]+$`)
+var dshModelRe = lazyRegexp(`^[A-Za-z0-9._/:-]+$`)
 
 // effortRe bounds what an @effort may look like. Values are not enumerated,
 // levels are provider-specific (opencode's "minimal" is not in Anthropic's
@@ -413,7 +412,7 @@ var dshModelRe = regexp.MustCompile(`^[A-Za-z0-9._/:-]+$`)
 // character is alphanumeric for the other half of that: a leading dash
 // would read as the next flag to the CLI (`--effort -x`), the same refusal
 // validateModel makes for a model.
-var effortRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var effortRe = lazyRegexp(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // ParseSpecs parses a comma-separated agent list ("claude", "mixed",
 // "claude:opus,codex:gpt-5-codex,claude:opus@xhigh"), preserving order and
@@ -504,7 +503,7 @@ func parseEntry(entry string, add func(Spec)) error {
 	}
 	// The dsh model is spliced into a generated YAML overlay; keep the
 	// charset too narrow to escape the quoted scalar.
-	if tool == "dsh" && model != "" && !dshModelRe.MatchString(model) {
+	if tool == "dsh" && model != "" && !dshModelRe().MatchString(model) {
 		return fmt.Errorf("invalid dsh model name: %q (letters, digits, . _ / : -)", model)
 	}
 	add(Spec{Tool: tool, Model: model, Effort: effort})
@@ -515,7 +514,7 @@ func validateEffort(tool, label, effort string, def Custom, custom bool) error {
 	if !takesEffort(tool, def, custom) {
 		return fmt.Errorf("%s does not support specifying a reasoning effort: %q", tool, label)
 	}
-	if !effortRe.MatchString(effort) {
+	if !effortRe().MatchString(effort) {
 		return fmt.Errorf("invalid effort in %q: %q (letters, digits, . _ -)", label, effort)
 	}
 	return nil
@@ -589,7 +588,7 @@ func validateSpecDef(spec Spec, def Custom, custom bool) error {
 		if err := validateModel(spec.Model); err != nil {
 			return err
 		}
-		if spec.Tool == "dsh" && !dshModelRe.MatchString(spec.Model) {
+		if spec.Tool == "dsh" && !dshModelRe().MatchString(spec.Model) {
 			return fmt.Errorf("invalid dsh model name: %q (letters, digits, . _ / : -)", spec.Model)
 		}
 	}
@@ -930,7 +929,7 @@ func splice(cmd []string, at int, flags []string) []string {
 	return slices.Concat(cmd[:at], flags, cmd[at:])
 }
 
-var modelRe = regexp.MustCompile(`^[A-Za-z0-9._/:@#!+-]+$`)
+var modelRe = lazyRegexp(`^[A-Za-z0-9._/:@#!+-]+$`)
 
 func validateModel(model string) error {
 	if model == "" {
@@ -939,7 +938,7 @@ func validateModel(model string) error {
 	if strings.HasPrefix(model, "-") {
 		return fmt.Errorf("invalid model %q: must not start with '-'", model)
 	}
-	if !modelRe.MatchString(model) {
+	if !modelRe().MatchString(model) {
 		return fmt.Errorf("invalid model %q: letters, digits, . _ / : @ # ! + - only", model)
 	}
 	return nil

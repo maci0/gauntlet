@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -119,7 +118,7 @@ const dshPatchMapMax = 256
 // startup, long before an overlay written this old is swept.
 const dshPatchAge = 90 * 24 * time.Hour
 
-var dshProviderRe = regexp.MustCompile(`^\s+provider:\s*['"]?([\w.-]+)['"]?\s*$`)
+var dshProviderRe = lazyRegexp(`^\s+provider:\s*['"]?([\w.-]+)['"]?\s*$`)
 
 // parseDshProvider reads the provider of the agent-default-model entry from a
 // `dsh --dump-config` listing.
@@ -132,7 +131,7 @@ func parseDshProvider(dump string) string {
 			continue
 		}
 		if inEntry {
-			if m := dshProviderRe.FindStringSubmatch(line); m != nil {
+			if m := dshProviderRe().FindStringSubmatch(line); m != nil {
 				return m[1]
 			}
 		}
@@ -375,7 +374,7 @@ func dshPatchHolds(path, body string) bool {
 // pins dsh's model, and returns its path. It lives in the user cache dir, not
 // a temp filesystem: it is small, reusable across runs, and never secret.
 func dshModelPatch(provider, model string, now func() time.Time) (string, error) {
-	if !dshModelRe.MatchString(provider) || !dshModelRe.MatchString(model) {
+	if !dshModelRe().MatchString(provider) || !dshModelRe().MatchString(model) {
 		return "", fmt.Errorf("invalid provider %q or model %q", provider, model)
 	}
 	body := fmt.Sprintf("- id: agent-default-model\n  config:\n    provider: '%s'\n    model: '%s'\n",

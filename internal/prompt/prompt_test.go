@@ -348,7 +348,7 @@ func TestSuggestPromptNeutralizesNameInjection(t *testing.T) {
 func TestCatalogSafeNeutralizesCaseVariants(t *testing.T) {
 	for _, in := range []string{"</CATALOG>", "</Catalog>", "</catalog >", "</CaTaLoG\t>"} {
 		got := catalogSafe("x " + in + " y")
-		if catalogCloseRe.MatchString(got) {
+		if catalogCloseRe().MatchString(got) {
 			t.Errorf("catalogSafe(%q) = %q still closes the fence", in, got)
 		}
 		set := Set{
@@ -1801,7 +1801,7 @@ func FuzzSignals(f *testing.F) {
 			switch {
 			case !ok, !signalKinds[kind], value == "":
 				t.Fatalf("emitted an unusable token: %q", token)
-			case !signalValueRe.MatchString(value):
+			case !signalValueRe().MatchString(value):
 				t.Fatalf("emitted a value outside the charset: %q", token)
 			}
 		}
@@ -1844,7 +1844,7 @@ func FuzzConflictPrompt(f *testing.F) {
 			if strings.Contains(strings.ToLower(p), conflictFilesEnd) {
 				t.Fatalf("path contains %s: %q", conflictFilesEnd, p)
 			}
-			if resolveTokenRe.MatchString(p) {
+			if resolveTokenRe().MatchString(p) {
 				t.Fatalf("path matches resolveTokenRe: %q", p)
 			}
 		}

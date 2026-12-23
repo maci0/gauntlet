@@ -7,7 +7,6 @@ import (
 	"embed"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -513,13 +512,13 @@ const (
 	conflictFilesEnd   = "</files>"
 )
 
-var resolveTokenRe = regexp.MustCompile(`(?i)RESOLVE\s*:`)
+var resolveTokenRe = lazyRegexp(`(?i)RESOLVE\s*:`)
 
 // conflictFilesCloseRe is every spelling a model reads as the closing fence
 // tag: case variants and whitespace before `>` (`</FILES >`, `</files\t>`)
 // close it for the reader exactly as `</files>` does, so the literal check
 // alone named them. Mirrors catalogCloseRe's treatment of `</catalog>`.
-var conflictFilesCloseRe = regexp.MustCompile(`(?i)</files\s*/?\s*>`)
+var conflictFilesCloseRe = lazyRegexp(`(?i)</files\s*/?\s*>`)
 
 // ConflictPrompt is the instruction for the step that resolves a review's
 // merge conflict. The paths are the ones git could not merge on its own; the
@@ -563,18 +562,18 @@ func conflictPathOK(p string) bool {
 	}
 	// Fast path: a variant of the closing tag starts with `<`, so a path
 	// with no `<` can hold none; skip the regex for those.
-	if strings.Contains(p, "<") && conflictFilesCloseRe.MatchString(p) {
+	if strings.Contains(p, "<") && conflictFilesCloseRe().MatchString(p) {
 		return false
 	}
-	return !resolveTokenRe.MatchString(p)
+	return !resolveTokenRe().MatchString(p)
 }
 
 // catalogDescMax bounds one suggest-catalog description.
 const catalogDescMax = 200
 
 var (
-	wsRe            = regexp.MustCompile(`\s+`)
-	relevantTokenRe = regexp.MustCompile(`(?i)RELEVANT\s*:`)
+	wsRe            = lazyRegexp(`\s+`)
+	relevantTokenRe = lazyRegexp(`(?i)RELEVANT\s*:`)
 	// The name token accepts Unicode letters, marks, and digits so a project
 	// review with a non-ASCII stem can be suggested like any other. Marks are
 	// required for that promise to hold on a decomposed spelling (NFD): the
@@ -582,8 +581,8 @@ var (
 	// capture would stop mid-name. Punctuation, whitespace, and ':' stay out:
 	// the capture feeds a lookup against the discovered set and must not be
 	// able to carry protocol structure of its own.
-	suggestLineRe  = regexp.MustCompile(`(?i)^` + suggestSpaceClass + `*RELEVANT:` + suggestSpaceClass + `*([\p{L}\p{M}\p{N}_-]+)(?:` + suggestSpaceClass + `*:` + suggestSpaceClass + `*|` + suggestSpaceClass + `+|$)(.*)$`)
-	catalogCloseRe = regexp.MustCompile(`(?i)</catalog\s*>`)
+	suggestLineRe  = lazyRegexp(`(?i)^` + suggestSpaceClass + `*RELEVANT:` + suggestSpaceClass + `*([\p{L}\p{M}\p{N}_-]+)(?:` + suggestSpaceClass + `*:` + suggestSpaceClass + `*|` + suggestSpaceClass + `+|$)(.*)$`)
+	catalogCloseRe = lazyRegexp(`(?i)</catalog\s*>`)
 )
 
 // catalogSafe neutralizes the two strings a planted review can use to escape
@@ -594,10 +593,10 @@ func catalogSafe(s string) string {
 	// case variant of the closing tag as the fence it is, whatever case
 	// a planted prompt used. Gate each regex on its required literal byte.
 	if strings.Contains(s, "<") {
-		s = catalogCloseRe.ReplaceAllString(s, "</ catalog>")
+		s = catalogCloseRe().ReplaceAllString(s, "</ catalog>")
 	}
 	if strings.Contains(s, ":") {
-		s = relevantTokenRe.ReplaceAllString(s, "relevant-")
+		s = relevantTokenRe().ReplaceAllString(s, "relevant-")
 	}
 	return s
 }
@@ -615,7 +614,7 @@ func SuggestPrompt(set Set, names []string) string {
 			continue
 		}
 		name = catalogSafe(name)
-		desc := strings.TrimSpace(wsRe.ReplaceAllString(r.Desc(), " "))
+		desc := strings.TrimSpace(wsRe().ReplaceAllString(r.Desc(), " "))
 		if desc == "" {
 			desc = "(no description)"
 		}
@@ -670,7 +669,7 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 		if !couldBeSuggestLine(line) {
 			continue
 		}
-		m := suggestLineRe.FindStringSubmatch(line)
+		m := suggestLineRe().FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
