@@ -31,6 +31,8 @@ var envInternalNames = map[string]string{
 	"HOME":             "not read by name here; os.UserHomeDir supplies the default state root, and GAUNTLET_HOME is the documented knob",
 	"GIT_CONFIG_COUNT": "git's own count of settings passed through the environment; the config overlay appends its entries after the operator's",
 	"GAUNTLET_STATE":   "names the handoff file across one hot reload; docs/CLI.md says so, and it is set by the process itself",
+	"CI":               "read only to put it back: internal/termbg sets it while Bubble Tea initializes, and nothing depends on its value",
+	"COLORFGBG":        "set by some terminals to describe their own colors, not by the operator; the fallback for one that does not answer",
 }
 
 func TestEveryEnvVarReadIsDocumented(t *testing.T) {

@@ -11,9 +11,11 @@ package ui
 
 import (
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,7 +27,10 @@ import (
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
+	"github.com/maci0/gauntlet/internal/termbg"
 )
+
+func init() { termbg.Restore() }
 
 // SetMonochrome strips color from every style this package renders.
 //
@@ -80,8 +85,75 @@ func (c Config) now() func() time.Time {
 
 // New builds a dashboard fed by one subscription to the run's event bus.
 func New(cfg Config, events <-chan runner.Event) *Dashboard {
-	return newDashboard(events,
-		tea.NewProgram(newPaced(newModel(cfg)), tea.WithAltScreen(), tea.WithFPS(screenFPS)))
+	return newDashboard(events, newScreen(newPaced(newModel(cfg))))
+}
+
+// answerWait is how long after asking for the background a screen that closes
+// still waits for the answer. One that came later would be typed at the shell.
+const answerWait = 500 * time.Millisecond
+
+// darkMsg redraws a screen whose background is known now.
+type darkMsg struct{}
+
+// newScreen is the program either screen runs in. It draws at once in the
+// colors the environment suggests and asks the terminal which ones fit, so a
+// terminal that never answers holds nothing up. The caller owns the signals:
+// Bubble Tea's own handler would close the screen on a SIGINT that asks a run
+// to finish.
+func newScreen(m tea.Model, opts ...tea.ProgramOption) *tea.Program {
+	opts = append(opts, tea.WithAltScreen(), tea.WithFPS(screenFPS), tea.WithoutSignalHandler())
+	term := os.Getenv("TERM")
+	lipgloss.SetHasDarkBackground(darkByEnv(os.Getenv("COLORFGBG")))
+	// A multiplexer may be attached to several terminals or none, and without
+	// color there is nothing to choose.
+	if strings.HasPrefix(term, "screen") || strings.HasPrefix(term, "tmux") || lipgloss.ColorProfile() == termenv.Ascii {
+		return tea.NewProgram(m, opts...)
+	}
+	var prog *tea.Program
+	var asked time.Time
+	answered := make(chan struct{})
+	opts = append(opts, tea.WithInput(&termbg.Input{File: os.Stdin, Answer: func(dark bool) {
+		lipgloss.SetHasDarkBackground(dark)
+		close(answered)
+		prog.Send(darkMsg{})
+	}}), tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+		if asked.IsZero() {
+			// The first message: the terminal is in raw mode, so the answer
+			// is not echoed.
+			asked = time.Now()
+			_, _ = os.Stdout.WriteString(termbg.Question)
+		}
+		if _, quit := msg.(tea.QuitMsg); quit {
+			select {
+			case <-answered:
+			default:
+				if left := answerWait - time.Since(asked); left > 0 {
+					go func() {
+						select {
+						case <-answered:
+						case <-time.After(left):
+						}
+						prog.Quit()
+					}()
+					return nil
+				}
+			}
+		}
+		return msg
+	}))
+	prog = tea.NewProgram(m, opts...)
+	return prog
+}
+
+// darkByEnv reads the background from COLORFGBG, which some terminals set to
+// the numbers of their colors, the background last. Dark without one.
+func darkByEnv(colors string) bool {
+	n, err := strconv.Atoi(colors[strings.LastIndexByte(colors, ';')+1:])
+	if err != nil || n < 0 || n > 15 {
+		return true
+	}
+	_, _, lightness := termenv.ConvertToRGB(termenv.ANSIColor(n)).Hsl()
+	return lightness < 0.5
 }
 
 // screenFPS is how often the renderer wakes to look for a new frame, which it
@@ -608,6 +680,10 @@ func (d *Dashboard) Finish() {
 	}
 }
 
+// Finishing shows that the run was asked to finish by something other than a
+// key, such as a signal.
+func (d *Dashboard) Finishing() { d.prog.Send(finishingMsg{}) }
+
 // Quit closes the dashboard without waiting for a keypress. A hot reload uses
 // it: the successor needs the terminal, and nobody is there to press q.
 func (d *Dashboard) Quit() { d.prog.Quit() }
@@ -629,6 +705,7 @@ func (d *Dashboard) Release() {
 type eventMsg runner.Event
 type tickMsg time.Time
 type doneMsg struct{}
+type finishingMsg struct{}
 
 // tick arms the next redraw and drops the one already armed. The m key calls
 // it too: a screen set moving again would otherwise sit out the rest of the
@@ -673,6 +750,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.done = true
 			return m, m.refreshControls()
 		}
+		return m, nil
+
+	case finishingMsg:
+		m.finishing = true
 		return m, nil
 
 	case eventMsg:

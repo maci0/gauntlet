@@ -46,6 +46,7 @@ See [CLI.md](CLI.md) for flags and [RUNS.md](RUNS.md) for operating guidance.
 | `internal/streamjson` | envelope-agnostic parsing of machine-readable agent output |
 | `internal/telemetry` | the loopback Prometheus scrape endpoint and OTLP/HTTP JSON export of spans and metrics from the event stream, and the W3C trace context each review agent inherits ([TOKEN_TELEMETRY.md](TOKEN_TELEMETRY.md#metrics-and-spans)) |
 | `internal/ui` | dashboard and `pick` launcher |
+| `internal/termbg` | keeps Bubble Tea from asking the terminal for its background color as the process starts, which held every command up to five seconds on a terminal that does not answer, and takes the answer out of the keys once a screen has asked |
 | `internal/report` | plain event reporter, summaries, catalog columns, and terminal color policy |
 | `internal/selfupdate` | release checks, verified download, atomic replacement, reload detection, and handoff |
 | `internal/sbom` | release inventory from binary build info and module licenses |
@@ -104,11 +105,11 @@ Eight direct modules, with import sites constrained by tests:
 |---|---|---|
 | `charmbracelet/bubbletea` | dashboard event loop | imported by `internal/ui` only |
 | `charmbracelet/lipgloss` | dashboard styling and adaptive color pairs | imported by `internal/ui` only |
-| `muesli/termenv` | color-profile control for `--no-color`; lipgloss v1's profile API takes a termenv profile, so setting it means importing the type | `internal/ui.SetMonochrome` only |
+| `muesli/termenv` | color-profile control for `--no-color`; lipgloss v1's profile API takes a termenv profile, so setting it means importing the type. The light or dark guess before the terminal answers | `internal/ui` only |
 | `maci0/toktop` | transcript token counts for agents that print none | `usage_toktop.go` in `internal/runner` and `transcript_toktop.go` in `cmd/gauntlet` only; build tag `-tags notoktop` drops both |
 | `rivo/uniseg` | grapheme-cluster width, truncation, and segmentation so CJK and emoji remain intact and aligned | display paths in `internal/ui`, the plain reporter in `internal/report`, text truncation in `internal/normalize` (the prompt append cap composes through it), and the cell widths the CLI tests measure in `cmd/gauntlet` |
 | `golang.org/x/text` | NFC normalization under fuzzy matching, the picker's filter, git ref and branch slugs, and the journal's directory match across normalization forms. Prompt names and the file-signal suggester compose through `internal/fuzzy` rather than importing it themselves; their tests still import it to build the decomposed spellings they assert against | `internal/agent` (test only), `internal/evidence`, `internal/fuzzy`, `internal/gitx`, `internal/journal`, `internal/prompt`, `internal/runner` |
-| `golang.org/x/sys` | Landlock syscalls and ABI constants for filesystem write confinement; the macOS memory-pressure sysctl for timed settings | `internal/runner` only |
+| `golang.org/x/sys` | Landlock syscalls and ABI constants for filesystem write confinement; the macOS memory-pressure sysctl for timed settings; the bounded wait for the rest of a terminal's answer | `internal/runner`, `internal/termbg` |
 | `golang.org/x/term` | terminal detection and size before the TUI starts | `cmd/gauntlet` only |
 
 No direct module is imported outside the column above, and no module is

@@ -5,11 +5,15 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/report"
 )
 
 const (
@@ -159,12 +163,13 @@ func TestRunIndexerSanitizesHostileFileNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, got := captureTerminal(t, func() int {
-		return runIndexer(t.Context(), os.Stdout, fake, []string{"-s", "."}, dir)
+	var err error
+	_, got := captureTerminal(t, func() int {
+		err = runIndexer(t.Context(), os.Stdout, fake, []string{"-s", "."}, dir)
+		return exitOK
 	})
-	if code != exitOK {
-		t.Fatalf("runIndexer returned %d, want %d (stdout %q, stderr %q)",
-			code, exitOK, got.stdout, got.stderr)
+	if err != nil {
+		t.Fatalf("runIndexer: %v (stdout %q, stderr %q)", err, got.stdout, got.stderr)
 	}
 	if !strings.Contains(got.stdout, "indexed a") {
 		t.Fatalf("sanitizing dropped the indexer's own output: %q", got.stdout)
@@ -179,6 +184,45 @@ func TestRunIndexerSanitizesHostileFileNames(t *testing.T) {
 		if strings.ContainsRune(stream, 0x202e) {
 			t.Fatalf("a bidi override reached the terminal: %q", stream)
 		}
+	}
+}
+
+// An indexer that never ran has no exit code to report, only a reason.
+func TestSemcodeIndexThatCannotStartSaysWhy(t *testing.T) {
+	bindir := t.TempDir()
+	writeScript(t, filepath.Join(bindir, "semcode-index"), "echo no interpreter line")
+	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	code, got := captureTerminal(t, func() int {
+		return buildSemcodeIndex(t.Context(), io.Discard, []*dirRun{{dir: t.TempDir()}})
+	})
+	if code != exitFail || !strings.Contains(got.stderr, "exec format error") {
+		t.Errorf("exit %d, stderr %q; want %d and the reason", code, got.stderr, exitFail)
+	}
+}
+
+// A directory under review is named by whoever made it, so its name must not
+// drive the terminal of a run that only announces it.
+func TestAnnouncedDirectoryNamesAreSanitized(t *testing.T) {
+	bindir := t.TempDir()
+	writeScript(t, filepath.Join(bindir, "semcode-index"), "#!/bin/sh\nexit 0")
+	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := filepath.Join(t.TempDir(), "a\x1b[2J\u202eb")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if code := buildSemcodeIndex(t.Context(), &out, []*dirRun{{dir: dir}}); code != exitOK {
+		t.Fatalf("exit code %d, want %d", code, exitOK)
+	}
+	commitFirst(t.Context(), dir, []agent.Spec{{Tool: "claude"}}, &options{jobs: 2}, &out,
+		report.Palette{}, time.Now, nil, nil)
+	if n := strings.Count(out.String(), "/a"); n != 2 {
+		t.Errorf("the directory was named %d times, want 2: %q", n, out.String())
+	}
+	if strings.ContainsAny(out.String(), "\x1b\u202e") {
+		t.Errorf("a control sequence in a directory name reached the terminal: %q", out.String())
 	}
 }
 

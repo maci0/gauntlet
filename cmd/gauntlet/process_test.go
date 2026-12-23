@@ -173,6 +173,15 @@ func (f heldRun) argv() []string {
 		"--once", "--no-sandbox", "--quiet"}
 }
 
+// defaultHangup gives the processes a test starts the default SIGHUP whatever
+// the suite was started under: they inherit an ignored one but not a handled
+// one.
+func defaultHangup(t *testing.T) {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	t.Cleanup(func() { signal.Stop(hup) })
+}
+
 // Every agent runs in a session of its own, so the SIGHUP a closed terminal
 // sends reaches the CLI alone. An agent left running after it would go on
 // editing the tree with nothing to supervise it. The checkpoint stays: a lost
@@ -180,11 +189,7 @@ func (f heldRun) argv() []string {
 func TestHangupStopsTheAgentsAndKeepsTheCheckpoint(t *testing.T) {
 	home := t.TempDir()
 	f := newHeldRun(t)
-	// A child inherits an ignored SIGHUP but not a handled one, so this gives
-	// it the default whatever the suite was started under.
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
+	defaultHangup(t)
 
 	cmd := childCLI(t, home, f.argv()...)
 	if err := cmd.Start(); err != nil {
