@@ -274,9 +274,6 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 				Argv:    sanitizedJournaledArgs(cp.Argv),
 				Changed: true,
 			})
-			if err != nil {
-				return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
-			}
 		} else {
 			fmt.Fprintf(out, "Resuming run %s in %s: gauntlet %s\n", runID,
 				normalize.Sanitize(normalize.RedactHome(cp.Cwd)),
@@ -287,8 +284,10 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 		// them with the image either way. Another run starting in
 		// the gap loses to the successor's own Acquire, which
 		// refuses rather than sharing the tree.
-		releaseHeld()
-		err = reexec(exe, statePath, cp.Argv)
+		if err == nil {
+			releaseHeld()
+			err = reexec(exe, statePath, cp.Argv)
+		}
 	}
 	if err != nil {
 		// A failed reexec leaves this process running, so the held locks

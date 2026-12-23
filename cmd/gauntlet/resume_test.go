@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/selfupdate"
 )
@@ -474,5 +475,41 @@ func TestResumeRecordsItsGenerationBeforeTheFirstResult(t *testing.T) {
 	}
 	if pending != 2 {
 		t.Errorf("the checkpoint lists %d unfinished reviews, want 2", pending)
+	}
+}
+
+// The reply is written before the exec, so a dead stdout refuses the resume.
+// The handoff saved for the exec goes with it: the checkpoint is what the next
+// attempt starts from.
+func TestResumeDropsTheHandoffWhenItsReplyCannotBeWritten(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const runID = "20261001T015123Z-1a2b"
+	if err := saveCheckpoint(checkpoint{
+		Handoff: handoff{RunID: runID, Dirs: map[string]dirHandoff{handoffKey(dir): {}}},
+		Argv:    []string{"--once"}, Cwd: dir, Updated: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reexec = func(string, string, []string) error {
+		t.Error("resumed without the reply")
+		return nil
+	}
+	t.Cleanup(func() { reexec = selfupdate.Reexec })
+
+	code, stderr := captureStderrFor(t, func() int {
+		return cmdResumeAt(&failWriter{}, report.Palette{}, runID, true)
+	})
+	if code != exitFail || !strings.Contains(stderr, "cannot resume") {
+		t.Fatalf("exit code %d, want %d and a reason:\n%s", code, exitFail, stderr)
+	}
+	left, err := filepath.Glob(filepath.Join(home, "state", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Errorf("the refused resume left its handoff behind: %v", left)
 	}
 }
