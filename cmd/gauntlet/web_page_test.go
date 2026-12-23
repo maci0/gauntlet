@@ -92,6 +92,10 @@ func TestWebPage(t *testing.T) {
 	})
 	// Also leaves the server the page asks with no run.
 	step("restart ends", func() { webRun.finish(0, now) })
+	step("suggesting", func() {
+		webRun.start([]string{"--suggest", "--once"}, runner.NewPauseGate(), now)
+		setWebRunControls(func() {}, func() {}, "")
+	})
 	step("stopped", func() {
 		webRun.start([]string{"--once"}, runner.NewPauseGate(), now)
 		cut, queued := onLane(runner.EvReviewEnd, 0), onLane(runner.EvReviewEnd, 0)

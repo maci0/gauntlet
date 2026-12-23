@@ -507,6 +507,14 @@ test("a launch from another tab replaces the last run", async () => {
   assert.deepEqual([page.reviews(), page.agents()], [[], []]);
 });
 
+test("a run whose reviews are still being chosen says so", async () => {
+  const page = new Page();
+  await page.send("suggesting");
+  assert.equal(page.text("liveState"), "Starting");
+  assert.equal(page.text("liveReviewEmpty"), "The suggester is choosing reviews.");
+  assert.equal(page.$("liveStopBtn").disabled, false);
+});
+
 test("the run's command is quoted for a shell", async () => {
   const page = new Page();
   await page.send("start");

@@ -2099,7 +2099,12 @@
       );
       liveReviewEmptyEl.hidden = false;
     } else if (tally.all === 0 && live.running) {
-      setText(liveReviewEmptyEl, "No reviews have started yet.");
+      setText(
+        liveReviewEmptyEl,
+        !live.runId && live.argv.includes("--suggest")
+          ? "The suggester is choosing reviews."
+          : "No reviews have started yet.",
+      );
       liveReviewEmptyEl.hidden = false;
     } else {
       liveReviewEmptyEl.hidden = true;
@@ -2199,7 +2204,7 @@
       state = "Finishing";
       ds = "paused";
     } else if (live.running) {
-      state = "Running";
+      state = live.runId ? "Running" : "Starting";
       ds = "running";
     } else if (live.lastCode !== null) {
       if (t.failed > 0) {

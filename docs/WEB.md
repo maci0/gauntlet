@@ -185,7 +185,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
 
 ### Run
 
-Fed by SSE (below): state pill (Running, Paused, Finishing, Connection
+Fed by SSE (below): state pill (Starting, Running, Paused, Finishing, Connection
 lost, Finished, Finished with failures, Ended early, with the exit code),
 "N of M reviews finished" against `total` from `run_start`/`loop_start` times the pass
 number, a progress bar split into finished-without-failure and failed,
@@ -202,6 +202,9 @@ when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
 think share, sparkline, activity chart, budget meter, conflicts list.
 A review a stop cut short is Interrupted and not finished; the ones behind it
 never started, and are only in the "not started" count.
+A run launched here never asks on the server's terminal: what needs an answer
+is refused or goes ahead, as without a terminal. It can be stopped from its
+start, also while an agent is still suggesting its reviews.
 A page opened, reloaded, or reconnected during a run shows the whole run so
 far, except feed lines from before it connected. Agent output is sanitized
 and stripped of secrets before it reaches the stream, and the page renders
