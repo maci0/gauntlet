@@ -98,6 +98,18 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - An upstream merge that a cancel overtakes keeps its branch.
 - A missing session transcript is named in the run log once for each agent
   instead of being printed over the dashboard.
+- A cancel stops the agent resolving a push conflict, and a cancel during a
+  stacked push is recorded as interrupted, not failed.
+- A review that lands during a cancel keeps its line counts, and a loop's count
+  includes what its last commit step edited.
+- A resumed stacked run keeps its remaining reviews queued when it cannot look
+  up its layers.
+- A run paused past its budget says which budget ended it.
+- Log lines of a `--jobs` run name the review and worker they belong to.
+- A sandboxed launch no longer fails after an agent cleared its own state
+  directory, without git, or in a tree whose `.git` is not a repository.
+- A conflict resolver that commits or switches branches keeps the review's
+  branch.
 - A run that ends without an end record is counted from its journal after a
   listing indexed it.
 - An unreadable index no longer empties `gauntlet runs`.
