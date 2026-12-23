@@ -605,6 +605,35 @@ echo 'RESULT: changed=1'`)
 	}
 }
 
+// Only the exact position, pass and review name of a layer match its prefix:
+// a longer number is another position, not one that wraps onto this.
+func TestStackPrefixOfMatchesOneLayer(t *testing.T) {
+	first := gitx.StackLoopPrefix(1, 0, "x-review")
+	second := gitx.StackLoopPrefix(2, 6, "x-review")
+	for _, tc := range []struct {
+		name, prefix string
+		want         bool
+	}{
+		{"review/01-x-review", first, true},
+		{"review/01-x-review-fix-topic", first, true},
+		{"review/01-x-reviewer", first, false},
+		{"review/01-xy-review", first, false},
+		{"review/1-x-review", first, false},
+		{"review/02-x-review", first, false},
+		{"review/02-01-x-review", first, false},
+		{"other/01-x-review", first, false},
+		{"review/4294967297-x-review", first, false},
+		{"review/99999999999999999999-x-review", first, false},
+		{"review/02-07-x-review", second, true},
+		{"review/07-x-review", second, false},
+		{"review/02-4294967303-x-review", second, false},
+	} {
+		if got := stackPrefixOf(tc.name, tc.prefix); got != tc.want {
+			t.Errorf("stackPrefixOf(%q, %q) = %v, want %v", tc.name, tc.prefix, got, tc.want)
+		}
+	}
+}
+
 // A review name may open with a number of its own. Its layer is still found
 // under its schedule position, or the repeated run would launch the agent
 // again over work that is already published.

@@ -491,6 +491,23 @@ func TestSafeTagFastPath(t *testing.T) {
 	}
 }
 
+// Zeros from a transcript nobody read are told apart from a measured zero by
+// the reader's type, and the reason names what was not read.
+func TestMissingTranscriptReportsNothing(t *testing.T) {
+	want := "no-such-tool"
+	if transcriptSource == "" {
+		want = "notoktop"
+	}
+	r := newTranscriptReader("no-such-tool", t.TempDir(), time.Now())
+	if none, ok := r.(noTranscript); !ok || !strings.Contains(none.why, want) {
+		t.Fatalf("reader = %#v, want a noTranscript naming %s", r, want)
+	}
+	if out, think := r.Final(); out != 0 || think != 0 {
+		t.Fatalf("Final() = %d, %d, want 0, 0", out, think)
+	}
+	r.Run(t.Context(), func(int, int) { t.Fatal("a reader of nothing reported usage") })
+}
+
 // An agent whose transcript nobody can read is named once per run, in the run
 // log: a line on stderr per launch lands in the middle of the dashboard.
 func TestUnreadableTranscriptIsLoggedOnce(t *testing.T) {
