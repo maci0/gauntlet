@@ -118,11 +118,29 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Under `nohup`, a dashboard run whose terminal closed ends with its reviews
   instead of holding the lock until it is killed.
 - `--semcode` says why the indexer did not start.
+- A binary replaced while the launcher is open, or while the run is still being
+  planned, is noticed by hot reload.
+- Hot reload and `gauntlet resume` work under a state directory with two dots in
+  its name.
+- `--reviews Suggest` and `--exclude Suggest` are read in any case, like every
+  other review name.
+- `gauntlet schema` publishes `false` as the default of a switch that is off.
+- The columns of `gauntlet pick` stay in place when the cursor moves.
 - Reviews land, and their branches are kept until they have, under
   `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
   `core.ignoreStat`, and `commit.cleanup=strip`, which could drop a review's
   work and report it as landed or unchanged.
 - `--resolve-conflicts` sees a conflict that `rerere.autoUpdate` had staged.
+- `--resolve-conflicts` keeps the branch when its agent left a conflict in a
+  binary or deleted file alone. Such a file has no markers, so the target's
+  version was committed and the review's work deleted.
+- `--merge-into`, stacked layers, and the cleanup of leftover branches work on a
+  branch that shares its name with a tag. `--merge-into` merged the tag and
+  reported the run's commits as landed.
+- A pushed branch is no longer mistaken for another one whose name ends the same
+  way.
+- Stacked pull requests work with GitHub's SSH address on port 443 and with
+  `git@github.com:/owner/repo.git`.
 - `--bin` and `--agent-cmd` keep commas inside a path or argv; a comma ends an
   entry only before another `NAME=`. The web launcher reads them the same way.
 - A shorthand with a glued value containing `=`, such as `-C/tmp/a=b`, is
