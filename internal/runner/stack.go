@@ -402,10 +402,20 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	wt *gitx.Worktree, res *Result, parent, parentTip string, layer int, launchBefore string, probe *stackProbe) (string, string, bool) {
 	review := q.review
 
-	title, changed, err := r.commitReview(context.WithoutCancel(ctx), wt, *res)
+	title, changed, err := r.commitReview(context.WithoutCancel(ctx), wt, *res,
+		fmt.Sprintf("%s-%02d", r.laneTag(loopNo), scheduleIndex+1))
 	if err != nil {
-		r.failStackLayer(ctx, res, loopNo, q, branch, parent, err)
-		return "", "", r.discardEmptyStackLayer(ctx, wt, review) == nil
+		res.Branch = wt.Branch
+		r.failStackLayer(ctx, res, loopNo, q, wt.Branch, parent, err)
+		if !errors.Is(err, errWorkKept) {
+			return "", "", r.discardEmptyStackLayer(ctx, wt, review) == nil
+		}
+		if err := wt.Advance(context.WithoutCancel(ctx), parentTip); err != nil {
+			r.log("Cannot take the stack checkout off branch %s: %v", res.Branch, err)
+			r.holdStackCheckout = true
+			return "", "", false
+		}
+		return "", "", true
 	}
 	// CommitAll only sees the stack checkout. A review that exited 0 after
 	// writing the launch tree, or after naming files it did not commit, is

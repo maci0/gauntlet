@@ -116,7 +116,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		return res
 	}
 
-	msg, changed, err := r.commitReview(cleanCtx, wt, res)
+	msg, changed, err := r.commitReview(cleanCtx, wt, res, tag)
 	if err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot commit %s worktree: %v", review, err)
 		res.Status = StatusFail
@@ -124,6 +124,11 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 			Kind: EvMerge, Dir: r.cfg.Dir, Review: review, Loop: loopNo, Lane: laneIdx + 1,
 			Branch: wt.Branch, Status: StatusFail, Text: err.Error(),
 		})
+		if errors.Is(err, errWorkKept) {
+			res.Branch = wt.Branch
+			advance(false)
+			return res
+		}
 		advance(true)
 		res.Branch = ""
 		return res
@@ -569,7 +574,7 @@ func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Resul
 		return !res.HaveLines || (res.Ins == 0 && res.Del == 0)
 	}
 	ctx = context.WithoutCancel(ctx)
-	if moved, err := r.movedHEAD(ctx, wt); err != nil || moved {
+	if tip, branch, err := r.worktreeHEAD(ctx, wt); err != nil || tip != wt.Base() || branch != wt.Branch {
 		return false
 	}
 	scope, err := wt.CommitScope(ctx)

@@ -194,11 +194,11 @@ func (r *Runner) resolveAndVerifyConflict(ctx context.Context, review string, pa
 		}
 		// What the agent committed, or left on another branch, would not be on
 		// wt's: that reads as a resolution that kept only the target's side.
-		moved, err := r.movedHEAD(ctx, wt)
+		tip, branch, err := r.worktreeHEAD(ctx, wt)
 		if err != nil {
 			return fmt.Errorf("cannot verify the %s conflict resolution: %w", review, err)
 		}
-		if moved {
+		if tip != wt.Base() || branch != wt.Branch {
 			return fmt.Errorf("the %s conflict step committed or changed branch itself, leaving the branch for a human", review)
 		}
 	}

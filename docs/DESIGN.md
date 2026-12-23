@@ -359,7 +359,10 @@ Rules the runner enforces:
    loops run again.
 3. **The runner commits, not the agent.** Agents remain forbidden to run git
    (unchanged containment). After a review, the runner stages and commits its
-   worktree in one commit. Nothing to commit means nothing merged.
+   worktree in one commit. Nothing to commit means nothing merged. Only edits
+   on top of the review's base are certain to be its work, so if HEAD or the
+   review's branch has other commits, none of it lands or is published: it
+   stays on a branch under `gauntlet/` for a human, and the review fails.
 4. **Merges are serialized** in completion order. By default they land in
    the launch checkout. With `--jobs-target`, Git squashes in a detached
    scratch checkout of the target tip and records the result on

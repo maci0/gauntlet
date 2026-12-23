@@ -4,114 +4,231 @@
 package runner
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
-// agentCommits are the ways an agent told to run no git command moves HEAD
-// anyway. Each leaves a.txt and b.txt as the review's work.
-var agentCommits = map[string]string{
-	"all of its work": `
+// movedHEADs are the ways an agent told to run no git command leaves commits
+// between its base and HEAD, or on its branch. Each leaves a.txt and b.txt as
+// the review's work.
+var movedHEADs = map[string]string{
+	"commits all": `
 echo a > a.txt; echo b > b.txt
 git add -A
-git commit -qm "agent words" -m "Co-Authored-By: Cursor <cursoragent@cursor.com>"
+git commit -qm "agent words"
 echo 'RESULT: changed=2'`,
-	"part of its work": `
+	"commits part": `
 echo a > a.txt
 git add -A
-git commit -qm "agent words" -m "Co-Authored-By: Cursor <cursoragent@cursor.com>"
+git commit -qm "agent words"
 echo b > b.txt
 echo 'RESULT: changed=2'`,
-	"on a branch of its own": `
+	"commits and says it skipped": `
+echo a > a.txt; echo b > b.txt
+git add -A
+git commit -qm "agent words"
+echo 'RESULT: skipped (nothing to do)'`,
+	"commits on a branch of its own": `
 git switch -qc agent-branch
 echo a > a.txt; echo b > b.txt
 git add -A
-git commit -qm "agent words" -m "Co-Authored-By: Cursor <cursoragent@cursor.com>"
+git commit -qm "agent words"
 echo 'RESULT: changed=2'`,
-	"uncommitted on a branch of its own": `
+	"commits and goes back": `
+start=$(git rev-parse HEAD)
+echo a > a.txt; echo b > b.txt
+git add -A
+git commit -qm "agent words"
+git switch -q --detach "$start"
+echo 'RESULT: changed=2'`,
+	"switches to the user's branch": `
+git switch -q feature
+echo a > a.txt; echo b > b.txt
+echo 'RESULT: changed=2'`,
+	"resets to the user's branch": `
+git reset -q --hard feature
+echo a > a.txt; echo b > b.txt
+echo 'RESULT: changed=2'`,
+	"merges the user's branch": `
+git merge -q --no-ff -m "agent words" feature
+echo a > a.txt; echo b > b.txt
+echo 'RESULT: changed=2'`,
+}
+
+// movedBranches leave the same work uncommitted on the base commit, away from
+// the review's branch.
+var movedBranches = map[string]string{
+	"a branch of its own": `
 git switch -qc agent-branch
 echo a > a.txt; echo b > b.txt
 echo 'RESULT: changed=2'`,
-	"uncommitted on a detached HEAD": `
+	"the user's branch": `
+git switch -q twin
+echo a > a.txt; echo b > b.txt
+echo 'RESULT: changed=2'`,
+	"a detached HEAD": `
 echo a > a.txt; echo b > b.txt
 git switch -q --detach
 echo 'RESULT: changed=2'`,
 }
 
-func assertOneReviewCommit(t *testing.T, repo, revs string) {
+// userBranches gives repo the branches feature, one commit past main, and twin,
+// at main's commit. The returned check fails when a run moved either.
+func userBranches(t *testing.T, repo string) (check func()) {
 	t.Helper()
-	if got := gitOut(t, repo, "rev-list", "--count", revs); got != "1" {
-		t.Fatalf("%s holds %s commits, want the review's one", revs, got)
+	gitOut(t, repo, "branch", "twin")
+	gitOut(t, repo, "switch", "-qc", "feature")
+	if err := os.WriteFile(filepath.Join(repo, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if got := gitOut(t, repo, "log", "--format=%B", revs); strings.Contains(got, "agent words") || strings.Contains(got, "Co-Authored-By") {
-		t.Fatalf("the agent's own message was published:\n%s", got)
-	}
-	base, tip, _ := strings.Cut(revs, "..")
-	if got := gitOut(t, repo, "diff", "--name-only", base, tip); got != "a.txt\nb.txt" {
-		t.Fatalf("the commit changed %q, want a.txt and b.txt", got)
+	gitOut(t, repo, "add", "-A")
+	gitOut(t, repo, "commit", "-qm", "feature")
+	gitOut(t, repo, "switch", "-q", "main")
+	tips := func() string { return gitOut(t, repo, "rev-parse", "refs/heads/feature", "refs/heads/twin") }
+	before := tips()
+	return func() {
+		t.Helper()
+		if got := tips(); got != before {
+			t.Errorf("the run moved the user's branches from\n%s\nto\n%s", before, got)
+		}
 	}
 }
 
-func TestLaneLandsWorkTheAgentCommitted(t *testing.T) {
-	for name, body := range agentCommits {
+func assertKeptForAHuman(t *testing.T, repo string) {
+	t.Helper()
+	branches := gitOut(t, repo, "for-each-ref", "--format=%(refname)", "refs/heads/"+gitx.LaneBranchPrefix)
+	for branch := range strings.FieldsSeq(branches) {
+		files := strings.Fields(gitOut(t, repo, "ls-tree", "--name-only", branch))
+		if slices.Contains(files, "a.txt") && slices.Contains(files, "b.txt") {
+			return
+		}
+	}
+	t.Errorf("no kept branch holds the review's work: %q", branches)
+}
+
+func assertOneReviewCommit(t *testing.T, repo, base, tip string) {
+	t.Helper()
+	if got := gitOut(t, repo, "rev-list", "--count", base+".."+tip); got != "1" {
+		t.Errorf("%s..%s holds %s commits, want the review's one", base, tip, got)
+	}
+	if got := gitOut(t, repo, "diff", "--name-only", base, tip); got != "a.txt\nb.txt" {
+		t.Errorf("the commit changed %q, want a.txt and b.txt", got)
+	}
+}
+
+func laneRun(t *testing.T, repo, body string) *Runner {
+	t.Helper()
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, repo, set, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", body))
+	cfg.Jobs = 2
+	return runQuiet(t, cfg)
+}
+
+// Commits an agent made, or brought in from another branch, are not known to be
+// the review's work: they never land, and they are never dropped.
+func TestLaneKeepsCommitsOfTheAgentUnlanded(t *testing.T) {
+	for name, body := range movedHEADs {
 		t.Run(name, func(t *testing.T) {
 			repo := testRepo(t)
-			before := gitOut(t, repo, "rev-parse", "HEAD")
-			set, _ := promptSet(t, "a-review")
-			cfg := baseConfig(t, repo, set, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", body))
-			cfg.Jobs = 2
+			checkUser := userBranches(t, repo)
+			before := gitOut(t, repo, "rev-parse", "main")
 
-			r := runQuiet(t, cfg)
+			r := laneRun(t, repo, body)
+
+			if got := r.Stats().Results(); len(got) != 1 || got[0].Status != StatusFail || !strings.HasPrefix(got[0].Branch, gitx.LaneBranchPrefix) {
+				t.Errorf("results = %+v, want one failure naming its kept branch", got)
+			}
+			if got := gitOut(t, repo, "rev-parse", "main"); got != before {
+				t.Error("the agent's commits landed on main")
+			}
+			checkUser()
+			assertKeptForAHuman(t, repo)
+		})
+	}
+}
+
+func TestLaneLandsEditsLeftOffTheReviewBranch(t *testing.T) {
+	for name, body := range movedBranches {
+		t.Run(name, func(t *testing.T) {
+			repo := testRepo(t)
+			checkUser := userBranches(t, repo)
+			before := gitOut(t, repo, "rev-parse", "main")
+
+			r := laneRun(t, repo, body)
 
 			if got := r.Stats().Results(); len(got) != 1 || got[0].Status != StatusOK || got[0].Ins != 2 {
-				t.Fatalf("results = %+v, want one review landing two lines", got)
+				t.Errorf("results = %+v, want one review landing two lines", got)
 			}
-			assertOneReviewCommit(t, repo, before+"..HEAD")
+			assertOneReviewCommit(t, repo, before, "main")
+			checkUser()
 			if out := gitOut(t, repo, "branch", "--list", "gauntlet/*"); out != "" {
-				t.Fatalf("a landed review left its branch behind:\n%s", out)
+				t.Errorf("a landed review left its branch behind:\n%s", out)
 			}
 		})
 	}
 }
 
-// The skip line of an agent that committed is false: believing it deleted the
-// branch with the commit.
-func TestLaneLandsCommittedWorkReportedAsSkipped(t *testing.T) {
-	repo := testRepo(t)
-	before := gitOut(t, repo, "rev-parse", "HEAD")
-	set, _ := promptSet(t, "a-review")
-	cfg := baseConfig(t, repo, set, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", `
-echo a > a.txt; echo b > b.txt
-git add -A
-git commit -qm "agent words"
-echo 'RESULT: skipped (nothing to do)'`))
-	cfg.Jobs = 2
-
-	r := runQuiet(t, cfg)
-
-	if got := r.Stats().Counts(); got.OK != 1 || got.Skipped != 0 {
-		t.Fatalf("counts = %+v, want the review reported as done", got)
-	}
-	assertOneReviewCommit(t, repo, before+"..HEAD")
+// stackRun runs body as a-review, then an obedient b-review.
+func stackRun(t *testing.T, repo, body string) *Runner {
+	t.Helper()
+	fakeGH(t)
+	return runQuiet(t, stackConfig(t, repo, []string{"a-review", "b-review"}, `
+case "$*" in
+*b-review*)
+	echo c > c.txt
+	echo 'RESULT: changed=1'
+	exit 0 ;;
+esac
+`+body))
 }
 
-func TestStackedPRsPublishWorkTheAgentCommitted(t *testing.T) {
-	for name, body := range agentCommits {
+func TestStackedPRsKeepCommitsOfTheAgentUnpublished(t *testing.T) {
+	for name, body := range movedHEADs {
 		t.Run(name, func(t *testing.T) {
 			repo, remote := stackRepo(t)
-			fakeGH(t)
-			cfg := stackConfig(t, repo, []string{"a-review"}, body)
+			checkUser := userBranches(t, repo)
 
-			r := runQuiet(t, cfg)
+			r := stackRun(t, repo, body)
 
-			if got := r.Stats().Counts(); got.OK != 1 || got.Failures() != 0 {
-				t.Fatalf("counts = %+v, want one published layer", got)
+			if got := r.Stats().Counts(); got.OK != 1 || got.Failures() != 1 {
+				t.Errorf("counts = %+v, want the moved layer failed and the next one published", got)
 			}
-			branches := gitOut(t, remote, "for-each-ref", "--format=%(refname:short)", "refs/heads/review")
-			if len(strings.Fields(branches)) != 1 {
-				t.Fatalf("published branches = %q, want one", branches)
+			for where, dir := range map[string]string{"remote": remote, "local": repo} {
+				layers := gitOut(t, dir, "for-each-ref", "--format=%(refname)", "refs/heads/"+gitx.StackBranchPrefix)
+				if len(strings.Fields(layers)) != 1 {
+					t.Errorf("%s layers = %q, want the second review's alone", where, layers)
+				} else if got := gitOut(t, dir, "diff", "--name-only", "main", layers); got != "c.txt" {
+					t.Errorf("the %s layer changed %q, want c.txt", where, got)
+				}
 			}
-			assertOneReviewCommit(t, remote, "main.."+branches)
+			checkUser()
+			assertKeptForAHuman(t, repo)
+		})
+	}
+}
+
+func TestStackedPRsPublishEditsLeftOffTheLayerBranch(t *testing.T) {
+	for name, body := range movedBranches {
+		t.Run(name, func(t *testing.T) {
+			repo, remote := stackRepo(t)
+			checkUser := userBranches(t, repo)
+
+			r := stackRun(t, repo, body)
+
+			if got := r.Stats().Counts(); got.OK != 2 || got.Failures() != 0 {
+				t.Errorf("counts = %+v, want two published layers", got)
+			}
+			layers := strings.Fields(gitOut(t, remote, "for-each-ref", "--format=%(refname)", "refs/heads/"+gitx.StackBranchPrefix))
+			if len(layers) != 2 {
+				t.Fatalf("published layers = %q, want two", layers)
+			}
+			assertOneReviewCommit(t, remote, "main", layers[0])
+			checkUser()
 		})
 	}
 }
