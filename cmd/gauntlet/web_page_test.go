@@ -85,17 +85,19 @@ func TestWebPage(t *testing.T) {
 	step("last ends", events(lastEnd))
 	step("another agent retries", events(onLane(runner.EvReviewStart, 1), onAgent(onLane(runner.EvReviewStart, 1), "codex", 2)))
 	step("retry passes", events(onAgent(firstEnd, "codex", 2)))
-	step("finish", func() { webRun.finish(1, now) })
+	step("finish", func() { webRun.finish(1, "", now) })
 	step("restart", func() {
 		webRun.start([]string{"--once", "--push"}, runner.NewPauseGate(), now)
 		setWebRunControls(func() {}, func() {}, "run-2")
 	})
 	// Also leaves the server the page asks with no run.
-	step("restart ends", func() { webRun.finish(0, now) })
+	step("restart ends", func() { webRun.finish(0, "", now) })
 	step("suggesting", func() {
 		webRun.start([]string{"--suggest", "--once"}, runner.NewPauseGate(), now)
 		setWebRunControls(func() {}, func() {}, "")
 	})
+	step("refused", func() { webRun.finish(exitLocked, "/repo is locked by another run", now) })
+	step("open late, refused", late)
 	step("stopped", func() {
 		webRun.start([]string{"--once"}, runner.NewPauseGate(), now)
 		cut, queued := onLane(runner.EvReviewEnd, 0), onLane(runner.EvReviewEnd, 0)
@@ -105,7 +107,7 @@ func TestWebPage(t *testing.T) {
 			runner.Event{Kind: runner.EvRunStart, Dir: "/repo", Total: 3, Agents: []string{"claude"}},
 			onLane(runner.EvReviewStart, 0), cut, queued, queued,
 		)()
-		webRun.finish(130, now)
+		webRun.finish(130, "", now)
 	})
 	step("open late, stopped", late)
 

@@ -515,6 +515,16 @@ test("a run whose reviews are still being chosen says so", async () => {
   assert.equal(page.$("liveStopBtn").disabled, false);
 });
 
+test("a run that could not start says why", async () => {
+  for (const steps of [["suggesting", "refused"], ["open late, refused"]]) {
+    const page = new Page();
+    page.$("navLive").click();
+    await page.send(...steps);
+    assert.equal(page.text("liveState"), "Ended early (exit 75)");
+    assert.equal(page.text("liveStatus"), "/repo is locked by another run");
+  }
+});
+
 test("the run's command is quoted for a shell", async () => {
   const page = new Page();
   await page.send("start");

@@ -1800,6 +1800,9 @@
       total: st.total,
       loop: st.loop,
     });
+    if (st.exit_code !== null) {
+      liveStatusEl.textContent = st.error;
+    }
     liveAgentsBodyEl.textContent = "";
     for (var agent of st.agents) {
       liveLane(agent);
@@ -1837,10 +1840,10 @@
       case "web_done":
         live.lastCode = ev.exit_code;
         live.endedAt = monoNow();
-        // The transient "Stopping…" / "Finishing…" note has served its
-        // purpose; the state pill carries the outcome now. "Run started."
-        // under Start run would outlive the run otherwise.
-        liveStatusEl.textContent = "";
+        // In place of "Stopping…" or "Finishing…", why the run failed when
+        // its reviews do not say. "Run started." under Start run would
+        // outlive the run otherwise.
+        liveStatusEl.textContent = ev.error;
         footerStatusEl.textContent = "";
         // The run may have left the tree dirty, which a launch can refuse.
         if (configLoaded) {

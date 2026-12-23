@@ -685,7 +685,7 @@ func (s *webServer) launch(w http.ResponseWriter, r *http.Request, key string, s
 		s.mu.Lock()
 		s.running = false
 		setWebTap(nil, nil)
-		webRun.finish(code, s.clock()())
+		webRun.finish(code, notedExit(), s.clock()())
 		s.mu.Unlock()
 		if s.out != nil {
 			fmt.Fprintf(s.out, "gauntlet web: run finished (exit %d)\n", code)

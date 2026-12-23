@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -77,6 +78,7 @@ type webRunState struct {
 	argv      []string
 	runID     string
 	lastCode  *int
+	lastError string // why a run failed, when it was not its reviews
 	gate      *runner.PauseGate
 	finishFn  func()
 	cancelFn  context.CancelFunc
@@ -94,21 +96,22 @@ func (s *webRunState) start(argv []string, gate *runner.PauseGate, now time.Time
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.running, s.finishing, s.paused = true, false, false
-	s.argv, s.runID, s.lastCode = slices.Clone(argv), "", nil
+	s.argv, s.runID, s.lastCode, s.lastError = slices.Clone(argv), "", nil, ""
 	s.gate, s.finishFn, s.cancelFn = gate, nil, nil
 	s.tally = webTally{started: now}
 	s.send(s.stateEvent(now), false)
 	s.send(s.metaEvent(), false)
 }
 
-func (s *webRunState) finish(code int, now time.Time) {
+// finish records how the run ended. reason can quote git or the reviewed tree.
+func (s *webRunState) finish(code int, reason string, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.running, s.finishing, s.paused = false, false, false
 	s.controls = dashboardControls{}
-	s.lastCode, s.finishFn, s.cancelFn = &code, nil, nil
+	s.lastCode, s.lastError, s.finishFn, s.cancelFn = &code, normalize.Document(reason), nil, nil
 	s.tally.ended = now
-	done, _ := json.Marshal(map[string]any{"ev": "web_done", "exit_code": code, "run_id": s.runID})
+	done, _ := json.Marshal(map[string]any{"ev": "web_done", "exit_code": code, "error": s.lastError, "run_id": s.runID})
 	s.send(done, false)
 	s.send(s.metaEvent(), false)
 }
@@ -224,6 +227,7 @@ func (s *webRunState) stateEvent(now time.Time) []byte {
 		"run_id":     s.runID,
 		"argv":       nonNil(s.argv),
 		"exit_code":  s.lastCode, // null while the run goes on
+		"error":      s.lastError,
 		"elapsed_ms": end.Sub(t.started).Milliseconds(),
 		"total":      t.total,
 		"loop":       t.loop,
@@ -246,6 +250,7 @@ func (s *webRunState) snapshot() map[string]any {
 		"argv":      nonNil(s.argv),
 		"runId":     s.runID,
 		"lastCode":  s.lastCode,
+		"lastError": s.lastError,
 	}
 }
 

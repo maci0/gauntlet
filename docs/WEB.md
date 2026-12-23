@@ -196,6 +196,8 @@ done/failed, tokens, tok/s), a Reviews list
 (Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started"), and the Feed
 (retained lines, `!` error mark, repeat counts; all / results-and-errors
 filter, pause button). The tab title carries progress and outcome.
+A run that fails before or beside its reviews (the directory is locked by
+another run, a base cannot be fetched) gives its reason under the pill.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
 (graceful), **Stop now** (two-step confirm, the `q`×2 rule); they leave
 when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
@@ -274,8 +276,8 @@ Phase 3 routes stay unadvertised until they exist.
 | `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept). One runs at a time, and a launch waits for it. `409` when a run is live and an agent suggester is combined with `--agent-cmd`, which would change the agents that run launches |
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal. Optional `Idempotency-Key` header: a retry with the same key and argv replays the original `202` instead of launching twice (the ledger keeps the last 128 keys); the same key with a different argv is `409`. The page mints one key per Start click |
 | `POST /runs/current/again` `{argv}` | **Run again**: launch the last run's argv, whatever the form holds now. `argv` is the one the page shows; any other is `409`. Refusals, answer and `Idempotency-Key` are those of `POST /runs` |
-| `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
-| `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus control frames: `web_state` (the run so far, below), `web_meta` (`run_id`, `running`, `finishing`, `paused`) and `web_done` (`exit_code`, `run_id`). It opens with `web_state`, once a run has been launched, and `web_meta`; both are sent again at each launch, and `web_meta` at each change; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
+| `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code, and `lastError`, why the run failed when its reviews do not say (else empty) |
+| `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus control frames: `web_state` (the run so far, below), `web_meta` (`run_id`, `running`, `finishing`, `paused`) and `web_done` (`exit_code`, `error`, `run_id`). It opens with `web_state`, once a run has been launched, and `web_meta`; both are sent again at each launch, and `web_meta` at each change; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
 | `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish. Body is strict-decoded `{}`: an unknown field, trailing JSON, or empty body is 400 before the run-state checks. Optional `Idempotency-Key` header: a retry with the same key and action replays the first `200` (the ledger keeps the last 128 keys); the same key with a different action is `409`. The page mints one key per click |
 | `GET /runs/current/controls?section=Reviews&row=memory-review` | runId, dir, finished, menu and history for the selected row. `section` (`Reviews`, `Review sets`, `Agents`, `Workers`, `Settings`) is required: a missing or unknown section is 400. |
 | `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. Missing `runId`, `dir`, or `command.action` is 400. A stale run or directory returns 409. A well-formed command the finished or starting run refuses is 409; a command the run itself rejects (unknown action, bad value) is 400. Copy returns the quoted command. Optional `Idempotency-Key` header: a retry with the same key and body replays the first `200` instead of applying the command twice (the ledger keeps the last 128 keys); the same key with a different body is `409`. The page mints one key per Apply click |
@@ -285,7 +287,7 @@ Phase 3 routes stay unadvertised until they exist.
 
 A `web_state` frame replaces whatever a client has counted: `run_id` (empty
 while the run starts), `argv`, `exit_code` (`null` until the run ends),
-`elapsed_ms`, `total` (reviews per loop), `loop`, `agents`, `done`
+`error` (why it failed when its reviews do not say, else empty), `elapsed_ms`, `total` (reviews per loop), `loop`, `agents`, `done`
 (`{agent, review, status, runs, tokens}` for each combination, latest last)
 and `running` (`{agent, lane, review, attempt, tokens, elapsed_ms}`, oldest
 first; `tokens` is 0 until the agent reports). A `review_end` that is

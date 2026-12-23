@@ -84,6 +84,13 @@ func lastFailExit() string {
 	return exitState.lastWrite
 }
 
+// notedExit returns the noted error's message, "" when none was noted.
+func notedExit() string {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	return exitState.msg
+}
+
 // failExit prints msg to stderr and records it as the JSON error of kind.
 // Text mode still ends in the prose; JSON appends the same sentence as the
 // last line of stderr instead of a generic "command failed" that names a
