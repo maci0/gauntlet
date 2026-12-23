@@ -663,11 +663,25 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 		return false, errors.New("nil worktree")
 	}
 	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "add", "-A"); err != nil {
-		return false, fmt.Errorf("git add: %w", err)
+	if err := sub.stageAll(ctx); err != nil {
+		return false, err
 	}
 	return sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
 		"-c", "core.logAllRefUpdates=true")
+}
+
+// stageAll stages the whole checkout, with what lies beyond the patterns of a
+// sparse one: git leaves that out otherwise, and fails over a new file there.
+func (r *Repo) stageAll(ctx context.Context) error {
+	_, err := r.run(ctx, gitNormal, "add", "-A", "--sparse")
+	if exitsWith(err, 129) {
+		// Git before 2.34 has no such option.
+		_, err = r.run(ctx, gitNormal, "add", "-A")
+	}
+	if err != nil {
+		return fmt.Errorf("git add: %w", err)
+	}
+	return nil
 }
 
 // commitAllReason is the reflog reason of a CommitAll commit, where git itself
@@ -751,8 +765,8 @@ func (w *Worktree) CommitMerge(ctx context.Context, message string) error {
 		return errors.New("nil worktree")
 	}
 	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "add", "-A"); err != nil {
-		return fmt.Errorf("git add: %w", err)
+	if err := sub.stageAll(ctx); err != nil {
+		return err
 	}
 	// MERGE_HEAD names the merge MergeIn started. Without it the merge is
 	// already committed (or never started), and a commit here would be an
