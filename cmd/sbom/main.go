@@ -26,16 +26,15 @@ import (
 	"github.com/maci0/gauntlet/internal/sbom"
 )
 
-// Exit codes, the same convention docs/CLI.md states for the CLI: 2 for an
-// invocation this command refuses to run, 1 for a run that failed.
+// Exit codes, as docs/CLI.md states them for the CLI.
 const (
 	exitFail  = 1
 	exitUsage = 2
 )
 
 func main() {
-	// As in the CLI: ignore SIGPIPE so a closed stdout reports EPIPE here
-	// (exit 1, named on stderr) instead of dying 141 with nothing said.
+	// As in the CLI: a closed stdout reports EPIPE (exit 1, named on stderr)
+	// instead of dying 141 with nothing said.
 	signal.Ignore(syscall.SIGPIPE)
 	err := run(os.Args[1:])
 	var refused usageError
@@ -51,12 +50,9 @@ func main() {
 	}
 }
 
-// usageError is a mistake in the invocation rather than a failure of the run:
-// a flag that does not exist, one that is required and missing, or nothing to
-// inventory. It is what separates exit 2 from exit 1, so a make recipe can
-// tell a typo from a release that could not be inventoried. The usage screen
-// rides along so the reader does not have to run the command a second time to
-// find the shape of it.
+// usageError is a mistake in the invocation, exit 2 instead of 1, so a make
+// recipe can tell a typo from a failed inventory. It carries the usage
+// screen.
 type usageError struct {
 	err   error
 	usage string
@@ -69,10 +65,9 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("sbom", flag.ContinueOnError)
 	out := fs.String("o", "", "write the document here")
 	version := fs.String("version", "", "released version, recorded as the subject's version")
-	// The flag package sends both its usage screen and its parse error to one
-	// stream it picks for itself, which put -h on stderr behind an error and
-	// exit 1. Each goes where it belongs here instead: help on stdout with no
-	// error at all, the error and the usage explaining it on stderr.
+	// The flag package would print help and errors to one stream. Discarded
+	// here: help goes to stdout with exit 0, an error and its usage to
+	// stderr.
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
@@ -113,12 +108,6 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The license of each module is read from the module cache the build
-	// that produced these binaries just filled, so the inventory records
-	// the grant that shipped rather than one a consumer would have to
-	// rebuild to find. A module whose grant is missing or unrecognized
-	// stops the run here, so no document ships silent about a module's
-	// terms.
 	licensed, err := sbom.ResolveLicenses(mods)
 	if err != nil {
 		return err
@@ -139,9 +128,7 @@ func run(args []string) error {
 	return nil
 }
 
-// usageLead is the synopsis and example the flag package's own defaults cannot
-// carry: a reader who mistyped a flag needs the shape of the command as well
-// as its flags.
+// usageLead is what the flag package's own defaults cannot carry.
 const usageLead = `usage: sbom -o FILE -version VERSION BINARY [BINARY...]
 
 Write the CycloneDX inventory of the modules linked into each binary, read
@@ -152,8 +139,8 @@ example: sbom -o dist/sbom.json -version 1.2.3 dist/gauntlet_1.2.3_linux_amd64
 flags:
 `
 
-// usageText renders the usage screen. The flag list comes from the
-// registered flags, so it cannot drift from what is accepted.
+// usageText renders the usage screen, its flag list from the registered
+// flags.
 func usageText(fs *flag.FlagSet) string {
 	var buf bytes.Buffer
 	fmt.Fprint(&buf, usageLead)
@@ -162,34 +149,19 @@ func usageText(fs *flag.FlagSet) string {
 	return buf.String()
 }
 
-// refuse returns the error main classifies as a usage error, carrying the
-// usage screen that explains it. An error that does not say how to call the
-// command properly leaves the reader to guess at the missing piece.
+// refuse returns the usage error main exits 2 for.
 func refuse(fs *flag.FlagSet, err error) error {
 	return usageError{err, usageText(fs)}
 }
 
-// checkInventory fails when a module in the inventory carries no resolved
-// license or no go.sum hash, naming every one of them. The document is written
-// only after this passes, so a release never ships a CycloneDX file that is
-// silent about the terms or the provenance of something it links: `make
-// artifacts` runs this command, and the tagged release that calls it, so an
-// unresolved grant or an unhashed module fails the run rather than riding
-// along in a document a consumer reads as complete.
-//
-// The hash is the other half of the same claim. Every other field is copied
-// from the binary's own build info and so is as trustworthy as the binary,
-// but a module reached through a local-path or directory replace carries no
-// go.sum entry, and sbom.New then writes a component with no `go:go.sum`
-// property at all: a component in the inventory that no scanner can check
-// against anything. Nothing here says the module is untrustworthy, it says
-// the inventory cannot account for it, which is the gap this refuses.
+// checkInventory fails when a module carries no resolved license or no
+// go.sum hash, naming every one of them. It runs before the document is
+// written, so no release ships an inventory that is silent about the terms
+// of a module or gives a scanner nothing to check it against, which is the
+// case for a module reached through a directory replace.
 func checkInventory(mods []sbom.Module) error {
-	// An empty inventory is the verdict that covers nothing: a binary built
-	// with no third-party modules (or a test binary) yields no components,
-	// the loops below run zero times, and the release ships a document
-	// naming no dependency at all. Refuse it here so the gate in the
-	// release recipe fails rather than passing over nothing.
+	// A binary built with no third-party module would pass the loops below
+	// over nothing.
 	if len(mods) == 0 {
 		return errors.New("no modules to inventory: the binaries link nothing, so the document would name no dependency")
 	}

@@ -1093,7 +1093,7 @@ func run(argv []string) (code int) {
 	// The dashboard cleared itself on the way out, so a terminal-only run
 	// leaves nothing behind: point at the journal before exiting. A rerun
 	// already said it is starting the same command again.
-	if opts.tui && !rerun.Load() {
+	if opts.tui && !rerun.Load() && jrnl != nil {
 		fmt.Fprintf(stdout, "Run %s saved. Replay it with: gauntlet show %s\n", runID, runID)
 	}
 

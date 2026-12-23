@@ -5,6 +5,8 @@ package gitx
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +73,54 @@ func TestSnapshotRestoreConverges(t *testing.T) {
 		t.Fatalf("a repeated Restore must succeed: %v", err)
 	}
 	assertRestored(t, r, head, main, wip, staged, wantMain, wantWIP, wantStaged, wantIndex)
+}
+
+// What a failed attempt's own ignore file hides goes with the attempt. The
+// user's ignored files stay, and every nested repository: one made meanwhile
+// may be the user's.
+func TestRestoreRemovesWhatTheAttemptHid(t *testing.T) {
+	r := newRepo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	put := func(name, text string) {
+		t.Helper()
+		p := filepath.Join(r.Dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(text), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nested := func(name string) {
+		t.Helper()
+		put(name+"/file", "x")
+		dir := filepath.Join(r.Dir, name)
+		gitIn(t, dir, "init", "-q")
+		gitIn(t, dir, "add", "file")
+		gitIn(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "nested")
+	}
+	put(".gitignore", "*.log\n")
+	put("user.log", "mine")
+	nested("userrepo")
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	put("sub/.gitignore", "*.o\n")
+	put("sub/left.o", "x")
+	put("sub/deep/.gitignore", "*.tmp\n")
+	put("sub/deep/left.tmp", "x")
+	nested("new.gitignore")
+	if err := r.Restore(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.Dir, "sub")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("sub of the failed attempt is still there: %v", err)
+	}
+	for _, kept := range []string{"user.log", ".gitignore", "userrepo/file", "userrepo/.git/HEAD", "new.gitignore/file", "new.gitignore/.git/HEAD"} {
+		if _, err := os.Lstat(filepath.Join(r.Dir, kept)); err != nil {
+			t.Errorf("%s is gone: %v", kept, err)
+		}
+	}
 }
 
 func assertRestored(t *testing.T, r *Repo, head, main, wip, staged string, wantMain, wantWIP, wantStaged, wantIndex string) {
@@ -259,24 +309,6 @@ func TestLaunchTreeIgnoresTheLockAboveIt(t *testing.T) {
 	put(t, "note\n", r.Dir, LockName)
 	if after, err := sub.LaunchTree(t.Context()); err != nil || after != before {
 		t.Fatalf("LaunchTree = %s, %v; want %s", after, err, before)
-	}
-}
-
-// An ignore file of the attempt's own hides its files from the first clean.
-func TestRestoreRemovesWhatTheAttemptIgnored(t *testing.T) {
-	r := newRepo(t)
-	put(t, "*.log\n", r.Dir, ".gitignore")
-	put(t, "mine\n", r.Dir, "user.log")
-	snap, err := r.Snapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	shIn(t, r.Dir, "echo '*' > .gitignore; echo x > left; mkdir d; echo '*.o' > d/.gitignore; echo x > d/left.o")
-	if err := r.Restore(t.Context(), snap); err != nil {
-		t.Fatal(err)
-	}
-	if got := gitOut(t, r.Dir, "status", "--porcelain", "--ignored"); got != "?? .gitignore\n!! user.log" {
-		t.Errorf("after the restore: %q", got)
 	}
 }
 

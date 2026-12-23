@@ -198,8 +198,8 @@ func (r *Repo) localRefNames(ctx context.Context, patterns ...string) ([]string,
 // request, so the remote holds those commits.
 //
 // A parked --jobs-target landing is listed too, under its full ref name:
-// while the target branch is still checked out somewhere, landed reviews sit
-// only on refs/gauntlet/jobs-target/<branch> (JobsTargetRef),
+// while a checkout still has the target branch checked out, landed reviews
+// sit only on refs/gauntlet/jobs-target/<branch> (JobsTargetRef),
 // so the branch pointer still names the pre-run tip and a bundle of
 // refs/heads alone loses exactly the commits the landing carried. The
 // journal records landed reviews against the target branch, never the side
@@ -938,9 +938,9 @@ func (r *Repo) ParentTip(ctx context.Context, ref string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// JobsTargetRef holds commits for a pinned branch while it is checked out,
-// here or in a linked worktree. Updating refs/heads/<branch> then would move
-// that checkout's HEAD.
+// JobsTargetRef holds commits for a pinned branch while a checkout of the
+// repository has that branch checked out. Updating refs/heads/<branch> then
+// would move that checkout's HEAD.
 func JobsTargetRef(branch string) string {
 	return "refs/gauntlet/jobs-target/" + branch
 }
@@ -986,7 +986,7 @@ func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message st
 	}
 	old := base
 	if baseRef != parked {
-		if busy, err := r.checkedOut(ctx, branch); err == nil && !busy &&
+		if at, err := r.CheckedOutAt(ctx, branch); err == nil && at == "" &&
 			r.updateRef(ctx, "cannot advance", baseRef, baseRef, tip, base) == nil {
 			return mr
 		}
@@ -1008,24 +1008,31 @@ func (r *Repo) updateRef(ctx context.Context, action, ref string, args ...string
 	return nil
 }
 
-// checkedOut reports whether a checkout of this repository, this one or a linked
-// worktree, is on branch. Moving the branch would leave the index and files of
-// that checkout behind, where they read as changes that take the new commits
-// back.
-func (r *Repo) checkedOut(ctx context.Context, branch string) (bool, error) {
-	if cur, err := r.CurrentBranch(ctx); err != nil || cur == branch {
-		return err == nil, err
+// CheckedOutAt returns the directory of the checkout that is on branch, this
+// one or another worktree of the repository, and "" when none is. Moving the
+// branch would leave the index and files of that checkout behind, where they
+// read as changes that take the new commits back.
+func (r *Repo) CheckedOutAt(ctx context.Context, branch string) (string, error) {
+	cur, err := r.CurrentBranch(ctx)
+	if err != nil {
+		return "", err
+	}
+	if cur == branch {
+		return r.Dir, nil
 	}
 	out, err := r.run(ctx, gitQuick, "worktree", "list", "--porcelain")
 	if err != nil {
-		return false, err
+		return "", err
 	}
+	dir := ""
 	for line := range outLines(out) {
-		if line == "branch refs/heads/"+branch {
-			return true, nil
+		if path, ok := strings.CutPrefix(line, "worktree "); ok {
+			dir = path
+		} else if line == "branch refs/heads/"+branch {
+			return dir, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // AttachJobsTarget points the local branch at the parked tip once no checkout
@@ -1052,7 +1059,7 @@ func (r *Repo) AttachJobsTarget(ctx context.Context, branch string) error {
 
 // attachJobsTarget is AttachJobsTarget with the parked tip already known.
 func (r *Repo) attachJobsTarget(ctx context.Context, branch, tip string) error {
-	if busy, err := r.checkedOut(ctx, branch); err != nil || busy {
+	if at, err := r.CheckedOutAt(ctx, branch); err != nil || at != "" {
 		return err
 	}
 	if err := r.fastForwardRef(ctx, "refs/heads/"+branch, tip); err != nil {

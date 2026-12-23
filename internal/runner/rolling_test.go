@@ -6,6 +6,8 @@ package runner
 import (
 	"context"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +80,56 @@ echo "RESULT: no-changes"`)
 	}
 	if out := gitOut(t, repo, "worktree", "list"); strings.Count(out, "\n") != 0 {
 		t.Errorf("lane checkouts were left behind:\n%s", out)
+	}
+}
+
+// A lane with nothing left in a loop opens the next one early. When the run
+// ends before a review of that one starts, it is not a completed loop.
+func TestLoopOpenedAheadThatRanNothingIsNotCounted(t *testing.T) {
+	repo := testRepo(t)
+	names := []string{"a-review", "b-review"}
+	set, _ := promptSet(t, names...)
+	finishing := filepath.Join(t.TempDir(), "finishing")
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+case "$PWD" in *lane-1*) while [ ! -e "`+finishing+`" ]; do sleep 0.02; done ;; esac
+echo "RESULT: no-changes"`)
+	cfg := baseConfig(t, repo, set, names, bin)
+	cfg.Jobs, cfg.MaxLoops, cfg.Timeout = 2, 2, 20*time.Second
+
+	bus := NewBus()
+	var r *Runner
+	// Two orders that differ leave lane 0 waiting, in loop 2, for the review
+	// lane 1 still runs.
+	for cfg.Seed = 1; ; cfg.Seed++ {
+		var err error
+		if r, err = New(t.Context(), cfg, bus); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(r.order(1), r.order(2)) {
+			break
+		}
+	}
+	ch := bus.Subscribe(256)
+	ended := make(chan struct{})
+	go func() { defer close(ended); defer bus.Close(); r.Run(t.Context()) }()
+	var ends []int
+	for ev := range ch {
+		switch {
+		case ev.Kind == EvLoopStart && ev.Loop == 2:
+			r.RequestFinish()
+			if err := os.WriteFile(finishing, nil, 0o644); err != nil {
+				t.Error(err)
+			}
+		case ev.Kind == EvLoopEnd:
+			ends = append(ends, ev.Loop)
+		}
+	}
+	<-ended
+	if c := r.Stats().Counts(); c.OK != 2 || c.Total() != 2 {
+		t.Fatalf("counts %+v, want the two reviews of loop 1", c)
+	}
+	if r.Loops() != 1 || !slices.Equal(ends, []int{1}) {
+		t.Errorf("Loops = %d, loop_end %v, want only loop 1", r.Loops(), ends)
 	}
 }
 

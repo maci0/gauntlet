@@ -1113,18 +1113,23 @@ func (r *Repo) cleanHere(ctx context.Context, branch, commit string) error {
 	if err := r.forceCheckout(ctx, branch, commit); err != nil {
 		return err
 	}
-	return r.clean(ctx, "-ffd")
+	return r.cleanUntracked(ctx, "-ffd")
 }
 
-// clean deletes what git neither tracks nor ignores, over the whole checkout.
-// What an ignore file among it hid shows, and goes, once that is gone.
-func (r *Repo) clean(ctx context.Context, flags string) error {
+// cleanUntracked removes every untracked file that no ignore rule covers, over
+// the whole tree. Repositories in it go too with "-ffd", and stay with "-fd".
+func (r *Repo) cleanUntracked(ctx context.Context, how string) error {
 	for {
-		out, err := r.run(ctx, gitNormal, "clean", flags, "--", ":/")
+		out, err := r.run(ctx, gitNormal, "clean", how, "--", ":/")
 		if err != nil {
 			return fmt.Errorf("git clean: %w", err)
 		}
-		if !bytes.Contains(out, []byte(".gitignore")) {
+		// What an ignore file of the review's own hid shows once that is gone.
+		again := false
+		for line := range outLines(out) {
+			again = again || strings.HasPrefix(line, "Removing ") && strings.Contains(line, ".gitignore")
+		}
+		if !again {
 			return nil
 		}
 	}
