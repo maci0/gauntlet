@@ -39,8 +39,8 @@ var (
 
 // semcodeIndexer is the helper --semcode builds the index with. Named once so
 // the check run() makes before taking the locks, the one buildSemcodeIndex
-// makes when it gets there, and the dry-run warning in dryRun cannot each go
-// looking for a different binary.
+// makes when it gets there, and the --dry-run warning cannot each go looking
+// for a different binary.
 const semcodeIndexer = "semcode-index"
 
 // buildSemcodeIndex runs the indexer once per directory before the loop, so
@@ -65,10 +65,10 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 		return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s", semcodeIndexer))
 	}
 	for _, d := range runs {
-		fmt.Fprintf(out, "Building semcode index in %s\n", d.dir)
+		fmt.Fprintf(out, "Building semcode index in %s\n", normalize.Sanitize(d.dir))
 	}
 	type result struct {
-		code     int
+		err      error
 		timedOut bool
 	}
 	results := make([]result, len(runs))
@@ -81,18 +81,18 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
-				results[i] = result{code: 1}
+				results[i] = result{err: ctx.Err()}
 				return
 			}
 			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
-			code := runIndexer(ictx, out, idx, []string{"-s", "."}, d.dir)
+			err := runIndexer(ictx, out, idx, []string{"-s", "."}, d.dir)
 			// The deadline is latched by the context that fired it, so reading it
 			// after the cancel below still answers DeadlineExceeded for a build
 			// that ran out of budget; a deadline that had not fired yet is not a
 			// timeout to report.
 			timedOut := errors.Is(ictx.Err(), context.DeadlineExceeded)
 			cancel()
-			results[i] = result{code: code, timedOut: timedOut}
+			results[i] = result{err: err, timedOut: timedOut}
 		})
 	}
 	wg.Wait()
@@ -101,17 +101,20 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	}
 	for i, d := range runs {
 		r := results[i]
-		if r.code == 0 {
+		if r.err == nil {
 			continue
 		}
+		exit, _ := errors.AsType[*exec.ExitError](r.err)
 		var msg string
 		switch {
 		case r.timedOut:
 			msg = fmt.Sprintf("semcode-index timed out after %v in %s", semcodeIndexTimeout, d.dir)
-		case r.code < 0:
+		case exit == nil:
+			msg = fmt.Sprintf("semcode-index failed in %s: %v", d.dir, r.err)
+		case exit.ExitCode() < 0:
 			msg = fmt.Sprintf("semcode-index failed in %s (interrupted or killed)", d.dir)
 		default:
-			msg = fmt.Sprintf("semcode-index failed in %s with exit code %d", d.dir, r.code)
+			msg = fmt.Sprintf("semcode-index failed in %s with exit code %d", d.dir, exit.ExitCode())
 		}
 		return failExit("failed", msg)
 	}
@@ -150,7 +153,7 @@ func (s lockedStream) Flush() error {
 // whole group: semcode-index is an external binary that may have children of
 // its own, and killing only its pid would orphan them (see runProc for the
 // same rule applied to agents).
-func runIndexer(ctx context.Context, out io.Writer, bin string, args []string, dir string) int {
+func runIndexer(ctx context.Context, out io.Writer, bin string, args []string, dir string) error {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = runx.EnvIn(dir)
@@ -167,11 +170,5 @@ func runIndexer(ctx context.Context, out io.Writer, bin string, args []string, d
 	if ferr := errors.Join(stdout.Flush(), stderr.Flush()); err == nil {
 		err = ferr
 	}
-	if err != nil {
-		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			return ee.ExitCode()
-		}
-		return 1
-	}
-	return 0
+	return err
 }

@@ -1677,7 +1677,7 @@ func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 	// run with `--agents opencode --suggest-agent claude` means opencode.
 	spec := agents[0]
 	fmt.Fprintf(out, "\n%s has uncommitted changes, and --jobs %d needs a clean tree.\n",
-		dir, opts.jobs)
+		normalize.Sanitize(dir), opts.jobs)
 	if !confirmCommit(ctx, out, opts, spec) {
 		return false, ctx.Err() == nil
 	}
