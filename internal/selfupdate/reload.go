@@ -227,13 +227,13 @@ func LoadState(v any) (ok bool, err error) {
 // DropState removes a handoff durably: one LoadState consumed, or one
 // written for a successor that will never start. The unlink is synced and
 // its failure reported, because a handoff that comes back after a power cut
-// resumes a run that already finished. A file another process dropped first
-// is no failure.
+// resumes a run that already finished. A file another process dropped first,
+// or a directory that never was, is no failure.
 func DropState(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("reload handoff %s: cannot drop it: %w", path, err)
 	}
-	if err := safefile.SyncDir(filepath.Dir(path)); err != nil {
+	if err := safefile.SyncDir(filepath.Dir(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("reload handoff %s: cannot record its removal: %w", path, err)
 	}
 	return nil

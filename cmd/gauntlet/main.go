@@ -908,7 +908,7 @@ func run(argv []string) (code int) {
 			ContinueSessions: opts.continueSessions,
 			Gate:             tapGate,
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,
-			Generation: prior.Reloads, OnProgress: onProgress,
+			Generation: prior.Reloads, OnProgress: onProgress, Attended: opts.tui || tapSink != nil,
 		}
 		if tel != nil && tel.Tracing() {
 			cfg.TraceChild = tel.ChildTrace

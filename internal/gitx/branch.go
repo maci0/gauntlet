@@ -269,17 +269,17 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	if held != "" {
 		return MergeResult{Detail: "staged changes in the checkout are in the way, commit or unstage them: " + held}
 	}
+	start := mergeStart()
 	out, err := r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--", branch)
 	if err != nil {
-		// The index tells a conflict from a merge git refused, and has to be
-		// read before the abort. A refused one changed nothing: what the tree
-		// holds then is the user's.
+		// The index tells a conflict from a merge git refused or gave up on,
+		// and has to be read before the abort.
 		paths, uErr := r.unmergedPaths(ctx)
 		mr := classifyMergeFailure(out, err, paths, uErr)
 		if mr.Conflict {
-			mr = withAbort(mr, r.abortMerge(ctx))
+			return withAbort(mr, r.abortMerge(ctx))
 		}
-		return mr
+		return withAbort(mr, r.takeBack(ctx, branch, start))
 	}
 	if err = r.commitIndex(ctx, message, nil); err != nil {
 		// Git fails over an empty commit too.
@@ -352,8 +352,8 @@ func appendMergeDetail(detail, note string) string {
 	return strings.TrimSpace(strings.TrimSuffix(detail, ".") + " (" + note + ")")
 }
 
-// withAbort appends a failed abortMerge to a merge result's detail, so a tree
-// left holding the review's staged changes is named rather than reported as
+// withAbort appends a failed abortMerge or takeBack to a merge result's detail,
+// so a tree left holding the review's changes is named rather than reported as
 // restored.
 func withAbort(mr MergeResult, abortErr error) MergeResult {
 	if abortErr != nil {
@@ -560,8 +560,10 @@ func (r *Repo) FastForward(ctx context.Context, tip string) error {
 		return errGitUnavailable
 	}
 	r.Invalidate()
+	start := mergeStart()
 	if out, err := r.run(ctx, gitSlow, "merge", "--ff-only", "--no-verify", "--", tip); err != nil {
-		return withDetail(fmt.Errorf("git merge --ff-only: %w", err), out)
+		err = withDetail(fmt.Errorf("git merge --ff-only: %w", err), out)
+		return errors.Join(err, r.takeBack(ctx, tip, start))
 	}
 	return r.headHolds(ctx, tip)
 }
