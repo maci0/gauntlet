@@ -145,7 +145,9 @@ Remove it with `uv tool uninstall gauntlet-review` (or `pipx uninstall
 gauntlet-review`).
 
 To uninstall, delete the binary (`rm ~/.local/bin/gauntlet`, or the `BINDIR`
-it was installed into) and the run history (`rm -r ~/.local/state/gauntlet`). A reviewed
+it was installed into), the copy `gauntlet update` keeps beside it
+(`gauntlet.previous` and `gauntlet.previous.sha256`), and the run history,
+presets, and agent definitions (`rm -r ~/.local/state/gauntlet`). A reviewed
 repository keeps `.gauntlet/` and `.gauntlet.lock` at its root; delete those
 too.
 
