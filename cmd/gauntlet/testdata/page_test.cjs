@@ -68,6 +68,12 @@ class Element {
   removeAttribute(name) {
     this.attrs.delete(name);
   }
+  get type() {
+    return this.getAttribute("type") ?? "";
+  }
+  set type(type) {
+    this.setAttribute("type", type);
+  }
   get classList() {
     const names = this.className.split(/\s+/).filter(Boolean);
     const toggle = (name, on = !names.includes(name)) => {
@@ -297,9 +303,12 @@ class Page {
   sent = []; // [path, body] of each POST
   answers = new Map(); // path to response data, in place of the server's
   focused = null;
+  navigator = {};
 
-  constructor() {
+  // before is the page a reload replaces.
+  constructor(before) {
     const page = this;
+    this.stored = before?.stored ?? new Map();
     this.root = new Element(this, "#document");
     parseInto(this.root, html);
     const body = this.root.querySelector("body");
@@ -328,8 +337,15 @@ class Page {
     const window = {
       document: this.document,
       location,
-      navigator: {},
-      performance: { now: () => this.now },
+      navigator: this.navigator,
+      performance: {
+        now: () => this.now,
+        getEntriesByType: () => [{ type: before ? "reload" : "navigate" }],
+      },
+      sessionStorage: {
+        getItem: (key) => this.stored.get(key) ?? null,
+        setItem: (key, value) => this.stored.set(key, value),
+      },
       crypto: globalThis.crypto,
       URLSearchParams,
       addEventListener: (type, listener) => view.addEventListener(type, listener),
@@ -353,6 +369,7 @@ class Page {
       },
     };
     window.window = window;
+    this.view = view;
     script.runInNewContext(window);
   }
 
@@ -575,6 +592,20 @@ test("a launch from another tab replaces the last run", async () => {
   assert.equal(page.text("liveTitle"), "0 reviews finished");
   assert.equal(page.text("liveState"), "Running");
   assert.deepEqual([page.reviews(), page.agents()], [[], []]);
+});
+
+test("a run being stopped says so, after a reload too", async () => {
+  for (const steps of [["start", "stopping"], ["open late, stopping"]]) {
+    const page = new Page();
+    page.$("navLive").click();
+    await page.send(...steps);
+    assert.equal(page.text("liveState"), "Stopping");
+    for (const id of ["livePauseBtn", "liveFinishBtn", "liveStopBtn"]) {
+      assert.equal(page.$(id).disabled, true, id);
+    }
+    await page.send("finish");
+    assert.match(page.text("liveState"), /exit 1/);
+  }
 });
 
 test("a run whose reviews are still being chosen says so", async () => {

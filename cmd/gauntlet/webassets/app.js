@@ -1536,6 +1536,7 @@
     greeted: false,
     running: false,
     finishing: false,
+    stopping: false,
     paused: false,
     tab: "all",
     worker: 0,
@@ -1810,6 +1811,7 @@
   function applyLiveMeta(ev) {
     live.running = ev.running;
     live.finishing = ev.finishing;
+    live.stopping = ev.stopping;
     live.paused = ev.paused;
     live.runId = ev.run_id;
     // A page opened during a run opens on it.
@@ -2195,6 +2197,9 @@
     if (live.running && live.lost) {
       state = "Connection lost";
       ds = "bad";
+    } else if (live.running && live.stopping) {
+      state = "Stopping";
+      ds = "paused";
     } else if (live.running && live.paused) {
       state = "Paused";
       ds = "paused";
@@ -2241,18 +2246,19 @@
     var focused = document.activeElement;
     var controlFocused =
       [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].includes(focused) || panel.contains(focused);
-    panel.hidden = !live.running || live.finishing;
+    var ending = !live.running || live.finishing || live.stopping;
+    panel.hidden = ending;
     if (panel.hidden && panel.open) {
       panel.open = false;
     }
-    livePauseBtnEl.disabled = !live.running || live.finishing;
+    livePauseBtnEl.disabled = ending;
     setText(livePauseBtnEl, live.paused ? "Resume" : "Pause");
     var pausedAttr = live.paused ? "true" : "false";
     if (livePauseBtnEl.getAttribute("aria-pressed") !== pausedAttr) {
       livePauseBtnEl.setAttribute("aria-pressed", pausedAttr);
     }
-    liveFinishBtnEl.disabled = !live.running || live.finishing;
-    liveStopBtnEl.disabled = !live.running;
+    liveFinishBtnEl.disabled = ending;
+    liveStopBtnEl.disabled = !live.running || live.stopping;
     if (!live.stopArmed) {
       setText(liveStopBtnEl, "Stop now");
       liveStopBtnEl.classList.remove("armed");
@@ -2270,7 +2276,7 @@
     // screen saying so.
     liveRerunBtnEl.hidden = !hasRun || live.running;
     if (controlFocused && (focused.disabled || !focused.offsetParent)) {
-      (live.running ? liveStopBtnEl : liveBackBtnEl).focus();
+      (!live.running ? liveBackBtnEl : live.stopping ? liveStatusEl : liveStopBtnEl).focus();
     }
 
     setText(
