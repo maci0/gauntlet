@@ -1878,17 +1878,14 @@
           endReviews({ ...ev, status: "ok" }, -1);
           endReviews(ev, 1);
         }
-        if (ev.status === "conflict") {
-          pushLiveFeed({
-            lane: ev.lane,
-            text: `${ev.review || ""} (${ev.branch || ""}) unmerged`,
-            kind: "Result",
-            review: ev.review || "",
-          });
-        }
         break;
       case "log":
-        pushLiveFeed({ lane: ev.lane, text: ev.text || "", kind: "Result", review: "runner" });
+        pushLiveFeed({
+          lane: ev.lane,
+          text: ev.text || "",
+          kind: ev.line_kind ? liveKindNames[ev.line_kind] : "Result",
+          review: "runner",
+        });
         break;
       case "output":
         pushLiveFeed({

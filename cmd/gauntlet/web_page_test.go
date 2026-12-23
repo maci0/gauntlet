@@ -89,6 +89,10 @@ func TestWebPage(t *testing.T) {
 	step("stopping", webRun.publishMeta)
 	step("open late, stopping", late)
 	webRun.stopping = false
+	step("narration", events(
+		runner.Event{Kind: runner.EvLog, Dir: "/repo", Lane: 1, Text: "Running doc-review with claude"},
+		runner.Event{Kind: runner.EvLog, Dir: "/repo", Lane: 1, Text: "MERGE CONFLICT: doc-review kept on branch review/doc (a.go)"},
+	))
 	step("usage", events(usage))
 	step("more usage", events(moreUsage))
 	step("last ends", events(lastEnd))

@@ -17,6 +17,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
+	"github.com/maci0/gauntlet/internal/ui"
 )
 
 // webControlSections are the live-controls sections handleWebControls
@@ -323,6 +324,9 @@ func (s *webServer) onRunEvent(ev runner.Event) {
 	webRun.tally.apply(ev, now)
 	if len(webRun.subs) == 0 {
 		return
+	}
+	if ev.Kind == runner.EvLog {
+		ev.LineKind = ui.LogKind(ev.Text)
 	}
 	if b, err := json.Marshal(ev); err == nil {
 		webRun.send(b, runner.Droppable(ev.Kind))

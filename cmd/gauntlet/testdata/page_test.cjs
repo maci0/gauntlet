@@ -608,6 +608,17 @@ test("a run being stopped says so, after a reload too", async () => {
   }
 });
 
+test("a failure the runner reports is marked in the feed", async () => {
+  const page = new Page();
+  page.$("navLive").click();
+  await page.send("start", "narration");
+  const lines = () => page.$("liveFeed").children.map((li) => li.textContent);
+  const failed = "runner! MERGE CONFLICT: doc-review kept on branch review/doc (a.go)";
+  assert.deepEqual(lines(), ["runnerRunning doc-review with claude", failed]);
+  const [plain, bad] = page.$("liveFeed").children.map((li) => li.getAttribute("data-k"));
+  assert.deepEqual([plain, bad], ["Result", "Error"]);
+});
+
 test("a run whose reviews are still being chosen says so", async () => {
   const page = new Page();
   await page.send("suggesting");

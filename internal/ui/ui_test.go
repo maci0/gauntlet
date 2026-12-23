@@ -3923,8 +3923,8 @@ func TestLogKindKeepsFailuresThatDoNotStartTheLine(t *testing.T) {
 		{"Running commit step with codex", normalize.Plain},
 		{"code-review step done (codex)", normalize.Plain},
 	} {
-		if got := logKind(c.text); got != c.want {
-			t.Errorf("logKind(%q) = %v, want %v", c.text, got, c.want)
+		if got := LogKind(c.text); got != c.want {
+			t.Errorf("LogKind(%q) = %v, want %v", c.text, got, c.want)
 		}
 	}
 }
