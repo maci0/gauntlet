@@ -95,7 +95,8 @@ func TestReviewsInFlightFollowTheRunnersAttempts(t *testing.T) {
 		n, _, _ := strings.Cut(after, "\n")
 		return n
 	}
-	var got []string
+	// A build without transcripts warns once a run, others once an agent.
+	var got, warned []string
 	for ev := range events {
 		one := make(chan runner.Event, 1)
 		one <- ev
@@ -103,14 +104,21 @@ func TestReviewsInFlightFollowTheRunnersAttempts(t *testing.T) {
 		tel.Consume(one)
 		if ev.Review != "" {
 			what, _, _ := strings.Cut(ev.Text, " ")
+			if what == "Warning:" {
+				warned = append(warned, inFlight())
+				continue
+			}
 			got = append(got, fmt.Sprint(ev.Kind, " ", what, " ", inFlight()))
 		}
 	}
 	want := []string{
-		"log Running 0", "review_start  1", "log Warning: 1", "log FAILED: 0", "log Retrying 0",
-		"log Running 0", "review_start  1", "log Warning: 1", "log Done: 1", "review_end  0",
+		"log Running 0", "review_start  1", "log FAILED: 0", "log Retrying 0",
+		"log Running 0", "review_start  1", "log Done: 1", "review_end  0",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("reviews in flight after each event:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if len(warned) == 0 || slices.ContainsFunc(warned, func(n string) bool { return n != "1" }) {
+		t.Errorf("reviews in flight after each warning = %q, want 1 every time", warned)
 	}
 }
