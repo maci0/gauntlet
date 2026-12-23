@@ -351,10 +351,10 @@ func (m *model) stateLabel() (string, paletteStyle) {
 	}
 }
 
-// logKind classifies runner narration for the feed filter. Failures and the
-// "how to land it" hint after a conflict have to survive the narrowed feed, or
+// LogKind classifies runner narration for the feed filter. Failures and the
+// "how to land it" hint after a conflict have to survive a narrowed feed, or
 // the lines a reader narrowed the feed to see disappear.
-func logKind(text string) normalize.Kind {
+func LogKind(text string) normalize.Kind {
 	switch {
 	case strings.HasPrefix(text, "MERGE CONFLICT"),
 		strings.HasPrefix(text, "TIMEOUT"),
@@ -506,7 +506,7 @@ func (m *model) writeLane(out *strings.Builder, pal *palette, l *laneState, hue 
 	if l.review != "" {
 		elapsed := m.now.Sub(l.start)
 		frac := 0.0
-		if m.cfg.Timeout > 0 {
+		if m.cfg.Timeout > 0 && !l.step { // a step has a timeout of its own
 			frac = float64(elapsed) / float64(m.cfg.Timeout)
 		}
 		pal.text[paletteValue].writeColumn(out, l.runningName(c.review), c.review)

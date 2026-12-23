@@ -26,6 +26,7 @@ var debris = map[string]struct {
 	"a lock":                                   {`echo a > a.txt; echo b > b.txt; : > "$(git rev-parse --git-dir)/index.lock"`, StatusOK, false},
 	"a rebase":                                 {"echo c > feature.txt; git add -A; git commit -qm own; git rebase -q feature; echo a > a.txt; echo b > b.txt", StatusFail, true},
 	"a path git cannot add":                    {"echo a > a.txt; echo b > b.txt; git init -q nested", StatusFail, true},
+	"a repository with a commit":               {"echo a > a.txt; echo b > b.txt; git init -q nested; git -C nested -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m own", StatusFail, true},
 }
 
 func TestDebrisOfAReviewStaysItsOwn(t *testing.T) {

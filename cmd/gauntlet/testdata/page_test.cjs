@@ -68,6 +68,12 @@ class Element {
   removeAttribute(name) {
     this.attrs.delete(name);
   }
+  get type() {
+    return this.getAttribute("type") ?? "";
+  }
+  set type(type) {
+    this.setAttribute("type", type);
+  }
   get classList() {
     const names = this.className.split(/\s+/).filter(Boolean);
     const toggle = (name, on = !names.includes(name)) => {
@@ -297,9 +303,12 @@ class Page {
   sent = []; // [path, body] of each POST
   answers = new Map(); // path to response data, in place of the server's
   focused = null;
+  navigator = {};
 
-  constructor() {
+  // before is the page a reload replaces.
+  constructor(before) {
     const page = this;
+    this.stored = before?.stored ?? new Map();
     this.root = new Element(this, "#document");
     parseInto(this.root, html);
     const body = this.root.querySelector("body");
@@ -328,8 +337,15 @@ class Page {
     const window = {
       document: this.document,
       location,
-      navigator: {},
-      performance: { now: () => this.now },
+      navigator: this.navigator,
+      performance: {
+        now: () => this.now,
+        getEntriesByType: () => [{ type: before ? "reload" : "navigate" }],
+      },
+      sessionStorage: {
+        getItem: (key) => this.stored.get(key) ?? null,
+        setItem: (key, value) => this.stored.set(key, value),
+      },
       crypto: globalThis.crypto,
       URLSearchParams,
       addEventListener: (type, listener) => view.addEventListener(type, listener),
@@ -353,6 +369,7 @@ class Page {
       },
     };
     window.window = window;
+    this.view = view;
     script.runInNewContext(window);
   }
 
@@ -374,6 +391,13 @@ class Page {
     return this.$("liveAgentsBody").children.map((tr) =>
       tr.children.map((td) => td.textContent).join("|"),
     );
+  }
+
+  async reload() {
+    this.view.fire("pagehide");
+    const page = new Page(this);
+    await page.run(1000);
+    return page;
   }
 
   after(ms, run, every) {
@@ -465,6 +489,100 @@ test("a server that is gone leaves no command to copy", async () => {
   assert.equal(page.$("launchBtn").disabled, true);
 });
 
+test("no command older than the form is copied or confirmed", async () => {
+  const page = new Page();
+  await page.run(1000);
+  page.$("launchBtn").disabled = false; // the server has no agent installed
+  const copied = [];
+  page.navigator.clipboard = { writeText: async (text) => copied.push(text) };
+  const turnOn = (id) => {
+    page.$(id).checked = true;
+    page.$(id).fire("change");
+  };
+  turnOn("commit");
+  page.$("argvCopy").click();
+  await page.settle();
+  assert.deepEqual(copied, [page.text("argvPreview")]);
+  assert.match(copied[0], / --commit /);
+  assert.equal(page.text("footerStatus"), "Command copied.");
+
+  page.answers.set("/api/v1/runs/argv", { argv: ["--once", "--push"], blocked: "", dirty: false });
+  turnOn("push");
+  assert.equal(page.text("footerStatus"), "", "a note about the command before the change stays");
+  await page.run(500);
+  page.answers.set("/api/v1/runs/argv", { argv: ["--push", "--yolo"], blocked: "", dirty: false });
+  turnOn("yolo");
+  page.$("launchBtn").click();
+  page.$("launchBtn").click();
+  await page.settle();
+  assert.equal(page.$("confirmDialog").open, true);
+  assert.match(page.text("confirmList"), /Commandgauntlet --push --yolo$/);
+});
+
+test("a note on a dry run goes with the form it ran", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/argv", { argv: ["--once"], blocked: "", dirty: false });
+  page.answers.set("/api/v1/runs/dry-run", { argv: ["--once"], output: "Dry run" });
+  await page.run(1000);
+  page.$("dryRunBtn").click();
+  page.view.fire("focus");
+  assert.equal(page.text("footerStatus"), "Running dry run…");
+  await page.settle();
+  assert.equal(page.text("footerStatus"), "Dry run complete.");
+  page.$("once").checked = true;
+  page.$("once").fire("change");
+  assert.equal(page.text("footerStatus"), "");
+  page.$("jobsDec").click();
+  assert.equal(page.text("footerStatus"), "Jobs is already at 1.");
+});
+
+test("a reload keeps the form", async () => {
+  let page = new Page();
+  await page.run(1000);
+  const all = page.text("argvPreview");
+  page = await page.reload();
+  assert.equal(page.text("argvPreview"), all, "a reload of an untouched form changes it");
+  const set = (id, value) => {
+    const el = page.$(id);
+    el[typeof value === "boolean" ? "checked" : "value"] = value;
+    el.fire("change");
+  };
+  const rows = () => page.$("reviewGroups").querySelectorAll("input");
+  page.$("reviewsAllOff").click();
+  for (const box of rows().slice(1, 3)) {
+    box.checked = true;
+    box.fire("change");
+  }
+  set("yolo", true);
+  set("maxFixes", "7");
+  set("append", "mind the $PATH");
+  set("suggestAgent", "gauntlet");
+  set("timeout", "45m");
+  await page.run(1000);
+  const [command, summary] = [page.text("argvPreview"), page.text("runSummary")];
+  assert.match(command, / --timeout 45m .*--max-fixes 7/);
+  for (let i = 0; i < 2; i++) {
+    page = await page.reload();
+    assert.equal(page.text("argvPreview"), command);
+    assert.equal(page.text("runSummary"), summary);
+    const ticked = rows().map((box) => box.checked);
+    assert.deepEqual(ticked.slice(0, 4), [false, true, true, false]);
+    assert.equal(page.$("suggestAgent").value, "gauntlet");
+    assert.equal(page.$("yolo").getAttribute("aria-checked"), "true");
+  }
+  const fresh = new Page();
+  fresh.stored = page.stored;
+  await fresh.run(1000);
+  assert.equal(fresh.text("argvPreview"), all);
+});
+
+test("no ticked review is said to run them all", async () => {
+  const page = new Page();
+  await page.run(1000);
+  page.$("reviewsAllOff").click();
+  assert.match(page.text("runSummary"), /^No review selected, so all \d+ run, /);
+});
+
 test("a number that is not one starts nothing", async () => {
   const page = new Page();
   await page.run(500);
@@ -546,6 +664,28 @@ test("a retry on another agent ends the first agent's run", async () => {
   assert.deepEqual(page.reviews(), ["Passed|doc-review|codex ×3"]);
 });
 
+test("an agent that resolves a conflict or commits is not idle", async () => {
+  const [idleClaude, idleCodex] = ["claude|—|—|1|0|10|n/a", "codex|—|—|0|0|n/a|n/a"];
+  const page = new Page();
+  await page.send("resolving");
+  assert.deepEqual(page.agents(), [idleClaude, "codex|conflict: doc-review|00:00|0|0|n/a|n/a"]);
+  // It is no review: the counts and the review keep what they said.
+  assert.equal(page.text("liveTitle"), "1 of 2 reviews finished");
+  assert.equal(page.text("statRun"), "0");
+  assert.deepEqual(page.reviews(), ["Passed|doc-review|claude"]);
+  await page.send("open late, resolving");
+  assert.deepEqual(page.agents(), [idleClaude, "codex|conflict: doc-review|02:00|0|0|n/a|n/a"]);
+  await page.send("resolved");
+  assert.deepEqual(page.agents(), [idleClaude, idleCodex]);
+  await page.send("committing");
+  assert.deepEqual(page.agents(), ["claude|commit|00:00|1|0|10|n/a", idleCodex]);
+  // The step's own end can be dropped: its result ends it too.
+  await page.send("committed");
+  assert.deepEqual(page.agents(), [idleClaude, idleCodex]);
+  await page.send("open late, committed");
+  assert.deepEqual(page.agents(), [idleClaude, idleCodex]);
+});
+
 test("a page opened during a run draws the whole run", async () => {
   const page = new Page();
   await page.send("open late");
@@ -575,6 +715,31 @@ test("a launch from another tab replaces the last run", async () => {
   assert.equal(page.text("liveTitle"), "0 reviews finished");
   assert.equal(page.text("liveState"), "Running");
   assert.deepEqual([page.reviews(), page.agents()], [[], []]);
+});
+
+test("a run being stopped says so, after a reload too", async () => {
+  for (const steps of [["start", "stopping"], ["open late, stopping"]]) {
+    const page = new Page();
+    page.$("navLive").click();
+    await page.send(...steps);
+    assert.equal(page.text("liveState"), "Stopping");
+    for (const id of ["livePauseBtn", "liveFinishBtn", "liveStopBtn"]) {
+      assert.equal(page.$(id).disabled, true, id);
+    }
+    await page.send("finish");
+    assert.match(page.text("liveState"), /exit 1/);
+  }
+});
+
+test("a failure the runner reports is marked in the feed", async () => {
+  const page = new Page();
+  page.$("navLive").click();
+  await page.send("start", "narration");
+  const lines = () => page.$("liveFeed").children.map((li) => li.textContent);
+  const failed = "runner! MERGE CONFLICT: doc-review kept on branch review/doc (a.go)";
+  assert.deepEqual(lines(), ["runnerRunning doc-review with claude", failed]);
+  const [plain, bad] = page.$("liveFeed").children.map((li) => li.getAttribute("data-k"));
+  assert.deepEqual([plain, bad], ["Result", "Error"]);
 });
 
 test("a run whose reviews are still being chosen says so", async () => {

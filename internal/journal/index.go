@@ -1007,9 +1007,11 @@ type indexEvent struct {
 	TS       time.Time `json:"ts"`
 	Dir      string    `json:"dir"`
 	Review   string    `json:"review"`
+	Agent    string    `json:"agent"`
 	Branch   string    `json:"branch"`
 	Status   string    `json:"status"`
 	Loop     int       `json:"loop"`
+	Lane     int       `json:"lane"`
 	Ins      *int      `json:"ins"`
 	Del      *int      `json:"del"`
 	Tokens   int       `json:"tokens"`
@@ -1041,6 +1043,14 @@ type claim struct {
 type layerKey struct {
 	dir, review, branch string
 	loop                int
+}
+
+// passKey names the review a worker last finished. A review's branch can be
+// renamed between its ending and its publication, but its worker starts no
+// other review before the publication is out.
+type passKey struct {
+	dir, review string
+	loop, lane  int
 }
 
 // historyEvent holds only the fields History inspects, avoiding the agent
@@ -1227,6 +1237,34 @@ func claimEnding(ended map[layerKey]claim, key layerKey, proc int, at time.Time)
 	return true
 }
 
+// bucket is the count of the reviews that ended with status.
+func (s *Summary) bucket(status string) *int {
+	switch status {
+	case "ok":
+		return &s.OK
+	case "fail":
+		return &s.Failed
+	case "timeout":
+		// A deadline is not an agent failure. The row this rebuild writes
+		// is what a later listing reads, so folding the two here would put
+		// the loss back into every index this build repairs.
+		return &s.Timeouts
+	case "skipped":
+		return &s.Skipped
+	case "conflict":
+		return &s.Conflicts
+	case "interrupted":
+		return &s.Interrupted
+	default:
+		// A status this build does not know, and a status that is not there
+		// at all: an ending cut short, or one an older build wrote before it
+		// named the outcome. Neither is a pass, and every review counted has
+		// to be in a bucket, or the FAILED column stops explaining the run's
+		// exit code.
+		return &s.Other
+	}
+}
+
 // summarizeFile rebuilds a Summary from one run's event stream. Args,
 // ExitCode, and Elapsed are not on the events, so they stay absent rather
 // than zero: only Close knows them.
@@ -1256,6 +1294,8 @@ func summarizeFile(runID, path string) (Summary, error) {
 	// ended maps a key to the process and instant of the ending that claimed
 	// it, so a repeat can be read against the one it repeats.
 	ended := map[layerKey]claim{}
+	// passed holds the reviews that ended ok and are not published yet.
+	passed := map[passKey]bool{}
 	// proc counts the processes that have written to this journal, one per
 	// run_start. It is the boundary a replayed ending crosses: a hot-reload
 	// successor appends its own run_start before it re-runs what its
@@ -1406,6 +1446,8 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// Unlike a publication, the key is claimed unconditionally,
 			// because a review that did not finish cleanly still finished.
 			key := layerKey{dir: e.Dir, review: e.Review, branch: e.Branch, loop: e.Loop}
+			pass := passKey{dir: e.Dir, review: e.Review, loop: e.Loop, lane: e.Lane}
+			delete(passed, pass)
 			if !claimEnding(ended, key, proc, e.TS) {
 				break
 			}
@@ -1416,35 +1458,8 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// every later listing. At the ceiling the review is counted in
 			// neither, which is the smaller lie a saturated stream can tell.
 			satInc(&s.Reviews)
-			switch e.Status {
-			case "ok":
-				satInc(&s.OK)
-			case "fail":
-				satInc(&s.Failed)
-			case "timeout":
-				// A deadline is not an agent failure. The row this rebuild writes
-				// is what a later listing reads, so folding the two here would put
-				// the loss back into every index this build repairs.
-				satInc(&s.Timeouts)
-			case "skipped":
-				satInc(&s.Skipped)
-			case "conflict":
-				satInc(&s.Conflicts)
-			case "interrupted":
-				satInc(&s.Interrupted)
-			default:
-				// A status this build does not know, and a status that is
-				// not there at all: an ending cut short, or one an older
-				// build wrote before it named the outcome. Neither is a
-				// pass. The runner's own tally skips a status it has none
-				// of, and a row claiming the review passed where the run
-				// counted nothing is the one reading that overstates a
-				// result. The switch has to account for every review it
-				// counts, or the FAILED column stops explaining the run's
-				// exit code, so an unreported one lands in `other` beside
-				// the unrecognized ones rather than in `ok`.
-				satInc(&s.Other)
-			}
+			satInc(s.bucket(e.Status))
+			passed[pass] = e.Status == "ok"
 			// An isolated review publishes its own diffstat on review_end
 			// *and* on the merge (or pull_request) that landed it: the two
 			// are the same figures under one key. Claim the key here so the
@@ -1477,6 +1492,16 @@ func summarizeFile(runID, path string) (Summary, error) {
 			if !counted[key] {
 				recordLayerLines(key, e.Ins, e.Del)
 			}
+			// A publication that failed names the agent whose passing review it
+			// overturns (runner.Event.NotLanded). One without an agent, a merge
+			// into another branch or a layer that never ran, is no review's
+			// outcome.
+			pass := passKey{dir: e.Dir, review: e.Review, loop: e.Loop, lane: e.Lane}
+			if e.Agent != "" && e.Status != "ok" && passed[pass] {
+				s.OK--
+				satInc(s.bucket(e.Status))
+			}
+			delete(passed, pass)
 		}
 		s.LinesMeasured = s.LinesMeasured || e.Ins != nil || e.Del != nil
 		return true

@@ -283,16 +283,19 @@ the unit of safe parallelism is **the directory**, not the agent.
   tree (including the user's uncommitted files) taken as the attempt
   launched, after any wait for an agent or a pause.
   A missing snapshot or failed restoration blocks both retries and agent
-  fallback rather than applying another attempt to unknown state.
+  fallback rather than applying another attempt to unknown state. So does an
+  in-place checkout that is on another branch by then: the user can be at work
+  there.
   The run's budgets, the failed attempt's tokens included, are checked before
   retry or fallback and again after backoff, before restoring the tree for
   another attempt.
 - Cancellation is a `context.Context` per review, plus process-group kill
   (SIGTERM, then SIGKILL after 10s).
 - One event bus fans out to a buffered channel per subscriber: the logger,
-  the journal, and the TUI. Output and live usage ticks may be dropped when a
-  subscriber's buffer is full; all other events block until delivered, so
-  subscribers must keep draining until the bus closes.
+  the journal, and the TUI. Output, live usage ticks, and the start and end of
+  a commit or conflict step may be dropped when a subscriber's buffer is full;
+  all other events block until delivered, so subscribers must keep draining
+  until the bus closes.
 - The event bus carries an injectable clock (`Bus.SetClock`) and backoff wait
   (`Bus.SetSleep`). Production derives elapsed time from a monotonic source, so
   wall-clock corrections cannot extend or expire `--runtime`. Event stamps,
@@ -376,11 +379,11 @@ Rules the runner enforces:
    the launch checkout, and only while it is on the branch the run started on
    (`strayed`, `internal/runner/loop.go`): a squash onto another branch would
    carry the run's whole branch there. With `--jobs-target`, Git squashes in
-   a detached scratch checkout of the target tip and records the result on
-   `refs/gauntlet/jobs-target/<branch>`. The local branch moves to that tip
-   only when no worktree of the repository is on it and the branch is still an
-   ancestor of the landed commit. A checkout that is on the branch keeps
-   its HEAD, index, and files. A concurrent ref change that the landed
+   a detached scratch checkout of the target tip. The local branch moves to
+   the result only when no checkout, the launch one or a linked worktree, is on
+   it and the branch is still an ancestor of the landed commit; otherwise the
+   result waits on `refs/gauntlet/jobs-target/<branch>`. A checkout that is on
+   the branch keeps its HEAD, index, and files. A concurrent ref change that the landed
    commit does not contain leaves the local branch unmoved. A conflicting merge goes to the conflict step (below) and, if that does not
    land it, is aborted with its branch kept, named after the review, so the
    work can be inspected or merged by hand. Conflicts are reported as their
@@ -388,8 +391,12 @@ Rules the runner enforces:
    lock covers git, not the reporting: the merge step holds its log lines back
    and publishes them once the lock is free, because a log line is a blocking
    publish and a stalled subscriber would otherwise park every lane.
-5. **Cleanup on the way out**: lane worktrees removed, merged review branches
-   deleted, `git worktree prune` run. Unmerged branches survive on purpose.
+5. **Cleanup on the way out**: lane worktrees and git's records of them
+   removed, merged review branches deleted. Unmerged branches survive on
+   purpose. The runner deletes the records itself and turns automatic `gc` off
+   in its own git calls: `git worktree prune`, `git worktree remove`, and the
+   prune in a `gc` delete whatever is behind a link in `.git/worktrees`, where
+   an agent confined to its checkout and `.git` can plant one.
    A run also sweeps the worktree root at startup, while it holds the run
    lock for that directory: the lane checkouts are full copies of the tree,
    and a run killed before this step skipped its own, which
@@ -414,7 +421,8 @@ Rules the runner enforces:
    one, or one a side deleted) that the agent left as it was; and every failure
    path leaves exactly what a plain conflict leaves. The marker scan covers every path the commit would
    contain, which `git add -A` makes the whole checkout, not only the files
-   git reported as conflicted. The prompt names only the conflicted files and
+   git reported as conflicted. It leaves out what git merged by itself and the
+   agent did not change. The prompt names only the conflicted files and
    forbids git, like every other agent this tool launches. A conflict with
    more files than the prompt will name, or with no path safe to put in the
    prompt, is left for a human instead of launching. The lane then advances
@@ -1107,8 +1115,8 @@ state/<run-id>.json              hot-reload handoff, removed after pickup
 state/checkpoints/<run-id>.json  crash checkpoint, removed when the run ends on its own
 ```
 
-The journal subscribes to the same event bus as the dashboard. It omits agent
-output and live usage ticks, retaining outcomes and narration. An open failure
+The journal subscribes to the same event bus as the dashboard. It omits what
+the bus may drop, retaining outcomes and narration. An open failure
 warns and leaves the review running; journaling is not a prerequisite for edits.
 A reload or resume appends to the same stream, and its final process writes the
 summary for the whole logical run.

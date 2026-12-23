@@ -837,13 +837,24 @@ func (r *Runner) resetForRetrySnap(ctx context.Context, review string, loopNo, l
 		}
 		return true
 	}
+	// On another branch the files are not the failed attempt's to undo: the
+	// user may have switched and be at work there.
+	if err := r.strayed(ctx); err != nil {
+		r.logReview(loopNo, laneIdx, review, "Not retrying %s: %v", review, err)
+		return false
+	}
 	if !snap.Valid() {
 		r.logReview(loopNo, laneIdx, review, "Cannot retry %s: the tree before the failed attempt was not captured", review)
 		return false
 	}
+	left, _ := r.repo.Tip(ctx, "HEAD")
 	if err := r.repo.Restore(ctx, snap); err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot restore the tree for %s before the retry: %v", review, err)
 		return false
+	}
+	if start, err := r.repo.Tip(ctx, "HEAD"); err == nil && left != "" && left != start {
+		r.logReview(loopNo, laneIdx, review, "The retry of %s starts from %s again, without what was committed since: git branch NAME %s keeps it",
+			review, gitx.ShortSHA(start), left)
 	}
 	return true
 }

@@ -69,7 +69,9 @@ gauntlet -j 4 -a mixed --once
   and the agent's debris does not. If the snapshot is unavailable (including
   outside a Git repository) or restoration fails, neither same-agent retries
   nor fallback to another agent proceed. A missing snapshot leaves the failed
-  attempt's files untouched.
+  attempt's files untouched. So does a checkout that moved to another branch
+  during the attempt, and the run ends there. A commit made on the run's branch
+  during the attempt is undone too, and the log names it.
 - Lane checkouts are removed at the end of the loop; merged review branches
   are deleted; unmerged ones survive.
 - When git cannot commit a review at all, because the signing key is locked or
@@ -291,13 +293,12 @@ choices:
   The lanes start from the target's tip and squash merges run in a detached
   checkout. Switching branches or editing files in the launch checkout does
   not retarget the merge or the push, and does not get its branch, HEAD,
-  index, or files changed. While that checkout, or another worktree of the
-  repository, is on the target branch, the branch ref itself stays put (moving
-  it would move HEAD) and the commits wait on
-  `refs/gauntlet/jobs-target/<branch>`. The runner checks whether it can
-  fast-forward the branch after each landing and at run exit. If you switch
-  away after the run exits, the next run targeting that branch can attach the
-  parked commits. `--push` publishes each landing to the target's configured
+  index, or files changed. While that checkout or a linked worktree is on the
+  target branch, the branch ref itself stays put (moving it would move HEAD)
+  and the commits wait on `refs/gauntlet/jobs-target/<branch>`. The runner
+  checks whether it can fast-forward the branch after each landing and at run
+  exit. If you switch away after the run exits, the next run targeting that
+  branch can attach the parked commits. `--push` publishes each landing to the target's configured
   upstream, including when the remote branch has a different name.
 - `--merge-into BRANCH` is the step after that: once a loop's work is
   committed, the branch you are on is merged into BRANCH. It runs in a scratch
@@ -487,7 +488,9 @@ narration in `text`). A `merge` or `pull_request` that names an `agent` with a
 `status` other than `ok` overturns the `ok` of the `review_end` before it: the
 review passed, but its work did not land. The high-volume `output` and `usage` events are not
 written to the journal: their final counts ride on `review_end`, and a
-`jq` query over a journal never sees them. The `text` field and the `args` on
+`jq` query over a journal never sees them. Neither are `step_start` and
+`step_end`, which tell a dashboard that an agent commits or resolves a
+conflict: the `log` lines and `commit` or `merge` keep the outcome. The `text` field and the `args` on
 an index row are written with the home directory shortened to `~` and email addresses
 replaced with `[redacted]`, because git errors and path errors reach them
 carrying the absolute path of the reviewed tree, and this is the copy that
@@ -778,8 +781,8 @@ earlier the ref is a stash commit, which `stash apply gauntlet/wip` restores.
 Cloning normally leaves the review branches under `refs/remotes/origin/`; the
 fetch restores them as local branches, where
 `gauntlet doctor` can find the `gauntlet/` namespace. It also restores each
-`refs/gauntlet/jobs-target/<branch>`: while a checkout still has the
-target branch checked out, landed commits sit only on that ref, so without it
+`refs/gauntlet/jobs-target/<branch>`: while the target branch is still checked
+out somewhere, landed commits sit only on that ref, so without it
 a restore returns the branch to its pre-run tip and the landed reviews exist
 nowhere. The mappings are fast-forward-only and safe to repeat.
 Use a new clone destination for each drill: cloning into a nonempty directory

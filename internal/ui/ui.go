@@ -312,8 +312,9 @@ type laneState struct {
 	runs []laneRun
 
 	// review, start and attempt are the longest-running review's, and more
-	// counts the others beside it.
+	// counts the others beside it. With step set they are a step's.
 	review  string
+	step    bool
 	start   time.Time
 	attempt int // 1, or which retry of this review is running
 	more    int
@@ -327,13 +328,15 @@ type laneState struct {
 	tokenRate    float64
 }
 
-// laneRun is one review in flight on an agent's row. Its counts are the
+// laneRun is one review in flight on an agent's row, or a step that is none
+// (see runner.EvStepStart), which review then names. Its counts are the
 // review's own running totals, so two of them must never share a baseline: the
 // difference between two reviews' totals is not a rate.
 type laneRun struct {
 	worker       int // runner.Event.Lane
 	agent        string
 	review       string
+	step         bool
 	start        time.Time
 	attempt      int
 	liveTokens   int
@@ -357,11 +360,12 @@ func (l *laneState) run(ev runner.Event) *laneRun {
 
 // endRun forgets the agent's run on the event's worker, and any other agent's run
 // of the same review there: a retry on another agent starts without an end for
-// the first.
+// the first. A step there goes whoever ran it: its own end can be dropped, so the
+// events that follow one end it too.
 func (m *model) endRun(ev runner.Event) {
 	for key, l := range m.lanes {
 		l.runs = slices.DeleteFunc(l.runs, func(r laneRun) bool {
-			return r.worker == ev.Lane && (r.agent == ev.Agent || r.review == ev.Review) &&
+			return r.worker == ev.Lane && (r.step || r.agent == ev.Agent || r.review == ev.Review) &&
 				key == m.laneKey(runner.Event{Agent: r.agent, Dir: ev.Dir})
 		})
 		l.fold()
@@ -370,13 +374,13 @@ func (m *model) endRun(ev runner.Event) {
 
 // fold derives the row's live figures from the reviews in flight.
 func (l *laneState) fold() {
-	l.review, l.start, l.attempt, l.more = "", time.Time{}, 0, 0
+	l.review, l.step, l.start, l.attempt, l.more = "", false, time.Time{}, 0, 0
 	l.liveTokens, l.liveReported, l.liveThinking, l.tokenRate = 0, false, 0, 0
 	for _, r := range l.runs {
 		switch {
 		case r.review == "": // usage reported ahead of its review_start
 		case l.review == "":
-			l.review, l.start, l.attempt = r.review, r.start, r.attempt
+			l.review, l.step, l.start, l.attempt = r.review, r.step, r.start, r.attempt
 		default:
 			l.more++
 		}
@@ -1104,6 +1108,19 @@ func (m *model) apply(ev runner.Event) {
 			m.liveRate = m.aggregateRate()
 		}
 
+	case runner.EvStepStart:
+		m.endRun(ev)
+		if l := m.lane(m.laneKey(ev)); l != nil {
+			name := ev.Text
+			if ev.Review != "" {
+				name += ": " + ev.Review
+			}
+			*l.run(ev) = laneRun{worker: ev.Lane, agent: ev.Agent, review: name, step: true, start: m.now}
+			l.fold()
+		}
+	case runner.EvStepEnd, runner.EvCommit:
+		m.endRun(ev)
+
 	case runner.EvUsage:
 		if l := m.lane(m.laneKey(ev)); l != nil {
 			// The rate window runs on the model's clock at arrival, for the
@@ -1210,7 +1227,11 @@ func (m *model) apply(ev runner.Event) {
 				}
 			}
 		}
-		if ev.Kind == runner.EvMerge && ev.Status == runner.StatusConflict {
+		if ev.Kind == runner.EvPullRequest {
+			break
+		}
+		m.endRun(ev)
+		if ev.Status == runner.StatusConflict {
 			if entry := ev.Review + " (" + ev.Branch + ")"; !slices.Contains(m.conflicts, entry) {
 				m.conflicts = append(m.conflicts, entry)
 				if len(m.conflicts) > maxConflicts {
@@ -1223,7 +1244,7 @@ func (m *model) apply(ev runner.Event) {
 		m.reloading = true
 		m.pushFeed(feedLine{text: ev.Text, kind: normalize.Result})
 	case runner.EvLog:
-		m.pushFeed(feedLine{text: ev.Text, kind: logKind(ev.Text), review: "runner", lane: ev.Lane, dir: ev.Dir})
+		m.pushFeed(feedLine{text: ev.Text, kind: LogKind(ev.Text), review: "runner", lane: ev.Lane, dir: ev.Dir})
 	case runner.EvOutput:
 		m.outputSeen = true
 		m.pendingRate++

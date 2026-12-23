@@ -194,11 +194,11 @@ func (r *Repo) staged(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot read what is staged: %w", err)
 	}
-	return firstNames(strings.Split(strings.TrimSpace(string(out)), "\n")), nil
+	return nameList(strings.Split(strings.TrimSpace(string(out)), "\n")), nil
 }
 
-// firstNames lists a few of the paths and counts the rest.
-func firstNames(names []string) string {
+// nameList is names for a message, the first three of them.
+func nameList(names []string) string {
 	const limit = 3
 	if more := len(names) - limit; more > 0 {
 		names = append(names[:limit:limit], fmt.Sprintf("and %d more", more))

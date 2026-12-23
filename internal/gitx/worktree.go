@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
@@ -45,9 +46,11 @@ type Worktree struct {
 	// unmarked holds the files the last merge conflicted on without writing a
 	// marker, as it left them: binary ones, and ones a side deleted.
 	unmarked map[string]fs.FileInfo
-	link     []byte // what git wrote in the checkout's .git file
-	gitDir   string // the directory it names
-	dirty    bool   // cleanAt failed, so another review's edits may be there
+	// merged is what the last merge staged by itself, as stagedEntries lists it.
+	merged map[string]string
+	link   []byte // what git wrote in the checkout's .git file
+	gitDir string // the directory it names
+	dirty  bool   // cleanAt failed, so another review's edits may be there
 }
 
 // newWorktree builds the handle and the repository that drives the checkout.
@@ -79,8 +82,10 @@ func (w *Worktree) Repair() error {
 	}
 	// What a link here names may be the user's own repository, and everything
 	// after this would work on that one.
-	if fi, err := os.Lstat(w.Dir); err == nil && !fi.IsDir() {
-		return errors.Join(fmt.Errorf("the agent replaced the checkout %s", w.Dir), os.Remove(w.Dir))
+	for _, dir := range []string{w.Dir, w.gitDir} {
+		if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
+			return errors.Join(fmt.Errorf("the agent replaced the directory %s", dir), os.Remove(dir))
+		}
 	}
 	if gitDirOf(w.Dir) != w.gitDir {
 		if err := tightenCheckout(w.Dir); err != nil {
@@ -312,8 +317,7 @@ func realDir(path string) bool {
 // ensureWorktreeRoot proves the scratch directory is the repository's own
 // before anything is created or force-removed under it. A hostile tree can
 // plant `.gauntlet` (or `worktrees` below it) as a symlink pointing anywhere;
-// following it would hand `git worktree add` and `worktree remove --force` a
-// path outside the repository. Each existing component must therefore be a
+// following it would create and remove checkouts outside the repository. Each existing component must therefore be a
 // real directory, and the resolved root must stay inside the resolved repo.
 // Callers hold wtMu, like every other worktree-bookkeeping step.
 func (r *Repo) ensureWorktreeRoot() error {
@@ -331,7 +335,7 @@ func (r *Repo) ensureWorktreeRoot() error {
 		if err != nil {
 			return err
 		}
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		if !fi.IsDir() { // a link is none to Lstat
 			return fmt.Errorf("%s is not a real directory inside the repository; "+
 				"refusing to write gauntlet worktrees through it", dir)
 		}
@@ -473,12 +477,9 @@ func (r *Repo) addDetachedWorktree(ctx context.Context, name, base string) (*Wor
 	return r.addWorktreeCheckout(ctx, r.worktreeDir(name), "", base)
 }
 
-// removeWorktreeDir removes a worktree checkout and its bookkeeping. It is
-// idempotent: an already-removed checkout, a missing directory, or an orphaned
-// checkout directory whose git metadata has already been pruned all converge
-// to a clean state.
-// Callers hold wtMu.
-func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
+// removeWorktreeDir removes a checkout and git's record of it, whichever of the
+// two is still there. Callers hold wtMu.
+func (r *Repo) removeWorktreeDir(dir string) error {
 	if dir == "" {
 		return nil
 	}
@@ -486,25 +487,44 @@ func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("refusing to remove worktree path outside %s: %s", worktreeRoot, dir)
 	}
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && !r.registered(dir) {
+	if err := removeTree(dir); err != nil {
+		return fmt.Errorf("remove worktree dir: %w", err)
+	}
+	return r.forgetGone()
+}
+
+// forgetGone drops git's record of each checkout under the worktree root whose
+// directory is gone, with the lock a cancelled "git worktree add" leaves on it.
+// Records of the user's worktrees stay: one can be on a disk that is not
+// mounted. "git worktree remove" and "prune" will not do: they delete what is
+// behind a link among the records, and an agent that may write .git and its
+// checkout alone can plant one. Callers hold wtMu.
+func (r *Repo) forgetGone() error {
+	at, err := r.place()
+	if err != nil {
+		return err
+	}
+	records := filepath.Join(RealPath(at.commonDir), "worktrees")
+	entries, err := os.ReadDir(records)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	// The directory goes whenever git's remove did not take it away. Only a
-	// stat that says it is gone is proof of that: a stat that fails for any
-	// other reason says nothing about the checkout, and reading it as gone
-	// leaves a full copy of the repository on disk with nothing left naming
-	// it. RemoveAll on an absent path is a no-op, so the stat only has to
-	// rule that case out. The second --force is for the lock that a cancelled
-	// "git worktree add" leaves.
-	_, removeErr := r.run(ctx, gitNormal, "worktree", "remove", "--force", "--force", dir)
-	_, statErr := os.Stat(dir)
-	if removeErr != nil || !errors.Is(statErr, fs.ErrNotExist) {
-		if err := removeTree(dir); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove worktree dir: %w", err)
+	root := filepath.Join(RealPath(r.Dir), filepath.FromSlash(worktreeRoot))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
 		}
-		_, _ = r.run(ctx, gitNormal, "worktree", "prune")
+		record := filepath.Join(records, e.Name())
+		dotGit, _ := readRef(filepath.Join(record, "gitdir"))
+		if !filepath.IsAbs(dotGit) { // worktree.useRelativePaths
+			dotGit = filepath.Join(record, dotGit)
+		}
+		if dir := filepath.Dir(dotGit); filepath.Dir(dir) == root && gone(dir) {
+			err = errors.Join(err, removeTree(record))
+		}
 	}
-	return nil
+	_ = syscall.Rmdir(records) // refused while a record is left, and for a link
+	return err
 }
 
 // removeTree is os.RemoveAll for what an agent wrote.
@@ -538,19 +558,6 @@ func openDirs(dir string) {
 	})
 }
 
-// registered reports whether git can have a worktree at dir on record. It files
-// one under the last part of the path, with a number behind that when taken.
-func (r *Repo) registered(dir string) bool {
-	at, err := r.place()
-	if err != nil {
-		return true
-	}
-	entries, err := os.ReadDir(filepath.Join(at.commonDir, "worktrees"))
-	return err != nil && !errors.Is(err, fs.ErrNotExist) || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
-		return strings.HasPrefix(e.Name(), filepath.Base(dir))
-	})
-}
-
 // abortWorktreeAdd drops a half-created checkout and, when named, its branch.
 // A cancel or kill can land after git has registered the worktree and created
 // the branch; both have to go. The caller still holds wtMu, and the context
@@ -561,13 +568,12 @@ func (r *Repo) registered(dir string) bool {
 // branch that cannot be deleted stays in its ref list: the caller reports the
 // add that failed, so it is the only place left to say what was left behind.
 func (r *Repo) abortWorktreeAdd(ctx context.Context, dir, branch string) error {
-	cleanCtx := context.WithoutCancel(ctx)
 	var errs []error
-	if err := r.removeWorktreeDir(cleanCtx, dir); err != nil {
+	if err := r.removeWorktreeDir(dir); err != nil {
 		errs = append(errs, fmt.Errorf("cannot remove the partial checkout %s: %w", dir, err))
 	}
 	if branch != "" {
-		if err := r.deleteBranch(cleanCtx, branch); err != nil {
+		if err := r.deleteBranch(context.WithoutCancel(ctx), branch); err != nil {
 			errs = append(errs, fmt.Errorf("the failed checkout left a branch: %w", err))
 		}
 	}
@@ -585,8 +591,8 @@ const ownerOnly = 0o700
 
 // prepareWorktreeDir clears a leftover checkout at dir and creates its parent.
 // Callers hold wtMu.
-func (r *Repo) prepareWorktreeDir(ctx context.Context, dir string) error {
-	if err := r.removeWorktreeDir(ctx, dir); err != nil {
+func (r *Repo) prepareWorktreeDir(dir string) error {
+	if err := r.removeWorktreeDir(dir); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), ownerOnly); err != nil {
@@ -675,7 +681,7 @@ func (r *Repo) addWorktreeCheckout(ctx context.Context, dir, branch, base string
 	if !commitIshUsable(base) {
 		return nil, errOptionRefused(base)
 	}
-	if err := r.prepareWorktreeDir(ctx, dir); err != nil {
+	if err := r.prepareWorktreeDir(dir); err != nil {
 		return nil, err
 	}
 	args := []string{"worktree", "add", "--quiet"}
@@ -804,17 +810,23 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	}
 	sub := w.subRepo()
 	addErr := sub.stageAll(ctx)
-	if addErr != nil && !exitsWith(sub.stageAll(ctx, "--ignore-errors"), 1) {
-		return false, addErr
+	if addErr != nil {
+		if addErr = sub.stageAll(ctx, "--ignore-errors"); addErr != nil && !exitsWith(addErr, 1) {
+			return false, addErr
+		}
 	}
 	// The commit has one parent, whatever merge the agent left open.
 	if err := os.Remove(filepath.Join(w.gitDir, "MERGE_HEAD")); err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	if clean, err := sub.nothingStaged(ctx); err != nil || clean {
+	staged, err := sub.stagedEntries(ctx)
+	if err == nil {
+		addErr = errors.Join(addErr, sub.unstageRepositories(ctx, staged))
+	}
+	if err != nil || len(staged) == 0 {
 		return false, errors.Join(addErr, err)
 	}
-	err := sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
+	err = sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
 		"-c", "core.logAllRefUpdates=true")
 	return err == nil, errors.Join(addErr, err)
 }
@@ -834,6 +846,7 @@ func (r *Repo) stageAll(ctx context.Context, extra ...string) error {
 	return nil
 }
 
+<<<<<<< HEAD
 // SetAside moves the files of a checkout that could not be committed to a
 // directory named name beside it, and returns that. w checks out anew at its
 // next Advance, and the next run's SweepWorktreeRoot removes the directory.
@@ -845,6 +858,42 @@ func (w *Worktree) SetAside(name string) (string, error) {
 	_ = os.Remove(filepath.Join(w.Dir, ".git"))
 	kept := w.repo.worktreeDir(name)
 	return kept, os.Rename(w.Dir, kept)
+=======
+// unstageRepositories takes the repositories inside the checkout off the index
+// and staged, and names them in an error. Git stages the commit of one and none
+// of its files, which are gone with the checkout. One that .gitmodules names is
+// a submodule, and stays.
+func (r *Repo) unstageRepositories(ctx context.Context, staged map[string]string) error {
+	var found []string
+	for path, entry := range staged {
+		if was, is, _ := strings.Cut(entry, " "); was != ":160000" && strings.HasPrefix(is, "160000 ") {
+			found = append(found, path)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	// It fails without a .gitmodules, or with none in there.
+	out, _ := r.run(ctx, gitQuick, "config", "-z", "-f", ".gitmodules", "--get-regexp", `^submodule\..*\.path$`)
+	for _, entry := range splitNUL(out) {
+		_, path, _ := strings.Cut(entry, "\n")
+		found = slices.DeleteFunc(found, func(p string) bool { return p == path })
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	slices.Sort(found)
+	if _, err := r.runIn(ctx, strings.NewReader(strings.Join(found, "\x00")+"\x00"), gitNormal,
+		"update-index", "-z", "--force-remove", "--stdin"); err != nil {
+		return fmt.Errorf("git update-index: %w", err)
+	}
+	quoted := make([]string, len(found))
+	for i, path := range found {
+		delete(staged, path)
+		quoted[i] = strconv.Quote(path)
+	}
+	return fmt.Errorf("a commit cannot hold the files of a repository inside the checkout: %s", nameList(quoted))
+>>>>>>> 9b1880564fbbb217f81a64f1afb5b5cc69d30835
 }
 
 // commitAllReason is the reflog reason of a CommitAll commit, where git itself
@@ -894,6 +943,7 @@ func (w *Worktree) mergeIn(ctx context.Context, ref string, mode ...string) ([]s
 	}
 	sub := w.subRepo()
 	out, err := sub.run(ctx, gitSlow, append(append([]string{"merge"}, mode...), "--no-verify", "--", ref)...)
+	w.merged, _ = sub.stagedEntries(ctx) // nil leaves everything to the scan
 	if err == nil {
 		return nil, nil
 	}
@@ -962,18 +1012,57 @@ func (w *Worktree) CommitMerge(ctx context.Context, message string) error {
 }
 
 // CommitScope lists the paths CommitAll would stage in this checkout, tracked
-// and untracked alike. It is the set a conflict-marker scan has to cover: the
-// resolver edits the files git reported as conflicted, but it runs with the
-// whole tree open, and `git add -A` commits whatever else it touched.
+// and untracked alike, without those the last merge staged and nobody changed
+// since. It is the set a conflict-marker scan has to cover: the resolver edits
+// the files git reported as conflicted, but it runs with the whole tree open,
+// and `git add -A` commits whatever else it touched. Git wrote no marker into
+// what it merged by itself, which can be a symlink, a submodule, or a file too
+// long to scan.
 func (w *Worktree) CommitScope(ctx context.Context) ([]string, error) {
 	if w == nil || w.repo == nil || w.Dir == "" {
 		return nil, errors.New("nil worktree")
 	}
-	ch, err := w.subRepo().Status(ctx, nil)
+	sub := w.subRepo()
+	out, err := sub.run(ctx, gitQuick, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
 	if err != nil {
 		return nil, fmt.Errorf("git status: %w", err)
 	}
-	return slices.Concat(ch.Tracked, ch.Untracked), nil
+	var staged map[string]string
+	if len(w.merged) > 0 {
+		if staged, err = sub.stagedEntries(ctx); err != nil {
+			return nil, err
+		}
+	}
+	var scope []string
+	for _, entry := range splitNUL(out) {
+		if len(entry) < 4 {
+			continue
+		}
+		path := entry[3:] // behind the states of the index and the file, and a space
+		if was, ok := w.merged[path]; ok && was == staged[path] && entry[1] == ' ' {
+			continue
+		}
+		scope = append(scope, path)
+	}
+	return scope, nil
+}
+
+// stagedEntries maps every path the index holds otherwise than HEAD to the
+// modes and object ids of both, without the paths of a conflict.
+func (r *Repo) stagedEntries(ctx context.Context) (map[string]string, error) {
+	out, err := r.run(ctx, gitNormal, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev",
+		"--ignore-submodules=none")
+	if err != nil {
+		return nil, fmt.Errorf("cannot read what is staged: %w", err)
+	}
+	entries := map[string]string{}
+	fields := splitNUL(out)
+	for i := 1; i < len(fields); i += 2 {
+		if entry := fields[i-1]; !strings.HasSuffix(entry, "U") {
+			entries[fields[i]] = entry
+		}
+	}
+	return entries, nil
 }
 
 // maxScanBytes bounds one file the marker scan reads. Anything larger is not
@@ -1087,13 +1176,13 @@ func (w *Worktree) ResetToBase(ctx context.Context) error {
 }
 
 // cleanAt puts the checkout on branch at commit, detached there for "", without
-// uncommitted changes or untracked files. One that an agent deleted is cut
-// again. Callers hold wtMu.
+// uncommitted changes or untracked files. One that an agent deleted, or whose
+// git directory it did, is cut again. Callers hold wtMu.
 func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	w.dirty = true
 	err := w.subRepo().cleanHere(ctx, branch, commit)
 	if err != nil {
-		if _, statErr := os.Lstat(w.Dir); !os.IsNotExist(statErr) {
+		if !gone(w.Dir) && !gone(filepath.Join(w.gitDir, "HEAD")) {
 			openDirs(w.Dir)
 		} else if cutErr := w.cutAgain(ctx, commit); cutErr != nil {
 			return errors.Join(err, cutErr)
@@ -1102,6 +1191,11 @@ func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	}
 	w.dirty = err != nil
 	return err
+}
+
+func gone(path string) bool {
+	_, err := os.Lstat(path)
+	return os.IsNotExist(err)
 }
 
 func (w *Worktree) cutAgain(ctx context.Context, commit string) error {
@@ -1183,7 +1277,7 @@ func (w *Worktree) Advance(ctx context.Context, newBase string) error {
 // Remove deletes the checkout. The branch is left alone: Merge decides
 // whether it is still needed. It is idempotent: a second call on an
 // already-removed checkout is a safe no-op.
-func (w *Worktree) Remove(ctx context.Context) error {
+func (w *Worktree) Remove(context.Context) error {
 	if w == nil || w.repo == nil {
 		return nil
 	}
@@ -1196,7 +1290,7 @@ func (w *Worktree) Remove(ctx context.Context) error {
 	// Cleared only once the directory is gone: on a failure the handle is
 	// the caller's only record of where the checkout is, and a retry that
 	// found Dir empty would report success over a directory still on disk.
-	if err := w.repo.removeWorktreeDir(ctx, dir); err != nil {
+	if err := w.repo.removeWorktreeDir(dir); err != nil {
 		return err
 	}
 	w.Dir = ""
@@ -1210,9 +1304,8 @@ func (w *Worktree) Remove(ctx context.Context) error {
 //
 // It takes wtMu like every other worktree-bookkeeping command: deleting a
 // branch walks the registered worktrees (a branch checked out anywhere has to
-// survive), and reading that metadata while AddWorktree or PruneWorktrees is
-// halfway through its own update fails the way the wtMu comment on Repo
-// describes. The failure would be swallowed here, leaving the branch stranded.
+// survive), and reading that metadata while a checkout is being added or removed
+// fails the way the wtMu comment on Repo describes. The failure would be swallowed here, leaving the branch stranded.
 //
 // A branch that outlives its review is a leftover the operator has to find and
 // delete by hand, so the error is returned rather than dropped: the wrapped
@@ -1278,7 +1371,9 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 		return 0, nil
 	}
 	// A registration whose directory is gone still holds its branch.
-	pruneErr := r.PruneWorktrees(ctx)
+	r.wtMu.Lock()
+	pruneErr := r.forgetGone()
+	r.wtMu.Unlock()
 	names, err := r.listBranchesMatching(ctx, pattern)
 	if err != nil {
 		return 0, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
@@ -1317,30 +1412,10 @@ func (r *Repo) listBranchesMatching(ctx context.Context, pattern string) ([]stri
 	return slices.Collect(outLines(out)), nil
 }
 
-// PruneWorktrees clears bookkeeping for checkouts that no longer exist, which
-// is what a killed run leaves behind. Its failure is returned rather than
-// dropped: a sweep that prunes first so a branch is not rejected as
-// "checked out" in a vanished worktree must say when that prune failed,
-// because the branches it then cannot delete are stranded by it, not by
-// themselves.
-func (r *Repo) PruneWorktrees(ctx context.Context) error {
-	if r == nil || !Available() {
-		return nil
-	}
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	if _, err := r.run(ctx, gitNormal, "worktree", "prune"); err != nil {
-		return fmt.Errorf("prune worktrees: %w", err)
-	}
-	return nil
-}
-
 // SweepWorktreeRoot removes the checkout directories an interrupted run left
-// under the worktree root. PruneWorktrees only drops git's bookkeeping for
-// checkouts whose directory is already gone, and CleanWorktreeRoot's os.Remove
-// refuses a non-empty root, so a single SIGKILL, OOM, or power cut would
-// otherwise pin every checkout that run left, each a full copy of the tree,
-// for every run after it.
+// under the worktree root. CleanWorktreeRoot's os.Remove refuses a non-empty
+// root, so a single SIGKILL, OOM, or power cut would otherwise pin every
+// checkout that run left, each a full copy of the tree, for every run after it.
 //
 // The root is this package's own scratch, and the caller must hold the run lock
 // on this directory: a second run in the same clone takes that lock before it
@@ -1355,7 +1430,7 @@ func (r *Repo) PruneWorktrees(ctx context.Context) error {
 // only place left to say so is the run that swept. Every failure is collected
 // rather than the first, because one unreadable root is the common case and it
 // would otherwise hide the entries behind it.
-func (r *Repo) SweepWorktreeRoot(ctx context.Context) error {
+func (r *Repo) SweepWorktreeRoot(context.Context) error {
 	if r == nil || !Available() {
 		return nil
 	}
@@ -1385,7 +1460,7 @@ func (r *Repo) SweepWorktreeRoot(ctx context.Context) error {
 		if !e.IsDir() {
 			continue
 		}
-		if err := r.removeWorktreeDir(ctx, filepath.Join(root, e.Name())); err != nil {
+		if err := r.removeWorktreeDir(filepath.Join(root, e.Name())); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -1459,24 +1534,13 @@ func BranchSlug(s string) string {
 // passes insert the loop number (review/<loop>-<NN>-<review>) so they cannot
 // be mistaken for an earlier pass's layer.
 func StackLoopPrefix(loop, index int, review string) string {
-	// The pass and schedule position are zero-based counters this run
-	// increments; index+1 is the 1-based form in the name. A counter at
-	// math.MaxInt wraps that addition to a negative, and %02d pads a
-	// negative with its sign ("review/-5-…") rather than with a zero, so
-	// clamp both to the non-negative range the names are built for. Loop
-	// values below 2 already take the one-pass form, which is also where a
-	// wrapped negative pass from a resumed run lands.
-	loopNo := max(loop, 0)
-	pos := index
-	if pos < 0 {
-		pos = 0
-	} else if pos == math.MaxInt {
-		pos = math.MaxInt - 1
+	// A counter outside the range the names are built for would put a sign in
+	// one ("review/-5-...").
+	pos := min(max(index, 0), math.MaxInt-1) + 1
+	if loop < 2 {
+		return fmt.Sprintf("review/%02d-%s", pos, BranchSlug(review))
 	}
-	if loopNo < 2 {
-		return fmt.Sprintf("review/%02d-%s", pos+1, BranchSlug(review))
-	}
-	return fmt.Sprintf("review/%02d-%02d-%s", loopNo, pos+1, BranchSlug(review))
+	return fmt.Sprintf("review/%02d-%02d-%s", loop, pos, BranchSlug(review))
 }
 
 // StackLoopProvisionalBranch names a layer before its commit exists, when
@@ -1485,21 +1549,10 @@ func StackLoopPrefix(loop, index int, review string) string {
 // from colliding on one name; the -wip- marker is what publication or a
 // recovery pass renames away once the commit's subject is known.
 func StackLoopProvisionalBranch(baseTip string, loop, index int, review string) string {
-	// baseTip is a full hash; only this much of it goes into a ref name, where
-	// the rest would be noise nobody reads.
-	const tipFragment = 6
+	// The first six characters of a commit id. Cutting anything else there can
+	// split a letter, and git takes no invalid UTF-8 in a ref.
 	tip := BranchSlug(baseTip)
-	if len(tip) > tipFragment {
-		// Cut on a rune boundary: BranchSlug keeps non-ASCII letters, so a
-		// byte cut at 6 can split one ("a漢字…" would end mid-rune) and
-		// hand git an invalid UTF-8 ref fragment. A full hash is ASCII and
-		// unaffected; this only shortens a non-ASCII tip by one rune.
-		cut := tipFragment
-		for cut > 0 && !utf8.RuneStart(tip[cut]) {
-			cut--
-		}
-		tip = tip[:cut]
-	}
+	tip = strings.ToValidUTF8(tip[:min(6, len(tip))], "")
 	return StackLoopPrefix(loop, index, review) + "-wip-" + tip
 }
 

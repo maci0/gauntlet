@@ -242,19 +242,27 @@ func binaryOfDef(tool string, d Custom, custom bool) string {
 // The cache is keyed by the PATH it was filled from, and every entry is looked
 // up on that same PATH: a memo that outlives its input answers for a machine
 // that no longer exists, and one filled from a PATH other than its key answers
-// for one that never was.
+// for one that never was. It is dropped after resolveFresh, since a web server
+// outlives the agents installed and removed beside it.
 var (
 	resolveMu    sync.RWMutex
 	resolvePath  string
+	resolveSince time.Time
 	resolveCache = map[string]string{}
 )
 
-// resolveLookup answers from the cache, refilling it when PATH has changed
-// since it was built.
+// resolveFresh is long enough for the probes of one command or page to share.
+const resolveFresh = 2 * time.Second
+
+func resolveCurrent(path string) bool {
+	return resolvePath == path && time.Since(resolveSince) < resolveFresh
+}
+
+// resolveLookup answers from the cache while it is current.
 func resolveLookup(name, path string) (string, bool) {
 	resolveMu.RLock()
 	defer resolveMu.RUnlock()
-	if resolvePath != path {
+	if !resolveCurrent(path) {
 		return "", false
 	}
 	got, ok := resolveCache[name]
@@ -264,8 +272,8 @@ func resolveLookup(name, path string) (string, bool) {
 func resolveStore(name, path, found string) {
 	resolveMu.Lock()
 	defer resolveMu.Unlock()
-	if resolvePath != path {
-		resolvePath, resolveCache = path, map[string]string{}
+	if !resolveCurrent(path) {
+		resolvePath, resolveSince, resolveCache = path, time.Now(), map[string]string{}
 	}
 	resolveCache[name] = found
 }

@@ -111,8 +111,8 @@ func confirmStackIsolationWith(ctx context.Context, out io.Writer, in *bufio.Rea
 	fmt.Fprintln(out, "They will not be reviewed or included in the PRs.")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "STACK BASE")
-	fmt.Fprintf(out, "  remote  %s\n", dirty.Remote)
-	fmt.Fprintf(out, "  branch  %s\n", dirty.Base)
+	fmt.Fprintf(out, "  remote  %s\n", normalize.Sanitize(dirty.Remote))
+	fmt.Fprintf(out, "  branch  %s\n", normalize.Sanitize(dirty.Base))
 	fmt.Fprintln(out, "  After confirmation, gauntlet fetches this remote branch and starts")
 	fmt.Fprintln(out, "  the isolated worktree from the fetched commit.")
 	if flag := assumeFlag(opts); flag != "" {

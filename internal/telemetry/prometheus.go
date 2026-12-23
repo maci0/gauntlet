@@ -222,13 +222,13 @@ func (t *Telemetry) exposition(openMetrics bool) string {
 		writeCounter("gauntlet_tokens_total", "Tokens agents reported; thinking is part of output.", "gauntlet_token_type", tokens)
 	}
 	if len(reviews) > 0 {
-		writeCounter("gauntlet_reviews_total", "Review attempts finished, by status.", "gauntlet_status", reviews)
+		writeCounter("gauntlet_reviews_total", "Reviews finished, by status.", "gauntlet_status", reviews)
 		// An attempt with no measured elapsed (0) creates no duration
 		// series: a le="0" sample would drag percentiles toward zero and
 		// read as a fast review that never ran. With no timed sample at
 		// all the family is omitted, as the tokens family is when absent.
 		if len(durations) > 0 {
-			family("gauntlet_review_duration_seconds", "histogram", "Review attempt wall time.")
+			family("gauntlet_review_duration_seconds", "histogram", "Wall time of a review's last attempt.")
 		}
 		for _, p := range sortedPoints(durations) {
 			h := durations[p]

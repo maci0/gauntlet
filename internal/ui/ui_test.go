@@ -2821,6 +2821,55 @@ func TestOneAgentOnParallelWorkersKeepsEveryReview(t *testing.T) {
 	}
 }
 
+// An agent that resolves a conflict or commits runs no review: its row read idle
+// for as long as that took. The grid and the counts are the reviews' own.
+func TestAgentRowNamesTheStepItRuns(t *testing.T) {
+	m := newModel(demoConfig())
+	m.w, m.h, m.ready = 140, 40, true
+	m.now = m.cfg.Started
+	send := func(kind runner.Kind, agent, text, review string, lane int, status runner.Status) {
+		m.apply(runner.Event{Kind: kind, Agent: agent, Text: text, Review: review, Lane: lane, Status: status})
+	}
+	check := func(when, claude, codex string) {
+		t.Helper()
+		rows := stripANSI(m.renderLanes(130, 8))
+		for agent, want := range map[string]string{"claude ": claude, "codex:gpt-5 ": codex} {
+			if !slices.ContainsFunc(strings.Split(rows, "\n"), func(line string) bool {
+				rest, ok := strings.CutPrefix(line, agent)
+				return ok && strings.HasPrefix(strings.TrimSpace(rest), want)
+			}) {
+				t.Fatalf("%s, %sdoes not read %q:\n%s", when, agent, want, rows)
+			}
+		}
+	}
+	send(runner.EvReviewStart, "claude", "", "sec-review", 1, "")
+	send(runner.EvReviewEnd, "claude", "", "sec-review", 1, runner.StatusOK)
+	send(runner.EvStepStart, "codex:gpt-5", "conflict", "sec-review", 1, "")
+	check("while codex resolves a conflict", "idle", "conflict: sec ")
+	m.now = m.now.Add(m.cfg.Timeout)
+	if rows := stripANSI(m.renderLanes(130, 8)); !strings.Contains(rows, "30m") || strings.Contains(rows, meterFill.of(1)) {
+		t.Fatalf("a step's time is measured against the reviews' timeout:\n%s", rows)
+	}
+	if r := m.review("sec-review"); r.status != runner.StatusOK || r.agentLbl != "claude" || m.runningOn("sec-review") != "" {
+		t.Fatalf("the conflict step changed its review: %+v", r)
+	}
+	send(runner.EvStepEnd, "codex:gpt-5", "conflict", "sec-review", 1, "")
+	check("once the conflict is resolved", "idle", "idle")
+
+	// The end of a step can be dropped: what follows it on its worker ends it.
+	for name, after := range map[string]runner.Event{
+		"its commit": {Kind: runner.EvCommit, Agent: "claude", Text: "commit"},
+		"its merge":  {Kind: runner.EvMerge, Review: "sec-review", Status: runner.StatusOK},
+		"a review":   {Kind: runner.EvReviewStart, Agent: "codex:gpt-5", Review: "doc-review"},
+	} {
+		send(runner.EvStepStart, "claude", "commit", "", 0, "")
+		check("while claude commits", "commit ", "")
+		m.apply(after)
+		check("after "+name, "idle", "")
+		send(runner.EvReviewEnd, "codex:gpt-5", "", "doc-review", 0, runner.StatusOK)
+	}
+}
+
 // The help overlay owns the screen while it is up: a key acting on the hidden
 // dashboard would change state nobody can see, so it answers only its closing
 // keys and every other key is inert until the view is back.
@@ -3926,8 +3975,8 @@ func TestLogKindKeepsFailuresThatDoNotStartTheLine(t *testing.T) {
 		{"Running commit step with codex", normalize.Plain},
 		{"code-review step done (codex)", normalize.Plain},
 	} {
-		if got := logKind(c.text); got != c.want {
-			t.Errorf("logKind(%q) = %v, want %v", c.text, got, c.want)
+		if got := LogKind(c.text); got != c.want {
+			t.Errorf("LogKind(%q) = %v, want %v", c.text, got, c.want)
 		}
 	}
 }

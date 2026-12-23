@@ -297,7 +297,7 @@ if mkdir "$(dirname "$0")/failed" 2>/dev/null; then
 fi
 echo a > a.txt; echo b > b.txt
 echo 'RESULT: changed=2'`
-	for mode, retries := range map[string]int{"in place": 1, "lane": 1, "stack": 1, "stack without a retry": 0} {
+	for mode, retries := range map[string]int{"lane": 1, "stack": 1, "stack without a retry": 0} {
 		t.Run(mode, func(t *testing.T) {
 			repo, remote := stackRepo(t)
 			checkUser := userBranches(t, repo)
@@ -322,10 +322,6 @@ echo 'RESULT: changed=2'`
 				t.Errorf("the launch checkout is on %s, want main", got)
 			}
 			switch {
-			case mode == "in place":
-				if got := gitOut(t, repo, "status", "--porcelain"); got != "?? a.txt\n?? b.txt" {
-					t.Errorf("status = %q, want the retry's two files", got)
-				}
 			case mode == "lane":
 				assertOneReviewCommit(t, repo, "origin/main", "main")
 			case retries > 0:
@@ -333,6 +329,64 @@ echo 'RESULT: changed=2'`
 				assertOneReviewCommit(t, remote, "main", layers)
 			}
 		})
+	}
+}
+
+// In place, the one who switched branches during a failing attempt can be the
+// user. Undoing the attempt would throw away what they are writing there.
+func TestInPlaceRetryLeavesTheBranchTheCheckoutMovedTo(t *testing.T) {
+	setRetryDelays(time.Millisecond, time.Millisecond)
+	t.Cleanup(func() { setRetryDelays(5*time.Second, 2*time.Minute) })
+	repo := testRepo(t)
+	checkUser := userBranches(t, repo)
+	set, _ := promptSet(t, "a-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+echo r >> "$(dirname "$0")/reviews"
+git switch -q feature
+echo mine > mine.txt; echo more >> feature.txt
+exit 1`)
+	cfg := baseConfig(t, repo, set, []string{"a-review"}, bin)
+	cfg.Retries = 1
+
+	r, events := runRecorded(t, cfg)
+
+	checkUser()
+	if got := gitOut(t, repo, "status", "--porcelain", "--branch"); got != "## feature\n M feature.txt\n?? mine.txt" {
+		t.Errorf("status = %q, want the user's edits on feature", got)
+	}
+	if ran, _ := os.ReadFile(filepath.Join(filepath.Dir(bin), "reviews")); string(ran) != "r\n" {
+		t.Errorf("the agent ran %d times, want once", len(ran)/2)
+	}
+	if c := r.Stats().Counts(); c.Fail != 1 || !strings.Contains(logText(events), "Not retrying a-review: the checkout moved from main to feature") {
+		t.Errorf("counts = %+v, want the failure and its reason:\n%s", c, logText(events))
+	}
+}
+
+// A commit made during a failed attempt leaves the branch with it, and the log
+// has to say where it went: it can be the user's.
+func TestInPlaceRetryNamesTheCommitItUndoes(t *testing.T) {
+	setRetryDelays(time.Millisecond, time.Millisecond)
+	t.Cleanup(func() { setRetryDelays(5*time.Second, 2*time.Minute) })
+	repo := testRepo(t)
+	set, _ := promptSet(t, "a-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+if mkdir "$(dirname "$0")/failed" 2>/dev/null; then
+	echo mine > mine.txt; git add mine.txt; git commit -qm mine
+	git rev-parse HEAD > "$(dirname "$0")/failed/tip"
+	exit 1
+fi
+echo 'RESULT: no-changes'`)
+	cfg := baseConfig(t, repo, set, []string{"a-review"}, bin)
+	cfg.Retries = 1
+
+	r, events := runRecorded(t, cfg)
+
+	tip, err := os.ReadFile(filepath.Join(filepath.Dir(bin), "failed", "tip"))
+	if err != nil || r.Stats().Counts().OK != 1 {
+		t.Fatalf("counts = %+v, %v, want a retry that passed", r.Stats().Counts(), err)
+	}
+	if hint := "git branch NAME " + strings.TrimSpace(string(tip)); !strings.Contains(logText(events), hint) {
+		t.Errorf("no log line says %q:\n%s", hint, logText(events))
 	}
 }
 

@@ -50,11 +50,11 @@ target_info{service_name="gauntlet",service_version="1.2.3"} 1
 # TYPE gauntlet_tokens_total counter
 gauntlet_tokens_total{gen_ai_agent_name="claude",gauntlet_review="sec-review",gauntlet_token_type="output"} 30
 gauntlet_tokens_total{gen_ai_agent_name="claude",gauntlet_review="sec-review",gauntlet_token_type="thinking"} 5
-# HELP gauntlet_reviews_total Review attempts finished, by status.
+# HELP gauntlet_reviews_total Reviews finished, by status.
 # TYPE gauntlet_reviews_total counter
 gauntlet_reviews_total{gen_ai_agent_name="claude",gauntlet_review="sec-review",gauntlet_status="ok"} 1
 gauntlet_reviews_total{gen_ai_agent_name="co\"dex\\x",gauntlet_review="doc\nreview",gauntlet_status="fail"} 1
-# HELP gauntlet_review_duration_seconds Review attempt wall time.
+# HELP gauntlet_review_duration_seconds Wall time of a review's last attempt.
 # TYPE gauntlet_review_duration_seconds histogram
 gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="0"} 0
 gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="claude",gauntlet_review="sec-review",le="5"} 0

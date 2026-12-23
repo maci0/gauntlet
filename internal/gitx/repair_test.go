@@ -69,36 +69,127 @@ func TestRepairedCheckoutCommitsAndCleans(t *testing.T) {
 	}
 }
 
-// A checkout replaced by a link to another repository is dropped, and that
-// repository keeps its .git, its modes and its files.
+// A link to another repository in place of the checkout, or of what git keeps
+// for it, is dropped, and that repository keeps its .git, its modes, its files
+// and the rebase it is in.
 func TestRepairLeavesALinkedRepositoryAlone(t *testing.T) {
-	r, other := newRepo(t), newRepo(t)
-	shIn(t, other.Dir, "chmod 755 .; echo mine > user.txt")
-	head := gitOut(t, r.Dir, "rev-parse", "HEAD")
-	w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", head)
+	for name, places := range map[string]func(w *Worktree, other string) (at, to string){
+		"the checkout":      func(w *Worktree, other string) (string, string) { return w.Dir, other },
+		"its git directory": func(w *Worktree, other string) (string, string) { return w.gitDir, filepath.Join(other, ".git") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, other := newRepo(t), newRepo(t)
+			shIn(t, other.Dir, "chmod 755 .; echo mine > user.txt; mkdir .git/rebase-merge; : > .git/HEAD.lock")
+			head := gitOut(t, r.Dir, "rev-parse", "HEAD")
+			w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, to := places(w, other.Dir)
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(to, at); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Repair(); err == nil {
+				t.Error("Repair accepted a link")
+			}
+			if changed, err := w.CommitAll(t.Context(), "fix: edit"); err == nil || changed {
+				t.Errorf("CommitAll = %v, %v, want a refusal", changed, err)
+			}
+			if err := w.Advance(t.Context(), head); err != nil {
+				t.Errorf("the next review cannot start: %v", err)
+			}
+			if got := gitOut(t, other.Dir, "status", "--porcelain", "--branch"); got != "## main\n?? user.txt" {
+				t.Errorf("the other repository is %q", got)
+			}
+			for _, kept := range []string{"rebase-merge", "HEAD.lock"} {
+				if _, err := os.Lstat(filepath.Join(other.Dir, ".git", kept)); err != nil {
+					t.Errorf("the other repository lost its %s: %v", kept, err)
+				}
+			}
+			if fi, err := os.Stat(other.Dir); err != nil || fi.Mode().Perm() != 0o755 {
+				t.Errorf("the other repository's directory is %v, %v", fi.Mode(), err)
+			}
+		})
+	}
+}
+
+// Git deletes what is behind a link among its records of worktrees, in a prune
+// and in the gc a commit starts. An agent that may write only its checkout and
+// .git would have it empty any directory of the user's.
+func TestNoGitCallDeletesBehindALink(t *testing.T) {
+	ctx := t.Context()
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "gc.auto", "1")
+	gitIn(t, r.Dir, "config", "gc.autoDetach", "false")
+	outside := t.TempDir()
+	put(t, "mine\n", outside, "file")
+	w, err := r.AddWorktree(ctx, "lane-0", "run-l1", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(outside, filepath.Join(r.Dir, ".git", "worktrees", "planted")); err != nil {
+		t.Fatal(err)
+	}
+	left := func(after string) {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(outside, "file")); err != nil {
+			t.Fatalf("%s: %v", after, err)
+		}
+	}
+	// Git takes two objects with ids in 17 for more than one in all.
+	put(t, "263\n", w.Dir, "a")
+	put(t, "410\n", w.Dir, "b")
+	if _, err := w.CommitAll(ctx, "fix: edit"); err != nil {
+		t.Fatal(err)
+	}
+	left("the commit")
+	if mr := r.Merge(ctx, w.Branch, "fix: edit"); !mr.Merged {
+		t.Fatal(mr.Detail)
+	}
+	left("the landing")
 	if err := os.RemoveAll(w.Dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(other.Dir, w.Dir); err != nil {
+	if err := w.Remove(ctx); err != nil {
+		t.Error(err)
+	}
+	left("the removal")
+	if err := r.forgetGone(); err != nil {
+		t.Error(err)
+	}
+	left("the prune")
+}
+
+// A worktree of the user's can be on a disk that is not mounted. Only what this
+// package cut is forgotten with its directory.
+func TestPruneKeepsTheUsersWorktrees(t *testing.T) {
+	ctx := t.Context()
+	r := newRepo(t)
+	theirs := filepath.Join(t.TempDir(), "theirs")
+	gitIn(t, r.Dir, "worktree", "add", "-q", "-b", "theirs", theirs)
+	w, err := r.AddWorktree(ctx, "lane-0", "run-l1", "HEAD")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.Repair(); err == nil {
-		t.Error("Repair accepted a link in place of the checkout")
+	for _, dir := range []string{theirs, w.Dir} {
+		if err := os.Rename(dir, dir+"-away"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if changed, err := w.CommitAll(t.Context(), "fix: edit"); err == nil || changed {
-		t.Errorf("CommitAll = %v, %v, want a refusal", changed, err)
+	if err := r.forgetGone(); err != nil {
+		t.Fatal(err)
 	}
-	if err := w.Advance(t.Context(), head); err != nil {
-		t.Errorf("the next review cannot start: %v", err)
+	if err := os.Rename(theirs+"-away", theirs); err != nil {
+		t.Fatal(err)
 	}
-	if got := gitOut(t, other.Dir, "status", "--porcelain", "--branch"); got != "## main\n?? user.txt" {
-		t.Errorf("the other repository is %q", got)
+	if got := gitOut(t, theirs, "status", "--porcelain", "--branch"); got != "## theirs" {
+		t.Errorf("the user's worktree is %q", got)
 	}
-	if fi, err := os.Stat(other.Dir); err != nil || fi.Mode().Perm() != 0o755 {
-		t.Errorf("the other repository's directory is %v, %v", fi.Mode(), err)
+	if err := r.DeleteBranch(ctx, w.Branch); err != nil {
+		t.Errorf("a checkout that is gone holds its branch: %v", err)
 	}
 }
 
@@ -124,6 +215,7 @@ func TestAdvanceLeavesNothingOfADiscardedReview(t *testing.T) {
 		"files its own rules hid":     "echo '*.o' > .gitignore; echo x > left.o; mkdir -p d; echo '*.o' > d/.gitignore; echo x > d/left.o",
 		"rules within an ignored one": "echo d > .gitignore; mkdir d; echo '*.o' > d/.gitignore; echo x > d/left.o",
 		"the checkout deleted":        `d=$PWD; cd /; rm -rf "$d"`,
+		"its git directory deleted":   `echo x > left; rm -rf "$(git rev-parse --git-dir)"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRepo(t)
@@ -177,6 +269,57 @@ func TestCommitAllCommitsWhatGitCanAdd(t *testing.T) {
 	}
 	if got := gitOut(t, r.Dir, "show", "--format=", "--name-only", w.Branch); got != "a.txt\nz.txt" {
 		t.Errorf("the commit holds %q, want a.txt and z.txt", got)
+	}
+}
+
+// The second try, for what git can add, may find nothing in its way any more.
+func TestCommitAllAfterAnAddThatFailedOnce(t *testing.T) {
+	r := newRepo(t)
+	w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "a\n", w.Dir, "a.txt")
+	fakeGit(t, `case " $* " in *" --ignore-errors "*) ;; *" add "*) echo "fatal: busy" >&2; exit 128 ;; esac`)
+	if changed, err := w.CommitAll(t.Context(), "fix: edit"); err != nil || !changed {
+		t.Errorf("CommitAll = %v, %v", changed, err)
+	}
+}
+
+// Git adds a repository inside the checkout as the id of its commit: a commit
+// of that lands a submodule nobody can check out and loses the files.
+func TestCommitAllLeavesOutARepositoryInTheCheckout(t *testing.T) {
+	r := newRepo(t)
+	w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nest := func(name string) {
+		t.Helper()
+		shIn(t, w.Dir, "git init -q '"+name+"'; cd '"+name+"'; echo x > x.txt; git add x.txt; git -c user.name=t -c user.email=t@example.com commit -qm own")
+	}
+	nest("ne[s]ted")
+	if changed, err := w.CommitAll(t.Context(), "fix: edit"); changed || err == nil || !strings.Contains(err.Error(), "ne[s]ted") {
+		t.Errorf("CommitAll = %v, %v, want no commit and an error that names the repository", changed, err)
+	}
+	shIn(t, w.Dir, "echo a > a.txt")
+	if changed, err := w.CommitAll(t.Context(), "fix: edit"); !changed || err == nil || !strings.Contains(err.Error(), "ne[s]ted") {
+		t.Errorf("CommitAll = %v, %v, want a commit and an error that names the repository", changed, err)
+	}
+	if got := gitOut(t, r.Dir, "show", "--format=", "--name-only", w.Branch); got != "a.txt" {
+		t.Errorf("the commit holds %q, want a.txt", got)
+	}
+
+	if err := os.RemoveAll(filepath.Join(w.Dir, "ne[s]ted")); err != nil {
+		t.Fatal(err)
+	}
+	nest("sub")
+	shIn(t, w.Dir, "git config -f .gitmodules submodule.lib.path sub")
+	if changed, err := w.CommitAll(t.Context(), "feat: add a submodule"); !changed || err != nil {
+		t.Errorf("CommitAll = %v, %v, want the submodule committed", changed, err)
+	}
+	if got := gitOut(t, r.Dir, "ls-tree", w.Branch, "sub"); !strings.HasPrefix(got, "160000 commit ") {
+		t.Errorf("the commit holds %q, want a submodule", got)
 	}
 }
 

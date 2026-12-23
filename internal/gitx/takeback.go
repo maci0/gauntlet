@@ -86,7 +86,7 @@ func (r *Repo) takeBack(ctx context.Context, ref string, start time.Time) error 
 		}
 	}
 	if len(left) > 0 {
-		return fmt.Errorf("part of it is left in the checkout: %s", firstNames(left))
+		return fmt.Errorf("part of it is left in the checkout: %s", nameList(left))
 	}
 	return nil
 }

@@ -85,6 +85,14 @@ func TestWebPage(t *testing.T) {
 		webRun.publishMeta()
 		webRun.finishing = false
 	})
+	webRun.stopping = true
+	step("stopping", webRun.publishMeta)
+	step("open late, stopping", late)
+	webRun.stopping = false
+	step("narration", events(
+		runner.Event{Kind: runner.EvLog, Dir: "/repo", Lane: 1, Text: "Running doc-review with claude"},
+		runner.Event{Kind: runner.EvLog, Dir: "/repo", Lane: 1, Text: "MERGE CONFLICT: doc-review kept on branch review/doc (a.go)"},
+	))
 	step("usage", events(usage))
 	step("more usage", events(moreUsage))
 	step("last ends", events(lastEnd))
@@ -126,6 +134,25 @@ func TestWebPage(t *testing.T) {
 		webRun.finish(1, "", now)
 	})
 	step("open late, unmerged", late)
+	conflict := runner.Event{Kind: runner.EvStepStart, Dir: "/repo", Text: "conflict", Review: "doc-review", Agent: "codex", Lane: 1}
+	commit := runner.Event{Kind: runner.EvStepStart, Dir: "/repo", Text: "commit", Agent: "claude"}
+	step("resolving", func() {
+		webRun.start([]string{"--once", "--jobs=2"}, runner.NewPauseGate(), now)
+		events(
+			runner.Event{Kind: runner.EvRunStart, Dir: "/repo", Total: 2, Agents: []string{"claude", "codex"}},
+			onLane(runner.EvReviewStart, 1), firstEnd, conflict,
+		)()
+	})
+	now = now.Add(2 * time.Minute)
+	step("open late, resolving", late)
+	conflict.Kind = runner.EvStepEnd
+	step("resolved", events(conflict))
+	step("committing", events(commit))
+	step("committed", events(runner.Event{Kind: runner.EvCommit, Dir: "/repo", Agent: "claude", Text: "commit", Status: runner.StatusOK}))
+	step("open late, committed", func() {
+		late()
+		webRun.finish(0, "", now)
+	})
 
 	dir := t.TempDir()
 	script, err := json.Marshal(frames)

@@ -537,6 +537,71 @@ func TestCommitScopeCoversUnrelatedEdits(t *testing.T) {
 	}
 }
 
+// What git merged by itself needs no scan, and a scan of it can only refuse: a
+// symlink is not opened, and a file about conflict markers holds one.
+func TestCommitScopeLeavesOutWhatGitMerged(t *testing.T) {
+	r := newRepo(t)
+	ctx := t.Context()
+	write := func(w *Worktree, name, body string) {
+		t.Helper()
+		path := filepath.Join(w.Dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(body), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	var cut []*Worktree
+	for _, tag := range []string{"ours", "theirs"} {
+		w, err := r.AddWorktree(ctx, "a-review", tag, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = w.Remove(context.WithoutCancel(ctx)) }()
+		write(w, "main.go", "package "+tag+"\n")
+		if tag == "theirs" {
+			write(w, "markers.md", "<<<<<<< opens a conflict\n")
+			write(w, "edited.md", "merged\n")
+			if err := os.Symlink("markers.md", filepath.Join(w.Dir, "link.md")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := w.CommitAll(ctx, tag); err != nil {
+			t.Fatal(err)
+		}
+		cut = append(cut, w)
+	}
+	ours, theirs := cut[0], cut[1]
+	if paths, err := ours.SquashIn(ctx, theirs.Branch); err != nil || !slices.Equal(paths, []string{"main.go"}) {
+		t.Fatalf("SquashIn = %q, %v, want a conflict in main.go", paths, err)
+	}
+	write(ours, "main.go", "package both\n")
+	write(ours, "edited.md", "merged, then edited\n")
+	write(ours, "sub/deep/new.go", "package deep\n")
+
+	scope, err := ours.CommitScope(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(scope)
+	if want := []string{"edited.md", "main.go", "sub/deep/new.go"}; !slices.Equal(scope, want) {
+		t.Errorf("CommitScope = %q, want what the resolver wrote, %q", scope, want)
+	}
+	if left, err := ours.Unresolved(ctx, scope); err != nil || len(left) > 0 {
+		t.Errorf("Unresolved = %q, %v, want a resolution", left, err)
+	}
+
+	// Staging a marker does not hide it.
+	write(ours, "edited.md", "<<<<<<< left\n")
+	gitIn(t, ours.Dir, "add", "edited.md")
+	scope, err = ours.CommitScope(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, err := ours.Unresolved(ctx, scope); err != nil || !slices.Equal(left, []string{"edited.md"}) {
+		t.Errorf("Unresolved = %q, %v, want the staged marker", left, err)
+	}
+}
+
 // A path that cannot be read proves nothing either way. Silently reading it
 // as "resolved" is how markers reach history behind a permissions problem, so
 // the scan must fail instead and the caller must keep the branch.
@@ -837,7 +902,7 @@ func TestRemovePrunedMetadataConverges(t *testing.T) {
 	if err := os.Rename(dir, tmpDir); err != nil {
 		t.Fatal(err)
 	}
-	r.PruneWorktrees(ctx)
+	r.forgetGone()
 	if err := os.Rename(tmpDir, dir); err != nil {
 		t.Fatal(err)
 	}

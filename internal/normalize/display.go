@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -293,7 +294,10 @@ func RedactHome(s string) string {
 	for ; i >= 0; i = strings.Index(s, home) {
 		b.WriteString(s[:i])
 		s = s[i+len(home):]
-		if s != "" && (isWordByte(s[0]) || s[0] == '-' || s[0] == '.' || s[0] >= utf8.RuneSelf) {
+		// A dot or a dash belongs to the component only when more of it follows:
+		// a sentence may end in the path.
+		if r, size := utf8.DecodeRuneInString(strings.TrimLeft(s, ".-")); size > 0 &&
+			(r < utf8.RuneSelf && isWordByte(byte(r)) || r >= utf8.RuneSelf && !unicode.IsPunct(r) && !unicode.IsSpace(r)) {
 			b.WriteString(home)
 		} else {
 			b.WriteByte('~')
