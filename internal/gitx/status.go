@@ -186,6 +186,22 @@ func exitsWith(err error, code int) bool {
 	return ok && ee.ExitCode() == code
 }
 
+// staged names what the index holds beyond HEAD, a path added with git add -N
+// included, and is empty when that is nothing.
+func (r *Repo) staged(ctx context.Context) (string, error) {
+	out, err := r.run(ctx, gitNormal, "diff", "--cached", "--name-only", "--no-renames",
+		"--ignore-submodules=none", "--ita-visible-in-index")
+	if err != nil {
+		return "", fmt.Errorf("cannot read what is staged: %w", err)
+	}
+	const limit = 3
+	names := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if more := len(names) - limit; more > 0 {
+		names = append(names[:limit], fmt.Sprintf("and %d more", more))
+	}
+	return strings.Join(names, ", "), nil
+}
+
 // nothingStaged reads the index and reports whether it holds no change.
 // diff --cached --quiet exits 1 when something is staged and 0 when nothing
 // is; any other outcome means the answer was not read off healthy plumbing,

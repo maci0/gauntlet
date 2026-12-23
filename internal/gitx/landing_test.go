@@ -268,6 +268,99 @@ func TestMergeKeepsTheUsersEdits(t *testing.T) {
 	}
 }
 
+// stagings are the ways a checkout with a tracked file b can hold something
+// staged that no landing put there.
+var stagings = map[string]func(t *testing.T, dir string){
+	"an edit":     func(t *testing.T, dir string) { put(t, "mine\n", dir, "b"); gitIn(t, dir, "add", "b") },
+	"a deletion":  func(t *testing.T, dir string) { gitIn(t, dir, "rm", "-q", "b") },
+	"a rename":    func(t *testing.T, dir string) { gitIn(t, dir, "mv", "b", "bb") },
+	"untracking":  func(t *testing.T, dir string) { gitIn(t, dir, "rm", "-q", "--cached", "b") },
+	"an intent":   func(t *testing.T, dir string) { put(t, "mine\n", dir, "bb"); gitIn(t, dir, "add", "-N", "bb") },
+	"a file mode": func(t *testing.T, dir string) { gitIn(t, dir, "update-index", "--chmod=+x", "b") },
+}
+
+// stagingRepo is a repository on main with a tracked file b, and a branch review
+// one commit ahead of it.
+func stagingRepo(t *testing.T) *Repo {
+	t.Helper()
+	r := newRepo(t)
+	put(t, "b\n", r.Dir, "b")
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "b")
+	gitIn(t, r.Dir, "switch", "-qc", "review")
+	put(t, "x\n", r.Dir, "review.txt")
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "review")
+	gitIn(t, r.Dir, "switch", "-q", "main")
+	return r
+}
+
+// The commit of a landing takes the whole index and a failed one resets it, so
+// what the user has staged keeps every landing out, whether or not HEAD has
+// moved past the branch's base.
+func TestMergeRefusesOverStagedChanges(t *testing.T) {
+	for name, stage := range stagings {
+		for _, at := range []string{"at the base", "past the base", "without an identity"} {
+			t.Run(name+", "+at, func(t *testing.T) {
+				r := stagingRepo(t)
+				switch at {
+				case "past the base":
+					gitIn(t, r.Dir, "commit", "-q", "--allow-empty", "-m", "moved")
+				case "without an identity":
+					gitIn(t, r.Dir, "config", "user.name", "")
+				}
+				stage(t, r.Dir)
+				state := func() string {
+					return gitOut(t, r.Dir, "rev-parse", "HEAD") + "\n" +
+						gitOut(t, r.Dir, "status", "--porcelain") + "\n" + gitOut(t, r.Dir, "ls-files", "-s")
+				}
+				before := state()
+				mr := r.Merge(context.Background(), "review", "land")
+				if mr.Merged || mr.Conflict || !strings.Contains(mr.Detail, "staged changes in the checkout are in the way") ||
+					!strings.Contains(mr.Detail, ": b") {
+					t.Errorf("Merge = %+v, want a refusal that names the path", mr)
+				}
+				if got := state(); got != before {
+					t.Errorf("the checkout is\n%s\nwas\n%s", got, before)
+				}
+			})
+		}
+	}
+}
+
+// The other two ways a landing moves the user's checkout commit nothing of the
+// index and leave it as it is.
+func TestFastForwardAndPullKeepStagedChanges(t *testing.T) {
+	ctx := context.Background()
+	for name, stage := range stagings {
+		t.Run(name, func(t *testing.T) {
+			r := stagingRepo(t)
+			stage(t, r.Dir)
+			staged := func() string {
+				return gitOut(t, r.Dir, "diff", "--cached", "--raw", "--ita-visible-in-index") + "\n" +
+					gitOut(t, r.Dir, "status", "--porcelain")
+			}
+			before := staged()
+			if err := r.FastForward(ctx, gitOut(t, r.Dir, "rev-parse", "review")); err != nil {
+				t.Fatal(err)
+			}
+			if got := staged(); got != before {
+				t.Errorf("after the fast-forward\n%s\nis staged, was\n%s", got, before)
+			}
+			origin := t.TempDir()
+			gitIn(t, origin, "init", "-q", "--bare", "-b", "main")
+			gitIn(t, r.Dir, "remote", "add", "origin", origin)
+			gitIn(t, r.Dir, "push", "-qu", "origin", "main")
+			if err := r.PullRebase(ctx); err == nil {
+				t.Error("PullRebase ran over staged changes")
+			}
+			if got := staged(); got != before {
+				t.Errorf("after the pull\n%s\nis staged, was\n%s", got, before)
+			}
+		})
+	}
+}
+
 // A merge the user has not concluded is not a landing's to abort.
 func TestMergeLeavesTheUsersOwnMergeOpen(t *testing.T) {
 	r := landingRepo(t)

@@ -668,6 +668,41 @@ func pinnedGOROOT(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
+// Every target reads the Makefile, so what it asks of go while reading must not
+// fetch a toolchain newer than the installed one, which is what go does when
+// GOTOOLCHAIN is not set: make before 4.4 exports nothing to a $(shell).
+func TestMakefileProbesFetchNoToolchain(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	fake := filepath.Join(dir, "go")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho \"$GOTOOLCHAIN $*\" >> '"+calls+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "make", "help", "GO="+fake)
+	cmd.Dir = moduleRoot(t)
+	for _, kv := range os.Environ() {
+		switch key, _, _ := strings.Cut(kv, "="); key {
+		case "GOTOOLCHAIN", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES":
+		default:
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make help: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(got)) {
+		if !strings.HasPrefix(line, "local env ") {
+			t.Errorf("a probe ran go as %q, want GOTOOLCHAIN=local", strings.TrimSpace(line))
+		}
+	}
+}
+
 func TestMakefileFmtWithSpacedToolchainPath(t *testing.T) {
 	dir := t.TempDir()
 	formatter := filepath.Join(dir, "go fmt")
