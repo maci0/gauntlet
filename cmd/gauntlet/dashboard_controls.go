@@ -193,10 +193,7 @@ func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, l
 		}
 		settings[limit.name] = strconv.FormatInt(int64(limit.duration/time.Second), 10) + "s"
 	}
-	args, err := dashboardArgs(argv, settings, saving)
-	if err != nil {
-		return dashboardPreset{}, err
-	}
+	args := dashboardArgs(argv, settings, saving)
 	for _, value := range append([]string{cwd}, args...) {
 		if !safePresetText(value) {
 			return dashboardPreset{}, errors.New("the command contains credentials or characters that cannot be exported safely")
@@ -226,7 +223,7 @@ func validateDashboardAgent(label string, bin map[string]string) error {
 	return nil
 }
 
-func dashboardArgs(argv []string, settings map[string]string, saving bool) ([]string, error) {
+func dashboardArgs(argv []string, settings map[string]string, saving bool) []string {
 	fs := schemaFlagSet()
 	_, flags := peelSubcommand(fs, argv)
 	flags = expandAttachedValues(fs, flags)
@@ -264,7 +261,7 @@ func dashboardArgs(argv []string, settings map[string]string, saving bool) ([]st
 			args = append(args, "--"+name+"="+value)
 		}
 	}
-	return args, nil
+	return args
 }
 
 func validateDashboardArgs(args []string) error {
