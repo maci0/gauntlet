@@ -492,9 +492,7 @@ func (r *Runner) Run(ctx context.Context) {
 		r.controlJournal.progress.Wait()
 		r.bus.Publish(Event{Kind: EvRunEnd, Dir: r.cfg.Dir, Loop: r.Loops()})
 	}()
-	if r.cfg.StackedPRs {
-		defer r.cleanWorktreeRoot()
-	}
+	defer r.cleanWorktreeRoot()
 	if r.cfg.JobsTarget != "" {
 		defer func() {
 			if err := r.repo.AttachJobsTarget(context.WithoutCancel(ctx), r.cfg.JobsTarget); err != nil {
