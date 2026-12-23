@@ -226,6 +226,41 @@ func TestPRBodyNeutralizesInlineMarkup(t *testing.T) {
 	}
 }
 
+// GitHub acts on more than Markdown's own delimiters, and on some of it after
+// the backslash is gone. Every result here was rendered by GitHub's Markdown
+// API: each comes back as its input, with no link, mention, reference or markup.
+func TestPRBodyProseRendersAsItsInput(t *testing.T) {
+	const z = "\u200b"
+	for _, tc := range []struct{ in, want string }{
+		{"_x_ and __y__ in snake_case", `\_x\_ and \_\_y\_\_ in snake\_case`},
+		{"~~gone~~ and ~gone~", `\~\~gone\~\~ and \~gone\~`},
+		{"see https://example.com/a and FTP://example.com", `see https\://example.com/a and FTP\://example.com`},
+		{"see www.example.com", `see www\.example.com`},
+		{"thanks @octocat, @github/docs", "thanks @" + z + "octocat, @" + z + "github/docs"},
+		{"mail mailto:foo@example.com", "mail mailto:foo@" + z + "example.com"},
+		{"fixes #1, GH-1, gh-1 and octocat/Hello-World#1", "fixes #" + z + "1, GH-" + z + "1, gh-" + z + "1 and octocat/Hello-World#" + z + "1"},
+		{"closes https://github.com/octocat/Hello-World/pull/1", `closes https\://github.com/octocat/Hello-World/pull/` + z + "1"},
+		{"&#64;octocat &lt; &copy;", "&amp;#" + z + "64;octocat &amp;lt; &amp;copy;"},
+		{"$x$ and $$x$$ at $5", z + "$x" + z + "$ and " + z + "$" + z + "$x" + z + "$" + z + "$ at " + z + "$5"},
+		{`a\_b_ and \@octocat`, `a\\\_b\_ and \\@` + z + "octocat"},
+		{"# not a heading", `\# not a heading`},
+		{"- not an item", `\- not an item`},
+		{"+ not an item", `\+ not an item`},
+		{"1. not an item", `1\. not an item`},
+		{"2) not an item", `2\) not an item`},
+		{"~~~ not a fence", `\~\~\~ not a fence`},
+		{"C# in high-level code, 3.5 times", "C# in high-level code, 3.5 times"},
+	} {
+		if got := mdText(tc.in, prBodyTitleMax); got != tc.want {
+			t.Errorf("mdText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	// The cap counts what the reader sees, and never leaves half an escape.
+	if got, want := mdText("<<<<", 2), "&lt;&lt;…"; got != want {
+		t.Errorf("a cut text = %q, want %q", got, want)
+	}
+}
+
 // A backtick in prose opens a code span that runs to the next backtick, so an
 // unpaired one in an agent's note swallows every following word of the
 // paragraph. The replacement belongs in the flattening rather than at one

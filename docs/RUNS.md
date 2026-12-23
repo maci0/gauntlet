@@ -174,7 +174,8 @@ leave a gap in the numbering. No body names the agent that wrote the change or
 the pass it came from, for the same reason commit subjects do not. Every value
 read out of the reviewed repository -- an agent's subject, a note, a prompt's
 summary, a path -- is flattened to one line and length-bounded before it becomes
-Markdown, and the whole body is capped.
+Markdown, and shows as the text it is: no link, mention, issue reference, or
+formatting in it takes effect. The whole body is capped.
 
 Every check runs before any agent starts, the `--suggest` agent included.
 When the original checkout has tracked or untracked changes, gauntlet names
