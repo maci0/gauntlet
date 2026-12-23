@@ -134,8 +134,8 @@ func TestStatsCountersSaturateAtMaxInt(t *testing.T) {
 		t.Errorf("CommitFails = %d, want %d", got, math.MaxInt)
 	}
 	c := Counts{Fail: math.MaxInt, OK: math.MaxInt}
-	c.tally(StatusFail)
-	c.tally(StatusOK)
+	c.tally(Result{Status: StatusFail})
+	c.tally(Result{Status: StatusOK})
 	if c.Fail != math.MaxInt || c.OK != math.MaxInt {
 		t.Errorf("tally at MaxInt gave %+v, want both buckets held", c)
 	}

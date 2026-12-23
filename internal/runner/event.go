@@ -68,6 +68,12 @@ func (s Status) Failed() bool {
 	return true
 }
 
+// NeverStarted reports whether ev ends a review that a stop reached before its
+// agent launched. The journal keeps the ending, but nothing ran.
+func (ev Event) NeverStarted() bool {
+	return ev.Kind == EvReviewEnd && ev.Status == StatusInterrupted && ev.PromptSHA == ""
+}
+
 // Event is one thing that happened during a run. It is both the TUI's input
 // and one line of the JSONL journal, so fields stay flat and omitempty.
 type Event struct {

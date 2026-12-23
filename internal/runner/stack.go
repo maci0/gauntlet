@@ -984,7 +984,7 @@ func (r *Runner) recordStackFailure(ctx context.Context, loop int, q queued, bra
 	// it a failure inflates the failure count on a Ctrl-C and publishes a
 	// pull_request failure for a layer nobody attempted.
 	if ctx.Err() != nil {
-		res.Status = StatusInterrupted
+		res.Status, res.unstarted = StatusInterrupted, true
 	}
 	r.publishReviewEnd(res, loop, noLane, "", "", 1)
 	if res.Status == StatusFail {

@@ -49,9 +49,9 @@ type Result struct {
 	// carried so review_end closes the same span instead of the consumer
 	// re-deriving it from a key that collides across retries.
 	SpanID string
-	// unstarted marks a review a stop reached before its first launch. It
-	// has no result: nothing was published, and the caller puts it back on
-	// the queue the stop hands over, drops, or records as interrupted.
+	// unstarted marks a review a stop reached before its first launch. From
+	// runReview it is no result: nothing was published, and the caller puts
+	// it back on the queue the stop hands over, drops, or records.
 	unstarted bool
 	// tallied marks tokens already in the run tally: an attempt's join it when
 	// its launch ends, whether or not its result is the one recorded.
@@ -309,7 +309,7 @@ func (s *Stats) fold(r Result) {
 	if r.Status == "" {
 		return
 	}
-	s.counts.tally(r.Status)
+	s.counts.tally(r)
 	if s.byReview == nil {
 		s.byReview = make(map[string]reviewSummary)
 	}
@@ -330,7 +330,7 @@ func (s *Stats) fold(r Result) {
 		a = &AgentSummary{Label: label}
 		s.byAgent[label] = a
 	}
-	a.Counts.tally(r.Status)
+	a.Counts.tally(r)
 	addBounded(&a.Tokens, r.Tokens)
 	addBounded(&a.Thinking, r.Thinking)
 	if r.Elapsed > 0 {
@@ -522,6 +522,9 @@ func byReviewName() func(a, b Result) int {
 // Counts tallies results by status.
 type Counts struct {
 	OK, Fail, Timeout, Skipped, Interrupted, Conflict int
+	// NotStarted is how many of Interrupted never launched, as
+	// Event.NeverStarted tells them.
+	NotStarted int
 	// Other counts results whose status this build does not recognize. A
 	// hot reload continues the same run from a handoff the predecessor
 	// wrote, so a status a newer build named reaches an older one, and a
@@ -532,11 +535,11 @@ type Counts struct {
 	Other int
 }
 
-func (c *Counts) tally(s Status) {
+func (c *Counts) tally(r Result) {
 	// Saturating, like Add: a bucket Seed or Add has already held at
 	// MaxInt from a handoff must not wrap negative on the next result,
 	// or the largest run would report fewer failures than it ran.
-	switch s {
+	switch r.Status {
 	case StatusOK:
 		addSaturating(&c.OK, 1)
 	case StatusFail:
@@ -547,6 +550,9 @@ func (c *Counts) tally(s Status) {
 		addSaturating(&c.Skipped, 1)
 	case StatusInterrupted:
 		addSaturating(&c.Interrupted, 1)
+		if r.unstarted {
+			addSaturating(&c.NotStarted, 1)
+		}
 	case StatusConflict:
 		addSaturating(&c.Conflict, 1)
 	default:
@@ -565,6 +571,7 @@ func (c *Counts) Add(o Counts) {
 	addSaturating(&c.Timeout, o.Timeout)
 	addSaturating(&c.Skipped, o.Skipped)
 	addSaturating(&c.Interrupted, o.Interrupted)
+	addSaturating(&c.NotStarted, o.NotStarted)
 	addSaturating(&c.Conflict, o.Conflict)
 	addSaturating(&c.Other, o.Other)
 }
