@@ -37,16 +37,14 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 			"Run gauntlet once per directory instead.", len(opts.resolvedDirs)))
 	}
 	if ui.NoTUI() {
-		fmt.Fprintln(os.Stderr, "pick was asked for, but GAUNTLET_TUI turns the alt-screen launcher off: a screen reader cannot navigate its repainted grid. Compose the run with flags instead (see gauntlet --help), or unset GAUNTLET_TUI.")
 		noteExit("tty_required", "pick refused: GAUNTLET_TUI is set",
 			"Compose the run with flags, or unset GAUNTLET_TUI.")
-		return exitUsage
+		return failExit("tty_required", "pick was asked for, but GAUNTLET_TUI turns the alt-screen launcher off: a screen reader cannot navigate its repainted grid. Compose the run with flags instead (see gauntlet --help), or unset GAUNTLET_TUI.")
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		fmt.Fprintln(os.Stderr, "pick needs a terminal on stdin and stdout")
-		noteExit("tty_required", "pick needs a terminal on stdin and stdout",
-			"Run gauntlet with flags instead of pick.")
-		return exitUsage
+		const msg = "pick needs a terminal on stdin and stdout"
+		noteExit("tty_required", msg, "Run gauntlet with flags instead of pick.")
+		return failExit("tty_required", msg)
 	}
 	dir := opts.resolvedDirs[0]
 

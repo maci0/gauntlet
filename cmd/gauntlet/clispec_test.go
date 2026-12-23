@@ -1439,3 +1439,20 @@ func asInt(v any) (int, bool) {
 	}
 	return int(n), true
 }
+
+// A failure can quote git, a file name in the reviewed tree, or a remote
+// answer, and the line goes to the operator's terminal: escapes and bidi
+// overrides are dropped, line breaks stay.
+func TestFailExitPrintsNoTerminalControls(t *testing.T) {
+	resetExit()
+	defer resetExit()
+	code, errs := captureStderrFor(t, func() int {
+		return failExit("failed", "cannot read a\ncannot read \x1b]52;c;aGk=\x07b\u202ec")
+	})
+	if code != exitFail {
+		t.Errorf("exit code = %d, want %d", code, exitFail)
+	}
+	if errs != "cannot read a\ncannot read bc\n" {
+		t.Errorf("stderr = %q, want the text without its control and format characters", errs)
+	}
+}

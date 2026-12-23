@@ -379,9 +379,7 @@ func run(argv []string) (code int) {
 			noteExit(cmp.Or(pe.kind, "usage"), pe.Error(), pe.hint)
 			return exitUsage
 		}
-		fmt.Fprintln(os.Stderr, err)
-		noteExit("usage", err.Error(), "")
-		return exitUsage
+		return failExit("usage", err.Error())
 	}
 	if opts.presetArgv != nil {
 		argv = opts.presetArgv
@@ -431,9 +429,7 @@ func run(argv []string) (code int) {
 	if opts.logFile != "" {
 		f, err := openLogFile(opts.logFile)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			noteExit("usage", err.Error(), "")
-			return exitUsage
+			return failExit("usage", err.Error())
 		}
 		defer func() {
 			// Record the log before closing it: a run's --log file is the
@@ -658,13 +654,11 @@ func run(argv []string) (code int) {
 			lockPath := runner.LockPath(d.dir)
 			lock, err := runner.Acquire(lockPath)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
+				kind := "failed"
 				if errors.Is(err, runner.ErrLocked) {
-					noteExit("locked", err.Error(), "")
-					return exitLocked
+					kind = "locked"
 				}
-				noteExit("failed", err.Error(), "")
-				return exitFail
+				return failExit(kind, err.Error())
 			}
 			d.lock = lock
 			ownArtifacts[gitx.RealPath(lockPath)] = true
@@ -702,13 +696,10 @@ func run(argv []string) (code int) {
 				return exitInterrupted
 			}
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
 				if errors.Is(err, errStackConfirm) {
 					noteExit("confirmation_required", err.Error(), "Pass --yes or --yolo.")
-				} else {
-					noteExit("usage", err.Error(), "")
 				}
-				return exitUsage
+				return failExit("usage", err.Error())
 			}
 		}
 	}

@@ -94,9 +94,11 @@ func lastFailExit() string {
 // failExit prints msg to stderr and records it as the JSON error of kind.
 // Text mode still ends in the prose; JSON appends the same sentence as the
 // last line of stderr instead of a generic "command failed" that names a
-// different failure than the line above it.
+// different failure than the line above it. msg can quote git, a reviewed tree,
+// or a remote answer, so the terminal gets it sanitized. A kind already noted,
+// which may carry a hint, keeps the envelope.
 func failExit(kind, msg string) int {
-	fmt.Fprintln(os.Stderr, msg)
+	fmt.Fprintln(os.Stderr, normalize.Document(msg))
 	exitMu.Lock()
 	exitState.lastWrite = msg
 	exitMu.Unlock()
@@ -647,9 +649,8 @@ func cmdSchema(out io.Writer, filter []string) int {
 		if len(kept) == 0 {
 			msg := fmt.Sprintf("no such command: %q%s (see: gauntlet schema)",
 				filter[0], closestHint(filter[0], commandNames))
-			fmt.Fprintln(os.Stderr, msg)
 			noteExit("usage", msg, "Run gauntlet schema with no path to list every command.")
-			return exitUsage
+			return failExit("usage", msg)
 		}
 		doc.Commands = kept
 	}

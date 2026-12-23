@@ -648,9 +648,7 @@ func (cs runsColumns) joinLine(cell func(int) string) string {
 		}
 		b.WriteString(cell(i))
 	}
-	// The last column's padding is the only trailing space a joined
-	// line can carry; strip it as trimRunsGap did, including when the
-	// last cell is empty and the line ends in the gap itself.
+	// The last column's padding, and the gap before an empty last cell.
 	return strings.TrimRight(b.String(), " ")
 }
 
