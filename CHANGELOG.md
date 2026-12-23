@@ -77,6 +77,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A review that conflicts or is refused while it lands during a `--jobs` run no
   longer discards edits you made in the checkout meanwhile, or a merge of your
   own that is still open.
+- The first review of a `--jobs` run to land no longer commits what you staged
+  meanwhile as its own. A landing over staged changes is refused by name and
+  keeps its branch.
 - Reviews land, and their branches are kept until they have, under
   `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
   `core.ignoreStat`, and `commit.cleanup=strip`, which could drop a review's
