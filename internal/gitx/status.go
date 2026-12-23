@@ -194,12 +194,16 @@ func (r *Repo) staged(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot read what is staged: %w", err)
 	}
+	return firstNames(strings.Split(strings.TrimSpace(string(out)), "\n")), nil
+}
+
+// firstNames lists a few of the paths and counts the rest.
+func firstNames(names []string) string {
 	const limit = 3
-	names := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if more := len(names) - limit; more > 0 {
-		names = append(names[:limit], fmt.Sprintf("and %d more", more))
+		names = append(names[:limit:limit], fmt.Sprintf("and %d more", more))
 	}
-	return strings.Join(names, ", "), nil
+	return strings.Join(names, ", ")
 }
 
 // nothingStaged reads the index and reports whether it holds no change.

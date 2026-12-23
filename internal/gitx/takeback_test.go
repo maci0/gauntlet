@@ -1,0 +1,178 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package gitx
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// brokenLanding is a checkout whose directory shut refuses writes, and a branch
+// review that changes a file in it among others.
+func brokenLanding(t *testing.T, moved bool) *Repo {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	r := newRepo(t)
+	commit := func(message string) {
+		t.Helper()
+		gitIn(t, r.Dir, "add", "-A")
+		gitIn(t, r.Dir, "commit", "-qm", message)
+	}
+	for _, name := range []string{"changed.txt", "deleted.txt", "sub/deleted.txt", "file-to-dir", "dir-to-file/x", "shut/x", "other.txt"} {
+		put(t, "old "+name+"\n", r.Dir, name)
+	}
+	if err := os.Symlink("old", filepath.Join(r.Dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	commit("files")
+	gitIn(t, r.Dir, "switch", "-qc", "review")
+	gitIn(t, r.Dir, "rm", "-rq", "deleted.txt", "sub", "file-to-dir", "dir-to-file", "link")
+	for _, name := range []string{"changed.txt", "file-to-dir/x", "dir-to-file", "new/deep/x", "shut/new.txt", "zz.txt"} {
+		put(t, "new "+name+"\n", r.Dir, name)
+	}
+	if err := os.Symlink("new", filepath.Join(r.Dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	commit("review")
+	gitIn(t, r.Dir, "switch", "-q", "main")
+	if moved {
+		put(t, "x\n", r.Dir, "moved.txt")
+		commit("moved")
+	}
+	shut := filepath.Join(r.Dir, "shut")
+	if err := os.Chmod(shut, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shut, 0o755) })
+	return r
+}
+
+// entries lists every file and directory of the checkout with what it holds.
+func entries(t *testing.T, dir string) []string {
+	t.Helper()
+	var list []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == ".git" {
+			return fs.SkipDir
+		}
+		line := strings.TrimPrefix(p, dir)
+		switch d.Type() {
+		case 0:
+			line += ": " + readFile(t, p)
+		case fs.ModeSymlink:
+			link, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			line += " -> " + link
+		}
+		list = append(list, line)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
+
+// A merge git gives up on halfway leaves nothing of the review in the user's
+// checkout, where the next commit would take it. The user's files stay.
+func TestMergeGivenUpLeavesTheCheckoutAsItWas(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		name := map[bool]string{false: "fast-forward", true: "merge"}[moved]
+		t.Run(name, func(t *testing.T) {
+			r := brokenLanding(t, moved)
+			put(t, "mine\n", r.Dir, "mine.txt")
+			put(t, "edited\n", r.Dir, "other.txt")
+			before, status := entries(t, r.Dir), gitOut(t, r.Dir, "status", "--porcelain")
+
+			mr := r.Merge(t.Context(), "review", "land")
+			if mr.Merged || mr.Conflict || !strings.Contains(mr.Detail, "shut/new.txt") || strings.Contains(mr.Detail, "left") {
+				t.Errorf("Merge = %+v, want a failure over shut/new.txt with nothing left", mr)
+			}
+			if got := entries(t, r.Dir); !slices.Equal(got, before) {
+				t.Errorf("the checkout holds\n%q\nwant\n%q", got, before)
+			}
+			if got := gitOut(t, r.Dir, "status", "--porcelain"); got != status {
+				t.Errorf("status is %q, was %q", got, status)
+			}
+			if err := os.Chmod(filepath.Join(r.Dir, "shut"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if mr := r.Merge(t.Context(), "review", "land"); !mr.Merged {
+				t.Errorf("the next merge = %+v", mr)
+			}
+		})
+	}
+	t.Run("upstream", func(t *testing.T) {
+		r := brokenLanding(t, false)
+		before := entries(t, r.Dir)
+		if err := r.FastForward(t.Context(), "review"); err == nil {
+			t.Fatal("FastForward succeeded")
+		}
+		if got := entries(t, r.Dir); !slices.Equal(got, before) {
+			t.Errorf("the checkout holds\n%q\nwant\n%q", got, before)
+		}
+	})
+}
+
+// What was in the way of a merge git refused is the user's, however much it
+// looks like the review's.
+func TestRefusedMergeTakesNothingBack(t *testing.T) {
+	for name, block := range map[string]func(t *testing.T, dir string){
+		"the same new file": func(t *testing.T, dir string) { put(t, "new zz.txt\n", dir, "zz.txt") },
+		"an empty new file": func(t *testing.T, dir string) { put(t, "", dir, "zz.txt") },
+		"an emptied file":   func(t *testing.T, dir string) { put(t, "", dir, "changed.txt") },
+		"a deletion beside an edit": func(t *testing.T, dir string) {
+			put(t, "edited\n", dir, "changed.txt")
+			if err := os.Remove(filepath.Join(dir, "sub", "deleted.txt")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := brokenLanding(t, false)
+			block(t, r.Dir)
+			before := entries(t, r.Dir)
+			// Past the lag mergeStart allows for.
+			time.Sleep(30 * time.Millisecond)
+			if mr := r.Merge(t.Context(), "review", "land"); mr.Merged || mr.Conflict {
+				t.Fatalf("Merge = %+v, want a refusal", mr)
+			}
+			if got := entries(t, r.Dir); !slices.Equal(got, before) {
+				t.Errorf("the checkout holds\n%q\nwant\n%q", got, before)
+			}
+		})
+	}
+}
+
+// A file that changed under the merge is left, and named.
+func TestTakeBackNamesWhatItLeaves(t *testing.T) {
+	r := brokenLanding(t, false)
+	start := mergeStart()
+	put(t, "new z", r.Dir, "zz.txt") // cut off
+	put(t, "someone else\n", r.Dir, "changed.txt")
+	err := r.takeBack(context.Background(), "review", start)
+	if err == nil || !strings.HasSuffix(err.Error(), "left in the checkout: changed.txt") {
+		t.Errorf("takeBack = %v, want changed.txt named alone", err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.Dir, "zz.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the cut-off zz.txt is still there: %v", err)
+	}
+	if got := readFile(t, filepath.Join(r.Dir, "changed.txt")); got != "someone else\n" {
+		t.Errorf("changed.txt holds %q", got)
+	}
+}
