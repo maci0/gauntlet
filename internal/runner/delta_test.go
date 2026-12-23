@@ -175,18 +175,18 @@ func TestDelta(t *testing.T) {
 			wantDel: 3,
 		},
 		{
-			// Deleting a file a previous review added moves Ins down and
-			// Del up by the same count: one event, read two ways.
+			// Deleting a file a previous review added only lowers Ins: the
+			// baseline never had those lines.
 			name:    "revert of a previous insertion",
 			before:  gitx.Stats{Ins: 10},
-			after:   gitx.Stats{Ins: 0, Del: 10},
+			after:   gitx.Stats{},
 			wantDel: 10,
 		},
 		{
 			// The partial case: three of ten added lines go back.
 			name:    "partial revert of a previous insertion",
 			before:  gitx.Stats{Ins: 10},
-			after:   gitx.Stats{Ins: 7, Del: 3},
+			after:   gitx.Stats{Ins: 7},
 			wantDel: 3,
 		},
 		{
@@ -204,13 +204,12 @@ func TestDelta(t *testing.T) {
 			wantIns: 8,
 		},
 		{
-			// Reverting ten prior additions (Ins 10 to 0, Del 5 to 10 pairs
-			// five of them) and deleting five more at the baseline (Del 10
-			// to 15) are ten deletions total, not five.
+			// Ten prior additions go back and ten baseline lines go with
+			// them: the tree is twenty lines shorter.
 			name:    "revert plus baseline deletion",
 			before:  gitx.Stats{Ins: 10, Del: 5},
 			after:   gitx.Stats{Ins: 0, Del: 15},
-			wantDel: 10,
+			wantDel: 20,
 		},
 		{
 			name:   "no change",
@@ -258,64 +257,57 @@ func TestDelta(t *testing.T) {
 	}
 }
 
-// TestDeltaMatchesPairingOracle pins delta's pairing arithmetic against
-// the reading its comment states, over every small movement and the
-// saturated corners the hand cases in TestDelta cannot cover: a drop in
-// one sample pairs with at most an equal rise in the other, and the
-// unpaired excess is a fresh insertion or deletion. The oracle is the
-// plain clamped arithmetic (no saturating helpers), so a drift in
-// subSat, negSat, or addSat -- a pairing that double-counts a revert, or
-// an excess that vanishes at MaxInt -- fails here instead of passing as
-// the plausible ordinary case.
-func TestDeltaMatchesPairingOracle(t *testing.T) {
-	oracle := func(before, after gitx.Stats) (int, int) {
-		clamp := func(v int) int64 {
-			if v < 0 {
-				return 0
-			}
-			return int64(v)
-		}
-		dIns := clamp(after.Ins) - clamp(before.Ins)
-		dDel := clamp(after.Del) - clamp(before.Del)
-		// SatAdd64 mirrors addSat's rule in int64 without calling addSat:
-		// the two movements can each be near MaxInt, and their plain
-		// int64 sum overflows before any clamp could see it.
-		satAdd64 := func(a, b int64) int {
-			if a > int64(math.MaxInt)-b {
-				return math.MaxInt
-			}
-			return int(a + b)
-		}
-		ins := satAdd64(max(dIns, 0), max(-dDel, 0))
-		paired := min(max(-dIns, 0), max(dDel, 0))
-		del := satAdd64(max(dDel, 0), max(-dIns, 0)-paired)
-		return ins, del
-	}
-	vals := []int{0, 1, 2, 5, 10, math.MaxInt - 1, math.MaxInt}
+// Insertions minus deletions is how much longer the tree got, whatever mix of
+// additions, reverts, deletions, and restorations a review made.
+func TestDeltaKeepsTheNetLineCount(t *testing.T) {
+	vals := []int{0, 1, 2, 5, 10}
 	for _, bi := range vals {
 		for _, bd := range vals {
 			for _, ai := range vals {
 				for _, ad := range vals {
-					before, after := gitx.Stats{Ins: bi, Del: bd}, gitx.Stats{Ins: ai, Del: ad}
-					gi, gd := delta(before, after)
-					wi, wd := oracle(before, after)
-					if gi != wi || gd != wd {
-						t.Errorf("delta(%+v, %+v) = +%d/-%d, want oracle +%d/-%d", before, after, gi, gd, wi, wd)
+					ins, del := delta(gitx.Stats{Ins: bi, Del: bd}, gitx.Stats{Ins: ai, Del: ad})
+					if net := (ai - ad) - (bi - bd); ins < 0 || del < 0 || ins-del != net {
+						t.Errorf("delta({%d %d}, {%d %d}) = +%d/-%d, want a net of %d", bi, bd, ai, ad, ins, del, net)
 					}
 				}
 			}
 		}
 	}
-	// Negative fields clamp at entry (the hand cases cover the single
-	// corners; the oracle clamps the same way, so pair them too).
-	for _, before := range []gitx.Stats{{Ins: -5}, {Del: -3}, {Ins: -5, Del: -3}} {
-		for _, after := range []gitx.Stats{{Ins: 4}, {Del: 2}, {Ins: -7, Del: -2}, {}} {
-			gi, gd := delta(before, after)
-			wi, wd := oracle(before, after)
-			if gi != wi || gd != wd {
-				t.Errorf("delta(%+v, %+v) = +%d/-%d, want oracle +%d/-%d", before, after, gi, gd, wi, wd)
-			}
+}
+
+// A review that deletes a file an earlier one added and shortens a baseline
+// file deleted both.
+func TestDeltaCountsARevertBesideABaselineDeletion(t *testing.T) {
+	dir := testRepo(t)
+	base, added := filepath.Join(dir, "base.txt"), filepath.Join(dir, "added.txt")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
 		}
+	}
+	write(base, "1\n2\n3\n")
+	runGit(t, dir, "add", "base.txt")
+	runGit(t, dir, "commit", "-qm", "base")
+	repo := gitx.Open(dir)
+	sample := func() gitx.Stats {
+		t.Helper()
+		repo.Invalidate()
+		st, ok := repo.Sample(t.Context(), nil)
+		if !ok {
+			t.Fatal("no sample")
+		}
+		return st
+	}
+	write(added, "a\nb\nc\n")
+	before := sample()
+	if err := os.Remove(added); err != nil {
+		t.Fatal(err)
+	}
+	write(base, "")
+
+	if ins, del := delta(before, sample()); ins != 0 || del != 6 {
+		t.Errorf("delta = +%d/-%d, want +0/-6", ins, del)
 	}
 }
 

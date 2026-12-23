@@ -677,54 +677,14 @@ func (r *Runner) sample(ctx context.Context) (gitx.Stats, bool) {
 	return r.repo.Sample(ctx, r.cfg.OwnArtifacts)
 }
 
-// delta converts two cumulative samples into this review's contribution.
-// Removing lines a previous review added shows as negative insertions, which
-// is this review deleting them (and the reverse for restorations).
-//
-// Both samples are diffs against the same baseline, so a removal of a
-// previously added line moves Ins down and Del up by the same count: those
-// two readings are one event. Additions and restorations are independent
-// (adding lines and restoring deleted ones both raise Ins), so those add.
-// A drop in Ins pairs with at most an equal rise in Del, and a drop in Del
-// pairs with at most an equal rise in Ins: the excess either way is a fresh
-// deletion or insertion. Each side therefore takes the larger of its own
-// movement and the unpaired excess on the other, so a review that reverts
-// prior additions and deletes baseline lines reports both.
+// delta converts two cumulative samples into this review's contribution. Both
+// are diffs against the same baseline, so every line changed moves one count:
+// adding a line raises Ins and removing it again lowers Ins, deleting a
+// baseline line raises Del and restoring it lowers Del. Fresh lines and
+// restored ones are both insertions, and the reverse for deletions. A negative
+// field is no count and reads as zero.
 func delta(before, after gitx.Stats) (ins, del int) {
-	// A negative sample field is no count: Sample never produces one
-	// (parseCount and addLinesSaturating hold at zero-below), but a
-	// corrupt or hand-built Stats reaching here would otherwise read as
-	// phantom insertions/deletions subSat faithfully preserves.
-	before.Ins, before.Del = max(before.Ins, 0), max(before.Del, 0)
-	after.Ins, after.Del = max(after.Ins, 0), max(after.Del, 0)
-	dIns := subSat(after.Ins, before.Ins)
-	dDel := subSat(after.Del, before.Del)
-	ins = saturatingAdd(max(dIns, 0), max(negSat(dDel), 0))
-	// Saturating subtraction for the same reason subSat exists: a plain
-	// negSat(dIns)-paired wraps if negSat returns MaxInt at MinInt and
-	// the paired part is negative in some future Stats shape, which
-	// would read as no unpaired deletion instead of a saturated one.
-	del = saturatingAdd(max(dDel, 0), max(subSat(negSat(dIns), max(dDel, 0)), 0))
-	return ins, del
-}
-
-// subSat is a-b saturated at the int bounds. Samples saturate at MaxInt
-// (gitx addLinesSaturating), so a plain subtraction of two saturated
-// samples is exact; saturating here keeps a corrupt or future Stats
-// value from wrapping the difference into a sign worth of phantom lines.
-func subSat(a, b int) int {
-	if b < 0 && a > math.MaxInt+b {
-		return math.MaxInt
-	}
-	if b > 0 && a < math.MinInt+b {
-		return math.MinInt
-	}
-	return a - b
-}
-
-func negSat(a int) int {
-	if a == math.MinInt {
-		return math.MaxInt
-	}
-	return -a
+	dIns := max(after.Ins, 0) - max(before.Ins, 0)
+	dDel := max(after.Del, 0) - max(before.Del, 0)
+	return saturatingAdd(max(dIns, 0), max(-dDel, 0)), saturatingAdd(max(dDel, 0), max(-dIns, 0))
 }
