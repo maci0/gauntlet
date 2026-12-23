@@ -201,6 +201,33 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - Commands shown for copying are quoted for the shell.
 - "Run again" in the web dashboard repeats the finished run's command. After a
   page reload it started every review.
+- "Let the suggester choose at launch" in the web dashboard clears a full
+  selection. It used to run every review and then the suggested ones again.
+- A run started from the web dashboard that is refused or fails says why on the
+  page, in `error` of `web_done` and `web_state`, and in `lastError` of
+  `GET /api/v1/runs/current`.
+- With its server gone, a web page says so and offers no command to copy, and a
+  page without its token asks for the printed address.
+- The run pane of `gauntlet pick` uses the terminal's full height, and the
+  launcher no longer says that an agent reads the repository when the file
+  signals pick.
+- `gauntlet pick` hands `--log` and `--no-color` to the run it starts.
+- A fallback agent starts when another agent's ACP login is refused, also with a
+  short timeout.
+- SIGTERM, and `q` in the dashboard, end a run that has a hot reload queued.
+- `gauntlet resume` finds the progress of a run started in a symlinked
+  directory, or in one whose name is in decomposed Unicode form.
+- Starting a stacked run again from the dashboard removes its base checkout.
+- An update with `--hot-reload=false` says that the next run uses the new
+  binary.
+- `--suggest` with `--reviews` says so when nothing was suggested.
+- `gauntlet doctor` says which defined agents need `--agents`.
+- In a sparse checkout, a `--jobs` or stacked review that writes outside the
+  sparse patterns lands instead of failing.
+- A repository that a failed attempt created in its checkout no longer lands as
+  a submodule without a source.
+- A stacked layer is published without your unpublished tags when
+  `push.followTags` is set.
 - A run started from the web dashboard no longer waits for an answer on the
   server's terminal, and Stop reaches it while an agent is still choosing its
   reviews.
