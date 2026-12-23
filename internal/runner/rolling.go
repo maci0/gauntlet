@@ -298,24 +298,15 @@ func (ro *rolling) signal() {
 	ro.wake = make(chan struct{})
 }
 
-// putBack returns a taken item to its scheduled slot and wakes the lanes,
-// so no taken item is lost from every loop count. The item leaves running
-// in the same locked section: left in both, Unfinished would count it twice
-// while the queue hands it out once. Its slot is its loop, then schedule
-// position lane+idx*Jobs -- the order queue holds and Unfinished promises
-// ("the ones not started, in scheduled order"), and a successor handed
-// Pending reads. Head of its lane's share alone would restore this lane's
-// order while scrambling the global one whenever another lane's queued
-// items sit between its neighbours. Only this lane takes its items, so no
-// other lane's items move.
+// putBack returns a running item to its scheduled slot, its loop and then
+// position lane+idx*Jobs, and wakes the lanes. A handoff lists the queue in
+// that order. An item no longer running is left alone: queueing it again would
+// launch its agent twice.
 func (r *Runner) putBack(q laneItem) {
 	r.pendingMu.Lock()
 	ro := r.roll
 	i := slices.Index(ro.running, q)
 	if i < 0 {
-		// Not running: already put back (or settled). Requeueing again
-		// would hand this item out a second time and launch its agent
-		// twice, so a repeat put-back is a no-op.
 		r.pendingMu.Unlock()
 		return
 	}

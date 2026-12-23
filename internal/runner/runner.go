@@ -656,19 +656,10 @@ func (ro *rolling) oldestLocked() (running, queued []string) {
 	return running, queued
 }
 
-// unfinished is what a crash at this moment would leave undone in the current
-// loop: the reviews running now, whose agents may survive a crash, then the
-// ones not started, in scheduled order. A review whose result is recorded is
-// never in it. Read it before the stats when the two must agree: a review
-// that finishes between the two reads then shows in both and runs again on
-// resume, rather than in neither and being lost.
-func (r *Runner) unfinished() []string {
-	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-	queue, _ := r.queueSnapshotLocked(true)
-	return queue
-}
-
+// queueSnapshotLocked is what the current loop has not started, in scheduled
+// order. includeRunning puts the reviews running now in front of them: what a
+// crash at this moment would leave undone. A review whose result is recorded
+// is in neither.
 func (r *Runner) queueSnapshotLocked(includeRunning bool) (queue []string, stackSkips []int) {
 	if r.roll != nil {
 		running, queued := r.roll.oldestLocked()
@@ -712,11 +703,9 @@ func (r *Runner) queueSnapshotLocked(includeRunning bool) (queue []string, stack
 // still running.
 //
 // The fold runs with pendingMu held, after the delete: a concurrent
-// unfinished-then-results read takes pendingMu in unfinished, so it either
-// ran before this record (and sees the review unfinished) or waits until
-// both the retire and the fold are done (and sees it in the stats). The
-// review is visible at least once, as before, and exactly once in the
-// totals.
+// ControlHandoff either ran before this record (and lists the review) or waits
+// until both the retire and the fold are done, so a stats read after it counts
+// the review.
 func (r *Runner) recordTaken(res Result, q queued) {
 	r.pendingMu.Lock()
 	i := slices.Index(r.taken, q)

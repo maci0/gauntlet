@@ -46,6 +46,20 @@ func (r *Runner) pendingQueue() []string {
 	return queue
 }
 
+// unfinished is what a crash now would leave undone.
+func (r *Runner) unfinished() []string {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	queue, _ := r.queueSnapshotLocked(true)
+	return queue
+}
+
+func (r *Runner) order(loopNo int) []string {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	return r.orderLocked(loopNo)
+}
+
 // setPending arms the queue with names.
 func (r *Runner) setPending(names []string) {
 	r.pendingMu.Lock()

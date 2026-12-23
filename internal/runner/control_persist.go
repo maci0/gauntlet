@@ -204,6 +204,9 @@ type reviewHandoff struct {
 }
 
 // ControlHandoff captures the queue and its live state under the same lock.
+// Read it before the stats when the two must agree: a review that finishes
+// between the two reads is then in both and runs again on resume, rather than
+// in neither and lost.
 func (r *Runner) ControlHandoff(includeRunning bool) (int, []string, ControlHandoff) {
 	r.controlJournal.applyMu.Lock()
 	defer r.controlJournal.applyMu.Unlock()
