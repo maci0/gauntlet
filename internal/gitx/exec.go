@@ -186,7 +186,7 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 		// prints. RedactUserinfo only covers the scheme://user:pass@ spelling,
 		// so both passes run, which is what every other child-output-to-error
 		// path in the tree already does through runx.FirstLine.
-		if msg := runx.RedactSecrets(runx.RedactUserinfo(strings.TrimSpace(errBuf.String()))); msg != "" {
+		if msg := runx.RedactSecrets(runx.RedactUserinfo(oneLine(errBuf.String()))); msg != "" {
 			return out.Bytes(), fmt.Errorf("%w: %s", err, msg)
 		}
 	}
@@ -196,6 +196,16 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 // gitOutputMax bounds stdout and stderr of one git command. Listings and
 // short answers live far below this; a hostile tree or a runaway hook must
 // not fill RAM. A var so tests can shrink it; production always sees this.
+// oneLine joins the lines git explains itself on, for an error that is logged
+// as one line. A line that ends in a colon introduces the next.
+func oneLine(s string) string {
+	lines := strings.FieldsFunc(s, func(c rune) bool { return c == '\n' || c == '\r' })
+	for i, line := range lines {
+		lines[i] = strings.TrimSpace(line)
+	}
+	return strings.ReplaceAll(strings.Join(lines, "; "), ":; ", ": ")
+}
+
 // Concurrent git calls read it, so tests write it through setGitOutputMax:
 // a plain write racing a lane's read is a data race.
 var gitOutputMax atomic.Int64
