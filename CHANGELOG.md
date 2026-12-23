@@ -71,6 +71,17 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `--dirs` refuses two directories of one git checkout, whose agents shared a
   working tree and could undo or commit each other's work. Pass the checkout
   with `--dir`, and `--paths` for the parts of it.
+- One run at a time works in a checkout. Two runs started in different
+  directories of it shared a working tree and could undo or commit each other's
+  work; the second is now refused. `.gauntlet.lock` is at the root of the
+  checkout.
+- A run works on the branch it started on. Once another branch is checked out,
+  no review starts, nothing is committed, merged, or pushed, and the run exits
+  1; edits and lane branches are kept, and `gauntlet resume` goes on after a
+  switch back. It used to commit and land on whatever was checked out.
+- The bundled reviews no longer hold outdated or contradictory claims, among
+  them defaults of Kubernetes, Helm, Argo CD, and Flux, deprecated helper tools,
+  and steps that two reviews left to each other.
 
 ### Fixed
 
@@ -80,6 +91,33 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The first review of a `--jobs` run to land no longer commits what you staged
   meanwhile as its own. A landing over staged changes is refused by name and
   keeps its branch.
+- No command asks the terminal for its background color on the way in, which
+  took five seconds on a terminal that does not answer and dropped the keys
+  typed meanwhile. The dashboard and the launcher ask once they are open and do
+  not wait.
+- SIGINT from outside finishes the review under way with the dashboard on
+  screen too, instead of killing it. SIGHUP, and SIGQUIT in the launcher, give
+  the terminal back.
+- A stacked layer that failed because its review edited the launch checkout is
+  reviewed again by the next run, which used to publish its commit unreviewed.
+  The commit is kept on a branch the log names.
+- A review whose work did not land counts as unmerged or failed on both
+  dashboards, not as passed, and the summary names the branch and the reason.
+- The dashboard shows running agents first when it cannot list all of them.
+- A number the web launcher cannot read is refused by name. A decimal in "Fixes
+  per review" used to lift the limit, and in a budget it was dropped.
+- `make install` replaces the binary with a complete copy instead of writing
+  into it.
+- An agent definition given to one launch of the web dashboard ends with it. The
+  next launch used to run the replaced agent. An agent only the launch form
+  defines can be ticked and shown in the preview.
+- A commit subject that says "written by" or "generated with" about something
+  other than an AI tool is kept.
+- A stop or a timeout no longer waits up to two minutes for `dsh` to name its
+  provider.
+- Under `nohup`, a dashboard run whose terminal closed ends with its reviews
+  instead of holding the lock until it is killed.
+- `--semcode` says why the indexer did not start.
 - Reviews land, and their branches are kept until they have, under
   `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
   `core.ignoreStat`, and `commit.cleanup=strip`, which could drop a review's
