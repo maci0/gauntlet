@@ -49,11 +49,7 @@ const maxCheckpointBytes = 16 << 20
 // sanitizedJournaledArgs is journaledArgs made display-safe element by
 // element.
 func sanitizedJournaledArgs(args []string) []string {
-	argv := journaledArgs(args)
-	for i, a := range argv {
-		argv[i] = normalize.Sanitize(a)
-	}
-	return argv
+	return mapSlice(journaledArgs(args), normalize.Sanitize)
 }
 
 // checkpointDir is where checkpoints live: beside the reload handoffs but not

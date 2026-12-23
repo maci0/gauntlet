@@ -6,7 +6,6 @@
 package main
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -322,7 +321,8 @@ type dirRun struct {
 
 func (d *dirRun) run(ctx context.Context) {
 	d.r.Run(ctx)
-	d.loops = addLoopsSaturating(d.carriedLoops, d.r.Loops())
+	d.loops = d.r.Loops()
+	runner.AddSaturating(&d.loops, d.carriedLoops)
 }
 
 // reportDirs is the shape the end-of-run summary reads: what each directory
@@ -686,7 +686,6 @@ func run(argv []string) (code int) {
 		if code := lockAll(); code >= 0 {
 			return code
 		}
-		stdin := bufio.NewReader(os.Stdin)
 		interactive := stdinIsTerminal()
 		// Registered before the loop: with several directories, a decline or
 		// failure on a later one must still remove the snapshots the earlier
@@ -1203,43 +1202,25 @@ func run(argv []string) (code int) {
 		// source: the handoff's elapsed has to be the same figure the
 		// checkpoint and the summary carry, or a replayed run records three
 		// slightly different elapsed times for one instant.
-		if code := doReload(path, runID, origin, max(runClock().Sub(startedAt), 0), runs, prior,
-			opts.seed, argv, stdout, journalErr); code >= 0 {
-			// The exec failed, or the handoff could not be saved and the
-			// reload was aborted: no successor is coming, so finish the run
-			// here. Returning without the summary would orphan the whole
-			// journal, because the quiet close already skipped this process's
-			// index row and the successor that was to write it will never
-			// exist.
-			reloadFailed = true
-		}
+		doReload(path, runID, origin, max(runClock().Sub(startedAt), 0), runs, prior,
+			opts.seed, argv, stdout, journalErr)
+		// The exec failed, or the handoff could not be saved and the
+		// reload was aborted: no successor is coming, so finish the run
+		// here. Returning without the summary would orphan the whole
+		// journal, because the quiet close already skipped this process's
+		// index row and the successor that was to write it will never
+		// exist.
+		reloadFailed = true
 	}
 
 	wall := max(runClock().Sub(startedAt), 0)
-	var summaryErr error
+	// The recorders under both writers keep a failed write, so it is reported
+	// with every other one below.
 	switch {
 	case !opts.tui:
-		summaryErr = report.Summary(stdout, pal, reportDirs(runs), wall)
+		_ = report.Summary(stdout, pal, reportDirs(runs), wall)
 	case logWriter != nil:
-		summaryErr = report.Summary(logWriter, report.Palette{}, reportDirs(runs), wall)
-	}
-	failWrite := func(msg string) {
-		fmt.Fprintln(os.Stderr, msg)
-		replaceExit("failed", msg, "")
-		setLastFailExit(msg)
-		code = exitFail
-	}
-	if summaryErr != nil {
-		// stdout is the console recorder below, and the log file is
-		// logRec's; a failure either already recorded would be named
-		// twice (once here, once by its recorder check). Name it here
-		// only when neither recorder saw it, and fail the run either way:
-		// the summary, failed-review list included, did not land.
-		seen := console.firstErr() != nil || (logRec != nil && logRec.firstErr() != nil)
-		if !seen && lastFailExit() == "" {
-			failWrite(fmt.Sprintf("cannot write the run summary: %v", summaryErr))
-		}
-		code = exitFail
+		_ = report.Summary(logWriter, report.Palette{}, reportDirs(runs), wall)
 	}
 	// The dashboard cleared itself on the way out, so a terminal-only run
 	// leaves nothing behind: point at the journal before exiting. A rerun
@@ -1254,6 +1235,12 @@ func run(argv []string) (code int) {
 		interrupted = ctx.Err() != nil
 	}
 	code = exitCode(interrupted, runs)
+	failWrite := func(msg string) {
+		fmt.Fprintln(os.Stderr, msg)
+		replaceExit("failed", msg, "")
+		setLastFailExit(msg)
+		code = exitFail
+	}
 	if reloadFailed {
 		code = exitFail
 	}
@@ -1268,7 +1255,7 @@ func run(argv []string) (code int) {
 		// rather than exiting on the reviews as though the report landed.
 		failWrite(fmt.Sprintf("cannot write the run report: %v", err))
 	}
-	writeSummary(jrnl, origin, runClock(), wall, dirs, agents, runs, code, opts.keepRuns)
+	writeSummary(jrnl, argv, origin, runClock(), wall, dirs, agents, runs, code, opts.keepRuns)
 	// The run ended on its own and its index row is written: nothing is left
 	// to resume. A reload never gets here, so its checkpoint stays as the
 	// fallback until the successor writes its own.
@@ -1597,9 +1584,8 @@ func journaledEvent(ev runner.Event) runner.Event {
 			*field = redactJournalEntry(*field)
 		}
 	}
-	for i := range ev.Agents {
-		ev.Agents[i] = redactJournalEntry(ev.Agents[i])
-	}
+	// A copy: every subscriber of the bus shares this slice.
+	ev.Agents = mapSlice(ev.Agents, redactJournalEntry)
 	return ev
 }
 
@@ -1629,18 +1615,17 @@ func redactControlText(target string) string {
 // by a tool reaches the journal, and this one is printed by the operator's
 // own shell. redactJournalText runs too, since a userinfo-bearing argument
 // carries both an account and a password.
+//
+// The result is never nil, so a JSON field holding it is never null.
 func journaledArgs(args []string) []string {
-	out := make([]string, len(args))
-	for i, a := range args {
-		// Secrets and URL userinfo first: RedactSecrets strips URL userinfo
-		// whole, leaving the host, before RedactEmails can read a
-		// password-at-host pair as an address and leave scheme, account,
-		// and a placeholder where the credential stood, with the URL no
-		// longer a URL. redactJournalText reapplies RedactUserinfo, then
-		// shortens home and redacts emails, so an address a secret value
-		// carried is redacted once the secret itself is gone -- the shape
-		// the test pins (scheme, host, path).
-		out[i] = redactJournalEntry(a)
+	return mapSlice(nonNil(args), redactJournalEntry)
+}
+
+// mapSlice is a copy of in with fn applied to each element.
+func mapSlice(in []string, fn func(string) string) []string {
+	out := slices.Clone(in)
+	for i, s := range out {
+		out[i] = fn(s)
 	}
 	return out
 }
@@ -1668,19 +1653,17 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
-// writeSummary closes the journal with this run's index entry. end is the
-// run's last clock reading, so the entry's span and its elapsed come from one
-// clock rather than a wall-clock read beside them.
-func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duration, dirs []string,
+// writeSummary closes the journal with this run's index entry. argv is the
+// command line the run used, which for a preset or a composed run is not the
+// one this process was started with. end is the run's last clock reading, so
+// the entry's span and its elapsed come from one clock rather than a
+// wall-clock read beside them.
+func writeSummary(j *journal.Journal, argv []string, start, end time.Time, elapsed time.Duration, dirs []string,
 	agents []agent.Spec, runs []*dirRun, code, keepRuns int) {
 
-	summaryAgents := agent.Labels(agents)
-	for i := range summaryAgents {
-		summaryAgents[i] = redactJournalEntry(summaryAgents[i])
-	}
 	s := journal.Summary{
-		Version: version, Dirs: dirs, Agents: summaryAgents,
-		Args: journaledArgs(os.Args[1:]), Start: start, End: end, ExitCode: &code,
+		Version: version, Dirs: dirs, Agents: mapSlice(agent.Labels(agents), redactJournalEntry),
+		Args: journaledArgs(argv), Start: start, End: end, ExitCode: &code,
 	}
 	if elapsed > 0 {
 		s.Elapsed = elapsed.Seconds()
@@ -1694,21 +1677,21 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 		// per-directory tallies fold a handoff's seeded figures, so a plain
 		// sum across directories could wrap a saturated bucket negative in
 		// the persisted row and report fewer failures than either held.
-		addSummarySaturating(&s.Loops, d.loops)
-		addSummarySaturating(&s.Reviews, c.Total())
-		addSummarySaturating(&s.OK, c.OK)
-		addSummarySaturating(&s.Failed, c.Fail)
-		addSummarySaturating(&s.Timeouts, c.Timeout)
-		addSummarySaturating(&s.Skipped, c.Skipped)
-		addSummarySaturating(&s.Conflicts, c.Conflict)
-		addSummarySaturating(&s.Interrupted, c.Interrupted)
-		addSummarySaturating(&s.Other, c.Other)
+		runner.AddSaturating(&s.Loops, d.loops)
+		runner.AddSaturating(&s.Reviews, c.Total())
+		runner.AddSaturating(&s.OK, c.OK)
+		runner.AddSaturating(&s.Failed, c.Fail)
+		runner.AddSaturating(&s.Timeouts, c.Timeout)
+		runner.AddSaturating(&s.Skipped, c.Skipped)
+		runner.AddSaturating(&s.Conflicts, c.Conflict)
+		runner.AddSaturating(&s.Interrupted, c.Interrupted)
+		runner.AddSaturating(&s.Other, c.Other)
 		ins, del, tokens, _, _, haveLines := d.stats.Totals()
-		addSummarySaturating(&s.Ins, ins)
-		addSummarySaturating(&s.Del, del)
+		runner.AddSaturating(&s.Ins, ins)
+		runner.AddSaturating(&s.Del, del)
 		s.LinesMeasured = s.LinesMeasured || haveLines
-		addSummarySaturating(&s.Tokens, tokens)
-		addSummarySaturating(&s.Thinking, d.stats.Thinking())
+		runner.AddSaturating(&s.Tokens, tokens)
+		runner.AddSaturating(&s.Thinking, d.stats.Thinking())
 	}
 	if err := j.Close(s); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: run journal incomplete: %v\n", err)
@@ -1732,11 +1715,6 @@ func writeSummary(j *journal.Journal, start, end time.Time, elapsed time.Duratio
 			keepRuns, humanize.Plural(res.Evicted, "run", "runs"))
 	}
 }
-
-// addSummarySaturating folds add into *total with runner's saturating
-// pair: writeSummary sums tallies a handoff seeded, and a wrapped-negative
-// bucket in the persisted row would read as fewer failures than the run had.
-func addSummarySaturating(total *int, add int) { runner.AddSaturating(total, add) }
 
 // needPlanning returns the directories whose reviews still have to be chosen,
 // after giving every resumed directory back the schedule it was already
