@@ -456,9 +456,6 @@ func TestParseBinResolvesBeforeAnyChdir(t *testing.T) {
 	}
 }
 
-// crush's non-interactive mode is a subcommand, and its interactive --yolo
-// flag is not accepted there: `crush run --yolo` exits with "unknown flag"
-// instead of running, and the run itself auto-approves the session anyway.
 // The bunx fallback fetches the pinned package from the ambient registry
 // unless the launch pins it: the version pin names what runs, this names
 // which registry serves it, so neither an ambient BUN_CONFIG_REGISTRY nor
@@ -500,24 +497,17 @@ func TestDshFallbackFetchesFromThePinnedRegistry(t *testing.T) {
 	}
 }
 
+// crush's non-interactive mode is a subcommand, and its interactive --yolo
+// flag is not accepted there: `crush run --yolo` exits with "unknown flag"
+// instead of running, and the run itself auto-approves the session anyway.
 func TestBuildCmdCrushUsesRunMode(t *testing.T) {
 	argv, err := BuildCmd(Spec{Tool: "crush", Model: "openai/gpt-5"}, "P", BuildOpts{Continue: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"crush", "run", "-C", "--quiet", "-m", "openai/gpt-5", "P"}
-	if len(argv) != len(want) {
+	if !slices.Equal(argv, want) {
 		t.Fatalf("argv %v, want %v", argv, want)
-	}
-	for i := range want {
-		if argv[i] != want[i] {
-			t.Fatalf("argv %v, want %v", argv, want)
-		}
-	}
-	for _, a := range argv {
-		if a == "--yolo" || a == "-y" {
-			t.Fatalf("crush run does not take %q: %v", a, argv)
-		}
 	}
 }
 
@@ -883,15 +873,13 @@ func TestOpenCodeProbeStopsOnCancellation(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 30\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer time.AfterFunc(50*time.Millisecond, cancel).Stop()
 	_, err := BuildCmd(Spec{Tool: "opencode"}, "P", BuildOpts{Context: ctx, Binary: bin})
-	// The verdict is the error kind, not how long the host took to deliver
-	// it: a wall-clock bound here fails an unchanged build under load and
-	// passes a probe that ignored the cancel until its own 5s timeout only
-	// on a quiet machine. The test binary's timeout bounds the hang.
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("probe error = %v, want context.DeadlineExceeded", err)
+	// The verdict is the error kind, not how long the host took: a probe that
+	// ignored the cancel ends on its own 5s timeout, as DeadlineExceeded.
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probe error = %v, want context.Canceled", err)
 	}
 }
 
@@ -976,12 +964,16 @@ func TestBuildCmdContinueFlagPosition(t *testing.T) {
 func TestBuildCmdNoContinueForFreshOnlyAgents(t *testing.T) {
 	// cursor-agent has no prompt-mode resume: asking for one must not inject
 	// a flag it would reject.
+	fresh, err := BuildCmd(Spec{Tool: "cursor-agent"}, "P", BuildOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	argv, err := BuildCmd(Spec{Tool: "cursor-agent"}, "P", BuildOpts{Continue: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(argv, "-c") {
-		t.Fatalf("unexpected resume flag: %v", argv)
+	if !slices.Equal(argv, fresh) {
+		t.Fatalf("unexpected resume flag: %v, want %v", argv, fresh)
 	}
 }
 
@@ -1179,15 +1171,16 @@ func TestBuildCmdRefusesAPromptOverTheArgvLimit(t *testing.T) {
 	// MAX_ARG_STRLEN; a prompt past maxPromptArg must be refused here, once,
 	// instead of failing at launch on every agent.
 	big := strings.Repeat("a", maxPromptArg+1)
-	for _, tool := range []string{"claude", "codex", "opencode"} {
-		if _, err := BuildCmd(Spec{Tool: tool}, big, BuildOpts{}); err == nil {
-			t.Errorf("%s: accepted a %d-byte argument", tool, len(big))
-		}
+	// opencode is refused for its help probe where the binary is absent.
+	bin := filepath.Join(t.TempDir(), "opencode")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho --variant\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	// A custom definition splices the prompt into its own argv; the guard must
-	// hold there too.
-	if _, err := BuildCmd(Spec{Tool: "pi"}, big, BuildOpts{}); err == nil {
-		t.Error("custom agent accepted an oversized prompt")
+	// pi is a custom definition, which splices the prompt into its own argv.
+	for tool, opts := range map[string]BuildOpts{"claude": {}, "codex": {}, "opencode": {Binary: bin}, "pi": {}} {
+		if _, err := BuildCmd(Spec{Tool: tool}, big, opts); err == nil || !strings.Contains(err.Error(), "exec limit") {
+			t.Errorf("%s: a %d-byte argument = %v, want the exec limit named", tool, len(big), err)
+		}
 	}
 	small, err := BuildCmd(Spec{Tool: "claude"}, "P", BuildOpts{})
 	if err != nil {
@@ -2806,7 +2799,7 @@ func TestCustomAgentFileDuplicateKeys(t *testing.T) {
 		{"case variant", `{"piclone":{"argv":["x","{prompt}"],"opt_in":true,"OPT_IN":false}}`, "OPT_IN"},
 		{"case variant reversed", `{"piclone":{"argv":["x","{prompt}"],"OPT_IN":true,"opt_in":false}}`, "opt_in"},
 		{"nested case variant", `{"piclone":{"argv":["x","{prompt}"],"usage":{"roots":["/first"],"ROOTS":["/second"]}}}`, "ROOTS"},
-		{"case variant", `{"piclone":{"argv":["x","{prompt}"],"stream":["--json"],"STREAM":[]}}`, "STREAM"},
+		{"list case variant", `{"piclone":{"argv":["x","{prompt}"],"stream":["--json"],"STREAM":[]}}`, "STREAM"},
 		{"escaped", `{"piclone":{"argv":["x","{prompt}"],"opt_in":true,"opt_\u0069n":false}}`, "opt_in"},
 		{"usage", `{"piclone":{"argv":["x","{prompt}"],"usage":{"roots":["/first"],"roots":["/second"]}}}`, "roots"},
 	} {
@@ -3579,7 +3572,7 @@ func TestDshPatchKeyDoesNotCollide(t *testing.T) {
 	}
 	seen := map[string][2]string{}
 	for _, p := range pairs {
-		key := dshPatchKey(p[0], p[1])
+		key := strings.ToLower(dshPatchKey(p[0], p[1]))
 		if prev, ok := seen[key]; ok {
 			t.Errorf("dshPatchKey(%q, %q) = %q, same as (%q, %q)",
 				p[0], p[1], key, prev[0], prev[1])
@@ -3637,8 +3630,8 @@ func TestDshPatchKeySeparatesCaseVariants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lower == upper {
-		t.Fatalf("case variants shared overlay %q", lower)
+	if strings.EqualFold(lower, upper) {
+		t.Fatalf("case variants share overlay %q on a case-insensitive volume", lower)
 	}
 	for path, want := range map[string]string{lower: "model: 'gpt-5'", upper: "model: 'GPT-5'"} {
 		body, err := os.ReadFile(path)
@@ -3999,59 +3992,13 @@ func TestCustomAgentBinaryResolutionAndInstalled(t *testing.T) {
 	}
 }
 
-func TestMayCarryUsage(t *testing.T) {
-	for _, in := range []string{
-		"prompt token count: 50",
-		"Total Tokens: 120",
-		"output_tokens: 30",
-		"THINKING_TOKENS: 10",
-		"token",
-		"OKEN",
-		"ToKeN used: 12",
-		"tOkEn count: 3",
-	} {
-		if !MayCarryUsage(in) {
-			t.Errorf("MayCarryUsage(%q) = false, want true", in)
-		}
-	}
-	for _, in := range []string{
-		"",
-		"running review",
-		"checking callers",
-		"completed review step",
-		"fixed leak in pool.go",
-	} {
-		if MayCarryUsage(in) {
-			t.Errorf("MayCarryUsage(%q) = true, want false", in)
-		}
-	}
-}
-
 var okenRe = regexp.MustCompile(`(?i)oken`)
 
 // MayCarryUsage is a scan standing in for the usage patterns' own case fold:
 // it must pass every spelling they equate, the Kelvin sign in the K orbit
-// included, and refuse the rest.
+// included, and refuse the rest. ParseUsage gates its bytes on the same scan,
+// and a tail it refuses parses to all -1.
 func TestMayCarryUsageMatchesFold(t *testing.T) {
-	for _, in := range []string{
-		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
-		"running review", "checking providers", "completed review step",
-		"fixed leak in pool.go", "prompt token count: 50",
-		"Total Tokens: 120", "output_tokens: 30", "THINKING_TOKENS: 10",
-		"token", "TO\u212aEN", "t\u212aen used", "\u212aoken",
-		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
-		"TOKE", "okEN",
-	} {
-		if got, want := MayCarryUsage(in), okenRe.MatchString(in); got != want {
-			t.Errorf("MayCarryUsage(%q) = %v, want %v", in, got, want)
-		}
-	}
-}
-
-// ParseUsage's oken gate must answer exactly MayCarryUsage on bytes,
-// Kelvin and decomposed spellings included, and a tail with no folded
-// oken must parse to all -1 (no pattern matches without it).
-func TestParseUsageGateMatchesMayCarryUsage(t *testing.T) {
 	for _, in := range []string{
 		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
 		"running review", "checking providers", "completed review step",
@@ -4061,13 +4008,12 @@ func TestParseUsageGateMatchesMayCarryUsage(t *testing.T) {
 		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
 		"TOKE", "okEN", "tokens used: 12345", "no usage here",
 	} {
-		if got, want := mayCarryUsage([]byte(in)), MayCarryUsage(in); got != want {
-			t.Errorf("mayCarryUsage([]byte(%q)) = %v, MayCarryUsage = %v", in, got, want)
+		want := okenRe.MatchString(in)
+		if text, raw := MayCarryUsage(in), mayCarryUsage([]byte(in)); text != want || raw != want {
+			t.Errorf("MayCarryUsage(%q) = %v, as bytes %v, want %v", in, text, raw, want)
 		}
-		if !MayCarryUsage(in) {
-			if u := ParseUsage([]byte(in)); u.Output != -1 || u.Thinking != -1 || u.Total != -1 {
-				t.Errorf("ParseUsage(%q) = %+v, want all -1 without oken", in, u)
-			}
+		if u := ParseUsage([]byte(in)); !want && u != (Usage{Output: -1, Thinking: -1, Total: -1}) {
+			t.Errorf("ParseUsage(%q) = %+v, want all -1 without oken", in, u)
 		}
 	}
 }
@@ -4492,9 +4438,6 @@ func TestSortedValidIsSortedCopyOfValid(t *testing.T) {
 	orig := slices.Clone(Valid)
 	t.Cleanup(func() { Valid = orig })
 	got := sortedValid()
-	if !slices.Equal(got, orig) && !slices.IsSorted(got) {
-		t.Fatalf("sortedValid() = %v, want %v sorted", got, orig)
-	}
 	if !slices.IsSorted(got) {
 		t.Fatalf("sortedValid() is not sorted: %v", got)
 	}

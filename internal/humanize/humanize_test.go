@@ -297,9 +297,9 @@ func TestListOfCountsTheRestFromTheStatedTotal(t *testing.T) {
 }
 
 // The telemetry duration histogram records an elapsed exactly when Seconds
-// accepts it (internal/telemetry TestOutOfRangeElapsedRecordsNoDurationSample
-// and TestSubNanosecondElapsedRecordsNoDurationSample pin the histogram side
-// with these values), so a scrape and a rendered run agree on what was measured.
+// accepts it (internal/telemetry TestMeasurableElapsedMatchesHumanizeSeconds
+// holds the histogram side to it), so a scrape and a rendered run agree on what
+// was measured.
 func TestSecondsAcceptsWhatTheHistogramRecords(t *testing.T) {
 	ceiling := float64(math.MaxInt64) / float64(time.Second)
 	for _, tc := range []struct {
