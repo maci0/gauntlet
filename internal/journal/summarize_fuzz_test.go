@@ -30,6 +30,8 @@ func FuzzSummarizeTotals(f *testing.F) {
 		`{"ev":"review_end","dir":"a","review":"zero","status":"ok","ins":0,"del":0}`,
 		`{"ev":"merge","dir":"a","review":"sec","branch":"b","loop":1,"status":"ok","ins":10,"del":2}`,
 		`{"ev":"pull_request","dir":"a","review":"sec","branch":"b","loop":1,"status":"ok","ins":10,"del":2}`,
+		`{"ev":"review_end","dir":"a","review":"sec","status":"ok"}` + "\n" +
+			`{"ev":"merge","dir":"a","review":"sec","agent":"claude","status":"conflict"}`,
 		`{"ev":"loop_end"}` + "\n" + `{"ev":"merge","ins":10,"del":2}`,
 		strings.Repeat(`{"ev":"review_end","dir":"a","review":"r","status":"ok","ins":1,"del":1,"tokens":10}`+"\n", 8),
 		"",
