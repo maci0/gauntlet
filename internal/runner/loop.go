@@ -565,8 +565,8 @@ func (r *Runner) abandonQueue(loopNo int) {
 			return
 		}
 		res := r.interrupted(q.review)
-		r.recordTaken(res, q)
 		r.publishReviewEnd(res, loopNo, noLane, "", "", 1)
+		r.recordTaken(res, q)
 	}
 }
 

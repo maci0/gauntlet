@@ -1175,7 +1175,7 @@ func TestStackSetupFailureAfterCancelCountsAsInterrupted(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	r.recordStackFailure(canceled, 1, "a-review", "branch", "main",
+	r.recordStackFailure(canceled, 1, queued{review: "a-review", seq: -1}, "branch", "main",
 		"create stack branch", errors.New("signal: killed"))
 	bus.Close()
 
@@ -1204,7 +1204,7 @@ func TestStackSetupFailurePublishesTheReviewEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.recordStackFailure(context.Background(), 1, "a-review", "branch", "main",
+	r.recordStackFailure(context.Background(), 1, queued{review: "a-review", seq: -1}, "branch", "main",
 		"create stack branch", errors.New("git: fatal"))
 	bus.Close()
 
