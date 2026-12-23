@@ -1720,7 +1720,7 @@ func TestMaybeOpenBrowser(t *testing.T) {
 	if called != "" {
 		t.Fatalf("--no-open opened %q", called)
 	}
-	maybeOpenBrowser(&buf, &options{json: true}, "http://127.0.0.1:1/", "http://127.0.0.1:1/")
+	maybeOpenBrowser(&buf, &options{json: true, output: "json"}, "http://127.0.0.1:1/", "http://127.0.0.1:1/")
 	if called != "" {
 		t.Fatalf("--json opened %q", called)
 	}
@@ -1773,7 +1773,7 @@ func TestOpenBrowserRefusesRelativePATHOpener(t *testing.T) {
 	// proves only that it does not find the planted entry; the marker
 	// decides.
 	t.Setenv("PATH", ".")
-	_ = openBrowser("http://127.0.0.1/")
+	_ = openBrowser("http://127.0.0.1/", browserOpenTimeout)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("relative-PATH opener ran (marker err=%v); want it never exec'd", err)
 	}
@@ -1806,11 +1806,7 @@ exec sleep 300
 	dir := t.TempDir()
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("BROWSER_HELPER_DIR", dir)
-	saved := getBrowserOpenTimeout()
-	setBrowserOpenTimeout(300 * time.Millisecond)
-	t.Cleanup(func() { setBrowserOpenTimeout(saved) })
-
-	if err := openBrowser("http://127.0.0.1/"); err != nil {
+	if err := openBrowser("http://127.0.0.1/", 300*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	readPID := func(name string) int {

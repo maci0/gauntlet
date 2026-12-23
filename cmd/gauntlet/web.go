@@ -287,48 +287,25 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 
 const webProtocolVersion = 1
 
+// browserOpenTimeout bounds one xdg-open/open helper, as the ACP capability
+// probes bound a `--help` exec: one that waits for a browser handshake would
+// otherwise hold a child and the goroutine reaping it forever.
+const browserOpenTimeout = 5 * time.Second
+
 // openBrowserFunc is the startup browser opener, a var so tests stub it
 // instead of launching a real browser.
-var openBrowserFunc = openBrowser
+var openBrowserFunc = func(url string) error { return openBrowser(url, browserOpenTimeout) }
 
-// webShouldOpenBrowser: opening is the default desktop behavior (kimi web
-// and dsh web both open), suppressed by --no-open or by --json, whose
-// ready line is for machine consumers that must not spawn a browser.
-func webShouldOpenBrowser(o *options) bool {
-	return !o.webNoOpen && !o.json && !o.wantsJSON()
-}
-
-// maybeOpenBrowser opens the one-time openURL. The token URL is only printed.
+// maybeOpenBrowser opens the one-time openURL, unless --no-open or JSON output
+// was asked for: the JSON ready line is for programs, which must not spawn a
+// browser. The token URL is only printed.
 func maybeOpenBrowser(out io.Writer, o *options, openURL, url string) {
-	if !webShouldOpenBrowser(o) {
+	if o.webNoOpen || o.wantsJSON() {
 		return
 	}
 	if err := openBrowserFunc(openURL); err != nil {
 		fmt.Fprintf(out, "gauntlet web: could not open a browser (%v); open this URL yourself: %s\n", err, url)
 	}
-}
-
-// browserOpenTimeout bounds one xdg-open/open helper. It is the same 5s the
-// ACP capability probes allow a `--help` exec, which is the same kind of
-// fire-and-forget launcher; without it a helper that waits for a browser
-// handshake holds a child and the Wait goroutine below forever. Tests write
-// it through setBrowserOpenTimeout: openBrowser runs on the launch goroutine
-// while a test may still be holding the old value, so a plain write races
-// that read.
-var browserOpenTimeout = 5 * time.Second
-
-var browserOpenTimeoutMu sync.RWMutex
-
-func getBrowserOpenTimeout() time.Duration {
-	browserOpenTimeoutMu.RLock()
-	defer browserOpenTimeoutMu.RUnlock()
-	return browserOpenTimeout
-}
-
-func setBrowserOpenTimeout(d time.Duration) {
-	browserOpenTimeoutMu.Lock()
-	defer browserOpenTimeoutMu.Unlock()
-	browserOpenTimeout = d
 }
 
 // openBrowser asks the desktop to open url with the default browser.
@@ -339,7 +316,7 @@ func setBrowserOpenTimeout(d time.Duration) {
 // only) before exec, never by exec's ambient-PATH lookup: a reviewed
 // tree's environment must not plant an `open`/`xdg-open` that runs
 // unsandboxed at web startup, the same rule every agent launch follows.
-func openBrowser(url string) error {
+func openBrowser(url string, timeout time.Duration) error {
 	bin, args := browserArgv(runtime.GOOS, url)
 	if bin == "" {
 		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
@@ -348,7 +325,7 @@ func openBrowser(url string) error {
 	if resolved == "" {
 		return fmt.Errorf("%s not found on PATH", bin)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), getBrowserOpenTimeout())
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Env = runx.AbsPATHEnv()
 	runx.Guard(cmd, runx.WaitGrace)
