@@ -1329,41 +1329,64 @@ func TestSmokeTargetRunsTheHostArtifact(t *testing.T) {
 // The target has to pass on a binary that reports the stamped version and
 // fail on one that does not, or the workflows run a check that decides
 // nothing. DIST points the recipe at a stand-in, so no cross-compilation is
-// needed to drive the real target.
+// needed to drive the real target. A second stand-in answers for the
+// toolchain's default experiments: distributions build Go with a non-empty
+// set (nodwarf5), which every binary it links then records.
 func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 	const version = "1.2.3"
+	for _, experiments := range []string{"", "nodwarf5"} {
+		t.Run("experiments="+experiments, func(t *testing.T) {
+			goTool := filepath.Join(t.TempDir(), "go")
+			script := "#!/bin/sh\n[ \"$*\" = \"env GOEXPERIMENT\" ] && { echo '" + experiments + "'; exit 0; }\nexec go \"$@\"\n"
+			if err := os.WriteFile(goTool, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			smokeStampCases(t, version, experiments, goTool)
+		})
+	}
+}
+
+// smokeStampCases drives make smoke over stand-in assets under goTool, whose
+// `go env GOEXPERIMENT` answers experiments.
+func smokeStampCases(t *testing.T, version, experiments, goTool string) {
 	// What a shipped binary built on this host reports: the default tags,
-	// the platform, cgo off, and the pinned instruction-set level.
-	mode := "plain+tags=sqlite+" + runtime.GOOS + "/" + runtime.GOARCH + "+cgo=0"
+	// the platform, cgo off, the pinned instruction-set level, the link mode,
+	// and the toolchain's default experiments.
+	base := "plain+tags=sqlite+" + runtime.GOOS + "/" + runtime.GOARCH + "+cgo=0"
 	switch runtime.GOARCH {
 	case "amd64":
-		mode += "+amd64=v1"
+		base += "+amd64=v1"
 	case "arm64":
-		mode += "+arm64=v8.0"
+		base += "+arm64=v8.0"
 	}
+	link, otherLink := "+buildmode=pie", "+buildmode=exe"
 	if runtime.GOOS == "linux" {
-		mode += "+buildmode=exe"
-	} else {
-		mode += "+buildmode=pie"
+		link, otherLink = otherLink, link
 	}
+	exp, otherExp := "", "+experiments=simd"
+	if experiments != "" {
+		exp, otherExp = "+experiments="+experiments, ""
+	}
+	stamped := func(mode string) string { return "gauntlet " + version + " (" + mode + ")" }
 	for _, tc := range []struct {
 		name    string
 		reports string
 		wantErr bool
 	}{
-		{name: "stamped plain", reports: "gauntlet " + version + " (" + mode + ")"},
+		{name: "stamped plain", reports: stamped(base + link + exp)},
 		// A bare "(plain)" names none of the build inputs a shipped binary
 		// records, so it is not the asset dist built.
-		{name: "stamped plain without inputs", reports: "gauntlet " + version + " (plain)", wantErr: true},
-		{name: "stamped plain at another level", reports: "gauntlet " + version + " (" + mode + "+gcflags=all=-N)", wantErr: true},
-		{name: "stamped plain at the wrong link mode", reports: "gauntlet " + version + " (" + strings.NewReplacer("buildmode=exe", "buildmode=pie", "buildmode=pie", "buildmode=exe").Replace(mode) + ")", wantErr: true},
-		{name: "stamped plain without its link mode", reports: "gauntlet " + version + " (" + strings.TrimSuffix(strings.TrimSuffix(mode, "+buildmode=exe"), "+buildmode=pie") + ")", wantErr: true},
+		{name: "stamped plain without inputs", reports: stamped("plain"), wantErr: true},
+		{name: "stamped plain with other gcflags", reports: stamped(base + link + exp + "+gcflags=all=-N"), wantErr: true},
+		{name: "stamped plain at the wrong link mode", reports: stamped(base + otherLink + exp), wantErr: true},
+		{name: "stamped plain without its link mode", reports: stamped(base + exp), wantErr: true},
+		{name: "stamped plain at another experiment set", reports: stamped(base + link + otherExp), wantErr: true},
 		// A release asset reporting an instrumented mode is not the plain
 		// build its name claims, even at the right version: smoke refuses
 		// it so a race/cover binary never stands in for a shipped figure.
-		{name: "stamped but race", reports: "gauntlet " + version + " (race)", wantErr: true},
+		{name: "stamped but race", reports: stamped("race"), wantErr: true},
 		{name: "stamped with no mode", reports: "gauntlet " + version, wantErr: true},
-		{name: "wrong version", reports: "gauntlet 0.0.1 (plain+x)", wantErr: true},
+		{name: "wrong version", reports: "gauntlet 0.0.1 (" + base + link + exp + ")", wantErr: true},
 		{name: "not the binary", reports: "segfault", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1375,7 +1398,7 @@ func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "smoke",
-				"VERSION="+version, "DIST="+dist)
+				"VERSION="+version, "DIST="+dist, "GO="+goTool)
 			cmd.Dir = moduleRoot(t)
 			cmd.Env = cleanMakeEnv()
 			out, err := cmd.CombinedOutput()
