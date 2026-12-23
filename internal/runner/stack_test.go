@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -604,6 +605,58 @@ echo 'RESULT: changed=1'`)
 	}
 }
 
+// Only the exact position, pass and review name of a layer match its prefix:
+// a longer number is another position, not one that wraps onto this.
+func TestStackPrefixOfMatchesOneLayer(t *testing.T) {
+	first := gitx.StackLoopPrefix(1, 0, "x-review")
+	second := gitx.StackLoopPrefix(2, 6, "x-review")
+	for _, tc := range []struct {
+		name, prefix string
+		want         bool
+	}{
+		{"review/01-x-review", first, true},
+		{"review/01-x-review-fix-topic", first, true},
+		{"review/01-x-reviewer", first, false},
+		{"review/01-xy-review", first, false},
+		{"review/1-x-review", first, false},
+		{"review/02-x-review", first, false},
+		{"review/02-01-x-review", first, false},
+		{"other/01-x-review", first, false},
+		{"review/4294967297-x-review", first, false},
+		{"review/99999999999999999999-x-review", first, false},
+		{"review/02-07-x-review", second, true},
+		{"review/07-x-review", second, false},
+		{"review/02-4294967303-x-review", second, false},
+	} {
+		if got := stackPrefixOf(tc.name, tc.prefix); got != tc.want {
+			t.Errorf("stackPrefixOf(%q, %q) = %v, want %v", tc.name, tc.prefix, got, tc.want)
+		}
+	}
+}
+
+// A review name may open with a number of its own. Its layer is still found
+// under its schedule position, or the repeated run would launch the agent
+// again over work that is already published.
+func TestStackedPRsRecoverAReviewNamedAfterANumber(t *testing.T) {
+	repo, _ := stackRepo(t)
+	fakeGH(t)
+	marker := filepath.Join(t.TempDir(), "reviews")
+	cfg := stackConfig(t, repo, []string{"2-factor-review"}, `
+echo x >> "`+marker+`"
+echo first > first.txt
+echo 'SUBJECT: fix: require a second factor'
+echo 'RESULT: changed=1'`)
+
+	runQuiet(t, cfg)
+	if r := runQuiet(t, cfg); r.Stats().Counts().OK != 1 {
+		t.Fatalf("repeated run: %+v, want the published layer reused", r.Stats().Counts())
+	}
+	started, _ := os.ReadFile(marker)
+	if got := strings.Count(string(started), "x"); got != 1 {
+		t.Fatalf("the agent ran %d times, want once", got)
+	}
+}
+
 func TestStackedPRsResumePublishesCommittedBranchWithoutRerunningAgent(t *testing.T) {
 	repo, _ := stackRepo(t)
 	_, statePath := fakeGH(t)
@@ -760,6 +813,34 @@ echo 'RESULT: changed=1'`)
 	}
 }
 
+// A resumed pass first looks up the layers its predecessor published. When that
+// fails, the reviews still to run stay queued for whoever resumes next.
+func TestStackedPRsFailedPrefixLookupKeepsTheQueue(t *testing.T) {
+	repo, remote := stackRepo(t)
+	fakeGH(t)
+	cfg := stackConfig(t, repo, []string{"first-review", "second-review"}, `echo 'RESULT: no-changes'`)
+	cfg.ResumeQueue = []string{"second-review"}
+	bus := NewBus()
+	drain(bus)
+	defer bus.Close()
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(remote); err != nil {
+		t.Fatal(err)
+	}
+
+	r.Run(t.Context())
+
+	if got := r.Stats().Counts(); got.Fail != 1 || got.OK != 0 {
+		t.Fatalf("counts = %+v, want the failed lookup recorded", got)
+	}
+	if got := r.pendingQueue(); !slices.Equal(got, []string{"second-review"}) {
+		t.Fatalf("queue = %v, want the review that never ran", got)
+	}
+}
+
 func TestStackedPRsDirtyCheckoutNeedsConsentAndUsesRemoteBase(t *testing.T) {
 	repo, _ := stackRepo(t)
 	fakeGH(t)
@@ -791,14 +872,7 @@ func TestStackedPRsDirtyCheckoutNeedsConsentAndUsesRemoteBase(t *testing.T) {
 		!strings.Contains(dirty.Error(), "main.go") || !strings.Contains(dirty.Error(), "untracked.txt") {
 		t.Fatalf("dirty stack detail = %+v (%v)", dirty, dirty)
 	}
-	display := dirty.DisplayPaths()
-	if len(display) != 2 || display[0] != "main.go" || display[1] != "untracked.txt" {
-		t.Fatalf("dirty.DisplayPaths() = %v, want [main.go, untracked.txt]", display)
-	}
 	var nilDirty *StackDirtyError
-	if nilDirty.DisplayPaths() != nil {
-		t.Fatalf("nil.DisplayPaths() = %v, want nil", nilDirty.DisplayPaths())
-	}
 	if nilDirty.PathList() != "" {
 		t.Fatalf("nil.PathList() = %q, want empty", nilDirty.PathList())
 	}
@@ -1175,7 +1249,7 @@ func TestStackSetupFailureAfterCancelCountsAsInterrupted(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	r.recordStackFailure(canceled, 1, "a-review", "branch", "main",
+	r.recordStackFailure(canceled, 1, queued{review: "a-review", seq: -1}, "branch", "main",
 		"create stack branch", errors.New("signal: killed"))
 	bus.Close()
 
@@ -1204,7 +1278,7 @@ func TestStackSetupFailurePublishesTheReviewEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.recordStackFailure(context.Background(), 1, "a-review", "branch", "main",
+	r.recordStackFailure(context.Background(), 1, queued{review: "a-review", seq: -1}, "branch", "main",
 		"create stack branch", errors.New("git: fatal"))
 	bus.Close()
 
@@ -1549,5 +1623,32 @@ func TestStackBodyMatchesANoteAgainstARawNonUTF8FileName(t *testing.T) {
 	body := r.stackBody(context.Background(), "test-review", "title", repo, "main", "feature", "main", 1, notes)
 	if body.Overview != "the odd name." {
 		t.Fatalf("Overview = %q, want the note for the file the commit touched", body.Overview)
+	}
+}
+
+// A budget ends a stacked pass the way it ends the other modes: the queue is
+// dropped, the loop is closed, and a checkout whose layers are all published
+// is removed.
+func TestTokenBudgetFinishesTheStackedPass(t *testing.T) {
+	repo, _ := stackRepo(t)
+	fakeGH(t)
+	cfg := stackConfig(t, repo, []string{"a-review", "b-review", "c-review"}, `
+echo layer > layer.txt
+echo "Total tokens: 1000"
+echo 'SUBJECT: fix: add a layer'
+echo 'RESULT: changed=1'`)
+	cfg.TokenBudget, cfg.MaxLoops = 500, 0
+	r, events := runRecorded(t, cfg)
+	if n := countKind(events, EvPullRequest); n != 1 {
+		t.Fatalf("published %d layers, want 1", n)
+	}
+	if n := countKind(events, EvLoopEnd); n != 1 {
+		t.Errorf("loop_end events = %d, want 1", n)
+	}
+	if queue := r.pendingQueue(); len(queue) != 0 {
+		t.Errorf("queue left behind: %v", queue)
+	}
+	if list := gitOut(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Errorf("stack worktree survived:\n%s", list)
 	}
 }

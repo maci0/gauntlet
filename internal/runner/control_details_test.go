@@ -62,9 +62,11 @@ func TestControlDetailsShowQueueResultsAndPendingMerge(t *testing.T) {
 func TestControlDetailsShowRealAgentWaitAndUsage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		set, _ := promptSet(t, "a-review")
+		bus := NewBus()
+		events := bus.Subscribe(16)
 		r := &Runner{cfg: Config{
 			Agents: []agent.Spec{{Tool: "claude"}, {Tool: "codex"}}, Set: set,
-		}}
+		}, bus: bus}
 		poolCommand(t, r, "agent-limit", "claude", "1")
 		poolCommand(t, r, "agent-pin", "a-review", "claude")
 		lease, err := r.acquireAgent(t.Context(), "a-review", nil, "", true)
@@ -82,6 +84,9 @@ func TestControlDetailsShowRealAgentWaitAndUsage(t *testing.T) {
 		if !strings.Contains(detail, "Waiting for an agent: 1") || !strings.Contains(detail, "claude (at capacity)") ||
 			!strings.Contains(detail, "Eligible for a new assignment: none") || strings.Contains(detail, "codex") {
 			t.Fatalf("incorrect waiting and eligibility details: %q", detail)
+		}
+		if ev := <-events; ev.Review != "a-review" || ev.Lane != 0 || !strings.Contains(ev.Text, "claude (at capacity)") {
+			t.Fatalf("waiting log = %+v, want it to name the review and no worker", ev)
 		}
 		lease.elapsed = 1750 * time.Millisecond
 		r.releaseAgent(&lease, procResult{}, 12, false)

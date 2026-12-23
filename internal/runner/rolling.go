@@ -208,7 +208,7 @@ const maxOpenRollingLoops = 2 // one loop of lookahead
 func (r *Runner) canOpenNextLocked(lane int) bool {
 	ro := r.roll
 	loopNo := ro.next
-	if !r.canOpenLocked(loopNo) || lane >= r.laneExitWidth() {
+	if !r.canOpenLocked(loopNo) || lane >= r.laneExitWidthLocked() {
 		return false
 	}
 	if r.live.lanes {
@@ -247,18 +247,15 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 	return loopNo, true
 }
 
-// saturatingMul is a*b held at the largest int, for the lane gate widths
-// below: a split count from a Config built outside parseSplit (a handoff,
-// a test) can be past the point where the product wraps negative, and a
-// negative width reads as no lane alive at all. The flag path bounds both
-// factors (reviews in memory, splits at the --jobs ceiling), so this only
-// turns a wrapped gate into a saturated one. saturatingAdd is its sum form.
+// saturatingMul is a*b held at the largest int. A split count from a Config
+// built outside parseSplit can be past the point where the product wraps
+// negative, and a negative width reads as no lane alive at all.
 func saturatingMul(a, b int) int {
 	if a <= 0 || b <= 0 {
 		return 0
 	}
-	if a > int(^uint(0)>>1)/b {
-		return int(^uint(0) >> 1)
+	if a > math.MaxInt/b {
+		return math.MaxInt
 	}
 	return a * b
 }
@@ -267,19 +264,8 @@ func saturatingAdd(a, b int) int {
 	return satAdd(a, b, math.MaxInt)
 }
 
-// laneExitWidth is the widest loop left to open, in expanded (split) items:
-// the count of lanes that must stay alive because a later loop may give
-// them a slot. With several split reviews --max-reviews can leave a loop
-// holding any one of them, so the gate needs the widest split value, not
-// the first map order offered: a lane past that gate would exit before a
-// loop whose widest review reaches it. The resume remainder expands by
-// the same parts, for the same reason. Gate only: the queue itself assigns
-// by position%Jobs, so a wider gate starts no extra work.
-//
-// Caller holds pendingMu (nextFor does). The former laneGateWidth helper
-// re-acquired pendingMu itself and saturated perLoop*n by plain wrap,
-// which self-deadlocked here and could still wrap negative; its resume
-// term folded len(r.resume) unexpanded, which laneExitWidth supersedes.
+// expandedWidthLocked is how many lane items the named reviews schedule: one
+// each, or one per copy of a split review.
 func (r *Runner) expandedWidthLocked(names []string) int {
 	w := 0
 	for _, name := range names {
@@ -288,7 +274,10 @@ func (r *Runner) expandedWidthLocked(names []string) int {
 	return w
 }
 
-func (r *Runner) laneExitWidth() int {
+// laneExitWidthLocked is the widest loop left to open, in lane items: how many
+// lanes a later loop may still give work. --max-reviews can leave a loop
+// holding any one split review, so it is the widest split that counts.
+func (r *Runner) laneExitWidthLocked() int {
 	perLoop := r.perLoopLocked()
 	width := perLoop
 	for _, n := range r.cfg.Split {
@@ -309,24 +298,15 @@ func (ro *rolling) signal() {
 	ro.wake = make(chan struct{})
 }
 
-// putBack returns a taken item to its scheduled slot and wakes the lanes,
-// so no taken item is lost from every loop count. The item leaves running
-// in the same locked section: left in both, Unfinished would count it twice
-// while the queue hands it out once. Its slot is its loop, then schedule
-// position lane+idx*Jobs -- the order queue holds and Unfinished promises
-// ("the ones not started, in scheduled order"), and a successor handed
-// Pending reads. Head of its lane's share alone would restore this lane's
-// order while scrambling the global one whenever another lane's queued
-// items sit between its neighbours. Only this lane takes its items, so no
-// other lane's items move.
+// putBack returns a running item to its scheduled slot, its loop and then
+// position lane+idx*Jobs, and wakes the lanes. A handoff lists the queue in
+// that order. An item no longer running is left alone: queueing it again would
+// launch its agent twice.
 func (r *Runner) putBack(q laneItem) {
 	r.pendingMu.Lock()
 	ro := r.roll
 	i := slices.Index(ro.running, q)
 	if i < 0 {
-		// Not running: already put back (or settled). Requeueing again
-		// would hand this item out a second time and launch its agent
-		// twice, so a repeat put-back is a no-op.
 		r.pendingMu.Unlock()
 		return
 	}
@@ -418,7 +398,7 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 		if r.cfg.Commit || r.cfg.Push {
 			r.runCommitStep(ctx)
 		}
-		r.mergeStep(ctx, nextLoopNo(r.Loops()))
+		r.mergeStep(ctx, loop)
 		r.mergeMu.Unlock()
 	}
 	if ol.left == 0 && r.policyLoopDone(ctx, ol.policyBefore) {
@@ -455,23 +435,23 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 		if !ok {
 			return
 		}
-		if r.finish.Load() || r.budgetStop.Load() {
-			r.pendingMu.Lock()
-			r.workerResultLocked(lane, "")
-			r.pendingMu.Unlock()
-			// Another lane stopped the run while this lane was taking.
-			r.putBack(q)
-			return
-		}
 		var res Result
-		if q.parts > 0 {
+		switch {
+		case r.finish.Load() || r.budgetStop.Load():
+			// Another lane stopped the run while this lane was taking.
+			res = unstarted(q.review)
+		case q.parts > 0:
 			res = r.runSplitPart(ctx, wt, q, lane)
-		} else {
+		default:
 			res = r.runLaneReview(ctx, wt, q, lane)
 		}
 		r.pendingMu.Lock()
 		r.workerResultLocked(lane, res.Status)
 		r.pendingMu.Unlock()
+		if res.unstarted {
+			r.putBack(q)
+			continue // nextFor sees the stop that kept it from starting
+		}
 		r.settle(q, res)
 		r.endLoops(ctx)
 	}
@@ -557,29 +537,26 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 	if ctx.Err() == nil {
 		r.endLoops(ctx)
 	}
+	canceled := ctx.Err() != nil
+	ending := canceled || r.stopForBudget() || r.finish.Load()
 	r.pendingMu.Lock()
 	queued := r.roll.queue
-	if ctx.Err() != nil || r.finish.Load() {
+	if ending {
 		r.roll.queue = nil
 	}
 	r.pendingMu.Unlock()
-	if ctx.Err() != nil {
+	if canceled {
 		// A hard cancel has no successor to hand the queue to, so every
 		// review an opened loop never started is recorded, not dropped.
 		for _, q := range queued {
 			res := r.interrupted(q.review)
-			r.st.Add(res)
 			r.publishReviewEnd(res, q.loop, noLane, "", "", 1)
+			r.st.Add(res)
 		}
 		r.progress()
 		return true
 	}
-	if r.stopForBudget() {
-		r.pendingMu.Lock()
-		r.roll.queue = nil
-		r.pendingMu.Unlock()
-	}
-	if !r.finish.Load() && !r.budgetStop.Load() {
+	if !ending {
 		return true // every loop ran, or a soft stop left the queue for a successor
 	}
 	// A run that is ending on purpose counts its oldest unfinished loop as

@@ -93,7 +93,7 @@ func TestOpenCode2TranscriptUsage(t *testing.T) {
 		`{"id":2,"result":{"sessionId":"s"}}` + "\n" +
 		`{"id":5,"result":{"stopReason":"end_turn","usage":{"outputTokens":25,"thoughtTokens":5}}}`
 	var requests bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &requests, dir, "review", "", "", "", "", true, false, nil, nil, func(u agent.Usage) {
+	if err := acpExchange(strings.NewReader(input), &requests, dir, "review", "", "", "", "", true, false, nil, nil, func(u agent.Usage) {
 		watch.report(u.Reported(), u.Thinking)
 	}, nil); err != nil {
 		t.Fatal(err)

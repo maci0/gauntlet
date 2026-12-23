@@ -6,6 +6,7 @@ package runner
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +25,26 @@ func TestSandboxRootsIncludeOMPState(t *testing.T) {
 	want, err := filepath.EvalSymlinks(filepath.Join(home, ".omp", "agent"))
 	if err != nil || !slices.Contains(roots, want) {
 		t.Fatalf("OMP state root %q, err %v, roots %q", want, err, roots)
+	}
+}
+
+// An agent that clears its own state directory must not cost the run every
+// later launch: a sandbox root that is missing refuses the launch.
+func TestSandboxPreparesAStateDirRemovedBetweenLaunches(t *testing.T) {
+	if _, ok, err := SandboxSupport(); !ok {
+		t.Skipf("no filesystem sandbox on this host: %v", err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	state := filepath.Join(home, ".copilot")
+	o := procOpts{Dir: t.TempDir(), Tool: "copilot"}
+	for range 2 {
+		if _, err := sandboxCommand(exec.Command("/bin/sh"), o); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(state); err != nil {
+			t.Fatalf("the launch did not prepare the state directory: %v", err)
+		}
 	}
 }
 

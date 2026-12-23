@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,17 +30,51 @@ func TestACPSession(t *testing.T) {
 	}, "\n")
 	var out bytes.Buffer
 	var text strings.Builder
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, func(s string) { text.WriteString(s) }, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, func(s string) { text.WriteString(s) }, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if text.String() != "hello" || !strings.Contains(out.String(), `"optionId":"yes"`) || !strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("text %q, requests %s", text.String(), out.String())
 	}
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", false, false, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"outcome":"cancelled"`) {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", false, false, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"outcome":"cancelled"`) {
 		t.Fatalf("denied permission: %v, %s", err, out.String())
 	}
-	if err := acpSession(strings.NewReader(`{"id":1,"result":{"protocolVersion":2}}`), &out, "/work", "review", "", "", "", "", false, false, nil, nil, nil, nil); err == nil {
+	if err := acpExchange(strings.NewReader(`{"id":1,"result":{"protocolVersion":2}}`), &out, "/work", "review", "", "", "", "", false, false, nil, nil, nil, nil); err == nil {
 		t.Fatal("accepted unsupported version")
+	}
+}
+
+// A tool call's content is an array where a message chunk's is an object.
+// Decoding both as an object dropped the whole update, title included.
+func TestACPReportsAToolCallThatCarriesContent(t *testing.T) {
+	input := strings.Join([]string{
+		`{"id":1,"result":{"protocolVersion":1}}`,
+		`{"id":2,"result":{"sessionId":"s"}}`,
+		`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","title":"Read file","content":[{"type":"content","content":{"type":"text","text":"x"}}]}}}`,
+		`{"id":5,"result":{"stopReason":"end_turn"}}`,
+	}, "\n")
+	var text, progress strings.Builder
+	if err := acpExchange(strings.NewReader(input), io.Discard, "/work", "review", "", "", "", "", true, false, func(s string) { text.WriteString(s) }, func(s string) { progress.WriteString(s) }, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if progress.String() != "Read file" || text.String() != "" {
+		t.Fatalf("progress %q, text %q; want the title and no text", progress.String(), text.String())
+	}
+}
+
+// An agent echoes what its tools read, a large file or an image included. One
+// such message must not end the session.
+func TestACPSessionReadsALargeToolUpdate(t *testing.T) {
+	input := strings.Join([]string{
+		`{"id":1,"result":{"protocolVersion":1}}`,
+		`{"id":2,"result":{"sessionId":"s"}}`,
+		`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","rawOutput":"` + strings.Repeat("x", 5<<20) + `"}}}`,
+		`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}`,
+		`{"id":5,"result":{"stopReason":"end_turn"}}`,
+	}, "\n")
+	var text strings.Builder
+	if err := acpExchange(strings.NewReader(input), io.Discard, "/work", "review", "", "", "", "", true, false, func(s string) { text.WriteString(s) }, nil, nil, nil); err != nil || text.String() != "done" {
+		t.Fatalf("text %q, error %v", text.String(), err)
 	}
 }
 
@@ -53,7 +89,7 @@ func TestACPDoesNotMixOpenCodeChildTextIntoParent(t *testing.T) {
 	}, "\n")
 	var requests bytes.Buffer
 	var text, progress strings.Builder
-	err := acpSession(strings.NewReader(input), &requests, "/work", "review", "", "", "", "", true, false, func(s string) { text.WriteString(s) }, func(s string) { progress.WriteString(s) }, nil, nil)
+	err := acpExchange(strings.NewReader(input), &requests, "/work", "review", "", "", "", "", true, false, func(s string) { text.WriteString(s) }, func(s string) { progress.WriteString(s) }, nil, nil)
 	if err != nil || text.String() != "parent output" || progress.String() != "child: Read file" {
 		t.Fatalf("text %q, progress %q, error %v", text.String(), progress.String(), err)
 	}
@@ -69,7 +105,7 @@ func TestACPPermissionRequiresAnEstablishedSession(t *testing.T) {
 		`{"id":5,"result":{"stopReason":"end_turn"}}`,
 	}, "\n")
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
@@ -149,7 +185,7 @@ else
 fi
 `)
 	o := withACP(context.Background(), procOpts{Argv: []string{bin, "run", "--standalone", "prompt"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}, agent.Spec{Tool: "opencode", Model: "provider/model"}, "prompt", false, "")
-	out, result := captureProc(context.Background(), o)
+	out, result := new(helperCap).capture(context.Background(), o)
 	if result.ExitCode != 0 || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("fallback = %+v, output = %q", result, out)
 	}
@@ -157,7 +193,7 @@ fi
 		`{"id":2,"result":{"sessionId":"s"}}` + "\n" +
 		`{"id":5,"error":{"code":-32601,"message":"unsupported"}}`
 	var requests bytes.Buffer
-	err := acpSession(strings.NewReader(input), &requests, "/work", "prompt", "", "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &requests, "/work", "prompt", "", "", "", "", true, false, nil, nil, nil, nil)
 	if err == nil || errors.Is(err, errACPConfigUnsupported) {
 		t.Fatalf("prompt error was eligible for fallback: %v", err)
 	}
@@ -189,7 +225,7 @@ fi
 					resume = "existing-session"
 				}
 				o := withACP(context.Background(), procOpts{Argv: []string{bin, "run", "--standalone", "prompt"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}, agent.Spec{Tool: "opencode"}, "prompt", continuing, resume)
-				out, result := captureProc(context.Background(), o)
+				out, result := new(helperCap).capture(context.Background(), o)
 				if tc.fallback && !continuing {
 					if result.ExitCode != 0 || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0") {
 						t.Fatalf("fallback = %+v, output = %q", result, out)
@@ -220,7 +256,7 @@ fi
 			resume = "s"
 		}
 		o := withACP(context.Background(), procOpts{Tool: "kimi", Argv: []string{"kimi", "-p", "prompt"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}, agent.Spec{Tool: "kimi"}, "prompt", continuing, resume)
-		out, result := captureProc(context.Background(), o)
+		out, result := new(helperCap).capture(context.Background(), o)
 		if !continuing && (result.ExitCode != 0 || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0")) {
 			t.Fatalf("new session fallback = %+v, output %q", result, out)
 		}
@@ -247,7 +283,7 @@ func TestKimiACPRecognizesVerifiedPythonServers(t *testing.T) {
 		input := `{"id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Kimi Code CLI","version":"` + tc.version + `"},"agentCapabilities":{"mcpCapabilities":{` + tc.capabilities + `}}}}` + "\n" +
 			`{"id":2,"result":{"sessionId":"s"}}` + "\n" + `{"id":5,"result":{"stopReason":"end_turn"}}`
 		var out bytes.Buffer
-		err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil, true)
+		err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil, true)
 		if tc.allowed && err != nil || !tc.allowed && !errors.Is(err, errACPAgentUnsupported) {
 			t.Errorf("version %s, capabilities %s: error = %v", tc.version, tc.capabilities, err)
 		}
@@ -505,6 +541,42 @@ func TestACPProcessTimeout(t *testing.T) {
 	}
 }
 
+// A prompt larger than the pipe buffer parks the write until the agent reads
+// it. An agent that dies first, or leaves a detached helper holding its stdin,
+// must not hold the launch open.
+func TestACPUnreadPromptDoesNotOutliveTheAgent(t *testing.T) {
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Fatal("perl is required to simulate a detached grandchild")
+	}
+	oldDrain := getDrainGrace()
+	setDrainGrace(250 * time.Millisecond)
+	t.Cleanup(func() { setDrainGrace(oldDrain) })
+	handshake := `
+read -r init
+printf '%s\n' '{"id":1,"result":{"protocolVersion":1}}'
+read -r session
+printf '%s\n' '{"id":2,"result":{"sessionId":"s"}}'
+`
+	for name, end := range map[string]string{"agent exits": "", "helper holds stdin": detachSleep} {
+		t.Run(name, func(t *testing.T) {
+			bin := fakeAgent(t, t.TempDir(), "agent", handshake+end+"\nexit 3\n")
+			prompt := strings.Repeat("review ", 1<<18)
+			done := make(chan procResult, 1)
+			go func() {
+				done <- runProc(context.Background(), procOpts{Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt})
+			}()
+			select {
+			case r := <-done:
+				if r.ExitCode != 3 || r.StreamErr == nil {
+					t.Fatalf("result = %+v, want exit 3 and a broken session", r)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("the launch outlived its agent")
+			}
+		})
+	}
+}
+
 func TestACPProcessStopsServerAfterResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string
@@ -588,14 +660,14 @@ func TestACPModelAndEffort(t *testing.T) {
 		`{"id":5,"result":{"stopReason":"end_turn"}}`,
 	}, "\n")
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "provider/model", "high", "", "", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "provider/model", "high", "", "", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"configId":"model"`) || !strings.Contains(out.String(), `"configId":"effort"`) {
 		t.Fatalf("missing config requests: %s", out.String())
 	}
 	wrong := strings.Replace(input, `"currentValue":"high"`, `"currentValue":"low"`, 1)
-	if err := acpSession(strings.NewReader(wrong), &out, "/work", "review", "provider/model", "high", "", "", true, false, nil, nil, nil, nil); err == nil {
+	if err := acpExchange(strings.NewReader(wrong), &out, "/work", "review", "provider/model", "high", "", "", true, false, nil, nil, nil, nil); err == nil {
 		t.Fatal("accepted a different effort")
 	}
 }
@@ -608,7 +680,7 @@ func TestACPConfigDoesNotChangeEarlierSelection(t *testing.T) {
 		`{"id":4,"result":{"configOptions":[{"id":"model","currentValue":"other/model"},{"id":"effort","currentValue":"high"}]}}`,
 	}, "\n")
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "provider/model", "high", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "provider/model", "high", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("accepted changed model: %v, %s", err, out.String())
 	}
 	input = strings.Join([]string{
@@ -618,7 +690,7 @@ func TestACPConfigDoesNotChangeEarlierSelection(t *testing.T) {
 		`{"id":3,"result":{"configOptions":[{"id":"mode","currentValue":"restricted"},{"id":"model","currentValue":"provider/model"}]}}`,
 	}, "\n")
 	out.Reset()
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "provider/model", "", "", "full", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "provider/model", "", "", "full", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("accepted changed mode: %v, %s", err, out.String())
 	}
 }
@@ -635,7 +707,7 @@ func TestACPConfigRejectsEarlierSelectionAfterMatchedOption(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			input := `{"id":1,"result":{"protocolVersion":1}}` + "\n" + `{"id":2,"result":{"sessionId":"s"}}` + "\n" + tc.response
 			var out bytes.Buffer
-			err := acpSession(strings.NewReader(input), &out, "/work", "review", tc.model, tc.effort, "", tc.mode, true, false, nil, nil, nil, nil)
+			err := acpExchange(strings.NewReader(input), &out, "/work", "review", tc.model, tc.effort, "", tc.mode, true, false, nil, nil, nil, nil)
 			if err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 				t.Fatalf("accepted changed %s: %v, %s", tc.name, err, out.String())
 			}
@@ -657,7 +729,7 @@ func TestACPConfigUpdateKeepsConfirmedSelections(t *testing.T) {
 			update := `{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[` + tc.update + `]}}}`
 			input := strings.Join([]string{init, tc.prefix, update, `{"id":5,"result":{"stopReason":"end_turn"}}`}, "\n")
 			var out bytes.Buffer
-			err := acpSession(strings.NewReader(input), &out, "/work", "review", "pinned", "high", "", "full", true, false, nil, nil, nil, nil)
+			err := acpExchange(strings.NewReader(input), &out, "/work", "review", "pinned", "high", "", "full", true, false, nil, nil, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.name) {
 				t.Fatalf("accepted changed %s: %v", tc.name, err)
 			}
@@ -666,7 +738,7 @@ func TestACPConfigUpdateKeepsConfirmedSelections(t *testing.T) {
 	update := `{"method":"session/update","params":{"sessionId":"another","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"other"}]}}}`
 	input := strings.Join([]string{init, mode, model, effort, update, `{"id":5,"result":{"stopReason":"end_turn"}}`}, "\n")
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "pinned", "high", "", "full", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "pinned", "high", "", "full", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatalf("rejected another session's update: %v", err)
 	}
 	for _, tc := range []struct{ name, update string }{
@@ -677,7 +749,7 @@ func TestACPConfigUpdateKeepsConfirmedSelections(t *testing.T) {
 			update := `{"method":"session/update","params":{"sessionId":"s","update":` + tc.update + `}}`
 			input := strings.Join([]string{init, mode, model, effort, update, `{"id":5,"result":{"stopReason":"end_turn"}}`}, "\n")
 			var out bytes.Buffer
-			if err := acpSession(strings.NewReader(input), &out, "/work", "review", "pinned", "high", "", "full", true, false, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), tc.name) {
+			if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "pinned", "high", "", "full", true, false, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), tc.name) {
 				t.Fatalf("accepted changed %s: %v", tc.name, err)
 			}
 		})
@@ -689,7 +761,7 @@ func TestACPProviderModel(t *testing.T) {
 		`{"id":3,"result":{"configOptions":[{"id":"model","currentValue":"[\"provider\",\"model\"]"}]}}` + "\n" +
 		`{"id":5,"result":{"stopReason":"end_turn"}}`
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", `["provider","model"]`, "", "", "", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", `["provider","model"]`, "", "", "", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"value":"[\"provider\",\"model\"]"`) {
@@ -702,7 +774,7 @@ func TestACPDshRejectsUnknownModelBeforePrompt(t *testing.T) {
 		`{"id":2,"result":{"sessionId":"s"}}` + "\n" +
 		`{"id":3,"error":{"code":-32602,"message":"unknown model option"}}`
 	var out bytes.Buffer
-	err := acpSession(strings.NewReader(input), &out, "/work", "review", `["deepseek-official","deepseek-flash"]`, "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &out, "/work", "review", `["deepseek-official","deepseek-flash"]`, "", "", "", true, false, nil, nil, nil, nil)
 	if err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("unknown dsh model = %v, requests = %s", err, out.String())
 	}
@@ -728,11 +800,11 @@ fi
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	base := procOpts{Tool: "dsh", Argv: []string{"dsh", "--profile", "headless", "--patch", "expected-patch", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}
 	spec := agent.Spec{Tool: "dsh", Model: "provider/model"}
-	out, result := captureProc(context.Background(), withACP(context.Background(), base, spec, "review", false, ""))
+	out, result := new(helperCap).capture(context.Background(), withACP(context.Background(), base, spec, "review", false, ""))
 	if result.Err != nil || result.StreamErr != nil || result.ExitCode != 0 || !strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("headless fallback = %+v, output %q", result, out)
 	}
-	out, result = captureProc(context.Background(), withACP(context.Background(), base, spec, "review", true, "s"))
+	out, result = new(helperCap).capture(context.Background(), withACP(context.Background(), base, spec, "review", true, "s"))
 	if !errors.Is(result.StreamErr, errACPInvalidModel) || strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("continued session fell back = %+v, output %q", result, out)
 	}
@@ -749,7 +821,7 @@ fi
 `)
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	base := procOpts{Tool: "dsh", Argv: []string{"dsh", "--profile", "headless", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 100 * time.Millisecond}
-	out, result := captureProc(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "dsh", Model: "provider/model"}, "review", false, ""))
+	out, result := new(helperCap).capture(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "dsh", Model: "provider/model"}, "review", false, ""))
 	if !result.TimedOut || strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("timed-out ACP fell back = %+v, output %q", result, out)
 	}
@@ -773,7 +845,7 @@ fi
 `)
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	base := procOpts{Tool: "dsh", Argv: []string{"dsh", "--profile", "headless", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}
-	out, result := captureProc(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "dsh", Model: "provider/model"}, "review", false, ""))
+	out, result := new(helperCap).capture(context.Background(), withACP(context.Background(), base, agent.Spec{Tool: "dsh", Model: "provider/model"}, "review", false, ""))
 	if !errors.Is(result.StreamErr, errACPPromptFailed) || strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("prompt error triggered fallback = %+v, output %q", result, out)
 	}
@@ -784,7 +856,7 @@ func TestACPResume(t *testing.T) {
 		`{"id":2,"result":{}}` + "\n" + `{"id":5,"result":{"stopReason":"end_turn"}}`
 	var out bytes.Buffer
 	var session string
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "existing", "", true, false, nil, nil, nil, func(id string) { session = id }); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "existing", "", true, false, nil, nil, nil, func(id string) { session = id }); err != nil {
 		t.Fatal(err)
 	}
 	if session != "existing" || !strings.Contains(out.String(), `"method":"session/resume"`) || !strings.Contains(out.String(), `"sessionId":"existing"`) {
@@ -792,16 +864,16 @@ func TestACPResume(t *testing.T) {
 	}
 	wrong := strings.Replace(input, `{"id":2,"result":{}}`, `{"id":2,"result":{"sessionId":"other"}}`, 1)
 	out.Reset()
-	if err := acpSession(strings.NewReader(wrong), &out, "/work", "review", "", "", "existing", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
+	if err := acpExchange(strings.NewReader(wrong), &out, "/work", "review", "", "", "existing", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("accepted a different resumed session: %v, %s", err, out.String())
 	}
 	missing := strings.Replace(input, `"sessionCapabilities":{"resume":{}}`, `"sessionCapabilities":{}`, 1)
-	if err := acpSession(strings.NewReader(missing), &out, "/work", "review", "", "", "existing", "", true, false, nil, nil, nil, nil); err == nil {
+	if err := acpExchange(strings.NewReader(missing), &out, "/work", "review", "", "", "existing", "", true, false, nil, nil, nil, nil); err == nil {
 		t.Fatal("resumed without capability")
 	}
 	load := strings.Replace(input, `"sessionCapabilities":{"resume":{}}`, `"loadSession":true`, 1)
 	out.Reset()
-	if err := acpSession(strings.NewReader(load), &out, "/work", "review", "", "", "existing", "", true, false, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"method":"session/load"`) {
+	if err := acpExchange(strings.NewReader(load), &out, "/work", "review", "", "", "existing", "", true, false, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"method":"session/load"`) {
 		t.Fatalf("load fallback: %v, %s", err, out.String())
 	}
 }
@@ -810,7 +882,7 @@ func TestACPRequiresResumeBeforeStartingSession(t *testing.T) {
 	for _, capability := range []string{"", `,"agentCapabilities":{"sessionCapabilities":{"resume":false}}`} {
 		input := `{"id":1,"result":{"protocolVersion":1` + capability + `}}`
 		var out bytes.Buffer
-		err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, true, nil, nil, nil, nil)
+		err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, true, nil, nil, nil, nil)
 		if !errors.Is(err, errACPResumeUnsupported) || strings.Contains(out.String(), `"method":"session/new"`) {
 			t.Fatalf("capability %q: err = %v, requests = %s", capability, err, out.String())
 		}
@@ -818,7 +890,7 @@ func TestACPRequiresResumeBeforeStartingSession(t *testing.T) {
 	input := `{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}` + "\n" +
 		`{"id":2,"result":{"sessionId":"s"}}` + "\n" + `{"id":5,"result":{"stopReason":"end_turn"}}`
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, true, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"method":"session/prompt"`) {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, true, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("resumable agent: err = %v, requests = %s", err, out.String())
 	}
 }
@@ -826,7 +898,7 @@ func TestACPRequiresResumeBeforeStartingSession(t *testing.T) {
 func TestACPErrorReportsRedactedReason(t *testing.T) {
 	input := `{"id":1,"error":{"code":-32000,"message":"Authentication required\nAPI_KEY=secret"}}`
 	var out bytes.Buffer
-	err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "Authentication required") || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("error = %v", err)
 	}
@@ -837,7 +909,7 @@ func TestACPProviderErrorReportsSafeDetail(t *testing.T) {
 		`{"id":2,"result":{"sessionId":"s"}}` + "\n" +
 		`{"id":5,"error":{"code":-32603,"message":"Internal error","data":{"error":"\u001b[31mquota exceeded\u001b[0m\nAPI_KEY=secret"}}}`
 	var out bytes.Buffer
-	err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "quota exceeded") || strings.ContainsAny(err.Error(), "\x1b\n") || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("provider error = %v", err)
 	}
@@ -922,7 +994,7 @@ func TestACPErrorsSanitizeAgentText(t *testing.T) {
 			`{"id":5,"result":{"stopReason":"\u001b[31mfailed\u001b[0m\nAPI_KEY=secret"}}`,
 	} {
 		var out bytes.Buffer
-		err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
+		err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
 		if err == nil || strings.ContainsAny(err.Error(), "\x1b\n") || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), "failed") {
 			t.Fatalf("unsafe ACP error: %v", err)
 		}
@@ -934,7 +1006,7 @@ func TestACPCachedAuthentication(t *testing.T) {
 	needAuth := `{"id":2,"error":{"code":-32000,"message":"authentication required"}}`
 	input := strings.Join([]string{init, needAuth, `{"id":7,"result":{}}`, `{"id":2,"result":{"sessionId":"s"}}`, `{"id":5,"result":{"stopReason":"end_turn"}}`}, "\n")
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"method":"authenticate"`) || !strings.Contains(out.String(), `"methodId":"cached_token"`) || strings.Count(out.String(), `"method":"session/new"`) != 2 {
@@ -942,7 +1014,7 @@ func TestACPCachedAuthentication(t *testing.T) {
 	}
 	otherDefault := strings.Replace(init, `"defaultAuthMethodId":"cached_token"`, `"defaultAuthMethodId":"xai.api_key"`, 1)
 	out.Reset()
-	if err := acpSession(strings.NewReader(otherDefault+"\n"+needAuth), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"authenticate"`) {
+	if err := acpExchange(strings.NewReader(otherDefault+"\n"+needAuth), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"authenticate"`) {
 		t.Fatalf("unexpected cached authentication: %v, %s", err, out.String())
 	}
 }
@@ -952,17 +1024,17 @@ func TestACPGrokAPIKeyAuthentication(t *testing.T) {
 	needAuth := `{"id":2,"error":{"code":-32000,"message":"Authentication required"}}`
 	direct := strings.Join([]string{init, `{"id":2,"result":{"sessionId":"s"}}`, `{"id":5,"result":{"stopReason":"end_turn"}}`}, "\n")
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(direct), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err != nil || strings.Contains(out.String(), `"method":"authenticate"`) {
+	if err := acpExchange(strings.NewReader(direct), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err != nil || strings.Contains(out.String(), `"method":"authenticate"`) {
 		t.Fatalf("direct API-key session: %v, %s", err, out.String())
 	}
 	input := strings.Join([]string{init, needAuth, `{"id":7,"result":{}}`, `{"id":2,"result":{"sessionId":"s"}}`, `{"id":5,"result":{"stopReason":"end_turn"}}`}, "\n")
 	out.Reset()
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"methodId":"xai.api_key"`) {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"methodId":"xai.api_key"`) {
 		t.Fatalf("API-key authentication: %v, %s", err, out.String())
 	}
 	out.Reset()
 	withoutDefault := strings.Replace(init, `"defaultAuthMethodId":"xai.api_key"`, `"defaultAuthMethodId":"grok.com"`, 1)
-	if err := acpSession(strings.NewReader(withoutDefault+"\n"+needAuth), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"authenticate"`) {
+	if err := acpExchange(strings.NewReader(withoutDefault+"\n"+needAuth), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"authenticate"`) {
 		t.Fatalf("unexpected authentication: %v, %s", err, out.String())
 	}
 }
@@ -972,7 +1044,7 @@ func TestACPGrokRejectsUnknownModelBeforePrompt(t *testing.T) {
 		`{"id":2,"result":{"sessionId":"s","models":{"currentModelId":"grok-4.6"}}}` + "\n" +
 		`{"id":3,"error":{"code":-32602,"message":"Unknown model"}}`
 	var requests bytes.Buffer
-	err := acpSession(strings.NewReader(input), &requests, "/work", "review", "invalid-model", "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &requests, "/work", "review", "invalid-model", "", "", "", true, false, nil, nil, nil, nil)
 	if err == nil || !strings.Contains(requests.String(), `"value":"invalid-model"`) || strings.Contains(requests.String(), `"method":"session/prompt"`) {
 		t.Fatalf("unknown model = %v, requests = %s", err, requests.String())
 	}
@@ -1000,7 +1072,7 @@ echo '{"id":5,"result":{"stopReason":"end_turn"}}'
 	if o.ACPPrompt == nil {
 		t.Fatal("Grok did not select ACP")
 	}
-	_, result := captureProc(ctx, o)
+	_, result := new(helperCap).capture(ctx, o)
 	if result.Err != nil || result.StreamErr != nil || result.ExitCode != 0 {
 		t.Fatalf("automatic model session failed: %+v", result)
 	}
@@ -1011,7 +1083,7 @@ func TestACPAuthenticationRejectionIsTerminal(t *testing.T) {
 		`{"id":2,"error":{"code":-32000,"message":"Authentication required"}}` + "\n" +
 		`{"id":7,"error":{"code":-32000,"message":"Authentication required","data":"invalid key\nAPI_KEY=secret"}}`
 	var out bytes.Buffer
-	err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
 	if !errors.Is(err, errACPAuthenticationRequired) || !strings.Contains(err.Error(), "invalid key") || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("authentication rejection = %v", err)
 	}
@@ -1021,7 +1093,7 @@ func TestACPAuthenticationErrorIncludesAgentInstruction(t *testing.T) {
 	input := `{"id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"cursor_login"}]}}` + "\n" +
 		`{"id":2,"error":{"code":-32000,"message":"Authentication required","data":{"message":"Please run agent login first.\nAPI_KEY=secret"}}}`
 	var out bytes.Buffer
-	err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
 	if !errors.Is(err, errACPAuthenticationRequired) || !strings.Contains(err.Error(), "Please run agent login first") || strings.Contains(err.Error(), "secret") || strings.Contains(out.String(), `"method":"authenticate"`) {
 		t.Fatalf("authentication error = %v, requests = %s", err, out.String())
 	}
@@ -1031,7 +1103,7 @@ func TestACPAuthenticationErrorIncludesStringData(t *testing.T) {
 	input := `{"id":1,"result":{"protocolVersion":1}}` + "\n" +
 		`{"id":2,"error":{"code":-32000,"message":"Authentication required","data":"no auth method id provided\nAPI_KEY=secret"}}`
 	var out bytes.Buffer
-	err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil)
 	if !errors.Is(err, errACPAuthenticationRequired) || !strings.Contains(err.Error(), "no auth method id provided") || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("authentication error = %v", err)
 	}
@@ -1043,7 +1115,7 @@ func TestACPUsageRejectsInvalidCounters(t *testing.T) {
 		`{"id":5,"result":{"stopReason":"end_turn","usage":{"outputTokens":-1,"thoughtTokens":1099511627777,"totalTokens":100}}}`
 	var out bytes.Buffer
 	var got agent.Usage
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, func(u agent.Usage) { got = u }, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "", true, false, nil, nil, func(u agent.Usage) { got = u }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got.Output != -1 || got.Thinking != -1 || got.Total != 100 {
@@ -1073,19 +1145,19 @@ func TestACPAdapterMode(t *testing.T) {
 		`{"id":6,"result":{"configOptions":[{"id":"mode","currentValue":"agent-full-access"}]}}` + "\n" +
 		`{"id":5,"result":{"stopReason":"end_turn"}}`
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"configId":"mode"`) {
 		t.Fatal(out.String())
 	}
 	wrong := strings.Replace(input, `"currentValue":"agent-full-access"`, `"currentValue":"read-only"`, 1)
-	if err := acpSession(strings.NewReader(wrong), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err == nil {
+	if err := acpExchange(strings.NewReader(wrong), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err == nil {
 		t.Fatal("accepted read-only mode")
 	}
 	withModel := strings.Replace(input, `{"id":5,`, `{"id":3,"result":{"configOptions":[{"id":"model","currentValue":"pinned"}]}}`+"\n"+`{"id":5,`, 1)
 	out.Reset()
-	if err := acpSession(strings.NewReader(withModel), &out, "/work", "review", "pinned", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(withModel), &out, "/work", "review", "pinned", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"configId":"model"`) {
@@ -1093,7 +1165,7 @@ func TestACPAdapterMode(t *testing.T) {
 	}
 	withEffort := strings.Replace(withModel, `{"id":5,`, `{"id":4,"result":{"configOptions":[{"id":"effort","currentValue":"high"}]}}`+"\n"+`{"id":5,`, 1)
 	out.Reset()
-	if err := acpSession(strings.NewReader(withEffort), &out, "/work", "review", "pinned", "high", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(withEffort), &out, "/work", "review", "pinned", "high", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"configId":"effort"`) {
@@ -1114,7 +1186,7 @@ func TestACPRejectsConflictingSelectionOptions(t *testing.T) {
 				`{"id":2,"result":{"sessionId":"s"}}` + "\n" +
 				`{"id":` + tc.id + `,"result":{"configOptions":[{"id":"` + tc.name + `","currentValue":"` + tc.value + `"},{"id":"` + tc.name + `","currentValue":"other"}]}}`
 			var out bytes.Buffer
-			err := acpSession(strings.NewReader(input), &out, "/work", "review", tc.model, tc.effort, "", tc.mode, true, false, nil, nil, nil, nil)
+			err := acpExchange(strings.NewReader(input), &out, "/work", "review", tc.model, tc.effort, "", tc.mode, true, false, nil, nil, nil, nil)
 			if err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 				t.Fatalf("accepted conflicting %s: %v, requests %s", tc.name, err, out.String())
 			}
@@ -1128,7 +1200,7 @@ func TestACPLegacyAdvertisedMode(t *testing.T) {
 	unsupported := `{"id":6,"error":{"code":-32601,"message":"not implemented"}}`
 	input := strings.Join([]string{init, session, unsupported, `{"id":8,"result":{}}`, `{"id":5,"result":{"stopReason":"end_turn"}}`}, "\n")
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"method":"session/set_mode"`) || !strings.Contains(out.String(), `"modeId":"agent-full-access"`) || !strings.Contains(out.String(), `"method":"session/prompt"`) {
@@ -1136,18 +1208,18 @@ func TestACPLegacyAdvertisedMode(t *testing.T) {
 	}
 	withModel := strings.Replace(input, `{"id":5,"result":{"stopReason":"end_turn"}}`, `{"id":3,"result":{"configOptions":[{"id":"model","currentValue":"pinned"}]}}`+"\n"+`{"id":5,"result":{"stopReason":"end_turn"}}`, 1)
 	out.Reset()
-	if err := acpSession(strings.NewReader(withModel), &out, "/work", "review", "pinned", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"configId":"model"`) {
+	if err := acpExchange(strings.NewReader(withModel), &out, "/work", "review", "pinned", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"configId":"model"`) {
 		t.Fatalf("legacy mode and pinned model: err = %v, requests = %s", err, out.String())
 	}
 	missing := strings.Replace(session, `"agent-full-access"`, `"other"`, 1)
 	out.Reset()
-	err := acpSession(strings.NewReader(strings.Join([]string{init, missing, unsupported}, "\n")), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(strings.Join([]string{init, missing, unsupported}, "\n")), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil)
 	if !errors.Is(err, errACPConfigUnsupported) || strings.Contains(out.String(), `"method":"session/set_mode"`) {
 		t.Fatalf("unadvertised mode: err = %v, requests = %s", err, out.String())
 	}
 	out.Reset()
 	malformed := strings.Replace(input, `{"id":8,"result":{}}`, `{"id":8,"result":null}`, 1)
-	if err := acpSession(strings.NewReader(malformed), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
+	if err := acpExchange(strings.NewReader(malformed), &out, "/work", "review", "", "", "", "agent-full-access", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("invalid mode response: err = %v, requests = %s", err, out.String())
 	}
 }
@@ -1158,7 +1230,7 @@ func TestACPLegacyAdvertisedModel(t *testing.T) {
 	unsupported := `{"id":3,"error":{"code":-32601,"message":"not implemented"}}`
 	input := strings.Join([]string{init, session, unsupported, `{"id":9,"result":{}}`, `{"id":4,"result":{"configOptions":[{"id":"effort","currentValue":"high"}]}}`, `{"id":5,"result":{"stopReason":"end_turn"}}`}, "\n")
 	var out bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &out, "/work", "review", "pinned", "high", "", "", true, false, nil, nil, nil, nil); err != nil {
+	if err := acpExchange(strings.NewReader(input), &out, "/work", "review", "pinned", "high", "", "", true, false, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), `"method":"session/set_model"`) || !strings.Contains(out.String(), `"modelId":"pinned"`) || !strings.Contains(out.String(), `"configId":"effort"`) {
@@ -1166,18 +1238,18 @@ func TestACPLegacyAdvertisedModel(t *testing.T) {
 	}
 	missing := strings.Replace(session, `"pinned"`, `"other"`, 1)
 	out.Reset()
-	err := acpSession(strings.NewReader(strings.Join([]string{init, missing, unsupported}, "\n")), &out, "/work", "review", "pinned", "", "", "", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(strings.Join([]string{init, missing, unsupported}, "\n")), &out, "/work", "review", "pinned", "", "", "", true, false, nil, nil, nil, nil)
 	if !errors.Is(err, errACPConfigUnsupported) || strings.Contains(out.String(), `"method":"session/set_model"`) {
 		t.Fatalf("unadvertised model: err = %v, requests = %s", err, out.String())
 	}
 	out.Reset()
 	malformed := strings.Replace(input, `{"id":9,"result":{}}`, `{"id":9,"result":null}`, 1)
-	if err := acpSession(strings.NewReader(malformed), &out, "/work", "review", "pinned", "high", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
+	if err := acpExchange(strings.NewReader(malformed), &out, "/work", "review", "pinned", "high", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("invalid model response: err = %v, requests = %s", err, out.String())
 	}
 	out.Reset()
 	mismatch := strings.Replace(input, `{"id":9,"result":{}}`, `{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"current_model_update","currentModelId":"other"}}}`+"\n"+`{"id":9,"result":{}}`, 1)
-	if err := acpSession(strings.NewReader(mismatch), &out, "/work", "review", "pinned", "high", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
+	if err := acpExchange(strings.NewReader(mismatch), &out, "/work", "review", "pinned", "high", "", "", true, false, nil, nil, nil, nil); err == nil || strings.Contains(out.String(), `"method":"session/prompt"`) {
 		t.Fatalf("contradictory model update: err = %v, requests = %s", err, out.String())
 	}
 }
@@ -1193,7 +1265,7 @@ func TestACPLegacyModeAndModel(t *testing.T) {
 		`{"id":5,"result":{"stopReason":"end_turn"}}`,
 	}, "\n")
 	var out bytes.Buffer
-	err := acpSession(strings.NewReader(input), &out, "/work", "review", "pinned", "", "", "agent-full-access", true, false, nil, nil, nil, nil)
+	err := acpExchange(strings.NewReader(input), &out, "/work", "review", "pinned", "", "", "agent-full-access", true, false, nil, nil, nil, nil)
 	if err != nil || !strings.Contains(out.String(), `"method":"session/set_mode"`) || !strings.Contains(out.String(), `"method":"session/set_model"`) {
 		t.Fatalf("legacy selections: err = %v, requests = %s", err, out.String())
 	}
@@ -1272,7 +1344,7 @@ func TestCustomACPMissingServerUsesNativeOnlyForNewSession(t *testing.T) {
 	if got.ACPPrompt != nil {
 		t.Fatalf("missing server selected for a new session: %+v", got)
 	}
-	if output, result := captureProc(context.Background(), got); result.Err != nil || result.ExitCode != 0 || !strings.Contains(output, "RESULT: changed=0") {
+	if output, result := new(helperCap).capture(context.Background(), got); result.Err != nil || result.ExitCode != 0 || !strings.Contains(output, "RESULT: changed=0") {
 		t.Fatalf("native fallback = %+v, output %q", result, output)
 	}
 	if got := withACP(context.Background(), base, spec, "P", true, "existing"); got.ACPPrompt == nil || got.ACPResume != "existing" {
@@ -1321,7 +1393,7 @@ printf '%s\n' '{"id":5,"result":{"stopReason":"end_turn"}}'
 	}
 	t.Cleanup(func() { agent.Unregister("sandbox-acp-test") })
 	o := withACP(context.Background(), procOpts{Tool: "sandbox-acp-test", Argv: []string{"custom-native", "P"}, Dir: dir, Timeout: 5 * time.Second}, agent.Spec{Tool: "sandbox-acp-test"}, "P", false, "")
-	out, result := captureProc(context.Background(), o)
+	out, result := new(helperCap).capture(context.Background(), o)
 	if result.ExitCode != 0 || result.Err != nil || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("sandboxed ACP = %+v, output = %q", result, out)
 	}
@@ -1551,7 +1623,7 @@ fi
 `)
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	o := withACP(context.Background(), procOpts{Argv: []string{"copilot", "--allow-all", "-p", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}, agent.Spec{Tool: "copilot"}, "review", false, "")
-	out, result := captureProc(context.Background(), o)
+	out, result := new(helperCap).capture(context.Background(), o)
 	if result.ExitCode != 0 || result.StreamErr != nil || !strings.Contains(out, "RESULT: changed=0") {
 		t.Fatalf("fallback = %+v, output = %q", result, out)
 	}
@@ -1559,7 +1631,7 @@ fi
 		`{"id":2,"result":{"sessionId":"s"}}` + "\n" +
 		`{"id":5,"error":{"code":-32000,"message":"Authentication required"}}`
 	var requests bytes.Buffer
-	if err := acpSession(strings.NewReader(input), &requests, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err == nil || errors.Is(err, errACPAuthenticationRequired) {
+	if err := acpExchange(strings.NewReader(input), &requests, "/work", "review", "", "", "", "", true, false, nil, nil, nil, nil); err == nil || errors.Is(err, errACPAuthenticationRequired) {
 		t.Fatalf("prompt error was eligible for fallback: %v", err)
 	}
 }

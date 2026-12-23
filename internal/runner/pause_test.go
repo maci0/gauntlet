@@ -5,8 +5,11 @@ package runner
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -261,5 +264,111 @@ func TestPauseGateWaitReleasePaths(t *testing.T) {
 	nilGate.Resume()
 	if err := nilGate.Wait(context.Background()); err != nil {
 		t.Fatalf("nil gate Wait: %v", err)
+	}
+}
+
+// A retry restores the tree its first attempt started from. The user is free
+// to edit while the web pause holds that attempt, so those edits are part of
+// the tree a retry comes back to.
+func TestRetryKeepsEditsMadeWhileTheReviewWasPaused(t *testing.T) {
+	oldBase, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, time.Millisecond)
+	t.Cleanup(func() { setRetryDelays(oldBase, oldMax) })
+	repo := testRepo(t)
+	failed := filepath.Join(t.TempDir(), "failed")
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, repo, set, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", `
+if [ ! -e "`+failed+`" ]; then
+	echo half-applied > agent.txt
+	: > "`+failed+`"
+	exit 7
+fi`))
+	cfg.Retries, cfg.Gate = 1, NewPauseGate()
+	cfg.Gate.Pause()
+	bus := NewBus()
+	drain(bus)
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); r.Run(t.Context()) }()
+	for deadline := time.Now().Add(20 * time.Second); r.agentRows()[0].Busy == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the review never reached the pause")
+		}
+	}
+	const edit = "package main // edited while paused\n"
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte(edit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Gate.Resume()
+	<-ended
+	bus.Close()
+	if c := r.Stats().Counts(); c.OK != 1 {
+		t.Fatalf("counts %+v, want the retry to pass", c)
+	}
+	if body, err := os.ReadFile(filepath.Join(repo, "main.go")); err != nil || string(body) != edit {
+		t.Errorf("main.go = %q (%v), want the user's edit", body, err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "agent.txt")); !os.IsNotExist(err) {
+		t.Errorf("the failed attempt's file survived the retry: %v", err)
+	}
+}
+
+// A run budget that ends while the web pause holds a review ends the run on
+// resume: the held review does not get one launch past it.
+func TestPausePastTheRuntimeBudgetLaunchesNothing(t *testing.T) {
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, testRepo(t), set, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", "exit 0"))
+	cfg.Runtime, cfg.Gate = time.Hour, NewPauseGate()
+	cfg.Gate.Pause()
+	bus := NewBus()
+	var skew atomic.Int64
+	bus.SetClock(func() time.Time { return time.Now().Add(time.Duration(skew.Load())) })
+	recorded := make(chan []Event, 1)
+	go collect(bus.Subscribe(256), recorded)
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); r.Run(t.Context()) }()
+	for deadline := time.Now().Add(20 * time.Second); r.agentRows()[0].Busy == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the review never reached the pause")
+		}
+	}
+	skew.Store(int64(2 * time.Hour))
+	cfg.Gate.Resume()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the run did not end")
+	}
+	bus.Close()
+	if n := countKind(<-recorded, EvReviewStart); n != 0 {
+		t.Errorf("%d reviews launched past the runtime budget", n)
+	}
+	if c := r.Stats().Counts(); c.Total() != 0 {
+		t.Errorf("counts %+v, want nothing recorded", c)
+	}
+}
+
+// A paused run that reaches its time budget ends there. It must say why, as a
+// run that spends the budget on reviews does.
+func TestPausedRunNamesTheBudgetThatEndedIt(t *testing.T) {
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, testRepo(t), set, []string{"a-review"}, "/bin/false")
+	cfg.Runtime = 500 * time.Millisecond
+	cfg.ResumeControls = ControlHandoff{Paused: true}
+
+	_, events := runRecorded(t, cfg)
+
+	if n := countKind(events, EvReviewStart); n != 0 {
+		t.Fatalf("a paused run started %d reviews", n)
+	}
+	if !sawLog(events, "Runtime budget exhausted") {
+		t.Fatalf("the run ended without naming its budget: %+v", events)
 	}
 }

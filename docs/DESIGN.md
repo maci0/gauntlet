@@ -190,9 +190,9 @@ Supply-chain posture, and what any new dependency inherits as obligations:
   module reached through a local-path or directory `replace`, so that is
   the case the check refuses.
 - Every release also publishes a build-provenance attestation per entry in
-  `checksums.txt` — the binaries and `sbom.json`, whose hash `make artifacts`
+  `checksums.txt`: the binaries and `sbom.json`, whose hash `make artifacts`
   appends after generating it (`actions/attest-build-provenance`, pinned by
-  commit SHA) — so a consumer can check with `gh attestation verify`
+  commit SHA). A consumer can check with `gh attestation verify`
   which workflow and commit built what they downloaded, inventory included.
   `gauntlet update` does not read it, which is R2 in `docs/THREAT_MODEL.md`.
 - `go mod tidy -diff` runs as part of `make check`: a module left behind by
@@ -275,14 +275,16 @@ the unit of safe parallelism is **the directory**, not the agent.
 - `--stacked-prs` turns on an **isolated sequential stack**, described below.
 - A review that fails to launch or exits non-zero is retried on the same
   agent (`--retries`, default 2), then on further agents until the pool is
-  exhausted. Timeouts are not retried. Each retry starts from the same
-  files the first attempt saw: an isolated review resets its worktree to
-  the base commit, an in-place review restores a snapshot of the working
-  tree (including the user's uncommitted files) taken before the attempt.
+  exhausted. Timeouts are not retried. Each retry starts from the files
+  the failed attempt launched from: an isolated review resets its worktree
+  to the base commit, an in-place review restores a snapshot of the working
+  tree (including the user's uncommitted files) taken as the attempt
+  launched, after any wait for an agent or a pause.
   A missing snapshot or failed restoration blocks both retries and agent
   fallback rather than applying another attempt to unknown state.
-  The runtime budget is checked before retry or fallback and again after
-  backoff, before restoring the tree for another attempt.
+  The run's budgets, the failed attempt's tokens included, are checked before
+  retry or fallback and again after backoff, before restoring the tree for
+  another attempt.
 - Cancellation is a `context.Context` per review, plus process-group kill
   (SIGTERM, then SIGKILL after 10s).
 - One event bus fans out to a buffered channel per subscriber: the logger,
@@ -357,7 +359,10 @@ Rules the runner enforces:
    loops run again.
 3. **The runner commits, not the agent.** Agents remain forbidden to run git
    (unchanged containment). After a review, the runner stages and commits its
-   worktree in one commit. Nothing to commit means nothing merged.
+   worktree in one commit. Nothing to commit means nothing merged. Only edits
+   on top of the review's base are certain to be its work, so if HEAD or the
+   review's branch has other commits, none of it lands or is published: it
+   stays on a branch under `gauntlet/` for a human, and the review fails.
 4. **Merges are serialized** in completion order. By default they land in
    the launch checkout. With `--jobs-target`, Git squashes in a detached
    scratch checkout of the target tip and records the result on
@@ -533,7 +538,9 @@ runner never adds to it and never makes the user wait to see state.
   finds the git that drives it.
 - **Git stats are sampled, not polled per review.** One `git diff --shortstat`
   and one `ls-files -o` per sample, run together, shared by all lanes behind a
-  mutex, with a minimum interval between samples. The file-signal scan stops
+  mutex, with a minimum interval between samples. The one that ends an
+  in-place review also opens the next, unless a commit step or a retry's
+  restore ran in between or the interval passed. The file-signal scan stops
   listing at a hundred thousand paths so a larger tree does not stay in memory.
 - **Output is streamed, never buffered whole.** Each lane reads into a fixed
   ring (64 KiB tail for token parsing) and pushes normalized lines onward.
@@ -605,8 +612,8 @@ without a tool from this repository. The binaries themselves are
 bit-reproducible: `-trimpath`
 strips build paths, `-buildvcs=false` keeps git metadata (revision, commit
 time, dirty flag) out, and nothing embeds a timestamp, so the same source
-built from a clone, a source tarball, or a dirty tree — in a different
-directory, under a different locale and timezone — yields identical bytes.
+built from a clone, a source tarball, or a dirty tree (in a different
+directory, under a different locale and timezone) yields identical bytes.
 Builds pass `-mod=readonly`, so a missing or extra module fails the command
 instead of rewriting go.mod or go.sum, make exports `GOWORK=off`, so an
 ambient go.work above the checkout cannot add its modules or replace
@@ -634,8 +641,8 @@ random base with full RELRO; its default link already records PIE), while
 Linux links `-buildmode=exe`, fully static. A Linux PIE names a glibc
 loader (`/lib64/ld-linux-x86-64.so.2`, `/lib/ld-linux-aarch64.so.1`) in
 `PT_INTERP` and will not exec on musl (Alpine) systems, whose loader
-differs — the kernel reports the missing interpreter as "No such file or
-directory" — though it calls no library through it; the static link runs
+differs (the kernel reports the missing interpreter as "No such file or
+directory"), though it calls no library through it; the static link runs
 on glibc and musl alike, at the price of ASLR and full RELRO. The
 non-executable stack (`GNU_STACK` RW) holds either way. `make dist` reads
 the recorded mode back out of every asset, per GOOS. Recipes that format
@@ -686,7 +693,8 @@ When a replacement is detected, the swap proceeds like this:
 
 1. Every runner is asked to stop softly. A soft stop never signals an agent:
    reviews in flight run to completion, including their commit, publication,
-   and merge work.
+   and merge work. A review claimed but not launched, because it waits for an
+   agent or a pause, returns to the queue.
 2. Each directory's unfinished queue, results, loop count, and commit tallies
    are written to `state/<run-id>.json` under the state root, which is
    `~/.local/state/gauntlet` unless `GAUNTLET_HOME` says otherwise.
@@ -1077,7 +1085,6 @@ runs/YYYY-MM-DD/<run-id>.jsonl   the event stream, one JSON object per line
 index.jsonl                      one summary line per finished run
 pruned/YYYY-MM-DD/<run-id>.jsonl journals the --keep-runs bound moved out
 .index.lock                      serializes index rebuilds and Close
-index.gen                        rewrite generation the cached index ids check
 state/<run-id>.json              hot-reload handoff, removed after pickup
 state/checkpoints/<run-id>.json  crash checkpoint, removed when the run ends on its own
 ```
@@ -1238,19 +1245,19 @@ name programs, so the port blanks every execution-bearing key it can reach.
 Every agent launch (review, suggestion, commit, and conflict resolution) is
 confined by default, using the same native mechanisms as microagent: Linux
 Landlock and macOS Seatbelt. The scheduler stays unrestricted. Linux re-execs
-the running binary into an internal launcher, locks its OS thread, applies
+the running binary (`/proc/self/exe`, so an upgrade during a run does not stop
+its launches) into an internal launcher, locks its OS thread, applies
 Landlock and `PR_SET_NO_NEW_PRIVS`, then execs the agent on that thread. macOS
 uses the system `/usr/bin/sandbox-exec` launcher for Seatbelt, retaining cgo-free
 cross-compilation. Agent children inherit the policy. Failure never silently
 launches an unrestricted agent; `--no-sandbox` is an explicit opt-out.
 
 Writes are allowed beneath the active worktree, its shared `.git` metadata, the
-platform's temporary directory (`os.TempDir`: an absolute `TMPDIR`, `/tmp`
-otherwise, and skipped when absent rather than failing the launch, as is an
-explicit `TMPDIR` grant naming a directory that is not there), the selected
-built-in agent's state directories,
-and repeatable `--sandbox-write DIR` grants. Roots are resolved through
-symlinks, must exist, and must be directories. Standard agent state directories
+platform's temporary directory (`os.TempDir`: `TMPDIR` when set, `/tmp`
+otherwise; skipped when it is relative or absent rather than failing the
+launch), the selected built-in agent's state directories, and repeatable
+`--sandbox-write DIR` grants. Every other root is resolved through symlinks on
+each launch and must be an existing directory. Standard agent state directories
 are created before confinement. Custom agents and build tools needing external
 cache directories need explicit grants. Nonstandard Git metadata directories
 need a grant too. Reads and network operations remain allowed. Like microagent,

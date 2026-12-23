@@ -1,0 +1,95 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package runner
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/maci0/gauntlet/internal/agent"
+)
+
+// OnProgress promises that the event for a result is on the bus before the
+// record that retires the review, so a checkpoint never cites an outcome the
+// journal lacks.
+func TestOutcomeIsPublishedBeforeItIsRecorded(t *testing.T) {
+	for name, record := range map[string]func(*Runner){
+		"abandoned queue": func(r *Runner) {
+			r.setPending([]string{"a-review"})
+			r.abandonQueue(1)
+		},
+		"stack step": func(r *Runner) {
+			r.recordStackFailure(t.Context(), 1, queued{review: "a-review", seq: -1}, "branch", "main", "step", errors.New("broken"))
+		},
+		"stack layer": func(r *Runner) {
+			r.failStackLayer(t.Context(), &Result{Review: "a-review"}, 1, queued{review: "a-review", seq: -1}, "branch", "main", errors.New("broken"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bus := NewBus()
+			events := bus.Subscribe(16)
+			calls := 0
+			cfg := seedConfig(t, []string{"a-review"}, []agent.Spec{{Tool: "claude"}}, 1)
+			cfg.OnProgress = func() {
+				calls++
+				if len(events) == 0 {
+					t.Error("the result was recorded before its event was published")
+				}
+			}
+			record(&Runner{cfg: cfg, bus: bus, st: &Stats{}})
+			if calls == 0 {
+				t.Fatal("nothing was recorded")
+			}
+		})
+	}
+}
+
+func TestStackPublicationPrecedesItsRecord(t *testing.T) {
+	repo, _ := stackRepo(t)
+	fakeGH(t)
+	cfg := stackConfig(t, repo, []string{"a-review", "b-review", "c-review"}, `
+echo "$*" | cksum > "$(basename "$PWD")-$$.txt"
+echo 'SUBJECT: fix: add a layer'
+echo 'RESULT: changed=1'`)
+	bus := NewBus()
+	events := bus.Subscribe(1024)
+	published := 0
+	var r *Runner
+	check := func() {
+		for len(events) > 0 {
+			if ev := <-events; ev.Kind == EvPullRequest && ev.Status == StatusOK {
+				published++
+			}
+		}
+		if ok := r.Stats().Counts().OK; ok > published {
+			t.Errorf("%d layers recorded, %d published", ok, published)
+		}
+	}
+	cfg.OnProgress = func() {
+		if r != nil {
+			check()
+		}
+	}
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Run(t.Context())
+	if got := r.Stats().Counts(); got.OK != 3 || published != 3 {
+		t.Fatalf("counts = %+v with %d published, want three layers", got, published)
+	}
+}
+
+// A cancel that kills a layer's push interrupts the review, as it does one
+// step earlier while the layer's branch is being cut.
+func TestCancelDuringStackPublicationIsNotAFailure(t *testing.T) {
+	r := &Runner{bus: NewBus(), st: &Stats{}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.failStackLayer(ctx, &Result{Review: "a-review"}, 1, queued{review: "a-review", seq: -1}, "branch", "main", errors.New("signal: killed"))
+	if got := r.Stats().Counts(); got.Interrupted != 1 || got.Failures() != 0 {
+		t.Fatalf("counts = %+v, want one interrupted", got)
+	}
+}

@@ -401,7 +401,7 @@ func TestBackoffHugeBaseStaysAtCapInsteadOfWrapping(t *testing.T) {
 		1281023*time.Hour + 53*time.Minute + 38*time.Second + 677387904*time.Nanosecond,
 	} {
 		setRetryDelays(base, cap2m)
-		for attempt := 1; attempt < maxBackoffDoublings; attempt++ {
+		for attempt := 1; attempt < 63; attempt++ {
 			if d := r.backoff("sec-review", attempt); d < cap2m/2 || d > cap2m {
 				t.Errorf("backoff(base=%s, attempt=%d) = %s, want within [%s, %s] (the cap, jittered)",
 					base, attempt, d, cap2m/2, cap2m)

@@ -155,7 +155,7 @@ type Bus struct {
 	// mutated under a reader.
 	inflight sync.WaitGroup
 
-	// clockMu guards sleep and after. nowFn uses an atomic pointer so every
+	// clockMu guards sleepFn and afterFn. nowFn uses an atomic pointer so every
 	// Publish reads the clock lock-free.
 	clockMu sync.RWMutex
 
@@ -164,13 +164,13 @@ type Bus struct {
 	// elapsed, the runtime budget, and a clock-derived seed. Injectable
 	// for tests; nil means time.Now.
 	nowFn atomic.Pointer[func() time.Time]
-	// sleep is the run's only wait on the review path, the pause between two
+	// sleepFn is the run's only wait on the review path, the pause between two
 	// attempts of a failed review. Its length is already a pure function of
 	// the seed, so the wait is the last thing between a run and a replay that
 	// spends simulated time instead of seconds. Injectable for tests and
 	// simulation; nil means a real timer.
 	sleepFn func(ctx context.Context, d time.Duration) bool
-	// after is the run's timer: it fires a channel after d on the same
+	// afterFn is the run's timer: it fires a channel after d on the same
 	// clock now reads, so a launch timeout is a function of simulated
 	// elapsed time in a replay rather than of host speed. Injectable for
 	// tests and simulation together with now; nil means a real stoppable
@@ -248,8 +248,8 @@ func (b *Bus) now() time.Time {
 // Clock returns the bus's clock as a handle, so a consumer outside this
 // package (the dashboard, the reporter) reads the same one the runner does
 // rather than its own wall clock. Wall time when none was injected. The
-// handle re-reads the clock under clockMu on every call, so a caller holding it
-// across goroutines cannot race a later set.
+// handle re-reads the clock on every call, so a caller holding it across
+// goroutines sees a later set.
 func (b *Bus) Clock() func() time.Time {
 	if b == nil {
 		return time.Now
@@ -259,8 +259,8 @@ func (b *Bus) Clock() func() time.Time {
 
 // AfterFn returns the bus's timer as a handle, so a launch timeout fires on
 // the same clock the bus reads rather than on its own wall timer. Wall time
-// when none was injected. The handle re-reads the timer under clockMu on
-// every call, for the same reason Clock does.
+// when none was injected. The handle re-reads the timer on every call, as
+// Clock's does.
 func (b *Bus) AfterFn() TimerFn {
 	if b == nil {
 		return realTimer

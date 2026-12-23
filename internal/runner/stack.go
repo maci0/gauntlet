@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/ghx"
 	"github.com/maci0/gauntlet/internal/gitx"
-	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
 )
 
@@ -44,43 +44,13 @@ func (e *StackDirtyError) Error() string {
 		e.PathList())
 }
 
-// DisplayPaths returns sanitized tracked paths followed by sanitized
-// untracked paths, ready for terminal output. The exact paths remain in the
-// fields for programmatic handling; only their display form is altered.
-func (e *StackDirtyError) DisplayPaths() []string {
-	if e == nil {
-		return nil
-	}
-	// Sanitize tracked then untracked into one slice: concatenating first
-	// copied every path into a slice safePaths then replaced element by
-	// element, two full-size allocations for one display list.
-	out := make([]string, 0, len(e.Tracked)+len(e.Untracked))
-	for _, group := range [...][]string{e.Tracked, e.Untracked} {
-		for _, p := range group {
-			out = append(out, normalize.Sanitize(p))
-		}
-	}
-	return out
-}
-
-// PathList is DisplayPaths rendered for a one-line message, which names a few
-// and counts the rest. It is what Error formats with, and an error is printed
-// once per log line, so it reads the first names off the two lists rather than
-// joining and sanitizing all of them.
+// PathList is the uncommitted paths for a one-line message, tracked first,
+// sanitized: the first few by name and the rest as a count.
 func (e *StackDirtyError) PathList() string {
 	if e == nil {
 		return ""
 	}
-	shown := make([]string, 0, pathListLimit)
-	for _, group := range [...][]string{e.Tracked, e.Untracked} {
-		for _, p := range group {
-			if len(shown) == pathListLimit {
-				break
-			}
-			shown = append(shown, normalize.Sanitize(p))
-		}
-	}
-	return humanize.ListOf(shown, pathListLimit, len(e.Tracked)+len(e.Untracked))
+	return safePathList(slices.Concat(e.Tracked, e.Untracked), pathListLimit)
 }
 
 // StackPrep is what stacked mode proves before any agent starts, the
@@ -157,18 +127,19 @@ func PrepareStack(ctx context.Context, cfg Config) (*StackPrep, error) {
 	headOwner := ""
 	// Stack branches are pushed to the remote's push URL, while ls-remote and
 	// fetch follow its fetch URL. When the two differ, recovery must read the
-	// branches from where the pushes actually landed.
-	readFromPushURL := false
-	pushURL, pushErr := repo.RemotePushURL(ctx, cfg.PushRemote)
-	if pushErr == nil && pushURL != remoteURL {
-		readFromPushURL = true
+	// branches from where the pushes actually landed, or the stack looks
+	// absent and is pushed a second time.
+	pushURL, err := repo.RemotePushURL(ctx, cfg.PushRemote)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the push URL of %s: %w", cfg.PushRemote, err)
 	}
+	readFromPushURL := pushURL != remoteURL
 	if repoName == "" {
 		repoName, host, err = ghx.ParseRemote(remoteURL)
 		if err != nil {
 			return nil, fmt.Errorf("cannot infer the GitHub repository from %s: %w", cfg.PushRemote, err)
 		}
-		if pushURL != remoteURL {
+		if readFromPushURL {
 			headRepo, _, err := ghx.ParseRemote(pushURL)
 			if err != nil {
 				return nil, fmt.Errorf("cannot infer the PR head repository from the push URL of %s: %w",
@@ -179,13 +150,6 @@ func PrepareStack(ctx context.Context, cfg Config) (*StackPrep, error) {
 				headOwner = ""
 			}
 		}
-	}
-	// An unreadable push URL is refused whatever named the repository. The
-	// stack pushes to it while recovery and the taken-name probe read the
-	// fetch URL, so continuing here has the stack look absent and get pushed
-	// a second time.
-	if pushErr != nil {
-		return nil, fmt.Errorf("cannot read the push URL of %s: %w", cfg.PushRemote, pushErr)
 	}
 	if host == "" {
 		host = "github.com"
@@ -244,38 +208,14 @@ const (
 	shortDisambiguatorLen = 6
 )
 
-// safeTagByte reports whether c survives safeTag untouched: ASCII letter,
-// digit, or hyphen.
-func safeTagByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-'
-}
-
+// safeTag keeps the ASCII letters, digits, and hyphens of tag.
 func safeTag(tag string) string {
-	// One pass with no builder: a run id is already tag-safe, so the common
-	// case returns it untouched instead of copying it byte by byte.
-	for i := 0; i < len(tag); i++ {
-		c := tag[i]
-		if safeTagByte(c) {
-			continue
+	return cmp.Or(strings.Map(func(c rune) rune {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' {
+			return c
 		}
-		var b strings.Builder
-		b.Grow(len(tag))
-		b.WriteString(tag[:i])
-		for ; i < len(tag); i++ {
-			c = tag[i]
-			if safeTagByte(c) {
-				b.WriteByte(c)
-			}
-		}
-		if b.Len() == 0 {
-			return "run"
-		}
-		return b.String()
-	}
-	if tag == "" {
-		return "run"
-	}
-	return tag
+		return -1
+	}, tag), "run")
 }
 
 // runLoopStack builds a linear chain in one worktree. A layer becomes the
@@ -283,7 +223,7 @@ func safeTag(tag string) string {
 // head/base lookup cannot see still leaves that commit in the chain, and
 // the pass keeps scheduling: one layer that cannot publish does not end it.
 func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
-	start := r.stackResumeIndex()
+	start := r.armStackSchedule()
 	parent, parentTip := r.StackHead()
 	// Layer numbers count what was actually published, not schedule position:
 	// a review that changed nothing leaves no branch, so the two diverge as
@@ -291,16 +231,11 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 	// chain sends its reader looking for branches that do not exist. They
 	// continue across --max-loops passes so a later round's first PR does not
 	// read as the first layer of a new stack.
-	published := max(
-		// A resumed count a handoff can carry past the ceiling (or below zero)
-		// must not wrap the next layer number negative: saturate like the
-		// attempt numbers in attempt.go, so the PR body names the ceiling
-		// rather than a wrapped layer.
-		r.StackPublished(), 0)
+	published := max(r.StackPublished(), 0) // a handoff's count is untrusted
 	// pushed is a layer this pass put on the remote. dropWorktree is set
 	// only when the pass finishes with every such layer's pull request
-	// confirmed. Anything else — nothing pushed, a commit that never left,
-	// a pull request the lookup cannot see — keeps the checkout, and a
+	// confirmed. Anything else (nothing pushed, a commit that never left,
+	// a pull request the lookup cannot see) keeps the checkout, and a
 	// later pass of this run reuses it instead of deleting it. Deleting it
 	// is how a run that published nothing throws away the only directory
 	// the operator can still open.
@@ -350,7 +285,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			r.rememberStackHead(parent, parentTip, published)
 		}
 		if err != nil {
-			r.recordStackFailureTaken(ctx, loopNo, q,
+			r.recordStackFailure(ctx, loopNo, q,
 				gitx.StackLoopProvisionalBranch(r.stackBaseTip, r.stackPass(loopNo), i, q.review), parent, step, err)
 			if r.stackFailureStops(err) {
 				return handled, true
@@ -368,27 +303,15 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		}
 	}
 
-	r.pendingMu.Lock()
-	r.setPendingLocked(r.cfg.Reviews[start:], start)
-	r.restoreStackSkipsLocked()
-	r.pendingMu.Unlock()
 	var err error
-
 	for r.hasPending() {
 		if ctx.Err() != nil || r.soft.Load() {
 			return false
 		}
 		r.checkUsageLimit(ctx)
-		if r.finish.Load() {
+		if r.finish.Load() || r.stopForBudget() {
 			r.dropPending()
-			if pushed && !r.holdStackCheckout {
-				dropWorktree = true
-			}
-			return true
-		}
-		if why := r.budgetExhausted(); why != "" {
-			r.log("%s budget exhausted, finishing up", why)
-			return false
+			break
 		}
 		q, ok := r.takeControlled(ctx)
 		if !ok {
@@ -419,7 +342,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			err = wt.StartBranch(ctx, branch, parentTip)
 		}
 		if err != nil {
-			r.recordStackFailureTaken(ctx, loopNo, q, branch, parent, "create stack branch", err)
+			r.recordStackFailure(ctx, loopNo, q, branch, parent, "create stack branch", err)
 			return false
 		}
 		// Taken after the checkout exists, so the scratch directory itself
@@ -428,7 +351,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		// report as a review that changed nothing.
 		launchBefore, err := r.repo.LaunchTree(ctx)
 		if err != nil {
-			r.recordStackFailureTaken(ctx, loopNo, q, branch, parent, "read the launch checkout", err)
+			r.recordStackFailure(ctx, loopNo, q, branch, parent, "read the launch checkout", err)
 			return false
 		}
 
@@ -438,16 +361,17 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			// Recorded before anything that can fail below it: a discard that
 			// breaks must not also erase the failure that led to it, or the
 			// run reports no failed review and exits 0.
-			r.recordTaken(res, q)
+			if res.unstarted {
+				r.returnTaken(q)
+			} else {
+				r.recordTaken(res, q)
+			}
 			if err := wt.DiscardCurrent(context.WithoutCancel(ctx)); err != nil {
 				r.publishStackFailure(loopNo, review, branch, parent,
 					fmt.Errorf("discard failed layer: %w", err))
 				return false
 			}
-			if res.Status == StatusInterrupted {
-				return false // the defer records what the cancel stranded
-			}
-			continue
+			continue // a stop ends the pass above
 		}
 
 		next, nextTip, done := r.publishStackLayer(ctx, loopNo, i, q, branch, wt, &res,
@@ -478,23 +402,27 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	wt *gitx.Worktree, res *Result, parent, parentTip string, layer int, launchBefore string, probe *stackProbe) (string, string, bool) {
 	review := q.review
 
-	changes, chErr := treeChanges(context.WithoutCancel(ctx), r.repo, wt.Dir)
-	if chErr != nil {
-		r.log("Cannot read the status of the %s layer worktree, so the commit subject falls back to a generic one: %v",
-			review, chErr)
-	}
-	title := commitSubject(res.Subject, changes)
-	changed, err := wt.CommitAll(context.WithoutCancel(ctx), title)
+	title, changed, err := r.commitReview(context.WithoutCancel(ctx), wt, *res,
+		fmt.Sprintf("%s-%02d", r.laneTag(loopNo), scheduleIndex+1), loopNo, noLane)
 	if err != nil {
-		r.failStackLayer(res, loopNo, q, branch, parent, err)
-		return "", "", r.discardEmptyStackLayer(ctx, wt, review) == nil
+		res.Branch = wt.Branch
+		r.failStackLayer(ctx, res, loopNo, q, wt.Branch, parent, err)
+		if !errors.Is(err, errWorkKept) {
+			return "", "", r.discardEmptyStackLayer(ctx, wt, review) == nil
+		}
+		if err := wt.Advance(context.WithoutCancel(ctx), parentTip); err != nil {
+			r.log("Cannot take the stack checkout off branch %s: %v", res.Branch, err)
+			r.holdStackCheckout = true
+			return "", "", false
+		}
+		return "", "", true
 	}
 	// CommitAll only sees the stack checkout. A review that exited 0 after
 	// writing the launch tree, or after naming files it did not commit, is
 	// not a layer that changed nothing: recording it as one is how a pass
 	// reports every review passed and opens no pull request.
 	if err := r.launchCheckoutChanged(ctx, launchBefore); err != nil {
-		r.failStackLayer(res, loopNo, q, branch, parent, err)
+		r.failStackLayer(ctx, res, loopNo, q, branch, parent, err)
 		if !changed {
 			return "", "", r.discardEmptyStackLayer(ctx, wt, review) == nil
 		}
@@ -507,13 +435,13 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		// one only for a file the review changed, and a note with nothing
 		// committed means that edit landed somewhere this pass will not publish.
 		if len(res.FileNotes) > 0 {
-			r.failStackLayer(res, loopNo, q, branch, parent,
+			r.failStackLayer(ctx, res, loopNo, q, branch, parent,
 				errors.New("the review reported edits but the stack worktree has nothing to commit"))
 			return "", "", r.discardEmptyStackLayer(ctx, wt, review) == nil
 		}
 		res.Ins, res.Del, res.HaveLines = 0, 0, true
 		if err := wt.DiscardCurrent(context.WithoutCancel(ctx)); err != nil {
-			r.failStackLayer(res, loopNo, q, branch, parent, err)
+			r.failStackLayer(ctx, res, loopNo, q, branch, parent, err)
 			return "", "", false
 		}
 		r.recordTaken(*res, q)
@@ -523,30 +451,30 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// cannot happen (no usable topic, or the name is taken locally or on
 	// the remote) keeps the provisional name, which is unique by
 	// construction; the stack stays publishable either way.
-	branch = r.renameProvisionalBranch(ctx, loopNo, scheduleIndex, review, title, branch, probe, func(final string) error {
+	branch = r.renameProvisionalBranch(loopNo, scheduleIndex, review, title, branch, probe, func(final string) error {
 		return wt.RenameBranch(ctx, final)
 	})
 	res.Branch = branch
 	body := r.stackBody(ctx, review, title, wt.Dir, parentTip, "HEAD", parent, layer, res.FileNotes)
 	// The layer's own commit range is the exact measurement, so it replaces
-	// whatever the shared-tree sample estimated -- but only when git
+	// whatever the shared-tree sample estimated, but only when git
 	// answered. An unreadable range leaves the estimate standing rather
 	// than reporting the change as zero lines.
 	if body.HaveLines {
 		res.Ins, res.Del, res.HaveLines = body.Ins, body.Del, true
 	}
 	if err := r.repo.PushBranch(ctx, r.cfg.PushRemote, branch); err != nil {
-		r.failStackLayer(res, loopNo, q, branch, parent, fmt.Errorf("push: %w", err))
+		r.failStackLayer(ctx, res, loopNo, q, branch, parent, fmt.Errorf("push: %w", err))
 		r.holdStackCheckout = true
 		return "", "", true
 	}
 	prURL, err := r.ensurePullRequest(ctx, branch, parent, body)
 	if err != nil {
-		r.failStackLayer(res, loopNo, q, branch, parent, err)
+		r.failStackLayer(ctx, res, loopNo, q, branch, parent, err)
 		r.holdStackCheckout = true
 		// The commit is on the remote, so later reviews stack on it. The
 		// missing pull request stays a failed layer until a lookup sees it.
-		tip, tipErr := r.repo.Tip(ctx, "refs/heads/"+branch)
+		tip, tipErr := r.repo.Tip(context.WithoutCancel(ctx), "refs/heads/"+branch)
 		if tipErr != nil {
 			// The commit is on the remote, but this pass cannot read it, so
 			// it cannot be the next base. Continuing would branch later
@@ -556,9 +484,9 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		return branch, tip, true
 	}
 	res.URL = prURL
-	r.recordTaken(*res, q)
 	r.publishPullRequest(loopNo, review, branch, parent, prURL, false, *res)
-	branchTip, err := r.repo.Tip(ctx, "refs/heads/"+branch)
+	r.recordTaken(*res, q)
+	branchTip, err := r.repo.Tip(context.WithoutCancel(ctx), "refs/heads/"+branch)
 	if err != nil {
 		r.st.addCommitFail()
 		r.publishStackFailure(loopNo, review, branch, parent, err)
@@ -567,8 +495,8 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	return branch, branchTip, true
 }
 
-func (r *Runner) renameProvisionalBranch(ctx context.Context, loopNo, index int, review, title, branch string, probe *stackProbe, rename func(string) error) string {
-	final := r.stackFinalBranch(ctx, loopNo, index, review, title, branch, probe)
+func (r *Runner) renameProvisionalBranch(loopNo, index int, review, title, branch string, probe *stackProbe, rename func(string) error) string {
+	final := r.stackFinalBranch(loopNo, index, review, title, branch, probe)
 	if final == "" {
 		return branch
 	}
@@ -576,34 +504,35 @@ func (r *Runner) renameProvisionalBranch(ctx context.Context, loopNo, index int,
 		r.log("Keeping provisional stack branch %s: %v", branch, err)
 		return branch
 	}
-	probe.remember(final)
+	probe.local[final] = true
 	return final
 }
 
-// failStackLayer records a layer that could not be published. The result goes
-// in before the failure is published, so nothing below the record can erase
-// the failure and leave the run reporting no failed review.
-func (r *Runner) failStackLayer(res *Result, loop int, q queued, branch, base string, err error) {
+// failStackLayer records a layer that could not be published.
+func (r *Runner) failStackLayer(ctx context.Context, res *Result, loop int, q queued, branch, base string, err error) {
 	res.Status = StatusFail
+	interruptedOnCancel(ctx, res)
 	res.Detail = err.Error()
-	r.recordTaken(*res, q)
 	r.publishStackFailure(loop, q.review, branch, base, err)
+	r.recordTaken(*res, q)
 }
 
-// stackResumeIndex maps the hot-reload queue back onto the stable configured
-// order. Stack mode never shuffles, so a legitimate queue is always a suffix.
-func (r *Runner) stackResumeIndex() int {
+// armStackSchedule queues this pass's reviews and returns the schedule index of
+// the first one. A hot-reload queue maps back onto the stable configured order:
+// stack mode never shuffles, so a legitimate one is always a suffix, and one
+// that is not belongs to a different schedule. The queue is armed before the
+// completed prefix is walked, so a walk that fails or is cancelled leaves the
+// reviews behind it to be handed on or recorded.
+func (r *Runner) armStackSchedule() int {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
-	if len(r.resume) == 0 {
-		return 0
-	}
-	// A queue that is not a suffix belongs to a different schedule.
 	start := 0
-	if i := len(r.cfg.Reviews) - len(r.resume); i >= 0 && slices.Equal(r.cfg.Reviews[i:], r.resume) {
+	if i := len(r.cfg.Reviews) - len(r.resume); len(r.resume) > 0 && i >= 0 && slices.Equal(r.cfg.Reviews[i:], r.resume) {
 		start = i
 	}
 	r.resume = nil
+	r.setPendingLocked(r.cfg.Reviews[start:], start)
+	r.restoreStackSkipsLocked()
 	return start
 }
 
@@ -619,80 +548,15 @@ const (
 	stackRecoverCurrent
 )
 
-// stackProbe is one pass's recovery listing, loaded once at the first
-// recoverStackLayer call: every review/ branch name locally and its remote
-// tip. Recovery used to ls-remote once per layer; a pass over N reviews
-// paid N network round trips to learn what one listing answers. The
-// snapshot never goes stale inside a pass: each schedule index is queried
-// once, in order, and a branch a layer publishes carries that layer's
-// index in its name, so no later query in the pass matches it.
+// stackProbe is one pass's recovery listing, loaded by the first
+// recoverStackLayer call: every review/ branch, locally and on the remote. One
+// listing serves the pass, since each schedule index is asked about once and a
+// branch a layer publishes carries that layer's index.
 type stackProbe struct {
-	locals  []string
 	local   map[string]bool
-	remotes map[string]string
-	// byIndex groups the listing's names by the schedule position their
-	// prefix carries, built once at load: recovery used to scan every
-	// local name and range every remote per layer, so a pass over N
-	// reviews paid N scans of a listing that grows with every stack ever
-	// pushed to the remote. A name whose position does not parse (a
-	// topic branch, a foreign stack's) groups under none and is never a
-	// layer candidate either way.
-	byIndex map[int][]string
+	remotes map[string]string // branch to tip
 	loaded  bool
 	err     error
-}
-
-// stackLayerIndex parses the 1-based schedule position out of a stack
-// branch name ("review/07-…" on pass 1, "review/02-07-…" on later
-// passes), the same position StackLoopPrefix stamps. The second number
-// on a multi-pass name is the position; the first is the pass, which the
-// prefix match in recoverStackLayer still checks. Reports false for a
-// name with no position, which no layer prefix has either.
-func stackLayerIndex(name string) (int, bool) {
-	rest, ok := strings.CutPrefix(name, gitx.StackBranchPrefix)
-	if !ok {
-		return 0, false
-	}
-	// One or two numeric fields, then '-': the position is the last field
-	// before the review stem.
-	for fields := range 2 {
-		i := scanNumericField(rest)
-		if i < 0 {
-			return 0, false
-		}
-		n := 0
-		for _, c := range rest[:i] {
-			// Refuse before the multiply, not after it: the post-check
-			// below only sees a value already wrapped on a 32-bit int,
-			// where "4294967297" folds to 1 and groups under layer 1.
-			// (1<<30)/10 keeps the next step under 2^31 on every int width.
-			if n > (1<<30)/10 {
-				return 0, false
-			}
-			n = n*10 + int(c-'0')
-			if n > 1<<30 {
-				return 0, false
-			}
-		}
-		rest = rest[i+1:]
-		if fields == 1 || scanNumericField(rest) < 0 {
-			return n, n > 0
-		}
-	}
-	return 0, false
-}
-
-// scanNumericField returns the index of '-' after a leading ASCII digit run,
-// or -1 when s does not open with digits followed by '-'.
-func scanNumericField(s string) int {
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	if i > 0 && i < len(s) && s[i] == '-' {
-		return i
-	}
-	return -1
 }
 
 // stackPrefixOf reports whether name is prefix itself or extends it past
@@ -709,46 +573,30 @@ func (p *stackProbe) load(ctx context.Context, r *Runner) error {
 		return p.err
 	}
 	p.loaded = true
-	// Locals: for-each-ref with the trailing slash matches every child.
-	p.locals, p.err = r.repo.LocalBranchesWithPrefix(ctx, gitx.StackBranchPrefix)
-	if p.err != nil {
-		return p.err
+	locals, err := r.repo.LocalBranchesWithPrefix(ctx, gitx.StackBranchPrefix)
+	if err != nil {
+		p.err = err
+		return err
 	}
-	p.local = make(map[string]bool, len(p.locals))
-	for _, n := range p.locals {
-		p.local[n] = true
+	p.local = make(map[string]bool, len(locals))
+	for _, name := range locals {
+		p.local[name] = true
 	}
-	// Remotes: ls-remote patterns are globs, not prefixes — "review/"
-	// matches nothing there, while the old per-layer prefix worked only
-	// because its "-*" pattern caught the topic suffix. The "*" makes
-	// the interpolated pattern refs/heads/review/*, one round trip for
-	// the pass; recoverStackLayer filters to its layer's prefix after.
+	// The local listing matches every child of a trailing slash. ls-remote
+	// patterns are globs and need the star.
 	remotePrefix := gitx.StackBranchPrefix + "*"
 	if r.stackReadFromPush {
 		p.remotes, p.err = r.repo.RemotePushBranchesWithPrefix(ctx, r.cfg.PushRemote, remotePrefix)
 	} else {
 		p.remotes, p.err = r.repo.RemoteBranchesWithPrefix(ctx, r.cfg.PushRemote, remotePrefix)
 	}
-	if p.err != nil {
-		return p.err
-	}
-	// Group the listing by schedule position once, so each layer reads
-	// only its own candidates instead of scanning the whole listing.
-	seen := make(map[string]bool, len(p.locals)+len(p.remotes))
-	p.byIndex = make(map[int][]string)
-	add := func(name string) {
-		if idx, ok := stackLayerIndex(name); ok && !seen[name] {
-			seen[name] = true
-			p.byIndex[idx] = append(p.byIndex[idx], name)
-		}
-	}
-	for _, name := range p.locals {
-		add(name)
-	}
-	for name := range p.remotes {
-		add(name)
-	}
-	return nil
+	return p.err
+}
+
+// taken reports whether the listing holds a branch, locally or on the remote.
+func (p *stackProbe) taken(name string) bool {
+	_, remote := p.remotes[name]
+	return remote || p.local[name]
 }
 
 // recoverStackLayer finishes or reuses a layer left by an earlier process. It
@@ -772,11 +620,14 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		return parent, parentTip, false, err
 	}
 	remotes := probe.remotes
-	// Only this layer's position group can hold its prefix, so the filter
-	// runs over that group instead of the pass's whole listing.
 	var names []string
-	for _, name := range probe.byIndex[scheduleIndex+1] {
+	for name := range probe.local {
 		if stackPrefixOf(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	for name := range remotes {
+		if !probe.local[name] && stackPrefixOf(name, prefix) {
 			names = append(names, name)
 		}
 	}
@@ -853,7 +704,7 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// but never for a name the remote already knows: the remote must stay
 	// self-describing, and renaming under an open PR would strand its head.
 	if branch == provisional && !remoteFound {
-		branch = r.renameProvisionalBranch(ctx, loopNo, scheduleIndex, review, title, branch, probe, func(final string) error {
+		branch = r.renameProvisionalBranch(loopNo, scheduleIndex, review, title, branch, probe, func(final string) error {
 			return r.repo.RenameBranch(ctx, branch, final)
 		})
 	}
@@ -888,8 +739,8 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		res.Ins, res.Del, res.HaveLines = ins, del, true
 	}
 	if pass == stackRecoverCurrent {
-		r.recordTaken(res, q)
 		r.publishPullRequest(loopNo, review, branch, parent, prURL, true, res)
+		r.recordTaken(res, q)
 	}
 	return branch, branchTip, true, nil
 }
@@ -900,64 +751,19 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 // stack's short base tip appended at the end, where nobody reads it; if even
 // that is taken, "" says to keep the provisional name, which is unique by
 // construction.
-func (r *Runner) stackFinalBranch(ctx context.Context, loopNo, index int, review, subject, current string, probe *stackProbe) string {
+func (r *Runner) stackFinalBranch(loopNo, index int, review, subject, current string, probe *stackProbe) string {
 	final := gitx.StackLoopFinalBranch(r.stackPass(loopNo), index, review, subject)
 	if final == "" || final == current {
 		return ""
 	}
-	if !r.stackNameTaken(ctx, final, probe) {
+	if !probe.taken(final) {
 		return final
 	}
 	final += "-" + normalize.Clip(r.stackBaseTip, shortDisambiguatorLen)
-	if final == current || r.stackNameTaken(ctx, final, probe) {
+	if final == current || probe.taken(final) {
 		return ""
 	}
 	return final
-}
-
-// stackNameTaken reports whether a branch name is already in use locally or
-// on the remote. The pass probe already listed every review/ branch locally
-// and on the remote, so a loaded probe answers from that listing instead of
-// paying a Tip and an ls-remote per layer for a name only a pre-existing
-// branch could hold: a layer's candidate embeds its schedule index, which
-// no earlier layer in the pass shares, and probe.remember folds each rename
-// back in. An unreadable remote counts as taken on the live path: renaming
-// onto a name that cannot be checked risks a rejected push over what is only
-// cosmetics.
-func (r *Runner) stackNameTaken(ctx context.Context, name string, probe *stackProbe) bool {
-	if probe != nil && probe.loaded && probe.err == nil {
-		if _, ok := probe.remotes[name]; ok {
-			return true
-		}
-		return probe.local[name]
-	}
-	if _, err := r.repo.Tip(ctx, "refs/heads/"+name); err == nil {
-		return true
-	}
-	var found bool
-	var err error
-	if r.stackReadFromPush {
-		_, found, err = r.repo.RemotePushBranchTip(ctx, r.cfg.PushRemote, name)
-	} else {
-		_, found, err = r.repo.RemoteBranchTip(ctx, r.cfg.PushRemote, name)
-	}
-	return err != nil || found
-}
-
-// remember folds a branch this pass renamed into the probe listing, so a
-// later taken-check in the same pass sees it without a fresh listing. A
-// not-yet-loaded probe has nothing to fold into.
-func (p *stackProbe) remember(name string) {
-	if p == nil || !p.loaded || p.err != nil {
-		return
-	}
-	if _, ok := p.remotes[name]; !ok && !p.local[name] {
-		p.locals = append(p.locals, name)
-		if p.local == nil {
-			p.local = map[string]bool{}
-		}
-		p.local[name] = true
-	}
 }
 
 // stackKeep is a layer whose commit stays and whose failure must not end
@@ -1136,11 +942,7 @@ func (r *Runner) publishStackFailure(loop int, review, branch, base string, err 
 		Loop: loop, Branch: branch, Base: base, Status: StatusFail, Text: err.Error()})
 }
 
-func (r *Runner) recordStackFailure(ctx context.Context, loop int, review, branch, base, step string, err error) {
-	r.recordStackFailureTaken(ctx, loop, queued{review: review, seq: -1}, branch, base, step, err)
-}
-
-func (r *Runner) recordStackFailureTaken(ctx context.Context, loop int, q queued, branch, base, step string, err error) {
+func (r *Runner) recordStackFailure(ctx context.Context, loop int, q queued, branch, base, step string, err error) {
 	detail := fmt.Errorf("%s: %w", step, err)
 	res := Result{Review: q.review, Agent: r.pickAgent(q.review, nil),
 		ExitCode: -1, Branch: branch, Base: base, Detail: detail.Error(), Status: StatusFail}
@@ -1151,9 +953,9 @@ func (r *Runner) recordStackFailureTaken(ctx context.Context, loop int, q queued
 	if ctx.Err() != nil {
 		res.Status = StatusInterrupted
 	}
-	r.recordTaken(res, q)
 	r.publishReviewEnd(res, loop, noLane, "", "", 1)
 	if res.Status == StatusFail {
 		r.publishStackFailure(loop, q.review, branch, base, detail)
 	}
+	r.recordTaken(res, q)
 }

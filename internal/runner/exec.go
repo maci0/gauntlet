@@ -57,15 +57,7 @@ func init() {
 
 func getDrainGrace() time.Duration { return time.Duration(drainGrace.Load()) }
 
-func setDrainGrace(d time.Duration) { drainGrace.Store(int64(max(d, 0))) }
-
 func getMaxLineBytes() int { return int(maxLineBytes.Load()) }
-
-// A non-positive cap disables the chunking bound scanLines chunks against:
-// len(buf) >= limit holds from the first bufferful, so every line arrives
-// pre-cut at the read-buffer size instead of whole. The production default is
-// positive; a test shrinking the cap below it still passes a positive n.
-func setMaxLineBytes(n int) { maxLineBytes.Store(int64(max(n, 1))) }
 
 // streamLineCols is the cap on one line of agent output, shared by the
 // normalizer and by stream events that bypass it (thinking lines, raw echo).
@@ -146,8 +138,8 @@ type procResult struct {
 	// break, which reads as a complete answer unless a caller checks. It is
 	// separate from Err because the process ran and exited on its own terms.
 	StreamErr error
-	// OverBudget is set when a helper launch was stopped by its token
-	// cap (cappedLaunch), so the caller can say the budget, not a
+	// OverBudget is set when a helper launch was stopped or refused by its
+	// token cap (helperCap), so the caller can say the budget, not a
 	// timeout or a failure, ended it. A review launch reports the same
 	// fact through its cap's spent() instead.
 	OverBudget bool
@@ -224,7 +216,7 @@ type procOpts struct {
 // The child runs in its own session (which is also its own process group, so
 // a timeout can kill the whole tree, not just the launcher). The session is
 // the part that matters: a new session has no controlling terminal, so the
-// agent cannot open /dev/tty at all. Closing its stdin is not enough --
+// agent cannot open /dev/tty at all. Closing its stdin is not enough:
 // nothing stops a CLI from opening /dev/tty itself and putting the shared
 // terminal into raw mode, at which point Ctrl+C stops generating SIGINT for
 // anyone and the operator cannot stop the run. The kernel's own guard against
@@ -276,12 +268,12 @@ func runProc(ctx context.Context, o procOpts) procResult {
 			// The budget spent on the first attempt is spent: the
 			// fallback must not start, or it would pass its verdict
 			// (a fallback success) after the launch timeout already
-			// elapsed -- a pass on a timed-out launch. Refuse it
+			// elapsed: a pass on a timed-out launch. Refuse it
 			// here rather than in runProcOnce, where a zero Timeout
 			// means "no bound" and would run the fallback for free.
 			// The ACP result itself stands (not TimedOut): its own
-			// clock never fired its timer -- it ended on its own
-			// answer before the budget charged here was computed --
+			// clock never fired its timer (it ended on its own
+			// answer before the budget charged here was computed),
 			// and callers read its StreamErr/ExitCode as the launch's
 			// verdict. Stamping TimedOut would reclassify a fast ACP
 			// refusal on a slow host as a timeout; returning the
@@ -352,18 +344,18 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			return procResult{ExitCode: -1, Err: err}
 		}
 	}
-	var acpIn *os.File
+	var childIn, acpIn *os.File
 	// acpSessionID is written by the ACP goroutine and read after the
 	// drain below joins it, so it needs no guard of its own.
 	acpSessionID := ""
 	if o.ACPPrompt != nil {
-		read, write, err := os.Pipe()
-		if err != nil {
+		var err error
+		if childIn, acpIn, err = os.Pipe(); err != nil {
 			return procResult{ExitCode: -1, Err: err}
 		}
-		cmd.Stdin, acpIn = read, write
-		defer read.Close()
-		defer write.Close()
+		cmd.Stdin = childIn
+		defer childIn.Close()
+		defer acpIn.Close()
 	}
 
 	// Explicitly owned pipes, not cmd.StdoutPipe: Wait closes the pipes it
@@ -389,9 +381,11 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		return procResult{ExitCode: -1, Err: err}
 	}
 	// The child holds its own copies now; the parent must drop the write ends
-	// or the readers never see EOF.
+	// or the readers never see EOF, and the ACP read end or a prompt larger
+	// than the pipe never gets EPIPE from a child that died without reading it.
 	outW.Close()
 	errW.Close()
+	childIn.Close()
 	// Kill the entire session group on all exit paths, including the normal
 	// one: a grandchild that outlived the agent (a background task, a
 	// language server) must not survive the review as an orphaned process.
@@ -656,7 +650,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			}
 			handle, flushText := newStreamSink("stdout")
 			splitter := newLineSplitter(handle)
-			err := acpSessionWithBilling(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
+			err := acpSession(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			if norm != nil {
 				emitTool(norm.Flush())
 			}
@@ -728,7 +722,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 
 	// EOF follows the child and, via the group kill, its children. A
 	// grandchild that somehow holds a pipe open only costs this grace period:
-	// the deferred closes below evict any read still parked on these
+	// the closes below evict any read or prompt write still parked on these
 	// descriptors, so neither the pumps nor this function outlive it.
 	drained := make(chan struct{})
 	go func() { wg.Wait(); close(drained) }()
@@ -739,6 +733,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		runx.KillGroup(cmd, syscall.SIGKILL)
 		outR.Close()
 		errR.Close()
+		acpIn.Close()
 		<-drained
 	}
 	stopDrain()
@@ -1029,39 +1024,6 @@ func exitCode(cmd *exec.Cmd, err error) int {
 		}
 	}
 	return -1
-}
-
-// captureProc runs a command to completion and returns the tail of its
-// output, both streams interleaved in the order they arrived.
-// Used for the short helper steps whose output is parsed rather than streamed:
-// today that is the suggest triage. The bound is what makes an output loop in
-// the child a bounded annoyance instead of unbounded memory growth.
-func captureProc(ctx context.Context, o procOpts) (string, procResult) {
-	return cappedCaptureProc(ctx, o, nil, nil)
-}
-
-// cappedCaptureProc is captureProc under a shared helper cap: when st and
-// cap are set the launch runs through cappedLaunch, so its spend joins the
-// run tally and a launch reaching the ceiling is stopped. A nil cap keeps
-// the uncapped helper behavior callers with no budget rely on.
-func cappedCaptureProc(ctx context.Context, o procOpts, cap *reviewCap, st *Stats) (string, procResult) {
-	// agent.TailBytes bounds what the triage step keeps. The RELEVANT lines sit
-	// at the very end by the prompt, far below it, and memory stays flat no
-	// matter how much the agent prints.
-	tail := agent.NewTail(agent.TailBytes)
-	o.Raw = true
-	o.Sink = func(l normalize.Line) { tail.WriteLine(l.Text) }
-	var res procResult
-	if cap != nil && st != nil {
-		var over bool
-		res, over = cappedLaunch(ctx, o, cap, st)
-		if over {
-			res.OverBudget = true
-		}
-	} else {
-		res = runProc(ctx, o)
-	}
-	return string(tail.Bytes()), res
 }
 
 // withNote appends the agent's own last line to msg when it printed one. An

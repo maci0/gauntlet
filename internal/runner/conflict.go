@@ -109,12 +109,13 @@ func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, messa
 const upstreamMergeMessage = "Merge upstream changes"
 
 // upstreamMerger returns pushAfterCommit's fallback for a --yolo rebase that
-// failed, or nil when --resolve-conflicts is off. note receives the log lines.
-func (r *Runner) upstreamMerger(note func(string, ...any)) func(context.Context) error {
+// failed, or nil when --resolve-conflicts is off. ctx cancels its agent, which
+// a caller that detaches the push must still allow. note receives the log lines.
+func (r *Runner) upstreamMerger(ctx context.Context, note func(string, ...any)) func() error {
 	if !r.cfg.ResolveConflicts {
 		return nil
 	}
-	return func(ctx context.Context) error { return r.mergeUpstream(ctx, note) }
+	return func() error { return r.mergeUpstream(ctx, note) }
 }
 
 // mergeUpstream lands a remote that moved under the run when the rebase
@@ -152,15 +153,16 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 		}
 		return err
 	}
-	if err := wt.CommitMerge(context.WithoutCancel(ctx), upstreamMergeMessage); err != nil {
-		return err
-	}
-	merged, err := r.repo.Tip(ctx, wt.Branch)
-	if err != nil {
+	landCtx := context.WithoutCancel(ctx)
+	if err := wt.CommitMerge(landCtx, upstreamMergeMessage); err != nil {
 		return err
 	}
 	keepBranch = true
-	if err := r.repo.FastForward(context.WithoutCancel(ctx), merged); err != nil {
+	merged, err := r.repo.Tip(landCtx, wt.Branch)
+	if err == nil {
+		err = r.repo.FastForward(landCtx, merged)
+	}
+	if err != nil {
 		note("Keeping the upstream merge on branch %s; land it with git merge --ff-only %s",
 			wt.Branch, runx.ShQuote(wt.Branch))
 		return err
@@ -186,8 +188,19 @@ func (r *Runner) cleanupConflictWorktree(ctx context.Context, wt *gitx.Worktree,
 }
 
 func (r *Runner) resolveAndVerifyConflict(ctx context.Context, review string, paths []string, wt *gitx.Worktree, note func(string, ...any), loopNo, laneIdx int) error {
-	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note, loopNo, laneIdx) {
-		return errConflictUnresolved
+	if len(paths) > 0 {
+		if !r.runConflictAgent(ctx, review, paths, wt, note, loopNo, laneIdx) {
+			return errConflictUnresolved
+		}
+		// What the agent committed, or left on another branch, would not be on
+		// wt's: that reads as a resolution that kept only the target's side.
+		tip, branch, err := r.worktreeHEAD(ctx, wt)
+		if err != nil {
+			return fmt.Errorf("cannot verify the %s conflict resolution: %w", review, err)
+		}
+		if tip != wt.Base() || branch != wt.Branch {
+			return fmt.Errorf("the %s conflict step committed or changed branch itself, leaving the branch for a human", review)
+		}
 	}
 	scope, err := commitScope(ctx, wt, paths)
 	if err != nil {
@@ -294,12 +307,12 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	}
 	note("Resolving the %s conflict in %s with %s", review,
 		safePathList(paths, pathListLimit), spec.Label())
-	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx,
+	pr, over := r.boundedLaunch(ctx, &lease, withACP(ctx,
 		r.baseProcOpts(spec.Tool, argv, wt.Dir, timeout, r.outputSink(review, spec.Label(), loopNo, laneIdx)),
 		spec, conflictPrompt, false, ""))
 	switch {
-	case overBudget:
-		note("Conflict step for %s stopped over budget, the resolution cannot be trusted", review)
+	case over != "":
+		note("OVER BUDGET: conflict step for %s with %s %s, so its resolution cannot be trusted", review, spec.Label(), over)
 		return false
 	case pr.Err != nil:
 		note("Conflict step could not launch %s: %v", spec.Label(), pr.Err)

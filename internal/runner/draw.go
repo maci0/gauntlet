@@ -53,50 +53,24 @@ func drawIndex64(seed uint64, key string, n int64) int64 {
 		return 0
 	}
 	ceil := (^uint64(0) / uint64(n)) * uint64(n)
-	// The NUL separator keeps a trailing digit of the key from merging with
-	// the try counter's digits (key "a1" try 2 vs key "a" try 12).
-	// fnv.New64a's offset basis and prime, folded by hand over the key's
-	// bytes, yields the same sum Hash64a.Write would, with no []byte(key)
-	// copy and no hasher allocation per draw: a shuffle draws once per
-	// element, so both were per-element churn on the schedule path.
+	// FNV-1a over the key, a NUL, and the try counter's digits, folded by hand
+	// so a draw allocates nothing. The NUL keeps a trailing digit of the key
+	// from merging with the counter (key "a1" try 2, key "a" try 12); xor with
+	// it is a no-op, which leaves only its multiply.
 	const (
 		offset = uint64(14695981039346656037)
 		prime  = uint64(1099511628211)
 	)
 	base := offset
 	for i := 0; i < len(key); i++ {
-		base ^= uint64(key[i])
-		base *= prime
+		base = (base ^ uint64(key[i])) * prime
 	}
-	// The key and its NUL are invariant across rejection tries, so their
-	// FNV state is folded once and each try starts from it: a try's h is
-	// that state with the counter's digits mixed in, exactly what Write
-	// over key, NUL, then digits produced. The common case rejects
-	// nothing, so the digits for try 0 (the single byte '0') are folded
-	// inline rather than through the digit buffer the rejection path
-	// keeps. The NUL separator: xor 0 is a no-op, so only the multiply
-	// shows.
-	nul := base * prime
-	if v := mix64(seed ^ (nul^uint64('0'))*prime); v < ceil {
-		return int64(v % uint64(n))
-	}
-	for i := uint64(1); ; i++ {
-		h := nul
-		// The try counter's decimal digits, most significant first, as
-		// Write would see them.
-		var digits [20]byte
-		d := i
-		j := len(digits)
-		for {
-			j--
-			digits[j] = byte('0' + d%10)
-			if d /= 10; d == 0 {
-				break
-			}
-		}
-		for _, b := range digits[j:] {
-			h ^= uint64(b)
-			h *= prime
+	base *= prime
+	var digits [20]byte
+	for try := uint64(0); ; try++ {
+		h := base
+		for _, b := range strconv.AppendUint(digits[:0], try, 10) {
+			h = (h ^ uint64(b)) * prime
 		}
 		if v := mix64(seed ^ h); v < ceil {
 			return int64(v % uint64(n))

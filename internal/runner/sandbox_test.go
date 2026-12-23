@@ -299,7 +299,7 @@ func TestSplitScopeOutOfRangePartIsEmptyNotAnotherCopysScope(t *testing.T) {
 		{review: "sec-review", loop: 1, part: 1, parts: 0},
 		{review: "sec-review", loop: 1, part: 1, parts: -2},
 	} {
-		scope, err := (&Runner{bus: NewBus(), st: &Stats{}}).splitScope(t.Context(), bad, q)
+		scope, err := (&Runner{bus: NewBus(), st: &Stats{}}).splitScope(t.Context(), bad, q, 0)
 		if err != nil || scope != nil {
 			t.Errorf("part %d/%d: scope %v, err %v, want empty scope and no listing attempt", q.part, q.parts, scope, err)
 		}
@@ -313,11 +313,11 @@ func TestSplitScopeOutOfRangePartIsEmptyNotAnotherCopysScope(t *testing.T) {
 			listing = append(listing, line)
 		}
 	}
-	want := splitShards(listing, 2)
+	want, _ := splitShards(listing, 2)
 	wt := &gitx.Worktree{Dir: repo}
 	r := &Runner{bus: NewBus(), st: &Stats{}}
 	for part := 1; part <= 2; part++ {
-		got, err := r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: part, parts: 2})
+		got, err := r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: part, parts: 2}, 0)
 		if err != nil {
 			t.Fatalf("part %d: %v", part, err)
 		}
@@ -327,10 +327,10 @@ func TestSplitScopeOutOfRangePartIsEmptyNotAnotherCopysScope(t *testing.T) {
 	}
 	// A part past a cut made for fewer copies (the tail-empty case) also
 	// reads empty, even though it is within its own 1..parts.
-	r2 := &Runner{bus: NewBus(), st: &Stats{}, splits: map[splitKey][][]string{
-		{"sec-review", 1}: {{"a.go"}, {"b.go"}},
+	r2 := &Runner{bus: NewBus(), st: &Stats{}, splits: map[splitKey]*splitCut{
+		{"sec-review", 1}: landedCut([]string{"a.go"}, []string{"b.go"}),
 	}}
-	scope, err := r2.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: 3, parts: 3})
+	scope, err := r2.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: 3, parts: 3}, 0)
 	if err != nil || scope != nil {
 		t.Errorf("part past the cut: scope %v, err %v, want empty", scope, err)
 	}

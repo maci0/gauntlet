@@ -191,6 +191,10 @@ type ControlHandoff struct {
 	Pool       poolHandoff              `json:"pool,omitzero"`
 	Workers    workersHandoff           `json:"workers,omitzero"`
 	Settings   settingsHandoff          `json:"settings,omitzero"`
+	// Results are the rows the tokens in Settings leave out. The caller saves
+	// these, not a later reading: that one could hold a row whose tokens
+	// Settings already counts.
+	Results []Result `json:"-"`
 }
 
 type reviewHandoff struct {
@@ -203,7 +207,9 @@ type reviewHandoff struct {
 	Skip     bool      `json:"skip,omitempty"`
 }
 
-// ControlHandoff captures the queue and its live state under the same lock.
+// ControlHandoff captures the queue and its live state under the same lock, and
+// the results after them: a review that finishes in between is then in both and
+// runs again on resume, rather than in neither and lost.
 func (r *Runner) ControlHandoff(includeRunning bool) (int, []string, ControlHandoff) {
 	r.controlJournal.applyMu.Lock()
 	defer r.controlJournal.applyMu.Unlock()
@@ -241,6 +247,9 @@ func (r *Runner) ControlHandoff(includeRunning bool) (int, []string, ControlHand
 	r.pendingMu.Unlock()
 	h.Pool = r.poolHandoff()
 	h.Settings = r.settingsHandoff()
+	if r.st != nil {
+		h.Results, h.Settings.OtherTokens, h.Settings.OtherThinking = r.st.handoff()
+	}
 	r.controlJournal.mu.Lock()
 	h.History = slices.Clone(r.controlJournal.history)
 	r.controlJournal.mu.Unlock()
@@ -301,7 +310,7 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 			review.weight = new(*saved.Weight)
 		}
 		if saved.Split != nil && (*saved.Split == 0 ||
-			canSplit && *saved.Split >= 2 && *saved.Split <= maxLiveJobs && len(r.cfg.Paths) == 0) {
+			canSplit && *saved.Split >= 2 && *saved.Split <= MaxLiveJobs && len(r.cfg.Paths) == 0) {
 			review.split = new(*saved.Split)
 		}
 		split := r.cfg.Split[name]

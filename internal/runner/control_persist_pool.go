@@ -82,9 +82,9 @@ func (r *Runner) restorePool(ch ControlHandoff) {
 			continue
 		}
 		switch saved.Mode {
-		case "", "disabled", "draining", "removed", "paused":
+		case "", poolModeDisabled, poolModeDraining, poolModeRemoved, poolPaused:
 		default:
-			saved.Mode = "disabled"
+			saved.Mode = poolModeDisabled
 		}
 		seen[saved.ID] = true
 		a := p.agents[saved.ID]
@@ -104,7 +104,7 @@ func (r *Runner) restorePool(ch ControlHandoff) {
 			a.spec = spec
 		}
 		a.mode = saved.Mode
-		if a.mode == "paused" {
+		if a.mode == poolPaused {
 			a.pauseUntil = r.restoreDeadline(ch, saved.PauseUntil)
 			if !saved.PauseUntil.IsZero() && a.pauseUntil.IsZero() {
 				a.mode = ""

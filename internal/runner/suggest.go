@@ -73,10 +73,10 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 	if cfg.Timeout <= 0 {
 		// The launch layer reads zero as no bound, so a programmatic
 		// caller that omits Timeout would hang the triage on a wedged
-		// agent: Runner.New substitutes defaultReviewTimeout for the
-		// same reason (see defaultReviewTimeout), and the CLI's
+		// agent: Runner.New substitutes DefaultReviewTimeout for the
+		// same reason (see DefaultReviewTimeout), and the CLI's
 		// --suggest-timeout default is that same 30m.
-		cfg.Timeout = defaultReviewTimeout
+		cfg.Timeout = DefaultReviewTimeout
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, agent.Spec{}, err
@@ -116,18 +116,12 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 		// order is a pure function of seed and pool size, stable across builds
 		// (math/rand's Shuffle is not pinned by anything in-tree).
 		seed := SeedOrClock(cfg.Seed, cfg.Now)
-		// Same key construction as the schedule shuffle in loop.go: the
-		// prefix is fixed for the whole shuffle, so it is built once and
-		// only the per-step index is formatted, into a reused buffer.
-		// fmt.Sprintf per step boxed the int through the format engine
-		// per agent; the key bytes fed to drawIndex are identical, so a
-		// seeded suggest order replays exactly.
 		shuffleSeeded(order, seed, "suggest-shuffle\x00")
 	}
 
 	// One shared ceiling for every try: five agents in a row must not each
 	// get the whole helper budget. With no budget the cap never trips.
-	helperStats, helperCap := helperTally(cfg.TokenBudget, cfg.RunTokens, cfg.Now)
+	helper := newHelperCap(cfg.TokenBudget, cfg.RunTokens)
 
 	text := prompt.SuggestPrompt(cfg.Set, cfg.Pool)
 	var lastErr error
@@ -151,15 +145,13 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 		logf("Asking %s which reviews apply here (timeout %s)", spec.Label(),
 			humanize.Duration(cfg.Timeout))
 
-		out, res := cappedCaptureProc(ctx, withACP(ctx, procOpts{Argv: argv, Dir: cfg.Dir, Timeout: cfg.Timeout, Tool: spec.Tool, NoSandbox: cfg.NoSandbox, SandboxWrite: cfg.SandboxWrite, Now: cfg.Now, After: cfg.After, Stream: cfg.Stream}, spec, text, false, ""), helperCap, helperStats)
+		out, res := helper.capture(ctx, withACP(ctx, procOpts{Argv: argv, Dir: cfg.Dir, Timeout: cfg.Timeout, Tool: spec.Tool, NoSandbox: cfg.NoSandbox, SandboxWrite: cfg.SandboxWrite, Now: cfg.Now, After: cfg.After, Stream: cfg.Stream}, spec, text, false, ""))
 		switch {
 		case res.Err != nil:
 			lastErr = fmt.Errorf("cannot launch %s to suggest reviews: %w", spec.Label(), res.Err)
 		case res.OverBudget:
-			// The triage already spent its whole helper ceiling. Trying the
-			// next agent would spend it again, so the step stops here and
-			// says why, rather than running every agent to its timeout.
-			return nil, spec, fmt.Errorf("%w: %s stopped after spending %d tokens, the %s budget; pick reviews with --reviews if no agent manages", ErrNoSuggestion, spec.Label(), helperStats.Tokens()-helperStats.helperStart, "token")
+			// The ceiling is shared, so another try has nothing left to spend.
+			return nil, spec, fmt.Errorf("%w: the suggest step stopped after spending %d tokens, the token budget; pick reviews with --reviews", ErrNoSuggestion, helper.spent)
 		case res.Canceled:
 			return nil, spec, context.Canceled
 		case res.TimedOut:

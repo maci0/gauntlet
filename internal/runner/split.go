@@ -6,14 +6,15 @@ package runner
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/maci0/gauntlet/internal/evidence"
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/humanize"
 )
 
 // splitEntriesMax is the most entries one shard names. It matches the
@@ -24,15 +25,13 @@ const splitEntriesMax = 20
 // splitMaxFiles is the most paths one split cut lists, the same cap the
 // suggester applies (evidence's scanMaxFiles). A million-file tree's whole
 // listing buys a split no better shard than the first hundred thousand paths
-// do — shards name at most splitEntriesMax entries each — while keeping every
+// do (shards name at most splitEntriesMax entries each) while keeping every
 // path alive as a substring of one giant string it does not need.
 const splitMaxFiles = 100_000
 
-// splitShardsMax is the largest copy count whose shards are materialized
-// whole, empty tail included. Past it the result stops at the dealing
-// width: splitScope reads a part past the result as an empty scope, so
-// no caller needs the tail, and allocating a count past any memory
-// (a Config built outside parseSplit can carry one) cannot panic.
+// splitShardsMax is the largest copy count whose empty tail shards are
+// allocated too. Past it the result stops at the dealing width, so a count
+// past any memory (a Config built outside parseSplit) cannot panic.
 const splitShardsMax = 1 << 20
 
 // splitShards divides a file listing into n disjoint scopes for the copies of
@@ -42,96 +41,48 @@ const splitShardsMax = 1 << 20
 // into its children until none holds more than half a shard; a directory
 // whose children would overflow the shards' entry caps stays whole. Units are
 // dealt largest first to the lightest shard.
-// The result depends on the listing alone. A shard is empty when there are
-// fewer units than copies.
+// The result depends on the set of listed paths alone. A shard is empty when
+// there are fewer units than copies.
 //
-// Root files are dealt as units of their own, so a flat top level with more
-// than splitEntriesMax*n entries cannot be named within the prompt's cap
-// (pathsNoteMax) and its tail would go to no copy. Grouping the root files
-// under one glob entry (pathsNote names a glob as readily as a file) keeps
-// the cap without leaving a file unreviewed: the glob at the top level
-// ("*.EXT", one per extension present) covers exactly the root files of
-// that extension, and no other unit is a root file of that extension, so
-// the shards stay disjoint. A root file whose extension is unique to it
-// keeps its own name: a one-file glob buys nothing. Only the root level
-// groups: a directory's children already name as dir/ units under the
-// entry cap, and a glob there would match nested paths too.
+// A top level with more than splitEntriesMax*n units does not fit the entry
+// caps, so its root files are grouped by extension under one glob each
+// ("*.EXT"), which covers exactly the root files of that extension and keeps
+// the shards disjoint. Only the root level groups: a glob below it would match
+// nested paths too.
 //
-// n is a copy count: the flag path only ever passes >= 2 (parseSplit), and
-// a non-split review passes 0 parts only on copies that never reach here.
-// Anything below 1 is that no-copy case made total rather than a panic:
-// an empty result, so a part index into it needs the caller's own guard.
+// A top level with more directories and extensions than the caps hold deals the
+// largest ones; left counts the files of the rest, which are in no shard.
 //
-// The dealing below works over a width capped by the unit count: a
-// count past the listing can give at most one shard per unit, and every
-// shard past the width is empty anyway (--split REVIEW=N is the
-// operator's count, bounded only by --jobs, and a Config built outside
-// parseSplit can carry a count past any memory). Dealing over the full
-// count would zero a load slice of that size to learn the same thing,
-// and allocating n shards would panic at a count past MaxInt/element
-// size. The result therefore has n shards only up to splitShardsMax;
-// past it, it has the width shards and splitScope reads a part past
-// the width as an empty scope, so a tail part never runs unscoped and
-// no caller needs the empty tail materialized to learn that.
-func splitShards(files []string, n int) [][]string {
+// n below 1 is no copy at all: an empty result. Past splitShardsMax the result
+// has one shard per unit at most, and splitScope reads a part past it as an
+// empty scope.
+func splitShards(files []string, n int) (shards [][]string, left int) {
 	if n < 1 {
-		return nil
+		return nil, 0
 	}
 	type unit struct {
 		name  string // "dir/" or a file path
 		files []string
 	}
+	// group cuts a sorted run of paths that all start with prefix into its
+	// children. Sorted input keeps each child's files contiguous, so a unit's
+	// files are a part of fs.
 	group := func(prefix string, fs []string) []unit {
-		// Every f carries prefix ("" at the top, the unit's name for its
-		// children), so the child's name is f up to its next slash: a
-		// slice of f, where prefix+rest built a fresh string per file
-		// just to hash it.
 		childName := func(f string) string {
 			if i := strings.IndexByte(f[len(prefix):], '/'); i >= 0 {
 				return f[:len(prefix)+i+1]
 			}
 			return f
 		}
-		// git ls-files output is sorted, so same-child files arrive
-		// contiguously and one pass of runs needs no map: run names
-		// increase strictly, and a name out of order means the listing
-		// was not sorted, so fall back to the map below, which groups
-		// regardless. The check is one comparison per run, not a scan
-		// of the runs so far.
 		var out []unit
-		sorted := true
 		for i := 0; i < len(fs); {
 			name := childName(fs[i])
 			j := i + 1
 			for j < len(fs) && childName(fs[j]) == name {
 				j++
 			}
-			if len(out) > 0 && name <= out[len(out)-1].name {
-				sorted = false
-				break
-			}
-			// Copy the run: fs[i:j] aliases the caller's listing, and
-			// a later Concat in the caller would share it.
-			run := make([]string, j-i)
-			copy(run, fs[i:j])
-			out = append(out, unit{name, run})
+			out = append(out, unit{name, fs[i:j]})
 			i = j
-		}
-		if sorted {
-			return out
-		}
-		byName := map[string][]string{}
-		var order []string
-		for _, f := range fs {
-			name := childName(f)
-			if _, seen := byName[name]; !seen {
-				order = append(order, name)
-			}
-			byName[name] = append(byName[name], f)
-		}
-		out = make([]unit, 0, len(order))
-		for _, name := range order {
-			out = append(out, unit{name, byName[name]})
 		}
 		return out
 	}
@@ -143,54 +94,35 @@ func splitShards(files []string, n int) [][]string {
 			code = append(code, f)
 		}
 	}
-	if len(code) > 0 {
-		files = code
+	if len(code) == 0 {
+		code = slices.Clone(files)
 	}
-	units := group("", files)
-	// The prompt's cap is per shard (splitEntriesMax), so the flat top level
-	// overflows only when it alone exceeds splitEntriesMax*n (the divided
-	// form, as the count check in the loop below: splitEntriesMax*n at a
-	// huge n would wrap and read the cap as already exceeded). Grouping is
-	// the finish the shortcut above named for that case: one glob unit per
-	// extension, dealt like any other unit, so a shard may carry the glob
-	// beside its neighbours and still sit under the cap.
-	exceedsShardCap := func(count int) bool {
-		return count/splitEntriesMax > n || count/splitEntriesMax == n && count%splitEntriesMax != 0
-	}
+	// git lists untracked files after the tracked ones, so the listing is two
+	// sorted runs, not one.
+	slices.Sort(code)
+	units := group("", code)
+	// count > splitEntriesMax*n, without the product: n is a flag value and
+	// could wrap it.
+	exceedsShardCap := func(count int) bool { return (count-1)/splitEntriesMax >= n }
 	if exceedsShardCap(len(units)) {
-		type rootGroup struct {
-			unit  unit
-			count int
-		}
-		groups := map[string]*rootGroup{}
+		groups := map[string]unit{}
 		var roots []unit
 		for _, u := range units {
-			// Directories name whole. A root file with no extension
-			// (or a dotfile) keeps its name too: its glob would be a
-			// bare "*" (the whole tree, overlapping the directory
-			// units) or "*.EXT" beside a dot it would not match, and
-			// either would claim files past this unit's own.
-			if strings.Contains(u.name, "/") || strings.HasPrefix(u.name, ".") ||
-				u.name == "*" || !strings.Contains(u.name[1:], ".") {
+			// A directory names whole. A root file with no extension, or a
+			// dotfile, keeps its name: its glob would claim other files.
+			dot := strings.LastIndexByte(u.name, '.')
+			if strings.HasSuffix(u.name, "/") || dot <= 0 || u.name[0] == '.' {
 				roots = append(roots, u)
 				continue
 			}
-			ext := u.name[strings.LastIndexByte(u.name, '.'):]
-			g, ok := groups[ext]
-			if !ok {
-				g = &rootGroup{unit: unit{name: "*" + ext}}
-				groups[ext] = g
-			}
-			g.unit.files = append(g.unit.files, u.files...)
-			g.count++
+			ext := u.name[dot:]
+			groups[ext] = unit{"*" + ext, append(groups[ext].files, u.files...)}
 		}
 		for _, g := range groups {
-			// A group holding one file keeps its name: a glob for it buys
-			// nothing and reads as covering a class it does not.
-			if g.count == 1 {
-				g.unit.name = g.unit.files[0]
+			if len(g.files) == 1 {
+				g.name = g.files[0]
 			}
-			roots = append(roots, g.unit)
+			roots = append(roots, g)
 		}
 		units = roots
 	}
@@ -198,24 +130,15 @@ func splitShards(files []string, n int) [][]string {
 	for {
 		i := -1
 		for j, u := range units {
-			// Largest first; on a tie the smaller name wins, so the
-			// choice does not depend on the order the listing named
-			// the directories (the unsorted grouping's order).
+			// Largest first, then by name, so the choice does not depend on
+			// the order of units.
 			if strings.HasSuffix(u.name, "/") && len(u.files) > 1 && !whole[u.name] &&
 				(i < 0 || len(u.files) > len(units[i].files) ||
 					(len(u.files) == len(units[i].files) && u.name < units[i].name)) {
 				i = j
 			}
 		}
-		// The two comparisons against n are divided forms, not products:
-		// len(files) and len(units) are bounded by the listing in memory,
-		// but n is a flag value, and splitEntriesMax*n wrapping negative
-		// at a huge n would read the entry cap as already exceeded (or
-		// never exceeded) the wrong way. Dividing first is exact here
-		// because the left operands are integers: f*2*n <= L iff
-		// f*2 <= L/n, and count > 20*n iff count/20 > n, or count/20 == n
-		// with a remainder.
-		if i < 0 || len(units[i].files)*2 <= len(files)/n {
+		if i < 0 || len(units[i].files)*2 <= len(code)/n {
 			break
 		}
 		children := group(units[i].name, units[i].files)
@@ -225,29 +148,19 @@ func splitShards(files []string, n int) [][]string {
 			whole[units[i].name] = true
 			continue
 		}
-		// Splice in place rather than Concat: units is this function's
-		// own slice (group builds and copies every run), so no caller
-		// aliases it, and a Concat here copied and allocated the whole
-		// unit slice on every split iteration.
 		units = slices.Replace(units, i, i+1, children...)
 	}
 	slices.SortFunc(units, func(a, b unit) int {
 		return cmp.Or(cmp.Compare(len(b.files), len(a.files)), strings.Compare(a.name, b.name))
 	})
-	// Dealing width: no shard past the first len(units) can win a unit
-	// (the lightest empty shard is the first empty one, and a unit is
-	// dealt only while an under-cap shard remains), so the search and
-	// the load slice stop there. The shards past the width stay empty.
+	// Each unit goes to the lightest shard, so no shard past the first
+	// len(units) can win one.
 	width := min(n, max(1, len(units)))
-	// Materialize the empty tail only while the count is allocatable:
-	// n shards at 24 bytes each past splitShardsMax is the allocation
-	// that panicked, and past the width every tail shard is empty, so
-	// splitScope's past-the-result guard answers those parts already.
 	shardCount := width
 	if n <= splitShardsMax {
 		shardCount = n
 	}
-	shards := make([][]string, shardCount)
+	shards = make([][]string, shardCount)
 	load := make([]int, width)
 	for _, u := range units {
 		best := -1
@@ -257,14 +170,8 @@ func splitShards(files []string, n int) [][]string {
 			}
 		}
 		if best < 0 {
-			// Every shard is at the cap. The root-file grouping above
-			// keeps a flat top level from reaching this with the files
-			// it can name as one glob per extension; what is left past
-			// here is a top level whose own units (directories kept
-			// whole, or extensions past the same cap) still exceed it,
-			// and those units go to no copy rather than naming a glob
-			// wide enough to overlap a sibling unit's files.
-			break
+			left += len(u.files)
+			continue
 		}
 		shards[best] = append(shards[best], u.name)
 		load[best] += len(u.files)
@@ -272,7 +179,7 @@ func splitShards(files []string, n int) [][]string {
 	for _, s := range shards {
 		slices.Sort(s)
 	}
-	return shards
+	return shards, left
 }
 
 // splitKey names one split pass: a review's shards are cut once per loop.
@@ -305,166 +212,78 @@ func (r *Runner) releaseSplitGroupLocked(loop *openLoop, q laneItem) {
 	}
 }
 
-// splitCut is one in-flight cut: the first copy of a pass leads it and
-// the copies that arrive while it runs wait on done, then read shards
-// (written before done closes, so the close publishes them). err is the
-// leader's listing failure, shared so a failed listing fails the pass
-// once instead of being retried once per copy.
+// splitCut is one pass's cut, claimed by the first copy that asks for it.
+// shards and err are written before done closes.
 type splitCut struct {
 	done   chan struct{}
 	shards [][]string
 	err    error
 }
 
-// splitInflight is the single-flight registry for splitScope, keyed by
-// Runner then pass. It lives beside splitScope rather than on Runner
-// because the listing it dedupes runs with no lock held: a per-pass
-// entry is created by the leader before it lists and removed when the
-// cut lands, so the registry holds at most one entry per concurrently
-// listing pass and nothing between passes. A Runner is never copied
-// after New (its mutexes forbid it), so the pointer is a stable key;
-// test Runners built as literals key the same way.
-var splitInflight = struct {
-	sync.Mutex
-	byRunner map[*Runner]map[splitKey]*splitCut
-}{byRunner: map[*Runner]map[splitKey]*splitCut{}}
-
-func claimCut(r *Runner, key splitKey) (*splitCut, bool) {
-	splitInflight.Lock()
-	defer splitInflight.Unlock()
-	if m := splitInflight.byRunner[r]; m != nil {
-		if cut, ok := m[key]; ok {
-			return cut, false
-		}
+// claimCut returns the pass's cut and whether the caller claimed it, and so
+// has to fill it with fillCut.
+func (r *Runner) claimCut(key splitKey) (*splitCut, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cut, ok := r.splits[key]; ok {
+		return cut, false
+	}
+	if r.splits == nil {
+		r.splits = map[splitKey]*splitCut{}
 	}
 	cut := &splitCut{done: make(chan struct{})}
-	m := splitInflight.byRunner[r]
-	if m == nil {
-		m = map[splitKey]*splitCut{}
-		splitInflight.byRunner[r] = m
-	}
-	m[key] = cut
+	r.splits[key] = cut
 	return cut, true
 }
 
-func endCut(r *Runner, key splitKey, cut *splitCut) {
-	splitInflight.Lock()
-	defer splitInflight.Unlock()
-	if m := splitInflight.byRunner[r]; m != nil {
-		if m[key] == cut {
-			delete(m, key)
+// fillCut lists the tree wt holds and cuts it for every copy of q's pass. A
+// failure, a panic included, reaches the copies already waiting and is then
+// forgotten, so the next copy to ask lists again.
+func (r *Runner) fillCut(ctx context.Context, wt *gitx.Worktree, q laneItem, lane int, cut *splitCut) {
+	cut.err = errors.New("split cut panicked")
+	defer func() {
+		if cut.err != nil {
+			r.mu.Lock()
+			delete(r.splits, q.splitKey())
+			r.mu.Unlock()
 		}
-		if len(m) == 0 {
-			delete(splitInflight.byRunner, r)
+		close(cut.done)
+	}()
+	files, err := r.subRepoFor(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
+	if err == nil {
+		var left int
+		cut.shards, left = splitShards(files, q.parts)
+		if left > 0 {
+			r.logReview(q.loop, lane, q.review, "Split: %s leaves %s to no copy: %d parts name at most %d entries each; split into more parts to cover the rest",
+				q.review, humanize.Plural(left, "file", "files"), q.parts, splitEntriesMax)
 		}
 	}
+	cut.err = err
 }
 
 // splitScope is the scope copy q of a split pass runs under. The first copy
 // of a pass to ask lists the tree its lane checkout holds and cuts it; the
-// rest reuse that cut, so the copies never overlap. A part outside the cut
-// (a non-split copy, parts 0, or a part past the copies the cut was made
-// for) is an empty scope rather than an index into another copy's shard:
-// indexing would hand one copy another's files, overlapping their work.
-func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) ([]string, error) {
+// rest wait for that cut and reuse it, so the copies never overlap. A part
+// outside the cut (a non-split copy, parts 0, or a part past the copies the
+// cut was made for) is an empty scope: indexing would hand one copy another's
+// files. The returned slice is the caller's own.
+func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem, lane int) ([]string, error) {
 	if q.part < 1 || q.part > q.parts {
 		return nil, nil
 	}
-	key := q.splitKey()
-	// Copy on the way out: shards is shared by every copy of the pass,
-	// and a caller holding the slice past the lock must not alias it (a
-	// later pass reusing laneScope, or a test mutating a returned
-	// scope, would rewrite another copy's scope).
-	clone := func(shards [][]string) ([]string, error) {
-		if q.part-1 >= len(shards) {
-			return nil, nil
-		}
-		return slices.Clone(shards[q.part-1]), nil
+	cut, claimed := r.claimCut(q.splitKey())
+	if claimed {
+		r.fillCut(ctx, wt, q, lane, cut)
 	}
-	// One copy leads the listing and the cut (claimCut); copies of the
-	// same pass that arrive while it runs wait on its cut instead of
-	// each listing the tree and cutting the same shards to discard all
-	// but one: up to --jobs redundant `git ls-files` runs (capped at
-	// splitMaxFiles paths each) plus splitShards cuts per pass. The
-	// leader lists without mu and waiters wait without mu, so other
-	// lanes' scope and session reads are not stalled behind one
-	// subprocess the way holding mu across the listing would stall
-	// them; only copies of this one pass wait, and only for the listing
-	// they would otherwise have paid for themselves. A waiter whose
-	// context is cancelled stops waiting; the leader finishes (or
-	// fails) with its own context, and its listing error is shared
-	// through the cut, the same failure each waiting copy would have
-	// reported for its own cancelled listing.
-	r.mu.Lock()
-	shards, cached := r.splits[key]
-	r.mu.Unlock()
-	if cached {
-		return clone(shards)
+	select {
+	case <-cut.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	cut, leader := claimCut(r, key)
-	if !leader {
-		select {
-		case <-cut.done:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		if cut.err != nil {
-			return nil, cut.err
-		}
-		return clone(cut.shards)
+	if cut.err != nil || q.part > len(cut.shards) {
+		return nil, cut.err
 	}
-	finishCut := func() {
-		endCut(r, key, cut)
-		close(cut.done)
-	}
-	// A previous leader may have published between the cache check
-	// above and this claim (it removes its registry entry only after
-	// storing the cut), so check once more before listing: the
-	// published cut is this pass's cut, and any waiter that found this
-	// claim waits on done, so publish it through cut before closing.
-	r.mu.Lock()
-	if shards, cached := r.splits[key]; cached {
-		r.mu.Unlock()
-		cut.shards = shards
-		finishCut()
-		return clone(cut.shards)
-	}
-	r.mu.Unlock()
-	// A panicking listing or cut must still retire its in-flight entry
-	// and wake its waiters: without this, a waiter parks forever on a
-	// done channel nobody closes, and its context may be Background with
-	// no cancellation to escape with. The panic re-raises after cleanup
-	// so it is not swallowed; the woken waiter reads cut.err and stops
-	// instead of becoming a second leader a panicking listing would
-	// panic again. The err is set before endCut, under no lock: waiters
-	// read it only after done closes, which happens-after this write.
-	defer func() {
-		if p := recover(); p != nil {
-			cut.err = fmt.Errorf("split cut panicked: %v", p)
-			finishCut()
-			panic(p)
-		}
-	}()
-	files, err := r.subRepoFor(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
-	if err != nil {
-		cut.err = err
-	} else {
-		cut.shards = splitShards(files, q.parts)
-	}
-	err = cut.err
-	r.mu.Lock()
-	if err == nil {
-		if r.splits == nil {
-			r.splits = map[splitKey][][]string{}
-		}
-		r.splits[key] = cut.shards
-	}
-	r.mu.Unlock()
-	finishCut()
-	if err != nil {
-		return nil, err
-	}
-	return clone(cut.shards)
+	return slices.Clone(cut.shards[q.part-1]), nil
 }
 
 func (r *Runner) subRepoFor(dir string) *gitx.Repo {
@@ -493,7 +312,10 @@ func (r *Runner) runSplitPart(ctx context.Context, wt *gitx.Worktree, q laneItem
 		r.publishReviewEnd(res, q.loop, lane, "", "", 1)
 		return res
 	}
-	scope, err := r.splitScope(ctx, wt, q)
+	scope, err := r.splitScope(ctx, wt, q, lane)
+	if ctx.Err() != nil {
+		return unstarted(q.review)
+	}
 	if err != nil {
 		r.logReview(q.loop, lane, q.review, "Cannot list the tree to split %s: %v", q.review, err)
 		return finish(StatusFail, "split: cannot list the tree: "+err.Error())

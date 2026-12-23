@@ -68,7 +68,7 @@ func (r *Runner) ExportControls() (ControlExport, error) {
 		switch a.mode {
 		case poolModeDisabled, poolModeDraining, poolModeRemoved:
 			continue
-		case "paused":
+		case poolPaused:
 			if a.pauseUntil.IsZero() || now.Before(a.pauseUntil) {
 				return ControlExport{}, errors.New("a paused agent cannot be exported")
 			}
