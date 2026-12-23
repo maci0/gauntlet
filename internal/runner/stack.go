@@ -257,7 +257,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			return
 		}
 		if !dropWorktree {
-			r.log("Keeping stack worktree at %s", wt.Dir)
+			r.log("Keeping stack worktree at %s (branch %s)", wt.Dir, wt.Branch)
 			return
 		}
 		if err := wt.Remove(context.WithoutCancel(ctx)); err != nil {

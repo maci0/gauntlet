@@ -427,7 +427,7 @@ func (r *Runner) logFailed(res Result, loopNo, laneIdx, attempt int, format stri
 		Kind: EvLog, Dir: r.cfg.Dir, Review: res.Review,
 		Agent: res.Agent.Label(), Loop: loopNo, Lane: laneIdx + 1, Attempt: attempt,
 		Status: StatusFail, ExitCode: new(res.ExitCode), SpanID: res.SpanID,
-		Text: fmt.Sprintf(format, args...),
+		Text: oneLine(fmt.Sprintf(format, args...)),
 	})
 }
 

@@ -157,9 +157,6 @@ func TestSiteAccentIsTheMarkInk(t *testing.T) {
 	}
 }
 
-// TestSiteHueWrapsNegativeRed pins the red-max branch for g < b: math.Mod is
-// truncated, so #ff00ff read -60 without the fold, and a hue comparison
-// against the mark's ~187 would then pass or fail for the wrong reason.
 // TestWebAccentIsTheSiteAccent pins the browser surface's tokens to the
 // site's, per scheme: app.css copies the site palette by hand, and the copy
 // drifted (dark accent #2fb3c4 against the site's #0f9bad, same hue two steps
@@ -224,6 +221,9 @@ func TestShippedReviewCountsMatchBundled(t *testing.T) {
 	}
 }
 
+// TestSiteHueWrapsNegativeRed pins the red-max branch for g < b: math.Mod is
+// truncated, so #ff00ff read -60 without the fold, and a hue comparison
+// against the mark's ~187 would then pass or fail for the wrong reason.
 func TestSiteHueWrapsNegativeRed(t *testing.T) {
 	if got := siteHue("#ff00ff"); !(math.Abs(got-300) <= 1e-9) {
 		t.Errorf("siteHue(#ff00ff) = %v, want 300", got)

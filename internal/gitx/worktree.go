@@ -317,8 +317,9 @@ func realDir(path string) bool {
 // ensureWorktreeRoot proves the scratch directory is the repository's own
 // before anything is created or force-removed under it. A hostile tree can
 // plant `.gauntlet` (or `worktrees` below it) as a symlink pointing anywhere;
-// following it would create and remove checkouts outside the repository. Each existing component must therefore be a
-// real directory, and the resolved root must stay inside the resolved repo.
+// following it would create and remove checkouts outside the repository. Each
+// existing component must therefore be a real directory, and the resolved root
+// must stay inside the resolved repo.
 // Callers hold wtMu, like every other worktree-bookkeeping step.
 func (r *Repo) ensureWorktreeRoot() error {
 	repoReal, err := filepath.EvalSymlinks(r.Dir)

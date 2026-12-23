@@ -175,7 +175,6 @@ func TestSummaryFieldsMatchTheContract(t *testing.T) {
 	contracttest.AssertSurfaceUnchanged(t, "journal summary field", goldenSummaryFields, got)
 }
 
-// docs/CLI.md is consumer-facing documentation of the contract surface.
 // mentionsFlag reports whether text spells the long flag on its own. A bare
 // substring search lets a longer flag carry a shorter one: --dirs satisfied
 // --dir, --push-remote satisfied --push, --suggest-agent satisfied --suggest.
@@ -193,6 +192,7 @@ func mentionsFlag(text, name string) bool {
 	}
 }
 
+// docs/CLI.md is consumer-facing documentation of the contract surface.
 // A flag, environment variable, or exit code missing from docs/CLI.md is an
 // undocumented API or contract drift.
 func TestDocsCLIMatchesTheContract(t *testing.T) {

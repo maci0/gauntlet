@@ -913,7 +913,7 @@ func (r *Repo) ValidateBranchName(ctx context.Context, branch string) error {
 		if exitsWith(err, 1) {
 			return fmt.Errorf("invalid branch name %q", branch)
 		}
-		return fmt.Errorf("invalid branch name %q: %w", branch, err)
+		return fmt.Errorf("check branch name %q: %w", branch, err)
 	}
 	return nil
 }

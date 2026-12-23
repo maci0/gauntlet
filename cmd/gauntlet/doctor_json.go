@@ -4,7 +4,7 @@
 package main
 
 import (
-	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -124,8 +124,8 @@ func (p *doctorProbe) document() doctorDoc {
 			Agents: p.customAgents, Presets: p.presets,
 		}
 	}
-	if err := cmp.Or(p.agentsErr, p.presetErr); err != nil {
-		doc.AgentsJSONErr = redactJournalEntry(err.Error())
+	if err := errors.Join(p.agentsErr, p.presetErr); err != nil {
+		doc.AgentsJSONErr = redactJournalEntry(strings.ReplaceAll(err.Error(), "\n", "; "))
 	}
 	if p.unlandedErr != nil {
 		// Null, not an empty list, which would claim that nothing is

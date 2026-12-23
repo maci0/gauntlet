@@ -343,7 +343,6 @@ esac`
 	}
 }
 
-// renameDir moves a test directory so its basename is predictable.
 // TestSuggestFanOutAsksEveryDirectoryOnce pins the threaded suggest step in
 // planReviews: one goroutine per directory, each reading its own pools[i]
 // and writing only results[i]. Every directory must be asked exactly once,
@@ -426,6 +425,7 @@ esac`
 	}
 }
 
+// renameDir moves a test directory so its basename is predictable.
 func renameDir(t *testing.T, dir, name string) string {
 	t.Helper()
 	next := filepath.Join(filepath.Dir(dir), name)
