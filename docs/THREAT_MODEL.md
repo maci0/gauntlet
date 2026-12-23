@@ -343,20 +343,20 @@ bind, token, and host fence rather than the operator's OS account alone.
   locally. A token holder can also change scheduling, add installed agents
   and save presets. Live edits must match the current run ID and directory
   and pass the dashboard and runner checks (`handleWebControls`,
-  `cmd/gauntlet/web_run.go:534-641`): a POST with a missing `runId`,
+  `cmd/gauntlet/web_run.go:542-649`): a POST with a missing `runId`,
   `dir`, or `command.action`, and a GET with a missing or unknown
-  `section` (not one of `webControlSections`, `cmd/gauntlet/web_run.go:22-25`), are
+  `section` (not one of `webControlSections`, `cmd/gauntlet/web_run.go:23-26`), are
   refused 400 before the run-state check, so a malformed body is never
   masked by a 409. A well-formed command the finished or still-starting
-  run refuses is 409 (`isWebControlConflict`, `cmd/gauntlet/web_run.go:643-654`):
+  run refuses is 409 (`isWebControlConflict`, `cmd/gauntlet/web_run.go:651-662`):
   the bridge answers `errWebControlsFinished`/`errWebControlsStarting`
   (`dashboardControls.apply`, `cmd/gauntlet/dashboard_controls.go:53-102`)
   and the runner's finished refusal is recognized by
   `ErrControlsFinished` (`internal/runner/control.go:65-70`), while a
   command the run itself rejects (unknown action, bad value) stays 400.
   One editor lock serializes these with pause/resume/finish/stop
-  (`handleWebRunControl`, `cmd/gauntlet/web_run.go:412-497`) and with the
-  startup-pause transfer (`attach`, `cmd/gauntlet/web_run.go:499-525`), and a control
+  (`handleWebRunControl`, `cmd/gauntlet/web_run.go:419-505`) and with the
+  startup-pause transfer (`attach`, `cmd/gauntlet/web_run.go:507-533`), and a control
   aimed at a run that ended mid-request writes only if the gate is still the
   same launch's.
   The server prints an address that carries the token and gives the desktop's
@@ -381,7 +381,7 @@ bind, token, and host fence rather than the operator's OS account alone.
   GET and HEAD and answer other verbs 405 with `Allow` (`webGetOnly`,
   `cmd/gauntlet/web.go:860-871`); the event stream answers a HEAD with its headers and
   closes instead of holding a subscriber slot (`handleWebCurrentEvents`,
-  `cmd/gauntlet/web_run.go:339-410`). The shell's assets are read, stripped of
+  `cmd/gauntlet/web_run.go:346-417`). The shell's assets are read, stripped of
   comments, hashed, and compressed once per process (`webFiles`,
   `cmd/gauntlet/web.go:85-88`).
   `handleWebRoot` (`cmd/gauntlet/web.go:624-675`) refuses an asset request without the
@@ -952,7 +952,7 @@ is a warning: the run's own report is already written.
 | A secret reaching a pasted `doctor` transcript | a variable the table marks secret prints as `(set)`, other values are redacted, and a test requires every variable the source reads to be in the table or listed as internal | `envSettingLine`, `cmd/gauntlet/doctor.go:354-380`; `helpEnvVars`, `cmd/gauntlet/help.go:203-238`; `TestEveryEnvVarReadIsDocumented`, `cmd/gauntlet/env_surface_test.go:38-60` |
 | Unbounded or unauthorized downloads | HTTPS to allowed GitHub hosts only, checked again on each of at most 10 redirects; caps of 256 MiB for an asset, 4 MiB for metadata, 1 MiB for checksums, and 4 KiB of an error body; a digest-shaped checksum compared in constant time before an atomic, synced replacement | `validateAssetURL`, `internal/selfupdate/selfupdate.go:422-440`; `init`, `selfupdate.go:159-173`; `maxAssetBytes`, `selfupdate.go:124-126`; `download`, `selfupdate.go:560-576`; `applyTo`, `selfupdate.go:295-378` |
 | An update that leaves no way back | the running binary and its digest are written atomically beside it first, and a failure there refuses the update. The documented rollback checks the copy against that digest. A writer of that directory can replace both, so this is recovery, not authentication | `keepPrevious`, `internal/selfupdate/selfupdate.go:384-416`; [docs/CLI.md](CLI.md#updating) |
-| An absurd line count in git output or a journal | a figure over 2^40, or over what an `int` holds, counts as none, and journal totals stop at that bound instead of wrapping | `parseCount`, `internal/gitx/stats.go:45-76`; `maxPlausibleCount`, `internal/gitx/stats.go:37-43`; `addCount`, `internal/journal/index.go:1081-1102` |
+| An absurd line count in git output or a journal | a figure over 2^40, or over what an `int` holds, counts as none, and journal totals stop at that bound instead of wrapping | `parseCount`, `internal/gitx/stats.go:45-76`; `maxPlausibleCount`, `internal/gitx/stats.go:37-43`; `addCount`, `internal/journal/index.go:1091-1112` |
 | Repository or agent text rendering as markup in a pull-request body | flattened to one line, sanitized, NFC-composed, bounded; in prose Markdown delimiters and entities are escaped, backticks replaced, and a zero-width space parts what GitHub matches after rendering (a mention, an email, an issue reference, math), so none of them takes effect. Emoji codes and commit hashes stay active. Overview notes are joined only while the 400-code-point bound lasts, and only for paths the commit touched | `mdText`, `internal/runner/prbody.go:141-158`; `escapeInline`, `prbody.go:172-183`; `mdCode`, `prbody.go:214-222`; `Runner.stackBody`, `internal/runner/stack.go:894-954` |
 | A reload picking up a partial binary | two equal stat readings in a row are required. They show the file has settled, not that it is complete or authentic: that rests on writers that rename atomically, as the updater does | `Watcher.run`, `internal/selfupdate/reload.go:101-132`; `applyTo`, `internal/selfupdate/selfupdate.go:295-378` |
 | Concurrent agents corrupting one tree | one lock per checkout; parallel reviews only across directories or in separate worktrees with serialized merges; checkouts only under `.gauntlet/worktrees`, created and removed under one mutex; a conflict is resolved in a scratch checkout or keeps its branch | `Acquire`, `internal/runner/lock.go:79-138`; `ensureWorktreeRoot`, `internal/gitx/worktree.go:315-343`; `Worktree.Remove`, `worktree.go:1253-1275`; [DESIGN.md](DESIGN.md#concurrency-model) |
@@ -1067,10 +1067,10 @@ rules alone.
     subscribe, and the previews read any directory the user can
     (`buildWebConfig`, `cmd/gauntlet/web_config.go:78-246`). Event subscribers are
     capped at 1024, the next one refused with 429 before a stream starts
-    (`maxWebEventSubscribers`, `cmd/gauntlet/web_run.go:125-129`;
-    `handleWebCurrentEvents`, `web_run.go:339-410`); one that falls behind loses output
+    (`maxWebEventSubscribers`, `cmd/gauntlet/web_run.go:127-131`;
+    `handleWebCurrentEvents`, `web_run.go:346-417`); one that falls behind loses output
     frames first and is then cut off to reconnect, so it costs its own stream and
-    not the run (`send`, `web_run.go:271-292`). Other API calls have no rate limit.
+    not the run (`send`, `web_run.go:274-295`). Other API calls have no rate limit.
     Stopping the server waits 30 seconds for a launched run, then exits with the
     run cut off and its journal possibly incomplete (`waitForRunEnd`,
     `cmd/gauntlet/web.go:541-560`). Event text reaches the browser without `Display`:
