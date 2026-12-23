@@ -1494,7 +1494,8 @@
       endedAt: null,
       total: 0,
       loop: 0,
-      lanes: new Map(),
+      lanes: new Map(), // by agent
+      runs: new Map(), // reviews in flight by worker, oldest first
       reviews: new Map(),
       counts: {},
       tokens: 0,
@@ -1539,12 +1540,11 @@
     return h > 0 ? `${fmtCount(h)}:${fmtPad2(m)}:${fmtPad2(sec)}` : `${fmtPad2(m)}:${fmtPad2(sec)}`;
   }
 
-  // One row per agent. Parallel workers can run the same agent, so a row holds
-  // the review each worker is on, oldest first.
+  // One row per agent.
   function liveLane(agent) {
     var lane = live.lanes.get(agent);
     if (!lane) {
-      lane = { agent: agent, done: 0, failed: 0, tokens: 0, runs: new Map() };
+      lane = { agent: agent, done: 0, failed: 0, tokens: 0 };
       live.lanes.set(agent, lane);
     }
     return lane;
@@ -1568,9 +1568,11 @@
   function startReview(ev, elapsed) {
     var now = monoNow();
     var tokens = ev.tokens || 0;
-    var runs = liveLane(ev.agent).runs;
-    runs.delete(ev.lane || 0);
-    runs.set(ev.lane || 0, {
+    liveLane(ev.agent);
+    // A retry on another agent starts without an end for the first.
+    live.runs.delete(ev.lane || 0);
+    live.runs.set(ev.lane || 0, {
+      agent: ev.agent,
       review: ev.review,
       attempt: ev.attempt || 1,
       start: now - elapsed,
@@ -1602,17 +1604,10 @@
     liveMarkReview(ev.review, ev.status, ev.agent).runs += runs;
   }
 
-  // The agent running name now, or "". A split or weighted review is on several
-  // workers at once.
+  // The agent running name now, if one is. A split or weighted review is on
+  // several workers at once.
   function agentRunning(name) {
-    for (var lane of live.lanes.values()) {
-      for (var run of lane.runs.values()) {
-        if (run.review === name) {
-          return lane.agent;
-        }
-      }
-    }
-    return "";
+    return [...live.runs.values()].find((run) => run.review === name)?.agent;
   }
 
   // Tokens per second over the last half second or more, blended as the
@@ -1831,14 +1826,14 @@
         startReview(ev, 0);
         break;
       case "usage": {
-        var run = live.lanes.get(ev.agent)?.runs.get(ev.lane || 0);
+        var run = live.runs.get(ev.lane || 0);
         if (run) {
           sampleRate(run, ev.tokens || 0);
         }
         break;
       }
       case "review_end":
-        live.lanes.get(ev.agent)?.runs.delete(ev.lane || 0);
+        live.runs.delete(ev.lane || 0);
         endReviews(ev, 1);
         if (agentRunning(ev.review)) {
           liveMarkReview(ev.review, "running", agentRunning(ev.review));
@@ -1910,7 +1905,7 @@
   function renderLiveAgents() {
     for (var lane of live.lanes.values()) {
       var ui = laneRow(lane);
-      var runs = [...lane.runs.values()];
+      var runs = [...live.runs.values()].filter((run) => run.agent === lane.agent);
       var oldest = runs[0];
       var work = "—";
       if (oldest) {
@@ -2096,18 +2091,15 @@
   // reported one. The total is per pass, so it scales with the pass number;
   // without one there is no share to show and the bar stays hidden.
   function liveTotals() {
-    var t = { done: 0, failed: 0, running: 0, tokens: live.tokens, of: 0 };
+    var t = { done: 0, failed: 0, running: live.runs.size, tokens: live.tokens, of: 0 };
     for (var k in live.counts) {
       t.done += live.counts[k];
       if (liveFailed(k)) {
         t.failed += live.counts[k];
       }
     }
-    for (var lane of live.lanes.values()) {
-      t.running += lane.runs.size;
-      for (var run of lane.runs.values()) {
-        t.tokens += run.tokens;
-      }
+    for (var run of live.runs.values()) {
+      t.tokens += run.tokens;
     }
     if (live.total > 0) {
       t.of = Math.max(live.total * Math.max(live.loop, 1), t.done);

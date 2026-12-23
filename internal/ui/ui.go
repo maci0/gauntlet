@@ -271,20 +271,28 @@ type laneRun struct {
 	tokenRate    float64
 }
 
-// run returns the worker's review in flight, opening one for a worker that
-// has none.
-func (l *laneState) run(worker int) *laneRun {
-	i := slices.IndexFunc(l.runs, func(r laneRun) bool { return r.worker == worker })
+// run returns the review in flight on the event's worker, opening one for a
+// worker that has none.
+func (l *laneState) run(ev runner.Event) *laneRun {
+	i := slices.IndexFunc(l.runs, func(r laneRun) bool { return r.worker == ev.Lane })
 	if i < 0 {
 		i = len(l.runs)
-		l.runs = append(l.runs, laneRun{worker: worker})
+		l.runs = append(l.runs, laneRun{worker: ev.Lane, agent: ev.Agent})
 	}
 	return &l.runs[i]
 }
 
-// endRun forgets the worker's review in flight, if it has one.
-func (l *laneState) endRun(worker int) {
-	l.runs = slices.DeleteFunc(l.runs, func(r laneRun) bool { return r.worker == worker })
+// endRun forgets the agent's run on the event's worker, and any other agent's run
+// of the same review there: a retry on another agent starts without an end for
+// the first.
+func (m *model) endRun(ev runner.Event) {
+	for key, l := range m.lanes {
+		l.runs = slices.DeleteFunc(l.runs, func(r laneRun) bool {
+			return r.worker == ev.Lane && (r.agent == ev.Agent || r.review == ev.Review) &&
+				key == m.laneKey(runner.Event{Agent: r.agent, Dir: ev.Dir})
+		})
+		l.fold()
+	}
 }
 
 // fold derives the row's live figures from the reviews in flight.
@@ -998,6 +1006,7 @@ func (m *model) apply(ev runner.Event) {
 	case runner.EvReviewStart:
 		r := m.review(ev.Review)
 		r.status, r.agentLbl = statusRunning, ev.Agent
+		m.endRun(ev)
 		if l := m.lane(m.laneKey(ev)); l != nil {
 			// The lane's clock, not the event's. The elapsed column and the
 			// timeout meter are m.now minus this, and the timeout they mirror
@@ -1011,11 +1020,10 @@ func (m *model) apply(ev runner.Event) {
 			// EvUsage), not ev.Time, so the first window is not measured
 			// across two clocks. Zero when m.now is unset: sampleRate
 			// treats a zero baseline as no measurement.
-			l.endRun(ev.Lane)
 			if len(l.runs) == 0 {
 				l.lastThinkAt = time.Time{}
 			}
-			*l.run(ev.Lane) = laneRun{worker: ev.Lane, agent: ev.Agent, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now}
+			*l.run(ev) = laneRun{worker: ev.Lane, agent: ev.Agent, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now}
 			l.fold()
 			m.liveRate = m.aggregateRate()
 		}
@@ -1033,7 +1041,7 @@ func (m *model) apply(ev runner.Event) {
 			if at.IsZero() {
 				at = ev.Time
 			}
-			r := l.run(ev.Lane)
+			r := l.run(ev)
 			// A figure past the parser bound is no measurement: storing it
 			// would make the next delta overflow into a phantom rate.
 			if ev.Thinking > r.liveThinking && boundedToken(0, ev.Thinking) == ev.Thinking {
@@ -1092,9 +1100,8 @@ func (m *model) apply(ev runner.Event) {
 			}
 			m.timedTokens = boundedToken(m.timedTokens, ev.Tokens)
 		}
+		m.endRun(ev)
 		if l := m.lane(m.laneKey(ev)); l != nil {
-			l.endRun(ev.Lane)
-			l.fold()
 			if ev.Status != "" {
 				l.done++
 			}
