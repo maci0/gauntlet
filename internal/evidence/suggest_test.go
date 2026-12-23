@@ -8,9 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
+	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +23,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/prompt"
@@ -1495,13 +1499,12 @@ var gamePerfLines = []struct{ kind, line string }{
 // kind through the whole table, boundaries included.
 func TestGamePerfNeedlesMatchRealCode(t *testing.T) {
 	lines := gamePerfLines
-	all := markSearch(nil)
 	for _, l := range lines {
 		if !gamePerfKinds[l.kind] {
 			t.Fatalf("%q is filed under %q, which is not a game or performance kind", l.line, l.kind)
 		}
 		s := signals{mark: map[string]int{}}
-		markFound(&s, all, asciiFold(nil, []byte(l.line)))
+		builtinMarks().scan(&s, []byte(l.line), kindSet{})
 		if !s.anyMark(l.kind) {
 			t.Errorf("%q does not record %s", l.line, l.kind)
 		}
@@ -1547,14 +1550,16 @@ func TestGamePerfNeedlesMatchRealCode(t *testing.T) {
 // (and prose naming native) marks nothing.
 func TestSimdLevelFlagsOnlyAtShippingPaths(t *testing.T) {
 	flag := "all:\n\tcc -march=native -O2 -o x main.c\n"
-	for _, dir := range []string{"testdata", "fixtures", "examples", "tests"} {
-		root := tree(t, dir+"/Makefile\x00"+flag, "main.c\x00int main(void) { return 0; }\n")
-		s, err := scan(root, nil, func() time.Time { return frozenClock })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.mark["simd"] > 0 {
-			t.Errorf("level flag under %s/ recorded simd", dir)
+	for _, name := range []string{"Makefile", "meson.build", "build.ninja", "build.gradle"} {
+		for _, dir := range []string{"testdata", "fixtures", "examples", "tests", "demo", "."} {
+			root := tree(t, dir+"/"+name+"\x00"+flag, "main.c\x00int main(void) { return 0; }\n")
+			s, err := scan(root, nil, func() time.Time { return frozenClock })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := s.mark["simd"] > 0, dir == "."; got != want {
+				t.Errorf("level flag in %s/%s: simd = %v, want %v", dir, name, got, want)
+			}
 		}
 	}
 	// A CI workflow env carries the level too (YAML `GOAMD64: v3`), so it
@@ -1663,70 +1668,86 @@ func TestProgramKindsAllCarriedReuse(t *testing.T) {
 	}
 }
 
-// The bucketed marker scan must record exactly the flat containsMark
-// scan: lanes here are the first-byte buckets and the adjacent-pair
-// gate, and the shipped summary is a reduction (marks then weighted
-// pair gates) that could hide a lane missing one needle. The flat
-// reference runs containsMark over the whole table per needle, with
-// the counted kinds recorded once per head as markFoundBucketed
-// records them, so a bucket or pair-gate fault (a needle skipped on
-// its first two bytes appearing apart, a counted kind recorded
-// twice, a boundary read past the head) fails here before it
-// reaches a Review.
-func TestMarkFoundMatchesFlatScan(t *testing.T) {
-	flat := func(wanted []markEntry, head []byte) map[string]int {
-		s := signals{mark: map[string]int{}}
-		done := map[string]bool{}
-		for _, m := range wanted {
-			if m.counted {
-				if s.mark[m.says] >= langMinFiles || done[m.says] {
-					continue
-				}
-			} else if s.mark[m.says] > 0 {
-				continue
-			}
-			hit := false
-			if m.needle != nil {
-				hit = containsMark(head, m)
-			} else {
-				hit = strings.Contains(foldKey(string(head)), m.text)
-			}
-			if hit {
-				s.mark[m.says]++
-				if m.counted {
-					done[m.says] = true
-				}
+// containsMark searches an asciiFold head for one needle.
+func containsMark(folded []byte, m markEntry) bool {
+	for at := 0; ; at++ {
+		i := bytes.Index(folded[at:], []byte(m.text))
+		if i < 0 {
+			return false
+		}
+		at += i
+		if m.bounded(folded, at+len(m.text)) {
+			return true
+		}
+	}
+}
+
+// The automaton records exactly the kinds a search per needle finds, each at
+// most once a head, whatever the case of the text and the kinds it skips.
+func FuzzMarkScanMatchesNeedleSearch(f *testing.F) {
+	for _, head := range []string{
+		"",
+		"const res = await fetch(url);\n", // one needle, two kinds
+		"fetch(", "myfetch(x)", "redis", "rediscover", "myredis", "redis1", "Redis.REDIS.",
+		"_mm256_add_ps(a, b)", "x_mm256_add_ps(a, b)", "_mm_add_ps only\n",
+		"UnityEngine MonoBehaviour gameObject transform Collider Rigidbody\n",
+		strings.Repeat("_mm256_", 50), strings.Repeat("vkCreate", 50),
+		"\x00\xff\x80fetch(\x00redis\xffcaf\xc3\xa9 CAF\xc3\x89 cafe\xcc\x81\n",
+		strings.Repeat("a", 200) + "pytest_benchmark" + strings.Repeat("Z", 200),
+	} {
+		f.Add([]byte(head), false, false)
+		f.Add([]byte(head), true, true)
+	}
+	for _, l := range gamePerfLines {
+		f.Add([]byte(l.line), false, true)
+	}
+	table := builtinMarks()
+	f.Fuzz(func(t *testing.T, head []byte, client, program bool) {
+		if len(head) > peekBytes {
+			return
+		}
+		var skip kindSet
+		if client {
+			skip = skip.union(table.client)
+		}
+		if program {
+			skip = skip.union(table.program)
+		}
+		want, folded := map[string]int{}, asciiFold(nil, head)
+		for _, m := range marks {
+			if !(client && clientKinds[m.says] || program && programKinds[m.says]) && containsMark(folded, m) {
+				want[m.says] = 1
 			}
 		}
-		return s.mark
+		got := signals{mark: map[string]int{}}
+		table.scan(&got, head, skip)
+		if !maps.Equal(got.mark, want) {
+			t.Fatalf("%q: recorded %v, want %v", head, got.mark, want)
+		}
+	})
+}
+
+// A kind one file settles is recorded once for the tree; a counted kind is
+// recorded once per file, up to langMinFiles files.
+func TestMarkScanCountsFiles(t *testing.T) {
+	s := signals{mark: map[string]int{}}
+	for i := range langMinFiles + 2 {
+		builtinMarks().scan(&s, []byte("UnityEngine MonoBehaviour redis.Redis()\n"), kindSet{})
+		if got, want := s.mark["unitytype"], min(i+1, langMinFiles); got != want {
+			t.Fatalf("after %d heads: unitytype = %d, want %d", i+1, got, want)
+		}
+		if got := s.mark["cache"]; got != 1 {
+			t.Fatalf("after %d heads: cache = %d, want 1", i+1, got)
+		}
 	}
-	heads := [][]byte{
-		[]byte(""),
-		[]byte("#include <immintrin.h>\n_mm256_add_ps(a, b)\n"),
-		[]byte("_mm_add_ps only\n"),
-		[]byte("x_mm256_add_ps glued left\n"),
-		[]byte("redis red herring _mm_\n"),
-		[]byte("\x00\xff_mm256_\x00\n"),
-		[]byte("caf\xc3\xa9 CAF\xc3\x89 cafe\xcc\x81\n"),
-	}
-	// Every game/perf line is a head of its own, so each needle's
-	// boundary rule is compared on the text written for it.
-	for _, l := range gamePerfLines {
-		heads = append(heads, []byte(l.line+"\n"))
-	}
-	for _, wanted := range [][]markEntry{marks, markSearch([]string{"redis", "caf\xc3\xa9", "a", "ab"})} {
-		for _, head := range heads {
-			got := signals{mark: map[string]int{}}
-			markFound(&got, wanted, asciiFold(nil, head))
-			want := flat(wanted, asciiFold(nil, head))
-			if len(got.mark) != len(want) {
-				t.Fatalf("head %q: kinds %v, want %v", head, got.mark, want)
-			}
-			for kind, n := range want {
-				if got.mark[kind] != n {
-					t.Errorf("head %q: kind %s = %d, want %d", head, kind, got.mark[kind], n)
-				}
-			}
+}
+
+// The scan folds the text, never the needle, so a needle must be lowercase
+// ASCII to be found at all.
+func TestMarkNeedlesAreLowercaseASCII(t *testing.T) {
+	for _, m := range marks {
+		if m.text != strings.ToLower(m.text) || strings.ContainsFunc(m.text, func(r rune) bool { return r >= 0x80 }) {
+			t.Errorf("%s needle %q can never match", m.says, m.text)
 		}
 	}
 }
@@ -2243,31 +2264,28 @@ func TestFastSuggestIgnoresASubstringTheTreeLacks(t *testing.T) {
 	}
 }
 
-// The built-in table keeps working beside the declared ones, and a declared
-// value that repeats one of its labels does not double-count.
-func TestMarkSearchAddsDeclaredWithoutDisturbingTheTable(t *testing.T) {
-	base := len(marks)
-	got := markSearch([]string{"comptime", "comptime", "", "borrow"})
-	if len(got) != base+2 {
-		t.Fatalf("added %d entries for 2 distinct values", len(got)-base)
+// Declared literals are searched beside the built-in table, in their own
+// namespace, and only the first declaredMarkMax of them.
+func TestDeclaredMarksAreBoundedAndNamespaced(t *testing.T) {
+	root := tree(t, "main.py\x00import redis\n# m000 m001 m199 Comptime\n")
+	declared := []string{"redis", "comptime"}
+	for i := range declaredMarkMax * 2 {
+		declared = append(declared, fmt.Sprintf("m%03d", i))
 	}
-	if len(marks) != base {
-		t.Fatal("markSearch wrote into the package-level table")
+	s, err := scan(root, declared, func() time.Time { return frozenClock })
+	if err != nil {
+		t.Fatal(err)
 	}
-	// matchDeclared looks up the literal substring in the mark: namespace,
-	// independently of the built-in capability categories.
-	for i, e := range got[base:] {
-		if e.says != "mark:borrow" && e.says != "mark:comptime" {
-			t.Fatalf("declared entry %d is labelled %q, want the value it was declared with", i, e.says)
+	for kind, want := range map[string]int{
+		"cache": 1, "mark:redis": 1, "mark:comptime": 1, "mark:m000": 1, "mark:m001": 1, "mark:m002": 0, "mark:m199": 0,
+		"redis": 0, "comptime": 0,
+	} {
+		if got := s.mark[kind]; got != want {
+			t.Errorf("%s = %d, want %d", kind, got, want)
 		}
 	}
-	many := make([]string, declaredMarkMax*2)
-	for i := range many {
-		many[i] = fmt.Sprintf("m%03d", i)
-	}
-	if got := markSearch(many); len(got) != base+declaredMarkMax {
-		t.Fatalf("%d declared values became %d entries, want the %d cap",
-			len(many), len(got)-base, declaredMarkMax)
+	if !slices.Contains(declared, "redis") {
+		t.Error("the scan changed the caller's list")
 	}
 }
 
@@ -2298,7 +2316,9 @@ func TestBuiltinMarksRespectIdentifiers(t *testing.T) {
 	}
 	for _, c := range cases {
 		s := signals{mark: map[string]int{}}
-		markFound(&s, markSearch([]string{"redis"}), asciiFold(nil, []byte(c.head)))
+		h := headScan{s: &s, declared: []string{"redis"}}
+		builtinMarks().scan(&s, []byte(c.head), kindSet{})
+		h.findDeclared([]byte(c.head))
 		if got := s.anyMark(c.kind); got != c.want {
 			t.Errorf("%q: %s = %v, want %v", c.head, c.kind, got, c.want)
 		}
@@ -2611,10 +2631,10 @@ func TestRecordAncestorsMatchForwardWalk(t *testing.T) {
 	for _, rel := range cases {
 		lower := foldKey(rel)
 		wantPath := map[string]bool{lower: true, "stale": true}
-		wantName := map[string]bool{pathBaseOf(lower): true, "stale.go": true}
-		for dir := pathDir(lower); dir != "."; dir = pathDir(dir) {
+		wantName := map[string]bool{path.Base(lower): true, "stale.go": true}
+		for dir := path.Dir(lower); dir != "."; dir = path.Dir(dir) {
 			wantPath[dir] = true
-			wantPath[pathBaseOf(dir)] = true
+			wantPath[path.Base(dir)] = true
 			if dir == "/" {
 				break
 			}
@@ -2627,25 +2647,13 @@ func TestRecordAncestorsMatchForwardWalk(t *testing.T) {
 			own:  map[string]int{},
 		}
 		record(&s, rel)
-		if !mapsEqualBool(s.path, wantPath) {
+		if !maps.Equal(s.path, wantPath) {
 			t.Errorf("record(%q): path = %v, want %v", rel, sortedBoolKeys(s.path), sortedBoolKeys(wantPath))
 		}
-		if !mapsEqualBool(s.name, wantName) {
+		if !maps.Equal(s.name, wantName) {
 			t.Errorf("record(%q): name = %v, want %v", rel, sortedBoolKeys(s.name), sortedBoolKeys(wantName))
 		}
 	}
-}
-
-func mapsEqualBool(a, b map[string]bool) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if bv, ok := b[k]; !ok || bv != v {
-			return false
-		}
-	}
-	return true
 }
 
 func sortedBoolKeys(m map[string]bool) []string {
@@ -2655,18 +2663,6 @@ func sortedBoolKeys(m map[string]bool) []string {
 	}
 	slices.Sort(out)
 	return out
-}
-
-func pathDir(p string) string {
-	i := strings.LastIndexByte(p, '/')
-	switch {
-	case i < 0:
-		return "."
-	case i == 0:
-		return "/"
-	default:
-		return p[:i]
-	}
 }
 
 // A tree that cannot be listed is a failure the operator has to hear about.
@@ -2707,6 +2703,72 @@ func TestFastSuggestReportsAJournalItCannotRead(t *testing.T) {
 	}
 	if picked[0].Weight != 1 {
 		t.Fatalf("an incomplete read proposed %d passes, want one", picked[0].Weight)
+	}
+}
+
+// A vendored update is not work on the language it is written in: the listing
+// leaves those files out, so the churn read has to as well.
+func TestScanChurnLeavesOutSkippedDirectories(t *testing.T) {
+	if !gitx.Available() {
+		t.Skip("git is required to read churn")
+	}
+	dir := tree(t, "main.go\x00package main\n", "vendor/lib/a.c\x00int a;\n", "sub/Third_Party/b.cpp\x00int b;\n", "build.c\x00int c;\n")
+	commit := commitAll(t, dir, "2026-03-01T12:00:00Z")
+	s, err := scan(dir, nil, func() time.Time { return commit.Add(time.Hour) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{".go": 1, ".c": 1}; !s.churn || !maps.Equal(s.hot, want) {
+		t.Fatalf("churn = %v, hot = %v, want %v", s.churn, s.hot, want)
+	}
+}
+
+// The head budget goes to the paths fuzzy.Sort puts first, whatever order the
+// listing came in and however far past the budget it runs.
+func TestFirstSortedMatchesSort(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	names := []string{"Makefile", "a.go", "A.go", "ä.go", "b_test.go", "_x.py", "z.c", "Zed.cs", "é.rs"}
+	for _, total := range []int{0, 1, 7, 8, 9, 100, 1000} {
+		var paths []string
+		for i := range total {
+			paths = append(paths, fmt.Sprintf("%c%d/%s", 'a'+random.IntN(26), i, names[random.IntN(len(names))]))
+		}
+		for _, order := range []string{"bytes", "reversed", "random"} {
+			switch order {
+			case "bytes":
+				slices.Sort(paths)
+			case "reversed":
+				slices.Reverse(paths)
+			default:
+				random.Shuffle(len(paths), func(i, j int) { paths[i], paths[j] = paths[j], paths[i] })
+			}
+			want := slices.Clone(paths)
+			fuzzy.Sort(want)
+			got := firstSorted(slices.Clone(paths), 4)
+			if len(got) < min(4, total) || !slices.Equal(got, want[:len(got)]) {
+				t.Fatalf("%d paths in %s order: first %q, want %q", total, order, got, want[:min(4, total)])
+			}
+		}
+	}
+}
+
+// Files that cannot be read or are empty spend no budget, so a tree with many
+// of them ahead of its code still has that code read.
+func TestPeekReadsPastEmptyFiles(t *testing.T) {
+	dir := tree(t)
+	var paths []string
+	for i := range 2*2*peekMaxFiles + 1 {
+		paths = append(paths, fmt.Sprintf("missing/%05d.go", i))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "zz.go"), []byte("package x\n// http.ListenAndServe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := freshSignals()
+	if err := peek(dir, append(paths, "zz.go"), &s, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.mark["http"] == 0 {
+		t.Fatal("the one readable head past the first slice of the order was never read")
 	}
 }
 
@@ -3057,126 +3119,23 @@ func TestScoreUnitsSaturate(t *testing.T) {
 	}
 }
 
-func TestMarkACMatchesReference(t *testing.T) {
-	refScan := func(wanted []markEntry, head []byte, skip [2]uint64) map[string]int {
-		s := signals{mark: map[string]int{}}
-		done := map[string]bool{}
-		for _, m := range wanted {
-			if m.kindID != 0 {
-				w, b := kindBit(m.kindID)
-				if skip[w]&b != 0 {
-					continue
-				}
-			}
-			if m.counted {
-				if s.mark[m.says] >= langMinFiles || done[m.says] {
-					continue
-				}
-			} else if s.mark[m.says] > 0 {
-				continue
-			}
-			hit := false
-			if m.needle != nil {
-				hit = containsMark(head, m)
-			} else {
-				hit = strings.Contains(foldKey(string(head)), m.text)
-			}
-			if hit {
-				s.mark[m.says]++
-				if m.counted {
-					done[m.says] = true
-				}
-			}
-		}
-		return s.mark
-	}
-	if defaultWantedBuckets.ac == nil || defaultInTestsBuckets.ac == nil {
-		t.Fatal("expected init-compiled Aho-Corasick automata for built-in marks")
-	}
-	heads := [][]byte{
-		[]byte(""),
-		// Duplicate needle: fetch( must emit both uidata and httpclient (or only httpclient when clientKinds skipped).
-		[]byte("const res = await fetch(url);\n"),
-		// Identifier boundaries around start/end of head and glued neighbors.
-		[]byte("fetch("),
-		[]byte("myfetch(x)"),
-		[]byte("redis"),
-		[]byte("rediscover"),
-		[]byte("myredis"),
-		[]byte("redis1"),
-		[]byte("_mm256_add_ps(a, b)"),
-		[]byte("x_mm256_add_ps(a, b)"),
-		[]byte("#include <immintrin.h>\n_mm_add_ps only\n"),
-		// Counted kinds appearing multiple times in one head must increment only once.
-		[]byte("unityengine monobehaviour gameobject transform collider rigidbody\n"),
-		// Adversarial: repeated partial prefixes, NUL bytes, high bytes (>127), UTF-8 NFC/NFD.
-		bytes.Repeat([]byte("_mm256_"), 500),
-		bytes.Repeat([]byte("vkcreate"), 200),
-		[]byte("\x00\xff\x80fetch(\x00redis\xffcaf\xc3\xa9 CAF\xc3\x89 cafe\xcc\x81\n"),
-		[]byte(strings.Repeat("a", 4096) + "pytest_benchmark" + strings.Repeat("z", 4096)),
-	}
-	for _, l := range gamePerfLines {
-		heads = append(heads, []byte(l.line+"\n"))
-	}
-	tables := []struct {
-		name    string
-		buckets *markBuckets
-		wanted  []markEntry
-		skip    [2]uint64
-	}{
-		{"wanted_no_skip", &defaultWantedBuckets, marks, [2]uint64{}},
-		{"wanted_skip_client", &defaultWantedBuckets, marks, clientKinds},
-		{"in_tests_skip_client", &defaultInTestsBuckets, withoutProgramKinds(marks), clientKinds},
-	}
-	for _, tb := range tables {
-		for _, raw := range heads {
-			head := asciiFold(nil, raw)
-			got := signals{mark: map[string]int{}}
-			markFoundBucketed(&got, tb.buckets, head, tb.skip)
-			want := refScan(tb.wanted, head, tb.skip)
-			if len(got.mark) != len(want) {
-				t.Fatalf("%s head %q: got %v, want %v", tb.name, raw, got.mark, want)
-			}
-			for k, wv := range want {
-				if got.mark[k] != wv {
-					t.Errorf("%s head %q: kind %s = %d, want %d", tb.name, raw, k, got.mark[k], wv)
-				}
-			}
-		}
-	}
-	// Verify persistent s.satisfied enforces counted-kind langMinFiles cap across heads.
-	var s signals
-	s.mark = map[string]int{}
-	unityHead := asciiFold(nil, []byte("unityengine monobehaviour gameobject\n"))
-	for i := range langMinFiles + 2 {
-		markFoundBucketed(&s, &defaultWantedBuckets, unityHead, [2]uint64{})
-		want := min(i+1, langMinFiles)
-		if got := s.mark["unitytype"]; got != want {
-			t.Fatalf("after %d heads: unitytype = %d, want %d", i+1, got, want)
-		}
-	}
-}
-
-func BenchmarkMarkFoundBucketed(b *testing.B) {
+func BenchmarkMarkScan(b *testing.B) {
 	// Representative Go/JS-like head (~8 KiB) with common identifiers and no
 	// early saturation, plus a dense hit head and a non-matching filler head.
 	goHead := bytes.Repeat([]byte("package main\nfunc handle(w http.ResponseWriter, r *http.Request) { _ = r.URL.Path }\n"), 100)
 	if len(goHead) > peekBytes {
 		goHead = goHead[:peekBytes]
 	}
-	goHead = asciiFold(nil, goHead)
 
 	missHead := bytes.Repeat([]byte("0123456789abcdefghijklmnopqrstuvwxyz \n"), 220)
 	if len(missHead) > peekBytes {
 		missHead = missHead[:peekBytes]
 	}
-	missHead = asciiFold(nil, missHead)
 
 	denseHead := bytes.Repeat([]byte("fetch(x) redis sql grpc mutex atomic _mm256_add_ps vkcreateinstance pytest_benchmark "), 100)
 	if len(denseHead) > peekBytes {
 		denseHead = denseHead[:peekBytes]
 	}
-	denseHead = asciiFold(nil, denseHead)
 
 	cases := []struct {
 		name string
@@ -3192,8 +3151,8 @@ func BenchmarkMarkFoundBucketed(b *testing.B) {
 			b.ResetTimer()
 			for b.Loop() {
 				clear(s.mark)
-				s.satisfied = [2]uint64{}
-				markFoundBucketed(&s, &defaultWantedBuckets, tc.head, [2]uint64{})
+				s.settled = kindSet{}
+				builtinMarks().scan(&s, tc.head, kindSet{})
 			}
 		})
 	}

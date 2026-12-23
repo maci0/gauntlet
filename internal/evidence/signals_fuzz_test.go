@@ -18,7 +18,7 @@ import (
 // line-at-a-time declaration recognizer, manifests through encoding/json and
 // a bounded TOML/INI reader. That is the untrusted-input surface of the
 // suggester, and a crash in any of it takes the launcher down rather than one
-// review. scanHead mirrors the scanner sequence peek performs over one file.
+// review.
 
 // builtinMarkKeys is every category the regex mark table records, spelled out
 // rather than derived from marks, so a new mark has to be acknowledged here
@@ -61,28 +61,13 @@ func freshSignals() signals {
 	}
 }
 
-// scanHead mirrors what peek does with one file: record its name, run the
-// scanner its extension or basename selects, and search its head for the
-// marks the rule table keys on. It stands beside peek so a fuzzer can reach
-// the scanners without a repository, a git listing, and a journal.
+// scanHead records one file's name and head as peek does, without a
+// repository, a git listing, and a journal.
 func scanHead(name string, head []byte) signals {
 	s := freshSignals()
 	record(&s, name)
-	code := testSignals(&s, name, head)
-	switch base := strings.ToLower(filepath.Base(name)); base {
-	case "package.json", "plugin.json", "pyproject.toml", "cargo.toml", "setup.cfg":
-		packageMetadata(&s, name, head)
-	default:
-		if !testConfig(base) {
-			sourceImports(&s, name, head)
-			domainSignalsCode(&s, name, head, code)
-		}
-	}
-	search := markSearch(nil)
-	if !s.countsProgram(name) {
-		search = withoutProgramKinds(search)
-	}
-	markFound(&s, search, asciiFold(nil, head))
+	h := headScan{s: &s}
+	h.scan(fileAt(name), head)
 	return s
 }
 
@@ -115,8 +100,8 @@ func knownMark(key string) bool {
 	return strings.HasPrefix(key, "mark:")
 }
 
-// FuzzScanFileSignals drives record, testSignals, sourceImports, packageMetadata, and
-// markFound with a file name and a head of bytes a reviewed tree controls.
+// FuzzScanFileSignals drives record and headScan with a file name and a head
+// of bytes a reviewed tree controls.
 //
 // The fuzzer proves the scanners do not crash; the assertions are what make a
 // wrong answer visible instead. Every assumption the rule table makes about a
@@ -204,6 +189,14 @@ func FuzzScanFileSignals(f *testing.F) {
 			for key, n := range s.mark {
 				t.Fatalf("%s %q recorded mark %q (%d) from an empty head", name, head, key, n)
 			}
+		}
+
+		// The gates that spare a head the import regexes never hide a match.
+		if moduleImport.Match(head) && !mayImport(head) {
+			t.Fatalf("%q holds a module import its gate refuses", head)
+		}
+		if moduleVersion.Match(head) && !hasModuleVersionDelim(head) {
+			t.Fatalf("%q holds a module version its gate refuses", head)
 		}
 
 		// Determinism is what lets a replay of the same tree on the same seed
