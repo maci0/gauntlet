@@ -419,18 +419,46 @@ func TestSuggestToggleTakesTheKeyboardToTheSuggesterRow(t *testing.T) {
 			p.focus, p.cursor[paneOptions], optSuggestAgent)
 	}
 	// A focus nothing on screen marks is not orientation, so the bar has to be
-	// drawn on the row it names: the word "cursor:" with ❯, so the mark is
+	// drawn on the row it names: the word "cursor" with ❯, so the mark is
 	// not a shape alone (SC 1.3.3). At this width the label is cut, so the
 	// word is what ties the bar to its row.
 	pane := stripANSI(p.runPanel(40, len(p.opts)))
 	marked := false
 	for ln := range strings.SplitSeq(pane, "\n") {
-		if strings.Contains(ln, "cursor:") && strings.Contains(ln, "gauntlet") {
+		if strings.Contains(ln, " cursor ") && strings.Contains(ln, "gauntlet") {
 			marked = strings.Contains(ln, "❯")
 		}
 	}
 	if !marked {
 		t.Fatalf("the suggest agent row carries no cursor bar:\n%s", pane)
+	}
+}
+
+// The mark on the cursor's row costs its neighbors no width and moves none of
+// the row's own columns: what is left of the word and what is right of it stand
+// where they stand without the cursor, but for a cut that is announced.
+func TestCursorMovesNoColumn(t *testing.T) {
+	p := demoPicker()
+	p.open[0] = true
+	lines := func(at pane, row int) []string {
+		p.focus, p.cursor[at] = at, row
+		return strings.Split(stripANSI(p.View()), "\n")
+	}
+	for _, w := range []int{80, 104, 160} {
+		p.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+		for side, n := range map[pane]int{paneReviews: len(p.rows()), paneAgents: len(p.cfg.Agents), paneOptions: len(p.opts)} {
+			for row := range n {
+				on, off := lines(side, row), lines(side, (row+1)%n)
+				at := slices.IndexFunc(on, func(ln string) bool { return strings.Contains(ln, "❯ ") })
+				if at < 0 {
+					t.Fatalf("%d columns, pane %d row %d: no row carries the cursor", w, side, row)
+				}
+				left, right, named := strings.Cut(strings.Replace(on[at], "❯ ", "  ", 1), "cursor")
+				if !named || !strings.HasPrefix(off[at], strings.TrimRight(left, " …")) || !strings.HasSuffix(off[at], right) {
+					t.Errorf("%d columns, pane %d row %d: the row moves with the cursor:\n%s\n%s", w, side, row, on[at], off[at])
+				}
+			}
+		}
 	}
 }
 
