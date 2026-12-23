@@ -96,6 +96,7 @@ func (h handoff) Dir(dir string) dirHandoff { return h.Dirs[handoffKey(dir)] }
 // dirHandoff is one directory's progress at the moment of the swap.
 type dirHandoff struct {
 	JobsTarget string                `json:"jobs_target,omitempty"`
+	Branch     string                `json:"branch,omitempty"` // see runner.Config.Branch
 	Loops      int                   `json:"loops"`
 	Controls   runner.ControlHandoff `json:"controls,omitzero"`
 	// Pending is what the interrupted loop had not started yet, so the
@@ -305,7 +306,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 			dh.StackBase, dh.StackBaseTip = d.prep.Base, d.prep.BaseTip
 		}
 		if d.r != nil {
-			dh.JobsTarget = d.r.JobsTarget()
+			dh.JobsTarget, dh.Branch = d.r.JobsTarget(), d.r.Branch()
 			dh.StackHead, dh.StackHeadTip = d.r.StackHead()
 			dh.StackPublished = d.r.StackPublished()
 		}

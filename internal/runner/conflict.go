@@ -8,6 +8,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -160,6 +161,9 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 	}
 	keepBranch = true
 	merged, err := r.repo.Tip(landCtx, wt.Branch)
+	if err == nil {
+		err = r.strayed(ctx) // the conflict agent can take minutes
+	}
 	if err == nil {
 		err = r.repo.FastForward(landCtx, merged)
 	}
@@ -330,7 +334,7 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 
 func (r *Runner) landingHint(branch, message string) string {
 	hint := conflictHint(branch, message)
-	if target := r.JobsTarget(); target != "" {
+	if target := cmp.Or(r.JobsTarget(), r.branch); target != "" {
 		return fmt.Sprintf("from branch %q, run %s", target, hint)
 	}
 	return hint

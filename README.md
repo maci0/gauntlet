@@ -343,7 +343,7 @@ resolve on a `PATH` without cwd-relative entries; git runs with
 untrusted text is stripped of control and bidi characters before display;
 and a `flock` on `.gauntlet.lock`, plus an in-process registry of held locks
 (macOS converts a second `flock` instead of failing it), keeps two runs out of
-one directory.
+one checkout.
 
 Reviewing a repository you do not trust still means running it in a container.
 The boundaries are drawn one by one in

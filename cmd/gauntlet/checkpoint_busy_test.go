@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
 )
@@ -61,5 +62,52 @@ func TestHandoffLoopsAndReloadsSaturate(t *testing.T) {
 	}
 	if got := nextReloads(2); got != 3 {
 		t.Fatalf("nextReloads(2) = %d, want 3", got)
+	}
+}
+
+// A run in one directory of a checkout keeps every other run out of the
+// checkout: neither a new run nor a resume starts in another directory of it.
+// The run it turns away shows up nowhere in git's status.
+func TestOneRunPerCheckout(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	stubClaude(t)
+	repo, _ := gitRepo(t, "package main\n\nfunc main() {}\n")
+	a, b := filepath.Join(repo, "a"), filepath.Join(repo, "b")
+	for _, dir := range []string{a, b} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "20261001T015123Z-1a2b"
+	if err := saveCheckpoint(checkpoint{
+		Handoff: handoff{RunID: id, Dirs: map[string]dirHandoff{handoffKey(b): {}, handoffKey(a): {}}},
+		Cwd:     b, Updated: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--dir", b, "--agents", "claude", "--reviews", "sec-review", "--once", "--no-sandbox", "--hot-reload=false"}
+
+	lock, err := runner.Acquire(runner.LockPath(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runUnattended(t, args); code != exitLocked {
+		t.Errorf("a run in %s exited %d while one held %s, want %d:\n%s", b, code, a, exitLocked, stderr)
+	}
+	if code, _, stderr := runBoth(t, []string{"resume", id}); code != exitLocked {
+		t.Errorf("a resume in %s exited %d while a run held %s, want %d:\n%s", b, code, a, exitLocked, stderr)
+	}
+	lock.Release()
+
+	if code, _, stderr := runUnattended(t, args); code != exitOK {
+		t.Fatalf("exit %d with the checkout free:\n%s", code, stderr)
+	}
+	if status := mustGit(t, repo, "status", "--porcelain"); status != "" {
+		t.Errorf("the run left %q in git status", status)
+	}
+	// An older release began runs in two directories of one checkout. Such a
+	// run is not busy with itself.
+	if dir, _, err := probeBusy([]string{a, b}, true); dir != "" || err != nil {
+		t.Errorf("probeBusy = %q, %v for a run in two directories of a free checkout", dir, err)
 	}
 }

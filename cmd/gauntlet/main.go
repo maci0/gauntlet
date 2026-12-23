@@ -599,8 +599,12 @@ func run(argv []string) (code int) {
 	}
 	locked := false
 	lockAll := func() int {
+		held := map[string]*runner.Lock{}
 		for _, d := range runs {
 			lockPath := runner.LockPath(d.dir)
+			if d.lock = held[lockPath]; d.lock != nil {
+				continue // a resumed run of two directories in one checkout
+			}
 			lock, err := runner.Acquire(lockPath)
 			if err != nil {
 				kind := "failed"
@@ -609,7 +613,7 @@ func run(argv []string) (code int) {
 				}
 				return failExit(kind, err.Error())
 			}
-			d.lock = lock
+			d.lock, held[lockPath] = lock, lock
 			ownArtifacts[gitx.RealPath(lockPath)] = true
 		}
 		locked = true
@@ -938,6 +942,7 @@ func run(argv []string) (code int) {
 			ResumeStackPublished: carried.StackPublished,
 			MergeInto:            opts.mergeInto,
 			JobsTarget:           cmp.Or(carried.JobsTarget, opts.jobsTarget),
+			Branch:               carried.Branch,
 			ResolveConflicts:     opts.resolveConflicts,
 			Seed:                 opts.seed,
 			// The dashboard renders the feed from these events, so --tui must

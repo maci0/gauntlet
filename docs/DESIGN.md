@@ -364,14 +364,15 @@ Rules the runner enforces:
    review's branch has other commits, none of it lands or is published: it
    stays on a branch under `gauntlet/` for a human, and the review fails.
 4. **Merges are serialized** in completion order. By default they land in
-   the launch checkout. With `--jobs-target`, Git squashes in a detached
-   scratch checkout of the target tip and records the result on
+   the launch checkout, and only while it is on the branch the run started on
+   (`strayed`, `internal/runner/loop.go`): a squash onto another branch would
+   carry the run's whole branch there. With `--jobs-target`, Git squashes in
+   a detached scratch checkout of the target tip and records the result on
    `refs/gauntlet/jobs-target/<branch>`. The local branch moves to that tip
    only when the launch checkout is not on it and the branch is still an
    ancestor of the landed commit. A checkout that is on the branch keeps
    its HEAD, index, and files. A concurrent ref change that the landed
-   commit does not contain leaves the local branch unmoved. A
-   conflicting merge goes to the conflict step (below) and, if that does not
+   commit does not contain leaves the local branch unmoved. A conflicting merge goes to the conflict step (below) and, if that does not
    land it, is aborted with its branch kept, named after the review, so the
    work can be inspected or merged by hand. Conflicts are reported as their
    own outcome in the summary and the journal, never silently dropped. The
@@ -496,9 +497,10 @@ The invariants are:
 7. A review that exits cleanly with nothing to commit is a layer that
    changed nothing only when the launch checkout is unchanged and the review
    did not report a file edit. A change to the launch checkout, or a file
-   note the scratch worktree cannot commit, fails that layer. Later reviews
-   in the pass still run, unless discarding the empty branch fails: the pass
-   then stops and the checkout stays. The launch checkout is left as the
+   note the scratch worktree cannot commit, fails that layer. A commit it did
+   make moves to a `gauntlet/` branch, which no later run publishes. Later
+   reviews in the pass still run, unless discarding the empty branch fails: the
+   pass then stops and the checkout stays. The launch checkout is left as the
    review wrote it.
 8. After `gh pr create`, the same head/base lookup that recovers a lost
    create response has to see the pull request. A URL on stdout that the
@@ -1238,13 +1240,14 @@ name programs, so the port blanks every execution-bearing key it can reach.
   but is not one of those (a variation selector and its default-ignorable
   peers): a name that displays as another review's name would be a second
   key only one of the two answers to.
-- A `flock` on `.gauntlet.lock` prevents concurrent runs in one directory.
-  The process also records the paths it holds, because `flock` alone does not
-  refuse a second lock in one process on every platform: Linux ties a lock to
-  the open file description and macOS to the process. Release clears the holder
-  note but keeps the inode: unlinking it could leave
-  an opener locking the old inode while another run locks a newly created one.
-  Do not remove the file while runs can start.
+- A `flock` on `.gauntlet.lock`, at the root of the checkout or in the
+  directory itself outside git, prevents concurrent runs in one checkout,
+  whichever of its directories each started in. The process also records the
+  paths it holds, because `flock` alone does not refuse a second lock in one
+  process on every platform: Linux ties a lock to the open file description and
+  macOS to the process. Release clears the holder note but keeps the inode:
+  unlinking it could leave an opener locking the old inode while another run
+  locks a newly created one. Do not remove the file while runs can start.
 
 ## Agent filesystem sandbox
 

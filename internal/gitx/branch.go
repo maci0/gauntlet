@@ -436,19 +436,20 @@ func classifyMergeFailure(out []byte, cause error, paths []string, pathErr error
 }
 
 // mergeNarration is the first CONFLICT line of a failed merge, which follows an
-// "Auto-merging <path>" one, or else the first line it wrote.
+// "Auto-merging <path>" one, or else why git refused to start it, which it
+// writes to stderr and so is in cause.
 func mergeNarration(out []byte, cause error) string {
-	text := strings.TrimSpace(string(out))
-	if text == "" {
-		text = cause.Error()
-	}
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "CONFLICT") {
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "CONFLICT") {
 			return line
 		}
 	}
-	return runx.FirstLine(text)
+	why, rest, _ := strings.Cut(cause.Error(), "\n")
+	if strings.HasSuffix(why, ":") { // the files in the way follow, one a line
+		path, _, _ := strings.Cut(rest, "\n")
+		why += " " + strings.TrimSpace(path)
+	}
+	return runx.FirstLine(why)
 }
 
 // withDetail attaches git's first line of narration to cause. The cause stays

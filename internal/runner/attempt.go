@@ -119,7 +119,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 	msg, changed, err := r.commitReview(cleanCtx, wt, res, tag, loopNo, laneIdx)
 	if err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot commit %s worktree: %v", review, err)
-		res.Status = StatusFail
+		res.Status, res.Detail = StatusFail, err.Error()
 		r.bus.Publish(Event{
 			Kind: EvMerge, Dir: r.cfg.Dir, Review: review, Loop: loopNo, Lane: laneIdx + 1,
 			Branch: wt.Branch, Status: StatusFail, Text: err.Error(),
@@ -198,7 +198,9 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 			r.logReview(loopNo, laneIdx, review, "To land it after resolving: %s", r.landingHint(wt.Branch, msg))
 		} else {
 			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("not merged but kept on branch %s: %s", wt.Branch, mr.Detail)
 			r.logReview(loopNo, laneIdx, review, "MERGE FAILED: %s kept on branch %s (%s)", review, wt.Branch, mr.Detail)
+			r.logReview(loopNo, laneIdx, review, "To land it once that is dealt with: %s", r.landingHint(wt.Branch, msg))
 		}
 		r.bus.Publish(Event{
 			Kind: EvMerge, Dir: r.cfg.Dir, Review: review, Loop: loopNo, Lane: laneIdx + 1,
@@ -556,6 +558,11 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		}
 	}
 
+	if wt == nil && res.Status != StatusInterrupted {
+		if err := r.strayed(ctx); err != nil && !res.Status.Failed() {
+			res.Status, res.Detail = StatusFail, err.Error()
+		}
+	}
 	r.publishReviewEnd(res, loopNo, laneIdx, promptSHA, lane, number)
 	return res
 }

@@ -246,6 +246,22 @@ func TestLaunchTreeIgnoresScratch(t *testing.T) {
 	}
 }
 
+// The run lock is at the root of the checkout, above a run started in a
+// subdirectory, and the notes written into it are not edits.
+func TestLaunchTreeIgnoresTheLockAboveIt(t *testing.T) {
+	r := newRepo(t)
+	put(t, "x\n", r.Dir, "sub", "file")
+	sub := Open(filepath.Join(r.Dir, "sub"))
+	before, err := sub.LaunchTree(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "note\n", r.Dir, LockName)
+	if after, err := sub.LaunchTree(t.Context()); err != nil || after != before {
+		t.Fatalf("LaunchTree = %s, %v; want %s", after, err, before)
+	}
+}
+
 // The private index a snapshot writes is a descriptor this function owns on
 // every exit. A tree whose real index cannot be opened took the branch that
 // returned with the descriptor still held, and one snapshot is taken per

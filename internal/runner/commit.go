@@ -240,9 +240,9 @@ func readCommitBase(ctx context.Context, repo *gitx.Repo) (commitBase, error) {
 	return commitBase{tip: tip, branch: branch}, nil
 }
 
-// headName is a branch for a message; "" is a detached HEAD.
+// headName is a branch for a message; "" and "HEAD" are a detached HEAD.
 func headName(branch string) string {
-	if branch == "" {
+	if branch == "" || branch == "HEAD" {
 		return "a detached HEAD"
 	}
 	return normalize.Sanitize(branch)
@@ -287,6 +287,12 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	}
 	if err != nil {
 		r.log("Warning: could not check git status before the commit step: %v", err)
+	}
+
+	if err := r.strayed(ctx); err != nil {
+		r.log("Not committing: %v", err)
+		r.st.addCommitFail()
+		return
 	}
 
 	// Commit launches follow each sequential review or wait for parallel lanes
