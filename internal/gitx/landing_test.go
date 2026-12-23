@@ -379,12 +379,18 @@ func TestMergeLeavesTheUsersOwnMergeOpen(t *testing.T) {
 // nobody here knows of might.
 func skipVerb(t *testing.T, verb string) {
 	t.Helper()
+	fakeGit(t, "for arg; do [ \"$arg\" != "+verb+" ] || exit 0; done")
+}
+
+// fakeGit has the git on PATH run the shell line first.
+func fakeGit(t *testing.T, line string) {
+	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	script := "#!/bin/sh\nfor arg; do [ \"$arg\" != " + verb + " ] || exit 0; done\nexec '" + git + "' \"$@\"\n"
+	script := "#!/bin/sh\n" + line + "\nexec '" + git + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -436,6 +442,49 @@ func TestLandingsAreNotTakenOnTrust(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A pinned branch moves only while no checkout is on it: one it moved under
+// would show the landed work as changes that take it back.
+func TestPinnedLandingLeavesABranchCheckedOutElsewhere(t *testing.T) {
+	ctx := context.Background()
+	r := landingRepo(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitIn(t, r.Dir, "worktree", "add", "-q", "-b", "pinned", linked)
+	for _, branch := range []string{"review", "theirs"} {
+		if err := landed(r.MergePinned(ctx, "pinned", branch, "land")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := gitOut(t, linked, "status", "--porcelain"); got != "" {
+		t.Errorf("the linked checkout shows %q", got)
+	}
+	wantFiles(t, r, JobsTargetRef("pinned"), "review.txt", "theirs.txt")
+
+	gitIn(t, linked, "switch", "-q", "--detach")
+	if err := r.AttachJobsTarget(ctx, "pinned"); err != nil {
+		t.Fatal(err)
+	}
+	wantFiles(t, r, "refs/heads/pinned", "review.txt", "theirs.txt")
+	if names, err := r.LaneBranches(ctx); err != nil || len(names) > 0 {
+		t.Errorf("still parked: %q, %v", names, err)
+	}
+}
+
+// The HEAD of a bare repository names a branch that no checkout is on.
+func TestPinnedLandingBesideABareRepository(t *testing.T) {
+	src := landingRepo(t)
+	bare := filepath.Join(t.TempDir(), "bare")
+	gitIn(t, src.Dir, "clone", "-q", "--bare", src.Dir, bare)
+	gitIn(t, bare, "config", "user.name", "t")
+	gitIn(t, bare, "config", "user.email", "t@example.invalid")
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitIn(t, bare, "worktree", "add", "-q", linked, "theirs")
+	r := Open(linked)
+	if err := landed(r.MergePinned(t.Context(), "main", "review", "land")); err != nil {
+		t.Fatal(err)
+	}
+	wantFiles(t, r, "refs/heads/main", "review.txt")
 }
 
 func landed(mr MergeResult) error {

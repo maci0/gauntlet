@@ -198,8 +198,8 @@ func (r *Repo) localRefNames(ctx context.Context, patterns ...string) ([]string,
 // request, so the remote holds those commits.
 //
 // A parked --jobs-target landing is listed too, under its full ref name:
-// while the launch checkout still has the target branch checked out, landed
-// reviews sit only on refs/gauntlet/jobs-target/<branch> (JobsTargetRef),
+// while the target branch is still checked out somewhere, landed reviews sit
+// only on refs/gauntlet/jobs-target/<branch> (JobsTargetRef),
 // so the branch pointer still names the pre-run tip and a bundle of
 // refs/heads alone loses exactly the commits the landing carried. The
 // journal records landed reviews against the target branch, never the side
@@ -938,16 +938,16 @@ func (r *Repo) ParentTip(ctx context.Context, ref string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// JobsTargetRef holds commits for a pinned branch while the launch checkout
-// still has that branch checked out. Updating refs/heads/<branch> then would
-// move that checkout's HEAD.
+// JobsTargetRef holds commits for a pinned branch while it is checked out,
+// here or in a linked worktree. Updating refs/heads/<branch> then would move
+// that checkout's HEAD.
 func JobsTargetRef(branch string) string {
 	return "refs/gauntlet/jobs-target/" + branch
 }
 
-// MergePinned squashes a review in a detached checkout. The commits land on
-// JobsTargetRef. refs/heads/<branch> moves only when this checkout is not on
-// it and the branch is still an ancestor of the landed tip.
+// MergePinned squashes a review in a detached checkout. The branch takes the
+// commit when no checkout is on it and it is still an ancestor; otherwise the
+// commit waits on JobsTargetRef.
 func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message string) (mr MergeResult) {
 	// Two landings into one target cut the same fixed "landing" checkout and
 	// CAS the same side ref from the same base: the second prepareWorktreeDir
@@ -958,8 +958,9 @@ func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message st
 	// slow step and landings were already serialized by the merge lock.
 	pinnedMu.Lock()
 	defer pinnedMu.Unlock()
-	base, err := r.Tip(ctx, JobsTargetRef(branch))
-	baseRef := JobsTargetRef(branch)
+	parked := JobsTargetRef(branch)
+	baseRef := parked
+	base, err := r.Tip(ctx, parked)
 	if err != nil {
 		baseRef = "refs/heads/" + branch
 		base, err = r.Tip(ctx, baseRef)
@@ -983,10 +984,18 @@ func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message st
 	if err != nil {
 		return MergeResult{Detail: err.Error()}
 	}
-	if err := r.advanceJobsTarget(ctx, branch, baseRef, base, tip); err != nil {
+	old := base
+	if baseRef != parked {
+		if busy, err := r.checkedOut(ctx, branch); err == nil && !busy &&
+			r.updateRef(ctx, "cannot advance", baseRef, baseRef, tip, base) == nil {
+			return mr
+		}
+		old = "" // there is no parked landing yet
+	}
+	if err := r.updateRef(ctx, "cannot record", parked, parked, tip, old); err != nil {
 		return MergeResult{Detail: err.Error()}
 	}
-	if err := r.attachJobsTarget(ctx, branch, tip, base); err != nil && mr.Detail == "" {
+	if err := r.attachJobsTarget(ctx, branch, tip); err != nil && mr.Detail == "" {
 		mr.Detail = err.Error()
 	}
 	return mr
@@ -999,21 +1008,29 @@ func (r *Repo) updateRef(ctx context.Context, action, ref string, args ...string
 	return nil
 }
 
-// advanceJobsTarget records tip on the side ref. The expected old value is
-// the squash base when that ref already existed, and the all-zero id when
-// this commit creates it.
-func (r *Repo) advanceJobsTarget(ctx context.Context, branch, baseRef, base, tip string) error {
-	ref := JobsTargetRef(branch)
-	old := ""
-	if baseRef == ref {
-		old = base
+// checkedOut reports whether a checkout of this repository, this one or a linked
+// worktree, is on branch. Moving the branch would leave the index and files of
+// that checkout behind, where they read as changes that take the new commits
+// back.
+func (r *Repo) checkedOut(ctx context.Context, branch string) (bool, error) {
+	if cur, err := r.CurrentBranch(ctx); err != nil || cur == branch {
+		return err == nil, err
 	}
-	return r.updateRef(ctx, "cannot record", ref, ref, tip, old)
+	out, err := r.run(ctx, gitQuick, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	for line := range outLines(out) {
+		if line == "branch refs/heads/"+branch {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-// AttachJobsTarget points the local branch at the parked tip once this
-// checkout is no longer on it, then drops the side ref. A checkout that is
-// still on the branch is left untouched.
+// AttachJobsTarget points the local branch at the parked tip once no checkout
+// is on it, then drops the side ref. A checkout that is still on the branch is
+// left untouched.
 //
 // The side-ref read, the branch advance, and the side-ref delete run
 // under pinnedMu, the same lock MergePinned holds for a whole landing:
@@ -1030,57 +1047,19 @@ func (r *Repo) AttachJobsTarget(ctx context.Context, branch string) error {
 	if err != nil {
 		return nil
 	}
-	return r.attachJobsTarget(ctx, branch, tip, "")
+	return r.attachJobsTarget(ctx, branch, tip)
 }
 
 // attachJobsTarget is AttachJobsTarget with the parked tip already known.
-// knownBase, when non-empty, is the base the tip was built on: the branch
-// can still move to it by other means, so the fast-forward is checked
-// against that value in the compare-and-swap rather than a fresh Tip plus
-// a merge-base walk. A missing base falls back to that walk.
-func (r *Repo) attachJobsTarget(ctx context.Context, branch, tip, knownBase string) error {
-	cur, err := r.CurrentBranch(ctx)
-	if err != nil {
+func (r *Repo) attachJobsTarget(ctx context.Context, branch, tip string) error {
+	if busy, err := r.checkedOut(ctx, branch); err != nil || busy {
 		return err
 	}
-	if cur == branch {
-		return nil
+	if err := r.fastForwardRef(ctx, "refs/heads/"+branch, tip); err != nil {
+		return err
 	}
-	ref := "refs/heads/" + branch
-	var ffErr error
-	if knownBase != "" {
-		ffErr = r.advanceRefFrom(ctx, ref, tip, knownBase)
-	}
-	if knownBase == "" || errors.Is(ffErr, errRefMoved) {
-		// The branch moved after the landing checkout was cut;
-		// fall back to the ancestor check rather than failing.
-		ffErr = r.fastForwardRef(ctx, ref, tip)
-	}
-	if ffErr != nil {
-		return ffErr
-	}
-	sideRef := JobsTargetRef(branch)
-	return r.updateRef(context.WithoutCancel(ctx), "cannot clear", sideRef, "-d", sideRef, tip)
-}
-
-var errRefMoved = errors.New("ref moved")
-
-// advanceRefFrom moves ref to tip when ref still points at old, failing
-// with errRefMoved when it does not.
-func (r *Repo) advanceRefFrom(ctx context.Context, ref, tip, old string) error {
-	if old == tip {
-		return nil
-	}
-	if out, err := r.run(ctx, gitNormal, "update-ref", "--no-deref", ref, tip, old); err != nil {
-		// update-ref with an old value fails the same way for a moved ref
-		// and for any other error; distinguish by re-reading the ref.
-		cur, terr := r.Tip(ctx, ref)
-		if terr == nil && cur != old {
-			return errRefMoved
-		}
-		return withDetail(fmt.Errorf("cannot advance %s: %w", ref, err), out)
-	}
-	return nil
+	parked := JobsTargetRef(branch)
+	return r.updateRef(context.WithoutCancel(ctx), "cannot clear", parked, "-d", parked, tip)
 }
 
 // fastForwardRef moves ref to tip when ref's current tip is an ancestor of
