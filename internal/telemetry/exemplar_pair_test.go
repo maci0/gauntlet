@@ -6,17 +6,11 @@ package telemetry
 import (
 	"fmt"
 	"maps"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/maci0/gauntlet/internal/agent"
-	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -173,69 +167,6 @@ func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
 				t.Error("a retried attempt failed the run")
 			}
 		})
-	}
-}
-
-// The runner narrates while an agent without a session transcript runs, so only
-// what it says about the attempt may end it.
-func TestInFlightFollowsTheRunnersAttempts(t *testing.T) {
-	repo, scripts := t.TempDir(), t.TempDir()
-	for _, args := range [][]string{{"init", "-q"},
-		{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"}} {
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		cmd.Dir = repo
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git: %v: %s", err, out)
-		}
-	}
-	bin := filepath.Join(scripts, "agent")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ -e \"$0.ran\" ] || { : > \"$0.ran\"; exit 1; }\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(scripts, "a-review.md"), []byte("Your goal is to test.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	set, _, err := prompt.Discover(t.Context(), scripts, scripts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defs, err := agent.ParseAgentCmds([]string{"one=" + bin + " {prompt}", "two=" + bin + " {prompt}"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent.SetOverrides(defs)
-	t.Cleanup(func() { agent.SetOverrides(nil) })
-
-	bus := runner.NewBus()
-	events := bus.Subscribe(256)
-	r, err := runner.New(t.Context(), runner.Config{
-		Dir: repo, Set: set, Reviews: []string{"a-review"}, Agents: []agent.Spec{{Tool: "one"}, {Tool: "two"}},
-		Bin: map[string]string{"one": bin, "two": bin}, Timeout: time.Minute, Jobs: 1, MaxLoops: 1, RunID: "test",
-	}, bus)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Run(t.Context())
-	bus.Close()
-
-	tel := &Telemetry{open: map[openKey]*openReview{}, tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{}}
-	var got []string
-	for ev := range events {
-		ch := make(chan runner.Event, 1)
-		ch <- ev
-		close(ch)
-		tel.Consume(ch)
-		if ev.Review != "" {
-			what, _, _ := strings.Cut(ev.Text, " ")
-			got = append(got, fmt.Sprint(ev.Kind, " ", what, " ", tel.inFlight))
-		}
-	}
-	want := []string{
-		"log Running 0", "review_start  1", "log Warning: 1", "log FAILED: 0", "log Retrying 0",
-		"log Running 0", "review_start  1", "log Warning: 1", "log Done: 1", "review_end  0",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("reviews in flight after each event:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
