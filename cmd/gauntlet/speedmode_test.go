@@ -133,23 +133,6 @@ func hasEnabledSpeedFlag(flags []speedFlag, name string) bool {
 	return false
 }
 
-// instrumentedSpeedFlags reports whether the list carries an enabled
-// instrumentation flag (-race, -cover, -coverprofile) or a build flag
-// that is not the shipped mode (-gcflags, -ldflags, -toolexec, -asan,
-// -msan). -covermode and -coverpkg already fold to cover in speedFlags.
-// -asmflags (assembler arguments: optimization-relevant code generation),
-// -pgo (profile-guided optimization, including =off against the shipped
-// auto/default.pgo), -overlay (source files replaced at build time, so the
-// timed program is not the tree), and -buildmode (pie/c-shared/... against
-// the shipped default) change the timed build the same way -gcflags does:
-// none instruments, but each moves the figure off the shipped binary while
-// reading as its speed. A value of "off" on a non-bool flag such as -pgo is
-// its argument, never a switch (speedFlagEnabled), so =off refuses here too:
-// the shipped build runs PGO auto, and turning it off times the unoptimized
-// fallback as if it were the shipped program. -gccgoflags stays absent:
-// with -compiler refused unless =gc (hasNonShippedCompilerFlag below),
-// it only reaches gccgo invocations a refused figure never takes, so it
-// changes no shipped figure beside the shipped compiler.
 // hasNonShippedCompilerFlag reports whether the list carries a
 // -compiler that is not the shipped =gc: =gccgo compiles with the other
 // Go compiler, whose code generation and optimization differ from the
@@ -169,6 +152,23 @@ func hasNonShippedCompilerFlag(flags []speedFlag) bool {
 	return false
 }
 
+// instrumentedSpeedFlags reports whether the list carries an enabled
+// instrumentation flag (-race, -cover, -coverprofile) or a build flag
+// that is not the shipped mode (-gcflags, -ldflags, -toolexec, -asan,
+// -msan). -covermode and -coverpkg already fold to cover in speedFlags.
+// -asmflags (assembler arguments: optimization-relevant code generation),
+// -pgo (profile-guided optimization, including =off against the shipped
+// auto/default.pgo), -overlay (source files replaced at build time, so the
+// timed program is not the tree), and -buildmode (pie/c-shared/... against
+// the shipped default) change the timed build the same way -gcflags does:
+// none instruments, but each moves the figure off the shipped binary while
+// reading as its speed. A value of "off" on a non-bool flag such as -pgo is
+// its argument, never a switch (speedFlagEnabled), so =off refuses here too:
+// the shipped build runs PGO auto, and turning it off times the unoptimized
+// fallback as if it were the shipped program. -gccgoflags stays absent:
+// with -compiler refused unless =gc (hasNonShippedCompilerFlag below),
+// it only reaches gccgo invocations a refused figure never takes, so it
+// changes no shipped figure beside the shipped compiler.
 func instrumentedSpeedFlags(flags []speedFlag) bool {
 	return hasEnabledSpeedFlag(flags, "race") || hasEnabledSpeedFlag(flags, "cover") ||
 		hasEnabledSpeedFlag(flags, "coverprofile") || hasEnabledSpeedFlag(flags, "gcflags") ||

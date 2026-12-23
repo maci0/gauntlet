@@ -50,6 +50,7 @@ func goCmd(t *testing.T, dir string, args ...string) *exec.Cmd {
 	ctx, cancel := context.WithTimeout(context.Background(), goCmdTimeout)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GOENV=off",
 		"GOAMD64=v1",
@@ -384,7 +385,6 @@ func shippedModules(t *testing.T, root string) []string {
 func linkedModules(t *testing.T, root, tags, goos, goarch string) []string {
 	t.Helper()
 	cmd := goCmd(t, root, "list", "-tags="+tags, "-deps", "-f", "{{if .Module}}{{.Module.Path}}{{end}}", "./...")
-	cmd.Dir = root
 	// GOOS/GOARCH are the target, not the host: the release is cross-compiled
 	// with CGO_ENABLED=0, and `go list` resolves the imports that build sees.
 	cmd.Env = append(cmd.Env, "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
@@ -1335,7 +1335,6 @@ func moduleDirs(t *testing.T, root string, reqs []moduleReq) map[string]string {
 		return dirs
 	}
 	cmd := goCmd(t, root, append([]string{"mod", "download"}, missing...)...)
-	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go mod download %s: %v\n%s", strings.Join(missing, " "), err, out)
 	}
@@ -1346,7 +1345,6 @@ func moduleDirs(t *testing.T, root string, reqs []moduleReq) map[string]string {
 func listModuleDirs(t *testing.T, root string, paths []string) map[string]string {
 	t.Helper()
 	cmd := goCmd(t, root, append([]string{"list", "-m", "-f", "{{.Path}}\t{{.Dir}}"}, paths...)...)
-	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
 		var stderr []byte

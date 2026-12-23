@@ -579,7 +579,7 @@ func mayHoldSubmodules(index string) bool {
 	if _, err := f.ReadAt(eoie[:], fi.Size()-sum-32); err != nil || string(eoie[:]) == "EOIE" {
 		return true
 	}
-	br := bufio.NewReaderSize(f, 64<<10)
+	br := bufio.NewReaderSize(f, 16<<10)
 	head, err := br.Peek(12)
 	if err != nil || string(head[:7]) != "DIRC\x00\x00\x00" || head[7] != 2 && head[7] != 3 {
 		return true

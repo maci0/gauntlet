@@ -13,20 +13,6 @@ import (
 	"time"
 )
 
-// `make check-workflow-shell` exists to lint the shell a workflow's `run:`
-// steps execute, and the extractor that feeds it read a `run:` only at the
-// start of a line. GitHub Actions also spells a step as `- run: |`, with the
-// key and the block indicator on one line, and the pattern never matched that:
-// the release notes, the tag guard, the smoke test, and the publish step are
-// all written that way, so the shell that decides whether a release is
-// published was never the shell that got linted. shellcheck reading fewer
-// bodies than the file holds is silent, so nothing said so.
-//
-// The spellings and body indents below are read from a workflow shaped like
-// the real ones, and lint runs over what came out, rather than the pattern
-// being pinned as text: a pattern that matches is a claim about the regex,
-// and the defect was a regex that matched everything it was asked about.
-//
 // requireShellcheck refuses a run whose verdict would cover nothing: tests
 // below skipped on a missing shellcheck, and the extractor they hold honest
 // passed a suite that never extracted a body. A gating machine sets
@@ -47,6 +33,19 @@ func requireShellcheck(t *testing.T) {
 	}
 }
 
+// `make check-workflow-shell` exists to lint the shell a workflow's `run:`
+// steps execute, and the extractor that feeds it read a `run:` only at the
+// start of a line. GitHub Actions also spells a step as `- run: |`, with the
+// key and the block indicator on one line, and the pattern never matched that:
+// the release notes, the tag guard, the smoke test, and the publish step are
+// all written that way, so the shell that decides whether a release is
+// published was never the shell that got linted. shellcheck reading fewer
+// bodies than the file holds is silent, so nothing said so.
+//
+// The spellings and body indents below are read from a workflow shaped like
+// the real ones, and lint runs over what came out, rather than the pattern
+// being pinned as text: a pattern that matches is a claim about the regex,
+// and the defect was a regex that matched everything it was asked about.
 func TestWorkflowShellExtractorCoversEveryRunBody(t *testing.T) {
 	requireShellcheck(t)
 	// Three spellings, all valid: the block scalar on its own line, on the
