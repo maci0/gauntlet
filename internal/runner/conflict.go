@@ -109,12 +109,13 @@ func (r *Runner) resolveConflict(ctx context.Context, review, branch, tag, messa
 const upstreamMergeMessage = "Merge upstream changes"
 
 // upstreamMerger returns pushAfterCommit's fallback for a --yolo rebase that
-// failed, or nil when --resolve-conflicts is off. note receives the log lines.
-func (r *Runner) upstreamMerger(note func(string, ...any)) func(context.Context) error {
+// failed, or nil when --resolve-conflicts is off. ctx cancels its agent, which
+// a caller that detaches the push must still allow. note receives the log lines.
+func (r *Runner) upstreamMerger(ctx context.Context, note func(string, ...any)) func() error {
 	if !r.cfg.ResolveConflicts {
 		return nil
 	}
-	return func(ctx context.Context) error { return r.mergeUpstream(ctx, note) }
+	return func() error { return r.mergeUpstream(ctx, note) }
 }
 
 // mergeUpstream lands a remote that moved under the run when the rebase

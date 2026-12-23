@@ -576,15 +576,15 @@ func (r *Runner) mergeReview(ctx context.Context, branch, message string) gitx.M
 // lock, so the caller publishes the lines once that lock is free. A remote
 // that moved is recovered under --yolo the way the commit step recovers it;
 // the lock keeps the rebase or upstream merge from racing a merge into this
-// checkout.
+// checkout. A cancel lets the push finish and stops only a conflict agent.
 func (r *Runner) pushLanded(ctx context.Context, review string) []string {
-	ctx = context.WithoutCancel(ctx)
+	pushCtx := context.WithoutCancel(ctx)
 	var notes []string
 	var err error
 	if r.cfg.JobsTarget != "" {
-		err = r.repo.PushRef(ctx, r.jobsPushRemote, r.jobsBase(ctx), r.jobsPushRef)
+		err = r.repo.PushRef(pushCtx, r.jobsPushRemote, r.jobsBase(pushCtx), r.jobsPushRef)
 	} else {
-		err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(func(format string, args ...any) {
+		err = pushAfterCommit(pushCtx, r.repo, r.cfg.Yolo, r.upstreamMerger(ctx, func(format string, args ...any) {
 			notes = append(notes, fmt.Sprintf(format, args...))
 		}))
 	}

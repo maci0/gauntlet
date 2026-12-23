@@ -156,7 +156,7 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 // already published. Asking the remote first makes the retry converge: when
 // the remote tip is already HEAD, the push landed and there is nothing to
 // recover.
-func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream func(context.Context) error) error {
+func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream func() error) error {
 	if err := r.Push(ctx); err == nil || !yolo {
 		return err
 	}
@@ -167,7 +167,7 @@ func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream
 		if mergeUpstream == nil {
 			return err
 		}
-		if mErr := mergeUpstream(ctx); mErr != nil {
+		if mErr := mergeUpstream(); mErr != nil {
 			return fmt.Errorf("%w; merging the upstream instead failed: %w", err, mErr)
 		}
 		return r.Push(ctx)
@@ -346,7 +346,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	if status == StatusOK && r.cfg.Push {
 		var err error
 		if before != "" {
-			err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(r.log))
+			err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(ctx, r.log))
 		} else {
 			// The recovery strips HEAD's trailers, which needs the tip this
 			// step started from. The plain push still publishes its work.

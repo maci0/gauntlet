@@ -260,9 +260,10 @@ esac`)
 	}
 }
 
-// A cancel that arrives once the upstream merge is committed must not drop it:
-// the merge lands in the main tree, and the branch that held it goes away.
-func TestCancelAfterTheUpstreamMergeKeepsIt(t *testing.T) {
+// conflictingUpstream is a clone whose one unpushed commit conflicts with the
+// commit its origin gained since.
+func conflictingUpstream(t *testing.T) string {
+	t.Helper()
 	origin, dir := pushFixture(t)
 	for tree, body := range map[string]string{origin: "up()", dir: "local()"} {
 		if err := os.WriteFile(filepath.Join(tree, "main.go"), []byte("package main\n\nfunc main() { "+body+" }\n"), 0o644); err != nil {
@@ -270,6 +271,43 @@ func TestCancelAfterTheUpstreamMergeKeepsIt(t *testing.T) {
 		}
 		runGit(t, tree, "commit", "-qam", body)
 	}
+	return dir
+}
+
+// The push of a landed review outlives a cancel; the agent it may start on an
+// upstream conflict must not, or the run waits out that agent's timeout.
+func TestCancelStopsTheUpstreamConflictAgentOfALandedPush(t *testing.T) {
+	dir := conflictingUpstream(t)
+	running := filepath.Join(t.TempDir(), "running")
+	t.Setenv("GAUNTLET_TEST_RUNNING", running)
+	bin := fakeAgent(t, t.TempDir(), "claude", `touch "$GAUNTLET_TEST_RUNNING"; exec sleep 60`)
+	cfg := baseConfig(t, dir, prompt.Set{}, []string{"a-review"}, bin)
+	cfg.Yolo, cfg.ResolveConflicts, cfg.Timeout = true, true, 15*time.Second
+	bus := NewBus()
+	defer bus.Close()
+	drain(bus)
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go cancelOnFile(ctx, cancel, running)
+
+	notes := strings.Join(r.pushLanded(ctx, "a-review"), "\n")
+
+	if _, err := os.Stat(running); err != nil {
+		t.Fatalf("no conflict agent ran, so the test proved nothing:\n%s", notes)
+	}
+	if strings.Contains(notes, "timed out") || !strings.Contains(notes, "Push after a-review failed") {
+		t.Fatalf("notes = %q, want the cancel to stop the agent and fail the push", notes)
+	}
+}
+
+// A cancel that arrives once the upstream merge is committed must not drop it:
+// the merge lands in the main tree, and the branch that held it goes away.
+func TestCancelAfterTheUpstreamMergeKeepsIt(t *testing.T) {
+	dir := conflictingUpstream(t)
 	runGit(t, dir, "fetch", "-q")
 	bin := fakeAgent(t, t.TempDir(), "claude", `
 grep -v -e '^<<<<<<<' -e '^=======$' -e '^>>>>>>>' main.go > merged.tmp
