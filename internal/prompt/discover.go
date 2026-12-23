@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gitx"
@@ -217,21 +218,12 @@ func printableStem(stem string) bool {
 	return normalize.Sanitize(stem) == stem && !strings.ContainsFunc(stem, isInvisibleMark)
 }
 
-// stripInvisible drops the characters a renderer is told to pretend are
-// absent but sanitize does not: Unicode's Default_Ignorable set minus the
-// controls and format characters isControl already removes. What is left is
-// a handful of marks and fillers: the combining grapheme joiner (U+034F),
-// the Hangul choseong and jungseong fillers (U+115F, U+1160), the Khmer
-// inherent vowels (U+17B4, U+17B5), the Mongolian free variation selectors
-// (U+180B to U+180D), and the variation selectors (U+FE00 to U+FE0F, U+E0100
-// to U+E01EF). None is a control or a format character, so sanitize
-// leaves every one of them standing, and every one renders as nothing: a
-// prompt named "spoof" plus a variation selector lists, prints, and
-// grid-renders exactly like "spoof" while remaining a different key, so the
-// picker would show two reviews spelled the same and only one would answer
-// the name an operator types. Stripping rather than only detecting also
-// keeps the rejection warning from printing the mark back into the terminal
-// the name was rejected for.
+// stripInvisible drops the characters a renderer is told to show as nothing
+// but sanitize leaves standing. A prompt named "spoof" plus one of them lists
+// exactly like "spoof" while remaining a different key, so the picker would
+// show two reviews spelled the same and only one would answer the name an
+// operator types. Stripping also keeps the rejection warning from printing the
+// mark back into the terminal.
 func stripInvisible(s string) string {
 	return strings.Map(func(r rune) rune {
 		if isInvisibleMark(r) {
@@ -241,24 +233,11 @@ func stripInvisible(s string) string {
 	}, s)
 }
 
-// isInvisibleMark reports whether r is one of the Default_Ignorable
-// characters that is neither a control nor a format character, the set
-// stripInvisible's comment enumerates. A range test rather than a
-// unicode.Categories lookup: Go's tables do not export the property, and
-// the marks that carry it visibly (an accent, a vowel sign) are Mn like
-// these and must stay acceptable.
+// isInvisibleMark reports Unicode's Default_Ignorable characters minus the
+// controls and format characters sanitize removes: joiners, fillers, and
+// variation selectors. A mark that shows (an accent, a vowel sign) is not one.
 func isInvisibleMark(r rune) bool {
-	switch {
-	case r == 0x034F, r == 0x115F, r == 0x1160, r == 0x17B4, r == 0x17B5:
-		return true
-	case r >= 0x180B && r <= 0x180D:
-		return true
-	case r >= 0xFE00 && r <= 0xFE0F:
-		return true
-	case r >= 0xE0100 && r <= 0xE01EF:
-		return true
-	}
-	return false
+	return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // isRegularFile reports whether path is a regular file. Lstat, not Stat: a
@@ -439,7 +418,7 @@ func sameContent(prev Review, path string) bool {
 		return false
 	}
 	got, ok := readBounded(path, size+1)
-	return ok && decodePromptText(string(got)) == want
+	return ok && normalize.DecodeText(string(got)) == want
 }
 
 // sameFile reports whether two prompt copies are byte-identical.
