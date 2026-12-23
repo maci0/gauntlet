@@ -95,6 +95,39 @@ func TestACPDoesNotMixOpenCodeChildTextIntoParent(t *testing.T) {
 	}
 }
 
+// An agent ends a message without a line break when it goes on to a tool or to
+// thinking. The next message starts a line of its own, or a report line in it
+// is not found, and the finished one is shown before the tool that follows it.
+func TestACPMessageEndsAtTheToolThatFollowsIt(t *testing.T) {
+	update := func(fields string) string {
+		return `printf '%s\n' '{"method":"session/update","params":{"sessionId":"s","update":{` + fields + `}}}'` + "\n"
+	}
+	text := func(s string) string {
+		return update(`"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"` + s + `"}`)
+	}
+	child := `,"_meta":{"opencode/child-session":{"id":"child"}}`
+	bin := fakeAgent(t, t.TempDir(), "agent", `
+read -r init; echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r session; echo '{"id":2,"result":{"sessionId":"s"}}'
+read -r prompt
+`+text("Found ")+text("the bug.")+
+		update(`"sessionUpdate":"tool_call","title":"Edit guard.go"`)+
+		text("Checking.")+update(`"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hm"}`)+
+		text("SUBJECT: fix ")+update(`"sessionUpdate":"tool_call","title":"Read main.go"`+child)+text("the guard")+`
+echo '{"id":5,"result":{"stopReason":"end_turn"}}'`)
+	prompt := "review"
+	var got []string
+	res := runProc(t.Context(), procOpts{Argv: []string{bin}, ACPPrompt: &prompt, NoSandbox: true,
+		Timeout: 30 * time.Second, Sink: func(l normalize.Line) { got = append(got, l.Text) }})
+	if res.Err != nil || res.StreamErr != nil || res.Subject != "fix the guard" {
+		t.Errorf("subject %q, errors %v and %v", res.Subject, res.Err, res.StreamErr)
+	}
+	want := []string{"Found the bug.", "Edit guard.go", "Checking.", "Read main.go", "SUBJECT: fix the guard"}
+	if !slices.Equal(got, want) {
+		t.Errorf("lines %q, want %q", got, want)
+	}
+}
+
 func TestACPPermissionRequiresAnEstablishedSession(t *testing.T) {
 	input := strings.Join([]string{
 		`{"id":"early","method":"session/request_permission","params":{"sessionId":"","options":[{"optionId":"yes","kind":"allow_once"}]}}`,
