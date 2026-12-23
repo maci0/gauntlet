@@ -7,7 +7,6 @@
 package runner
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -231,20 +230,22 @@ func unfinishedCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool)
 	return nil
 }
 
-// settleCommit strips the AI trailers from the commit a launch made and checks
-// that no tracked change was left behind. It runs however the launch ended, a
-// cancel included: a commit that landed first goes out with the next push.
+// settleCommit fails when a launch left tracked changes, and otherwise strips
+// the AI trailers from the commit it made. It runs however the launch ended, a
+// cancel included: a commit that landed first goes out with the next push. The
+// check comes first because the strip amends with the index: a file the agent
+// staged and never committed would join that commit, and the step would pass.
 // before is HEAD at launch; without it the commit cannot be told from the
 // user's own, so nothing is stripped.
 func settleCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool, before string) error {
 	ctx = context.WithoutCancel(ctx)
-	var stripErr error
-	if before != "" {
-		if _, err := repo.StripAITrailers(ctx, before); err != nil {
-			stripErr = fmt.Errorf("cannot strip AI trailers after the commit step: %w", err)
-		}
+	if err := unfinishedCommit(ctx, repo, own); err != nil || before == "" {
+		return err
 	}
-	return cmp.Or(unfinishedCommit(ctx, repo, own), stripErr)
+	if _, err := repo.StripAITrailers(ctx, before); err != nil {
+		return fmt.Errorf("cannot strip AI trailers after the commit step: %w", err)
+	}
+	return nil
 }
 
 // runCommitStep asks an agent to commit whatever the reviews changed, then

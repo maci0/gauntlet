@@ -74,34 +74,37 @@ exit 0`)
 	}
 }
 
+// commitLaunches are the two ways a commit step runs. Each reports whether the
+// step failed; a cancel is no failure.
+var commitLaunches = map[string]func(ctx context.Context, t *testing.T, repo, bin string, after TimerFn) bool{
+	"in a run": func(ctx context.Context, t *testing.T, repo, bin string, after TimerFn) bool {
+		cfg := baseConfig(t, repo, prompt.Set{}, []string{"a-review"}, bin)
+		cfg.Commit, cfg.Timeout = true, time.Minute
+		bus := NewBus()
+		bus.SetAfter(after)
+		defer bus.Close()
+		drain(bus)
+		r, err := New(t.Context(), cfg, bus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.runCommitStep(ctx)
+		return r.Stats().CommitFails() != 0
+	},
+	"on its own": func(ctx context.Context, t *testing.T, repo, bin string, after TimerFn) bool {
+		err := CommitNow(ctx, CommitOpts{Dir: repo, Agent: agent.Spec{Tool: "claude"},
+			Bin: map[string]string{"claude": bin}, Timeout: time.Minute, After: after})
+		if ctx.Err() != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("CommitNow = %v, want a cancel", err)
+		}
+		return err != nil && !errors.Is(err, context.Canceled)
+	},
+}
+
 // A commit that lands before its launch is cut short still goes out with the
 // next push, so its attribution is stripped however the launch ended.
 func TestCancelledCommitLaunchStillStripsItsCommit(t *testing.T) {
-	launches := map[string]func(ctx context.Context, t *testing.T, repo, bin string){
-		"in a run": func(ctx context.Context, t *testing.T, repo, bin string) {
-			cfg := baseConfig(t, repo, prompt.Set{}, []string{"a-review"}, bin)
-			cfg.Commit = true
-			bus := NewBus()
-			defer bus.Close()
-			drain(bus)
-			r, err := New(t.Context(), cfg, bus)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.runCommitStep(ctx)
-			if got := r.Stats().CommitFails(); got != 0 {
-				t.Errorf("CommitFails = %d, want 0: the step was cancelled", got)
-			}
-		},
-		"on its own": func(ctx context.Context, t *testing.T, repo, bin string) {
-			err := CommitNow(ctx, CommitOpts{Dir: repo, Agent: agent.Spec{Tool: "claude"},
-				Bin: map[string]string{"claude": bin}, Timeout: time.Minute})
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("CommitNow = %v, want a cancel", err)
-			}
-		},
-	}
-	for name, launch := range launches {
+	for name, launch := range commitLaunches {
 		t.Run(name, func(t *testing.T) {
 			repo := testRepo(t)
 			if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package edited\n"), 0o644); err != nil {
@@ -117,7 +120,9 @@ exec sleep 60`)
 			defer cancel()
 			go cancelOnFile(ctx, cancel, committed)
 
-			launch(ctx, t, repo, bin)
+			if launch(ctx, t, repo, bin, nil) {
+				t.Error("a cancelled step counted as failed")
+			}
 
 			body := gitOut(t, repo, "log", "-1", "--format=%B")
 			if !strings.Contains(body, "fix: the edit") {
@@ -127,6 +132,64 @@ exec sleep 60`)
 				t.Fatalf("the commit kept its attribution:\n%s", body)
 			}
 		})
+	}
+}
+
+// A file staged beside a commit with a trailer stays out of that commit, which
+// the strip would amend with the index, and a step that ran to its end fails
+// over it.
+func TestCommitStripTakesNoStagedLeftover(t *testing.T) {
+	for _, tc := range []struct {
+		ending, last string
+		failed       bool
+	}{
+		{ending: "exit 0", last: "exit 0", failed: true},
+		{ending: "timeout", last: "exec sleep 60", failed: true},
+		{ending: "cancel", last: "exec sleep 60"},
+	} {
+		for name, launch := range commitLaunches {
+			t.Run(tc.ending+" "+name, func(t *testing.T) {
+				repo := testRepo(t)
+				if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package edited\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				staged := filepath.Join(t.TempDir(), "staged")
+				t.Setenv("GAUNTLET_TEST_STAGED", staged)
+				bin := fakeAgent(t, t.TempDir(), "claude", `
+git commit -qam "fix: the edit" -m "Co-Authored-By: Cursor <cursoragent@cursor.com>"
+echo "package more" > more.go
+git add more.go
+touch "$GAUNTLET_TEST_STAGED"
+`+tc.last)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var after TimerFn
+				switch tc.ending {
+				case "cancel":
+					go cancelOnFile(ctx, cancel, staged)
+				case "timeout":
+					after = func(d time.Duration) (<-chan time.Time, func()) {
+						if d != time.Minute { // a kill grace, not the launch timeout
+							return realTimer(d)
+						}
+						due := make(chan time.Time)
+						armed, stop := context.WithCancel(t.Context())
+						go cancelOnFile(armed, func() { close(due) }, staged)
+						return due, stop
+					}
+				}
+
+				if got := launch(ctx, t, repo, bin, after); got != tc.failed {
+					t.Errorf("failed = %v, want %v", got, tc.failed)
+				}
+				if got := gitOut(t, repo, "show", "--format=%s", "--name-only", "HEAD"); got != "fix: the edit\n\nmain.go" {
+					t.Errorf("HEAD = %q, want the agent's commit of main.go alone", got)
+				}
+				if got := gitOut(t, repo, "diff", "--cached", "--name-only"); got != "more.go" {
+					t.Errorf("staged = %q, want more.go", got)
+				}
+			})
+		}
 	}
 }
 
