@@ -2620,6 +2620,28 @@ func TestLaneRateRunsOnTheModelClock(t *testing.T) {
 	}
 }
 
+// Two directories run the same review side by side: the first to end does not
+// make the other one look finished.
+func TestReviewStaysRunningWhileAnotherDirectoryRunsIt(t *testing.T) {
+	cfg := demoConfig()
+	cfg.Dirs = []string{"/src/left", "/src/right"}
+	m := newModel(cfg)
+	send := func(kind runner.Kind, dir, agent string, status runner.Status) {
+		m.apply(runner.Event{Kind: kind, Dir: dir, Agent: agent, Review: "sec-review", Status: status, Attempt: 1})
+	}
+	send(runner.EvReviewStart, "/src/left", "claude", "")
+	send(runner.EvReviewStart, "/src/right", "codex", "")
+	send(runner.EvReviewEnd, "/src/right", "codex", runner.StatusOK)
+	r := m.reviews["sec-review"]
+	if got := r.gridStatus(); got != statusRunning || r.agentLbl != "claude" {
+		t.Fatalf("grid shows %q on %q while claude still runs the review", got, r.agentLbl)
+	}
+	send(runner.EvReviewEnd, "/src/left", "claude", runner.StatusTimeout)
+	if got := r.gridStatus(); got != runner.StatusTimeout || r.runs != 2 {
+		t.Fatalf("grid shows %q after %d runs, want the last outcome after 2", got, r.runs)
+	}
+}
+
 // --jobs hands one agent several reviews at once, all on its one row. Each
 // reports its own cumulative count, so a shared baseline reads the gap between
 // two reviews' totals as growth, and the first review to end blanks the ones

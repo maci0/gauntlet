@@ -282,6 +282,7 @@ type laneState struct {
 // difference between two reviews' totals is not a rate.
 type laneRun struct {
 	worker       int // runner.Event.Lane
+	agent        string
 	review       string
 	start        time.Time
 	attempt      int
@@ -986,6 +987,19 @@ func appendRing(vals []float64, v float64, maxLen int) []float64 {
 	return append(vals, v)
 }
 
+// runningOn names an agent the review is still running on, or "": another
+// directory or worker can hold the same review when one of them ends.
+func (m *model) runningOn(review string) string {
+	for _, key := range m.laneOrd {
+		for _, r := range m.lanes[key].runs {
+			if r.review == review {
+				return r.agent
+			}
+		}
+	}
+	return ""
+}
+
 func (m *model) apply(ev runner.Event) {
 	switch ev.Kind {
 	case runner.EvLoopStart:
@@ -1028,7 +1042,7 @@ func (m *model) apply(ev runner.Event) {
 			if len(l.runs) == 0 {
 				l.lastThinkAt = time.Time{}
 			}
-			*l.run(ev.Lane) = laneRun{worker: ev.Lane, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now}
+			*l.run(ev.Lane) = laneRun{worker: ev.Lane, agent: ev.Agent, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now}
 			l.fold()
 			m.liveRate = m.aggregateRate()
 		}
@@ -1076,7 +1090,6 @@ func (m *model) apply(ev runner.Event) {
 			r.runs++
 			m.maxRuns = max(m.maxRuns, r.runs)
 		}
-		r.agentLbl = ev.Agent
 		// Cleared first, so a run that reports no usable duration (zero, a
 		// NaN, a value past the nanosecond range) does not leave the previous
 		// run of the same name standing: agentTime would then carry that
@@ -1118,6 +1131,9 @@ func (m *model) apply(ev runner.Event) {
 				l.failed++
 			}
 			m.liveRate = m.aggregateRate()
+		}
+		if agent := m.runningOn(ev.Review); agent != "" {
+			r.status, r.agentLbl = statusRunning, agent
 		}
 	case runner.EvMerge, runner.EvPullRequest:
 		if ev.Kind == runner.EvMerge && ev.Status == runner.StatusConflict {
