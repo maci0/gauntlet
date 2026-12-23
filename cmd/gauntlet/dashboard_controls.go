@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -226,8 +227,8 @@ func validateDashboardAgent(label string, bin map[string]string) error {
 }
 
 func dashboardArgs(argv []string, settings map[string]string, saving bool) ([]string, error) {
-	_, flags := peelSubcommand(argv)
 	fs := schemaFlagSet()
+	_, flags := peelSubcommand(fs, argv)
 	flags = expandAttachedValues(fs, flags)
 	var args []string
 	for i := 0; i < len(flags) && flags[i] != "--"; i++ {
@@ -236,9 +237,7 @@ func dashboardArgs(argv []string, settings map[string]string, saving bool) ([]st
 			i++
 			value, attached = flags[i], true
 		}
-		if long, ok := strings.CutPrefix(flagLongForms[name], "/--"); ok {
-			name = long
-		}
+		name = cmp.Or(flagLongForms[name], name)
 		switch name {
 		case "dirs", "target-dirs", "exclude", "suggest", "suggest-agent", "suggest-timeout":
 			continue
