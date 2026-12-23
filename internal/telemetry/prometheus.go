@@ -188,7 +188,7 @@ func (t *Telemetry) exposition(openMetrics bool) string {
 			b.WriteByte(',')
 		}
 		firstInfo = false
-		b.WriteString(labelName(a.Key))
+		b.WriteString(strings.ReplaceAll(a.Key, ".", "_"))
 		b.WriteString(`="`)
 		writeEscapedLabel(&b, a.Value.StringValue)
 		b.WriteByte('"')
@@ -267,20 +267,4 @@ func (t *Telemetry) exposition(openMetrics bool) string {
 		b.WriteString("# EOF\n")
 	}
 	return b.String()
-}
-
-// labelName maps an attribute key to a Prometheus label name as the OTel
-// translation does: every character outside [a-zA-Z0-9_] becomes _, and a
-// leading digit gains a key_ prefix.
-func labelName(key string) string {
-	name := strings.Map(func(r rune) rune {
-		if r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return '_'
-	}, key)
-	if name != "" && name[0] >= '0' && name[0] <= '9' {
-		name = "key_" + name
-	}
-	return name
 }

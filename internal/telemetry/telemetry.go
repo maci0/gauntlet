@@ -353,7 +353,7 @@ func FromEnv(version string) (*Telemetry, error) {
 func unsupportedSignalVar(name string) bool {
 	switch {
 	case strings.HasPrefix(name, "OTEL_BSP_"), // span batch processor tuning
-		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort && name != envPromToken,
+		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort,
 		name == "OTEL_TRACES_SAMPLER", name == "OTEL_TRACES_SAMPLER_ARG",
 		name == "OTEL_METRICS_EXPORT_INTERVAL", // plural: the read name is OTEL_METRIC_EXPORT_INTERVAL (singular)
 		strings.HasPrefix(name, "OTEL_SPAN_"),
@@ -920,13 +920,7 @@ func (t *Telemetry) queue(s span) {
 	if len(t.spans) >= maxPendingSpans {
 		if !t.dropped {
 			t.dropped = true
-			// Capture warn under the lock: t.warn is written by Start
-			// before any queue call, but a bare read here in a fresh
-			// goroutine would race that write if Start is still
-			// running when Consume starts. The goroutine itself is
-			// tracked in warnDone so Close can join it.
-			warn := t.warn
-			if warn != nil {
+			if warn := t.warn; warn != nil {
 				msg := fmt.Sprintf("telemetry: span queue full (%d), dropping spans", maxPendingSpans)
 				t.warnDone.Go(func() { warn(msg) })
 			}
@@ -982,10 +976,7 @@ func (t *Telemetry) report(spans bool, err error) {
 	}
 	first := err != nil && !*failing
 	*failing = err != nil
-	// Capture warn under the lock, as queue does: Start writes t.warn
-	// without it, so a bare read here races that write (and a report
-	// before Start would call a nil function).
-	warn := t.warn
+	warn := t.warn // nil before Start
 	t.mu.Unlock()
 	if first && warn != nil {
 		kind := "metrics"
