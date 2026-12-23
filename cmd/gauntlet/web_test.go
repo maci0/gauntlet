@@ -140,7 +140,7 @@ func TestWebEmptyTokenAuthorizesNothing(t *testing.T) {
 	}
 	srv.port, _ = strconv.Atoi(u.Port())
 	for name, set := range map[string]func(*http.Request){
-		"empty cookie":  func(r *http.Request) { r.Header.Set("Cookie", webCookieName+"=") },
+		"empty cookie":  func(r *http.Request) { r.Header.Set("Cookie", srv.cookieName()+"=") },
 		"empty bearer":  func(r *http.Request) { r.Header.Set("Authorization", "Bearer ") },
 		"no credential": func(r *http.Request) {},
 	} {
@@ -177,7 +177,7 @@ func TestWebHostFence(t *testing.T) {
 }
 
 func TestWebTokenExchange(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 
 	status, _, header := webDo(t, http.MethodGet, base+"/?token="+token, "", nil)
 	if status != http.StatusSeeOther {
@@ -185,7 +185,7 @@ func TestWebTokenExchange(t *testing.T) {
 	}
 	cookie := ""
 	for _, c := range header.Values("Set-Cookie") {
-		if strings.HasPrefix(c, webCookieName+"=") {
+		if strings.HasPrefix(c, srv.cookieName()+"=") {
 			cookie = c
 		}
 	}
@@ -233,7 +233,7 @@ func TestWebTokenExchange(t *testing.T) {
 // no cookie or bearer, no asset, and no existence answer for a path the
 // caller has not authenticated to.
 func TestWebShellAndUnknownAPIRequireAuth(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 	get := func(path, cookie string) int {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, base+path, nil)
@@ -241,7 +241,7 @@ func TestWebShellAndUnknownAPIRequireAuth(t *testing.T) {
 			t.Fatal(err)
 		}
 		if cookie != "" {
-			req.Header.Set("Cookie", webCookieName+"="+cookie)
+			req.Header.Set("Cookie", srv.cookieName()+"="+cookie)
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -683,7 +683,7 @@ func TestWebRunSnapshotArgvIsAlwaysAList(t *testing.T) {
 }
 
 func TestWebStaticServesShell(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 	// The assets sit behind the token fence (a request with no cookie or
 	// bearer is refused before the switch); the exchange on the document
 	// is the door in, pinned by TestWebTokenExchange.
@@ -692,7 +692,7 @@ func TestWebStaticServesShell(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Cookie", srv.cookieName()+"="+token)
 		return http.DefaultClient.Do(req)
 	}
 	resp, err := assetGet("/")
@@ -725,7 +725,7 @@ func TestWebStaticServesShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Cookie", webCookieName+"="+token)
+	req.Header.Set("Cookie", srv.cookieName()+"="+token)
 	req.Header.Set("If-None-Match", etag)
 	resp3, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -783,14 +783,14 @@ func TestWebStaticServesShell(t *testing.T) {
 // timers skip a hidden tab: the SSE stream stays open, but a
 // background tab pays no 2s poll or 1s render wakeups.
 func TestWebShellCompressesAndDefersLogos(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 	get := func(path, accept string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, base+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Cookie", srv.cookieName()+"="+token)
 		if accept != "" {
 			req.Header.Set("Accept-Encoding", accept)
 		}
@@ -1571,10 +1571,10 @@ func TestWebDialogsReturnFocusToARunControl(t *testing.T) {
 
 func TestWebCSRFGuards(t *testing.T) {
 	dir := t.TempDir()
-	base, token, _ := startWebTestServer(t, dir)
+	base, token, srv := startWebTestServer(t, dir)
 	post := func(contentType, origin string, body string) int {
 		req, _ := http.NewRequest(http.MethodPost, base+"/api/v1/runs/argv", strings.NewReader(body))
-		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Cookie", srv.cookieName()+"="+token)
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}
@@ -1611,7 +1611,7 @@ func TestWebCSRFGuards(t *testing.T) {
 	// and no Origin, so only Sec-Fetch-Site tells it apart.
 	for site, want := range map[string]int{"same-site": http.StatusForbidden, "cross-site": http.StatusForbidden, "same-origin": http.StatusOK} {
 		req, _ := http.NewRequest(http.MethodGet, base+"/api/v1/meta", nil)
-		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Cookie", srv.cookieName()+"="+token)
 		req.Header.Set("Sec-Fetch-Site", site)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -1669,24 +1669,24 @@ func TestMaybeOpenBrowser(t *testing.T) {
 	t.Cleanup(func() { openBrowserFunc = saved })
 
 	var buf strings.Builder
-	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?token=x")
-	if called != "http://127.0.0.1:1/?token=x" {
-		t.Fatalf("default should open the browser, called = %q", called)
+	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?open=y", "http://127.0.0.1:1/?token=x")
+	if called != "http://127.0.0.1:1/?open=y" {
+		t.Fatalf("default should open the browser on the one-time URL, called = %q", called)
 	}
 
 	called = ""
-	maybeOpenBrowser(&buf, &options{webNoOpen: true}, "http://127.0.0.1:1/")
+	maybeOpenBrowser(&buf, &options{webNoOpen: true}, "http://127.0.0.1:1/", "http://127.0.0.1:1/")
 	if called != "" {
 		t.Fatalf("--no-open opened %q", called)
 	}
-	maybeOpenBrowser(&buf, &options{json: true}, "http://127.0.0.1:1/")
+	maybeOpenBrowser(&buf, &options{json: true}, "http://127.0.0.1:1/", "http://127.0.0.1:1/")
 	if called != "" {
 		t.Fatalf("--json opened %q", called)
 	}
 
 	openBrowserFunc = func(string) error { return errors.New("boom") }
 	buf.Reset()
-	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?token=x")
+	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?open=y", "http://127.0.0.1:1/?token=x")
 	if !strings.Contains(buf.String(), "could not open a browser (boom)") ||
 		!strings.Contains(buf.String(), "http://127.0.0.1:1/?token=x") {
 		t.Fatalf("failure notice = %q, want the error and the URL", buf.String())

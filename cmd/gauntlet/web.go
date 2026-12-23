@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,7 +53,14 @@ import (
 //go:embed webassets
 var webAssets embed.FS
 
-const webCookieName = "gauntlet-web"
+// webCookiePrefix, with the port after it, names the cookie. A browser sends one
+// host's cookies to every port, so two servers on one name would each sign the
+// other's page out.
+const webCookiePrefix = "gauntlet-web-"
+
+// webCookiesKept is how many of those cookies a browser holds on to: each server
+// takes a free port, so a browser left open would collect one for every start.
+const webCookiesKept = 8
 
 // webAssetContents lists the shell assets handleWebRoot serves, by URL path.
 var webAssetContents = map[string]string{
@@ -99,14 +107,24 @@ type webServer struct {
 	bindIP     string
 	defaultDir string
 
-	// mu guards running (the single-flight launch slot) and serializes
-	// the dry-run pipeline. Plain argv validation is pure (parseFlagsMode
-	// without agent configure) and needs no lock. It also guards
-	// launches, the Idempotency-Key ledgers for POST /api/v1/runs,
-	// POST /api/v1/runs/current/controls and the toolbar controls.
+	// pipeline is held by a dry run from start to end, which an agent
+	// suggester makes minutes, and by a launch while it claims its slot: both
+	// put agent definitions in the one registry. Taken before mu, so a dry run
+	// holds up neither the live run's controls nor the argv preview.
+	pipeline sync.Mutex
+
+	// mu guards running (the single-flight launch slot), openNonce, and the
+	// Idempotency-Key ledgers for POST /api/v1/runs, POST
+	// /api/v1/runs/current/controls and the toolbar controls. The flag parser
+	// runs under it too, since it writes its usage errors to stderr.
 	mu      sync.Mutex
 	running bool
 	out     io.Writer
+
+	// openNonce stands in for the token in the one URL handed to the browser
+	// opener, whose argv every local user can read. The first request that
+	// presents it spends it.
+	openNonce string
 
 	// launches deduplicates launches by Idempotency-Key: a retry of a
 	// launch whose 202 was lost (proxy, browser retry, double-click)
@@ -193,8 +211,13 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 	if opts.wantsJSON() {
 		logW = os.Stderr
 	}
+	nonce, err := webNewToken()
+	if err != nil {
+		return failExit("failed", fmt.Sprintf("cannot mint a web token: %v", err))
+	}
 	srv := &webServer{
 		token:      token,
+		openNonce:  nonce,
 		addr:       ln.Addr().String(),
 		port:       port,
 		bindIP:     opts.webHost,
@@ -209,6 +232,9 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		// Shutdown waits for handlers and cancels none, and an open page
+		// always has one: its event stream. This ends them with the server.
+		BaseContext: func(net.Listener) context.Context { return ctx },
 		// No WriteTimeout: a dry-run with an agent suggester legitimately
 		// runs for minutes inside one handler.
 	}
@@ -232,7 +258,7 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 		_ = ln.Close()
 		return failExit("failed", fmt.Sprintf("cannot write the web ready line: %v", err))
 	}
-	maybeOpenBrowser(out, opts, url)
+	maybeOpenBrowser(out, opts, origin+"/?open="+nonce, url)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.Serve(ln) }()
@@ -245,8 +271,6 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		// Shutdown never cancels a request context, so an open event
-		// stream outlasts it; Close drops what is still connected.
 		if httpSrv.Shutdown(shutdownCtx) != nil {
 			_ = httpSrv.Close()
 		}
@@ -274,11 +298,12 @@ func webShouldOpenBrowser(o *options) bool {
 	return !o.webNoOpen && !o.json && !o.wantsJSON()
 }
 
-func maybeOpenBrowser(out io.Writer, o *options, url string) {
+// maybeOpenBrowser opens the one-time openURL. The token URL is only printed.
+func maybeOpenBrowser(out io.Writer, o *options, openURL, url string) {
 	if !webShouldOpenBrowser(o) {
 		return
 	}
-	if err := openBrowserFunc(url); err != nil {
+	if err := openBrowserFunc(openURL); err != nil {
 		fmt.Fprintf(out, "gauntlet web: could not open a browser (%v); open this URL yourself: %s\n", err, url)
 	}
 }
@@ -386,8 +411,8 @@ func (s *webServer) routes() http.Handler {
 	mux.HandleFunc("/api/v1/runs/current/stop", s.api(s.handleWebRunControl("stop")))
 	// The catch-all is fenced like the API: an unregistered path must not
 	// answer 404 ahead of the host and auth checks, or an unauthenticated
-	// caller can probe which API paths exist. Only the token exchange
-	// (?token= on the document) and the assets it unlocks pass through
+	// caller can probe which API paths exist. Only the exchange (?token= or
+	// ?open= on the document) and the assets it unlocks pass through
 	// handleWebRoot. The pattern is the API prefix's parent so /api/v1 and
 	// every /api/v1/<unknown> land here rather than on a bare mux 404.
 	mux.HandleFunc("/api/", s.api(s.handleWebNotFound))
@@ -576,6 +601,34 @@ func (s *webServer) waitForRunEnd(timeout time.Duration) bool {
 	}
 }
 
+func (s *webServer) cookieName() string { return webCookiePrefix + strconv.Itoa(s.port) }
+
+// spendOpenNonce reports whether r presents the nonce the opener was given, and
+// retires it. A HEAD is a probe of the URL, not the browser.
+func (s *webServer) spendOpenNonce(r *http.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Method != http.MethodGet || !webTokenEqual(r.URL.Query().Get("open"), s.openNonce) {
+		return false
+	}
+	s.openNonce = ""
+	return true
+}
+
+// signIn sets the operator cookie and drops the oldest ones other servers left,
+// which a browser lists first.
+func (s *webServer) signIn(w http.ResponseWriter, r *http.Request) {
+	cookie := http.Cookie{Name: s.cookieName(), Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	http.SetCookie(w, &cookie)
+	others := slices.DeleteFunc(r.Cookies(), func(c *http.Cookie) bool {
+		return !strings.HasPrefix(c.Name, webCookiePrefix) || c.Name == cookie.Name
+	})
+	for _, old := range others[:max(len(others)-(webCookiesKept-1), 0)] {
+		cookie.Name, cookie.Value, cookie.MaxAge = old.Name, "", -1
+		http.SetCookie(w, &cookie)
+	}
+}
+
 func (s *webServer) authorized(r *http.Request) bool {
 	// An empty configured token authorizes nothing: ConstantTimeCompare
 	// reports two empty values equal, so a zero-value server (a failed
@@ -584,7 +637,7 @@ func (s *webServer) authorized(r *http.Request) bool {
 	if s.token == "" {
 		return false
 	}
-	if c, err := r.Cookie(webCookieName); err == nil && c.Value != "" && webTokenEqual(c.Value, s.token) {
+	if c, err := r.Cookie(s.cookieName()); err == nil && webTokenEqual(c.Value, s.token) {
 		return true
 	}
 	auth := r.Header.Get("Authorization")
@@ -617,21 +670,22 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	if !webGetOnly(w, r) {
 		return
 	}
-	// Assets sit behind the same fence as the API: the exchange below
-	// (a valid ?token= on the document) and a cookie or bearer already
-	// in hand are the only doors. A page on another loopback port is
-	// same-site and its fetches carry the cookie, so refuse a labelled
-	// cross-site fetch here too, as api() does; a browser navigation to
-	// the printed URL is same-origin or none and passes.
-	if tok := r.URL.Query().Get("token"); tok == "" || r.URL.Path != "/" && r.URL.Path != "/index.html" {
-		if !s.authorized(r) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
-			writeWebError(w, http.StatusUnauthorized, "unauthorized")
-			return
-		}
-		if webCrossSiteRefused(w, r) {
-			return
-		}
+	// Assets sit behind the same fence as the API: the exchange below (a
+	// ?token= or ?open= on the document) and a cookie or bearer already in
+	// hand are the only doors.
+	q := r.URL.Query()
+	exchange := (r.URL.Path == "/" || r.URL.Path == "/index.html") && (q.Get("token") != "" || q.Get("open") != "")
+	if !exchange && !s.authorized(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
+		writeWebError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	// A page on another loopback port is same-site and its fetches carry the
+	// cookie, so refuse a labelled cross-site fetch here too, as api() does. It
+	// also keeps a page that got hold of a URL from trading it for the cookie.
+	// Following the printed URL is same-origin, none, or unlabelled.
+	if webCrossSiteRefused(w, r) {
+		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -641,27 +695,13 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if tok := r.URL.Query().Get("token"); tok != "" && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
-		if !webTokenEqual(tok, s.token) {
+	if exchange {
+		// A signed-in browser that comes back with a spent opener URL is let in.
+		if !webTokenEqual(q.Get("token"), s.token) && !s.spendOpenNonce(r) && (q.Get("open") == "" || !s.authorized(r)) {
 			writeWebError(w, http.StatusForbidden, "invalid token")
 			return
 		}
-		// The exchange mints the operator cookie, so it takes the same
-		// cross-site refusal api() applies: a page on another loopback
-		// port (same-site) or any foreign origin (cross-site) that got
-		// the printed token must not turn it into that cookie with a
-		// labelled fetch or navigation. Following the printed URL is
-		// same-origin, none, or unlabelled, and still exchanges.
-		if webCrossSiteRefused(w, r) {
-			return
-		}
-		http.SetCookie(w, &http.Cookie{
-			Name:     webCookieName,
-			Value:    s.token,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-		})
+		s.signIn(w, r)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -702,28 +742,27 @@ func webGzipped(b []byte) []byte {
 	return buf.Bytes()
 }
 
-// webAcceptsGzip reports whether Accept-Encoding lists gzip as a token
-// with q not zero. The shell is the only response this gates; the JSON
-// API and the SSE stream are left uncompressed (streaming responses must
-// not buffer for compression, and loopback JSON is costlier to compress
-// per poll than to send).
+// webAcceptsGzip reports whether Accept-Encoding admits gzip: by name, or by *
+// where gzip is not named, and with a weight above zero (RFC 9110 §12.5.3). The
+// shell is the only response this gates; the JSON API and the SSE stream are
+// left uncompressed (streaming responses must not buffer for compression, and
+// loopback JSON is costlier to compress than to send).
 func webAcceptsGzip(r *http.Request) bool {
-	for part := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
-		tok := strings.TrimSpace(part)
-		if tok == "gzip" || tok == "*" {
-			return true
+	accepts := false
+	for part := range strings.SplitSeq(strings.ToLower(r.Header.Get("Accept-Encoding")), ",") {
+		coding, params, _ := strings.Cut(part, ";")
+		coding = strings.TrimSpace(coding)
+		if coding != "gzip" && coding != "*" {
+			continue
 		}
-		for _, prefix := range [...]string{"gzip;", "*;"} {
-			if after, ok := strings.CutPrefix(tok, prefix); ok {
-				switch strings.TrimSpace(after) {
-				case "q=0", "q=0.0", "q=0.00", "q=0.000":
-				default:
-					return true
-				}
-			}
+		weight, weighted := strings.CutPrefix(strings.TrimSpace(params), "q=")
+		q, err := strconv.ParseFloat(weight, 64)
+		accepts = !weighted || err != nil || q > 0
+		if coding == "gzip" {
+			break
 		}
 	}
-	return false
+	return accepts
 }
 
 // webFile is one embedded shell asset, prepared once: identity bytes, their
@@ -1034,7 +1073,6 @@ func serveWebFile(w http.ResponseWriter, r *http.Request, f webFile, name, conte
 	w.Header().Set("Vary", "Accept-Encoding")
 	if f.gzipped != nil && webAcceptsGzip(r) {
 		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Del("Content-Length")
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(f.gzipped))
 		return
 	}
