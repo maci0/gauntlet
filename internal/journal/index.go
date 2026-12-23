@@ -1106,6 +1106,13 @@ const (
 	summarizeDecode
 )
 
+// foldedKinds are the event kinds summarizeFile reads more of than the time and
+// the directory.
+var foldedKinds = [][]byte{
+	reviewEndJSON, mergeJSON, pullRequestJSON, runStartJSON, loopEndJSON,
+	[]byte(`"run_end"`), []byte(`"reload"`),
+}
+
 // classifySummarizeLine decides in a single pass whether a journal line can be
 // skipped, read only for ts/dir, or must go to full JSON decoding. Anchored
 // kinds decide by prefix with zero string allocations; lines without an
@@ -1113,21 +1120,22 @@ const (
 // still reach the decoder.
 func classifySummarizeLine(line []byte) summarizeAction {
 	if _, after, ok := bytes.Cut(line, evJSON); ok {
-		if bytes.HasPrefix(after, reviewEndJSON[1:]) ||
-			bytes.HasPrefix(after, mergeJSON[1:]) ||
-			bytes.HasPrefix(after, pullRequestJSON[1:]) ||
-			bytes.HasPrefix(after, runStartJSON[1:]) ||
-			bytes.HasPrefix(after, loopEndJSON[1:]) {
-			return summarizeDecode
+		for _, kind := range foldedKinds {
+			if bytes.HasPrefix(after, kind[1:]) {
+				return summarizeDecode
+			}
 		}
 		if bytes.Contains(after, summarizeTSJSON) {
 			return summarizeTSDir
 		}
 		return summarizeSkip
 	}
-	if bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
-		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) ||
-		bytes.Contains(line, loopEndJSON) || bytes.Contains(line, summarizeTSJSON) {
+	for _, kind := range foldedKinds {
+		if bytes.Contains(line, kind) {
+			return summarizeDecode
+		}
+	}
+	if bytes.Contains(line, summarizeTSJSON) {
 		return summarizeDecode
 	}
 	return summarizeSkip
@@ -1228,7 +1236,6 @@ func summarizeFile(runID, path string) (Summary, error) {
 		return Summary{}, err
 	}
 	defer f.Close()
-	s.journalSize = new(fi.Size())
 	seenDir := map[string]bool{}
 	counted := map[layerKey]bool{}
 	// ended maps a key to the process and instant of the ending that claimed
@@ -1239,6 +1246,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 	// successor appends its own run_start before it re-runs what its
 	// predecessor was interrupted on.
 	proc := 0
+	// ends counts the run_end events. A runner that stops for a reload writes
+	// one too, and its successor goes on.
+	ends, reloaded := 0, false
 	var lastTS time.Time
 	var lastTSBuf []byte
 	recordTS := func(ts time.Time) {
@@ -1328,6 +1338,10 @@ func summarizeFile(runID, path string) (Summary, error) {
 		recordTS(e.TS)
 		recordDir(e.Dir)
 		switch e.Ev {
+		case "run_end":
+			ends++
+		case "reload":
+			reloaded = true
 		case "loop_end":
 			// Saturating, like addCount below: a journal is a file this tool
 			// reads, and a stream repeating loop_end past MaxInt would wrap
@@ -1461,6 +1475,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 		}
 	}
 	s.End = lastTS
+	if ends == 0 || ends < proc || reloaded {
+		s.journalSize = new(fi.Size())
+	}
 	// A journal with no dir-carrying line (empty, or crashed before its
 	// first event) folds to no dirs: name that as an empty list, not the
 	// null a nil slice marshals to. Dirs is the one Summary list field

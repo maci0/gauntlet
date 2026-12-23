@@ -83,6 +83,47 @@ func TestRecentFollowsARunItIndexedEarly(t *testing.T) {
 	}
 }
 
+// A row keeps the size of its journal, to be recounted once that grows, unless
+// every runner that wrote to it is through.
+func TestSummaryKeepsTheSizeOfAnUnfinishedJournal(t *testing.T) {
+	const start, end, reload = "run_start", "run_end", "reload"
+	for _, tc := range []struct {
+		name     string
+		events   []string
+		finished bool
+	}{
+		{"nothing yet", nil, false},
+		{"going", []string{start, "review_end"}, false},
+		{"finished", []string{start, "review_end", end}, true},
+		{"one of two directories finished", []string{start, start, end}, false},
+		{"two directories finished", []string{start, start, end, end}, true},
+		{"stopped for a reload", []string{start, reload, end}, false},
+		{"resumed after it stopped", []string{start, end, start}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GAUNTLET_HOME", t.TempDir())
+			at := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+			j, err := Open(NewRunID(at), at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range tc.events {
+				j.Write(map[string]any{"ev": ev, "ts": at, "dir": "/a"})
+			}
+			if err := j.CloseQuiet(); err != nil {
+				t.Fatal(err)
+			}
+			s, err := summarizeFile(j.runID, j.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finished := s.journalSize == nil; finished != tc.finished {
+				t.Errorf("finished = %v, want %v", finished, tc.finished)
+			}
+		})
+	}
+}
+
 // A run that died behind a later Close gets its index row from the first
 // listing that shows it, once, and the rows Close wrote stay as they are, that
 // of a journal which no longer opens included.
