@@ -181,7 +181,7 @@ func TestControlsContextAndFeedback(t *testing.T) {
 		t.Fatalf("dispatched %+v, want %+v", got, want)
 	}
 	// Exclude only the dashboard cursor styling from the escape check.
-	view := strings.Replace(m.View(), renderPalette(paletteInfo, "cursor:> "), "", 1)
+	view := strings.NewReplacer(renderPalette(paletteInfo, "> "), "", renderPalette(paletteInfo, "cursor"), "").Replace(m.View())
 	if !strings.Contains(view, "Error: cannot reset") || strings.ContainsAny(view, "\x1b\u202e") {
 		t.Fatalf("missing sanitized error: %q", view)
 	}
@@ -482,24 +482,42 @@ func TestControlsEmptyStatesNameTheWayOut(t *testing.T) {
 	}
 }
 
-// The controls cursor names itself, as the picker's cursor bar does: a
-// bare ">" is a shape a screen reader must guess at (SC 1.3.3). One pane
-// with a row is enough to see the mark; an empty pane draws no cursor.
+// The controls cursor names itself on its own row, as the launcher's does: a
+// bare ">" is a shape a screen reader must guess at (SC 1.3.3). It moves no
+// column of the row, at any width that holds the row.
 func TestControlsCursorNamesItself(t *testing.T) {
 	m := newModel(Config{
 		Controls: controlTestRead(func() runner.ControlSnapshot {
-			return runner.ControlSnapshot{Reviews: []runner.ControlRow{{ID: "scheduled-a", Label: "scheduled-a"}}}
+			return runner.ControlSnapshot{Reviews: []runner.ControlRow{
+				{ID: "scheduled-a", Label: "scheduled-a"}, {ID: "scheduled-b", Label: "scheduled-b"}}}
 		}),
 		Control: func(_ string, _ runner.ControlCommand) error { return nil },
 	})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
 	controlApply(t, m, controlPress(m, "c"))
-	got := stripANSI(m.renderControls())
-	if !strings.Contains(got, "cursor:> ") {
-		t.Fatalf("controls cursor does not name itself:\n%s", got)
-	}
-	if strings.Contains(got, "\n> ") {
-		t.Fatalf("a bare > cursor is still drawn:\n%s", got)
+	for _, w := range []int{30, 80, 200} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 16})
+		for _, key := range []string{"home", "end"} {
+			controlPress(m, key)
+			marked := 0
+			for ln := range strings.SplitSeq(stripANSI(m.renderControls()), "\n") {
+				if !strings.Contains(ln, "scheduled-") {
+					continue
+				}
+				if strings.Index(ln, "scheduled-") != 2 {
+					t.Errorf("%d columns: the cursor moved the row: %q", w, ln)
+				}
+				if strings.HasPrefix(ln, "> ") {
+					marked++
+					if !strings.HasSuffix(ln, " cursor") {
+						t.Errorf("%d columns: the cursor does not name itself: %q", w, ln)
+					}
+				}
+			}
+			if marked != 1 {
+				t.Errorf("%d columns: %d rows carry the cursor", w, marked)
+			}
+		}
 	}
 }
 
@@ -718,7 +736,7 @@ func TestControlsReviewPriorityPreservesRunnerOrderAndSelection(t *testing.T) {
 	if got := ids(reviews); !slices.Equal(got, original) {
 		t.Fatalf("panel reordered the runner's rows: %v", got)
 	}
-	if !strings.Contains(stripANSI(m.View()), "cursor:> scheduled-z") {
+	if !strings.Contains(stripANSI(m.View()), "> scheduled-z") {
 		t.Fatalf("first scheduled review is not initially selected: %q", m.View())
 	}
 	controlPress(m, "/")
