@@ -523,10 +523,10 @@ runner never adds to it and never makes the user wait to see state.
 
 - **Prompts are embedded** (`go:embed`), so the bundled set costs no syscalls
   and no prompt directory has to exist. Project prompt discovery asks git for
-  `*-review.md` by basename glob rather than walking the tree, then filters
-  generated and hidden directories the same way the walk would. The walk is
-  the fallback when git is missing or the directory is not a repository;
-  ignored files are still refused by one batched `check-ignore`.
+  `*-review.md` by basename glob rather than walking the tree, leaving out what
+  git ignores and the generated and hidden directories the walk skips. The walk
+  is the fallback when git is missing or the listing fails; one batched
+  `check-ignore` then refuses ignored files.
 - **PATH resolution is memoized** per process. The original ran `shutil.which`
   repeatedly; `doctor` alone did hundreds of stat calls serially. Here the
   inventory probes every candidate binary in parallel with a bounded pool.
