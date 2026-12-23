@@ -621,6 +621,12 @@ type usageWatch struct {
 func (r *Runner) watchUsageAttempt(ctx context.Context, spec agent.Spec, dir, review string,
 	loopNo, laneIdx int, since time.Time, onProvider func(tokens int), attempt int, spanID string) *usageWatch {
 
+	reader := getOpenTranscript(spec.Tool, dir, since)
+	if none, ok := reader.(noTranscript); ok {
+		if _, logged := r.noTranscriptLogged.LoadOrStore(none.why, true); !logged {
+			r.log("Warning: %s, so its token counts and budgets rest on what it prints", none.why)
+		}
+	}
 	w := &usageWatch{
 		publish: func(tokens, thinking int) {
 			r.bus.Publish(Event{
@@ -629,7 +635,7 @@ func (r *Runner) watchUsageAttempt(ctx context.Context, spec agent.Spec, dir, re
 				Attempt: attempt, SpanID: spanID,
 			})
 		},
-		reader: getOpenTranscript(spec.Tool, dir, since),
+		reader: reader,
 	}
 	watchCtx, cancel := context.WithCancel(ctx)
 	w.stop = cancel

@@ -30,23 +30,12 @@ type transcriptReader interface {
 	Final() (output, thinking int)
 }
 
-// zeroReader reads nothing; Final's zeros mean "not read", never "the
-// agent spent nothing". The two tags name it separately (below) only so a
-// caller can tell "this build has no reader" from "this agent's transcript
-// could not be read" — the second decides nothing about token use and
-// must not pass as a measurement (see newTranscriptReader).
-type zeroReader struct{}
+// noTranscript stands in for a transcript nobody can read. Its zeros mean "not
+// read", never "the agent spent nothing"; why is what the run log says instead.
+type noTranscript struct{ why string }
 
-func (zeroReader) Run(context.Context, func(int, int)) {}
-func (zeroReader) Final() (int, int)                   { return 0, 0 }
-
-// nopReader is what a build without the tag uses, so every figure built
-// on it is stdout's alone. unreadableReader is the supported build's
-// fallback for an agent that keeps no readable transcript. Distinct
-// types embedding zeroReader: the methods are shared, the identity a
-// caller tests is not.
-type nopReader struct{ zeroReader }
-type unreadableReader struct{ zeroReader }
+func (noTranscript) Run(context.Context, func(int, int)) {}
+func (noTranscript) Final() (int, int)                   { return 0, 0 }
 
 // openTranscript builds the reader that tails an agent's session log. An
 // atomic so a test can substitute a reader that outlives the agent process

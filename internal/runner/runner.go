@@ -337,6 +337,9 @@ type Runner struct {
 	// usageProbeFailed keeps a broken usage probe from narrating once per
 	// review. The first failure is worth a line; the rest are the same line.
 	usageProbeFailed atomic.Bool
+	// noTranscriptLogged keeps an agent without a readable transcript from
+	// being named once per launch. Keyed by noTranscript.why.
+	noTranscriptLogged sync.Map
 	// budgetStop is set when a run budget stopped the loop from starting
 	// another review. Like finish it ends the run once the loop's commit and
 	// merge steps have run, which is what a review that ran to completion owes

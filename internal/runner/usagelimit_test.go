@@ -499,25 +499,29 @@ func TestSafeTagFastPath(t *testing.T) {
 	}
 }
 
-// TestUnreadableTranscriptIsNotTheOptedOutReader pins the distinction the
-// review cap relies on: a supported build with no readable transcript for
-// an agent returns unreadableReader, not the nopReader of a `-tags
-// notoktop` build. Both read nothing, so a zero from either is "not read",
-// but only the first is a per-agent fallback that decides nothing about
-// token use; conflating them let the silent zero pass as a measurement.
-func TestUnreadableTranscriptIsNotTheOptedOutReader(t *testing.T) {
-	if transcriptSource == "" {
-		t.Skip("notoktop build: every reader is the opted-out nopReader")
+// An agent whose transcript nobody can read is named once per run, in the run
+// log: a line on stderr per launch lands in the middle of the dashboard.
+func TestUnreadableTranscriptIsLoggedOnce(t *testing.T) {
+	setOpenTranscript(func(string, string, time.Time) transcriptReader {
+		return newTranscriptReader("no-such-tool", t.TempDir(), time.Now())
+	})
+	t.Cleanup(func() { setOpenTranscript(newTranscriptReader) })
+	set, _ := promptSet(t, "a-review", "b-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", `echo "RESULT: no-changes"`)
+	cfg := baseConfig(t, testRepo(t), set, []string{"a-review", "b-review"}, bin)
+
+	r, events := runRecorded(t, cfg)
+
+	if got := r.Stats().Counts().OK; got != 2 {
+		t.Fatalf("%d reviews passed, want 2", got)
 	}
-	r := newTranscriptReader("no-such-tool", t.TempDir(), time.Now())
-	if _, ok := r.(unreadableReader); !ok {
-		t.Fatalf("newTranscriptReader(no transcript) = %T, want unreadableReader", r)
+	warned := 0
+	for _, ev := range events {
+		if ev.Kind == EvLog && strings.Contains(ev.Text, "session transcript") {
+			warned++
+		}
 	}
-	if _, ok := r.(nopReader); ok {
-		t.Fatal("unreadable fallback must not be the opted-out nopReader")
+	if warned != 1 {
+		t.Fatalf("the missing transcript was logged %d times, want once", warned)
 	}
-	if out, think := r.Final(); out != 0 || think != 0 {
-		t.Fatalf("Final() = %d, %d, want 0, 0 (not read, never spent nothing)", out, think)
-	}
-	r.Run(context.Background(), func(int, int) { t.Fatal("unreadable reader must not report") })
 }
