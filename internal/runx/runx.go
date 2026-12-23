@@ -88,11 +88,11 @@ func (w *Writer) Capped() bool {
 	return w.hit
 }
 
-// Bytes returns a copy of what was written.
+// Bytes returns what was written so far. A later Write only adds behind it.
 func (w *Writer) Bytes() []byte {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return bytes.Clone(w.buf.Bytes())
+	return slices.Clip(w.buf.Bytes())
 }
 
 // String returns what was written.
