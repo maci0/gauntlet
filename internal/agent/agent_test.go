@@ -323,11 +323,12 @@ func FuzzParseSpecs(f *testing.F) {
 			if sp.Tool != strings.ToLower(strings.TrimSpace(sp.Tool)) {
 				t.Fatalf("ParseSpecs(%q) tool name not normalized: %q", s, sp.Tool)
 			}
-			if !takesModel(sp.Tool) && sp.Model != "" {
+			def, custom := CustomDef(sp.Tool)
+			if !takesModel(sp.Tool, def, custom) && sp.Model != "" {
 				t.Fatalf("ParseSpecs(%q) tool %q does not take model but got %q", s, sp.Tool, sp.Model)
 			}
 			if sp.Effort != "" {
-				if !takesEffort(sp.Tool) {
+				if !takesEffort(sp.Tool, def, custom) {
 					t.Fatalf("ParseSpecs(%q) tool %q does not take effort but got %q", s, sp.Tool, sp.Effort)
 				}
 				if !effortRe.MatchString(sp.Effort) {
@@ -2156,7 +2157,7 @@ func TestPiFamilyDefinitions(t *testing.T) {
 		if !slices.Equal(argv, want) {
 			t.Errorf("%s: argv\n got %v\nwant %v", name, argv, want)
 		}
-		if !takesModel(name) {
+		if !takesModel(name, Custom{}, false) {
 			t.Errorf("%s: should accept a model", name)
 		}
 	}

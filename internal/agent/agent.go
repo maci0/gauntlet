@@ -168,12 +168,7 @@ func AllNames() []string {
 }
 
 // takesModel reports whether the agent accepts a model on the command line.
-func takesModel(tool string) bool {
-	d, custom := CustomDef(tool)
-	return takesModelDef(tool, d, custom)
-}
-
-func takesModelDef(tool string, d Custom, custom bool) bool {
+func takesModel(tool string, d Custom, custom bool) bool {
 	if custom {
 		return len(d.Model) > 0 || containsPlaceholder(d.Argv, modelPlaceholder)
 	}
@@ -193,12 +188,7 @@ var effortFlags = map[string]string{
 
 // takesEffort reports whether the agent accepts a reasoning effort on the
 // command line.
-func takesEffort(tool string) bool {
-	d, custom := CustomDef(tool)
-	return takesEffortDef(tool, d, custom)
-}
-
-func takesEffortDef(tool string, d Custom, custom bool) bool {
+func takesEffort(tool string, d Custom, custom bool) bool {
 	if custom {
 		return len(d.Effort) > 0 || containsPlaceholder(d.Argv, effortPlaceholder)
 	}
@@ -494,7 +484,7 @@ func parseEntry(entry string, add func(Spec)) error {
 	if !isBuiltinTool(tool) && !custom {
 		return UnknownToolError{tool}
 	}
-	if hasModel && !takesModelDef(tool, def, custom) {
+	if hasModel && !takesModel(tool, def, custom) {
 		return fmt.Errorf("%s does not support specifying a model: %q", tool, entry)
 	}
 	if hasModel && model == "" {
@@ -522,7 +512,7 @@ func parseEntry(entry string, add func(Spec)) error {
 }
 
 func validateEffort(tool, label, effort string, def Custom, custom bool) error {
-	if !takesEffortDef(tool, def, custom) {
+	if !takesEffort(tool, def, custom) {
 		return fmt.Errorf("%s does not support specifying a reasoning effort: %q", tool, label)
 	}
 	if !effortRe.MatchString(effort) {
@@ -593,7 +583,7 @@ func validateSpecDef(spec Spec, def Custom, custom bool) error {
 		return fmt.Errorf("unknown tool: %s", spec.Tool)
 	}
 	if spec.Model != "" {
-		if !takesModelDef(spec.Tool, def, custom) {
+		if !takesModel(spec.Tool, def, custom) {
 			return fmt.Errorf("%s does not support specifying a model: %q", spec.Tool, spec.Label())
 		}
 		if err := validateModel(spec.Model); err != nil {
