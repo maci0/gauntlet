@@ -95,14 +95,14 @@ Review the following:
 - No coverage-guided fuzzing configuration
 - Missing regression test generation from crash artifacts
 - No fuzzing performance metrics or dashboard
-- Missing seed corpus derived from production traffic or API specs
+- Missing seed corpus derived from public specs, API definitions, or samples already in the tree
 - No integration with fuzzing platforms (OSS-Fuzz, ClusterFuzz, custom)
 
 10. Language and framework-specific concerns
 - Go: missing go-fuzz or native fuzzing (go test -fuzz) targets for exported functions
 - Rust: missing cargo-fuzz or libFuzzer targets for public API
 - Python: missing Atheris or Hypothesis property-based tests on API handlers
-- JavaScript/TypeScript: missing fast-check or jsfuzz targets for parsers
+- JavaScript/TypeScript: missing fast-check or Jazzer.js targets for parsers
 - Java/Kotlin: missing Jazzer targets for service entry points
 - C/C++: missing libFuzzer or AFL harnesses for parsing code
 - Missing sanitizer builds (ASan, MSan, UBSan, TSan) in fuzz CI

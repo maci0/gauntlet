@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/toktop/agentusage"
 )
 
 // A definitions file configures a custom agent's transcript location
@@ -64,5 +65,36 @@ func TestAgentsFileUsageRootWithUnsetVariableIsRefusedAtStartup(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "GAUNTLET_TEST_ROOT") {
 		t.Errorf("error %q does not name the variable it refused", err)
+	}
+}
+
+// The transcript reader is process-wide too: a later run that defines the agent
+// without a usage block was counted from the file's roots.
+func TestAgentCmdDropsTheFilesTranscriptRoots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	t.Cleanup(func() {
+		agent.Unregister("rootagent")
+		agent.SetOverrides(nil)
+		agentusage.UnregisterSpec("rootagent")
+	})
+	def := `{"rootagent":{"argv":["rootagent","{prompt}"],"usage":{"roots":["/rootagent/sessions"]}}}`
+	if err := os.WriteFile(filepath.Join(home, "agents.json"), []byte(def), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		argv []string
+		read bool
+	}{
+		{[]string{"doctor"}, true},
+		{[]string{"doctor", "--agent-cmd", "rootagent=other {prompt}"}, false},
+		{[]string{"doctor"}, true},
+	} {
+		if _, err := parseFlags(step.argv); err != nil {
+			t.Fatal(err)
+		}
+		if got := agentusage.Supported("rootagent"); got != step.read {
+			t.Errorf("%q: transcripts read = %v, want %v", step.argv, got, step.read)
+		}
 	}
 }

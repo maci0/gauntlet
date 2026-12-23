@@ -17,7 +17,7 @@ Review the following:
 
 2. Normalization
 - Equality, deduplication, or uniqueness checks on user-supplied text without a normalization policy: NFC and NFD spellings of the same word treated as different users, tags, or filenames
-- macOS filenames (NFD) compared against config or database values (NFC) by byte equality
+- macOS filenames (NFD on HFS+, stored as written on APFS) compared against config or database values (NFC) by byte equality
 - Normalization applied inconsistently: on write but not on lookup, or in one service but not its peer
 - Compatibility normalization (NFKC/NFKD) used where it destroys meaning, or absent where identifier folding needs it
 - Hashes and signatures computed over unnormalized text that is normalized elsewhere before comparison

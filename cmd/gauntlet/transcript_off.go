@@ -19,8 +19,8 @@ import (
 // doctor output, with no line saying this checkout cannot measure it.
 // The caller (configureAgents) already refuses on this error, so such a
 // definition fails fast in this build instead of running unmeasured. A
-// spec naming no roots measures nothing either way and stays accepted; a
-// nil spec is the caller's skip, but is harmless here.
+// nil spec, or one naming no roots, measures nothing either way and stays
+// accepted.
 func registerTranscript(name string, u *agent.UsageSpec) error {
 	// A shipped definition goes unmeasured, which is what this build opted
 	// into; only an operator's own definition naming roots is refused.

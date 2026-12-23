@@ -54,7 +54,7 @@ Review the following:
 
 8. Determinism, versioning, and reproducibility
 - Model version unpinned (`latest`, bare model family name): provider updates silently change behavior
-- Temperature and sampling left at defaults where reproducibility matters
+- Temperature and sampling left at defaults where reproducibility matters and the pinned model accepts them (some current models reject the parameters)
 - Prompts scattered as inline strings across the codebase instead of versioned, reviewable templates
 - No record of which prompt+model version produced a given output where auditability matters
 

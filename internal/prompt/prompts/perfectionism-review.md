@@ -52,9 +52,9 @@ Instructions:
 - Do not invent a number, message, timeout, limit, or policy. Do not delete a marker, a variant, a flag, or a test to make the hole disappear. Do not add an exported symbol to complete a pair; report the missing public half.
 - Do not edit generated files. When the hole is in generated output, the finding is the generator's source, and only when that source is in the tree.
 - Do not add assertions, split functions, or rename for style (code-review). Do not delete unused code (minimalism-review). Do not retune linters (lint-review).
-- Search for the markers and unimplemented calls named above. A hit is a lead until a caller can reach the hole. Never install tools.
+- Search for the markers and unimplemented calls named above. A hit is a lead until a caller can reach the hole.
 - Do not edit review prompts, SKILL.md, or agent rule files (prompt-review, skills-review, agentrules-review). Do not edit THREAT_MODEL.md or SECURITY.md (threat-review). Do not edit tests (test-review). A table missing the row its siblings already have is a report.
-- If available, use: `rg` for the markers and unimplemented calls above; no dedicated checker exists. Never install tools.
+- If available, use: `rg` for those searches; no dedicated checker exists. Never install tools.
 
 For each finding include:
 - Title

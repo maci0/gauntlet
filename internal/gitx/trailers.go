@@ -13,6 +13,13 @@ import (
 	"sync"
 )
 
+const (
+	// aiProduct is what nothing but the product is called.
+	aiProduct = `claude code|codex|cursor(?:[ -]?agent)?|grok build|gemini cli|qwen code|kimi code|crush|opencode|zcode|github copilot|aider|droid`
+	// aiName adds the names a person or a part of the change can have too.
+	aiName = aiProduct + `|claude|gemini|qwen|grok|kimi|copilot|chatgpt|deepseek`
+)
+
 // aiTrailerRe matches a whole line that credits an AI tool, in the words the
 // tools themselves write into a commit message or a pull request. A co-author
 // is known by address: people are called Claude, Devin, and Amp too, so a name
@@ -23,13 +30,12 @@ var aiTrailerRe = sync.OnceValue(func() *regexp.Regexp {
 			`|cursoragent@cursor\.com|qwen-coder@alibabacloud\.com|crush@charm\.land|copilot@github\.com` +
 			`|amp@ampcode\.com|aider@aider\.chat|oz-agent@warp\.dev|openhands@all-hands\.dev` +
 			`|(?:\d+\+)?(?:copilot|(?:factory-droid|devin-ai-integration|gemini-code-assist)\[bot\])@users\.noreply\.github\.com`
-		product = `claude code|codex|cursor(?: ?agent)?|grok build|gemini cli|qwen code|kimi code|crush|opencode|zcode|github copilot|aider|droid`
 	)
 	return regexp.MustCompile(`(?i)^\s*(?:` +
 		`(?:co-authored|assisted)-by\s*:[^<]*<(?:` + address + `)>` +
 		`|assisted-by\s*:\s*[^\s:@<>]+:[^\s/@<>][^@<>]*` + // AGENT:MODEL, as the Linux kernel asks for
 		`|(?:generated-by|made-with|claude-session|amp-thread-id)\s*:.*` +
-		`|(?:(?:co-authored|assisted)-by\s*:|[^\pL\pN]*(?:generated|made)\s+(?:with|by)\s)\s*\[?(?:` + product + `)\]?(?:\s*\([^()]*\))*\.?` +
+		`|(?:(?:co-authored|assisted)-by\s*:|[^\pL\pN]*(?:generated|made)\s+(?:with|by)\s)\s*\[?(?:` + aiProduct + `)\]?(?:\s*\([^()]*\))*\.?` +
 		`|🤖\W*generated\s+(?:with|by)\s.*` +
 		`)\s*$`)
 })
@@ -37,6 +43,21 @@ var aiTrailerRe = sync.OnceValue(func() *regexp.Regexp {
 // aiTrailer reports whether one commit message line is AI attribution, which
 // the CLIs add despite the commit prompt's ban.
 func aiTrailer(line string) bool { return aiTrailerRe().MatchString(line) }
+
+// aiCreditRe matches the credit an agent writes into a subject of its own: a
+// trailer, the robot emoji, a verb of making followed by a tool or a model, or
+// a tool the subject ends in after "with" or "by".
+var aiCreditRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)(?:^|[\s(])(?:(?:co-authored|assisted|generated)-by|made-with)\s*:|cursoragent|🤖` +
+		`|\b(?:generated|written|created|made|authored|assisted|implemented|powered|reviewed)\s+(?:with|by|using)\s+\W{0,2}(?:(?:an?|the)\s+)?(?:` + aiName +
+		`|openai|anthropic|gpt|opus|sonnet|haiku|ai|llm|amp|devin|agy|clanker|dsh|microagent|feynman|omp|pi|prime-agent)\b` +
+		`|\b(?:with|by)\s+(?:` + aiName + `)[\s.)\]]*$`)
+})
+
+// CreditsAI reports whether a commit subject credits an AI tool or model for
+// the change. One that only names a tool describes it: "fix: cap the gemini
+// token limit" is no credit, nor is "fix: read files written by older releases".
+func CreditsAI(subject string) bool { return aiCreditRe().MatchString(subject) }
 
 // stripAITrailers drops AI attribution lines, preserving everything else
 // including Signed-off-by. It returns the message unchanged when no AI

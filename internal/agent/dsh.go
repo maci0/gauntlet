@@ -336,8 +336,8 @@ func dshDefaultProvider(ctx context.Context, base []string, now func() time.Time
 // DshDefaultProvider returns the headless profile's configured provider,
 // probing with the given launcher binary. It is dshDefaultProvider over the
 // one-element argv {binary}, so the memo key is that argv.
-func DshDefaultProvider(binary string, now func() time.Time) (string, error) {
-	return dshDefaultProvider(context.Background(), []string{binary}, now)
+func DshDefaultProvider(ctx context.Context, binary string, now func() time.Time) (string, error) {
+	return dshDefaultProvider(ctx, []string{binary}, now)
 }
 
 // dshPatchKey names one overlay file. Every spelling two distinct

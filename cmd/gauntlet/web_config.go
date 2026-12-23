@@ -204,12 +204,15 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		bctx.Groups = append(bctx.Groups, bg)
 	}
 
-	installed := agent.Installed()
+	// A nil set, and not the one of a run in progress: the agents that run
+	// defines with --agent-cmd end with it.
+	var defs agent.Overrides
+	installed := defs.Installed()
 	bctx.Installed = installed
 	agentDocs := make([]webAgentDoc, 0, len(installed))
 	for _, spec := range installed {
 		doc := webAgentDoc{Tool: spec.Tool, Label: spec.Label()}
-		if def, ok := agent.CustomDef(spec.Tool); ok {
+		if def, ok := defs.CustomDef(spec.Tool); ok {
 			doc.Custom = true
 			doc.ArgvTemplate = def.Argv
 		}

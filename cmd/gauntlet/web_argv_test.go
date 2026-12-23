@@ -399,9 +399,8 @@ func TestBuildWebArgvComboBlocked(t *testing.T) {
 // A comma ends a definition only before another NAME=, so one in an agent's
 // arguments stays there and one entry can still define two agents.
 func TestWebDryRunSplitsAgentCmdsLikeTheFlag(t *testing.T) {
-	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	// A name agents.json defines is not a built-in: this run's entry replaces it.
-	if err := agent.ReplaceCustom("webtwo", agent.Custom{Argv: []string{"/bin/echo", "{prompt}"}}); err != nil {
+	if err := agent.Register("webtwo", agent.Custom{Argv: []string{"/bin/echo", "{prompt}"}}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { agent.Unregister("webtwo") })
@@ -410,26 +409,18 @@ func TestWebDryRunSplitsAgentCmdsLikeTheFlag(t *testing.T) {
 	if _, blocked := buildWebArgv(st, webFixture()); blocked != "" {
 		t.Fatalf("blocked = %q, want none", blocked)
 	}
-	restore, err := (&webServer{}).configureDryRunAgents(webPairs(st.AgentCmds))
+	defs, err := agent.ParseAgentCmds(webPairs(st.AgentCmds))
 	if err != nil {
 		t.Fatal(err)
-	}
-	t.Cleanup(restore)
-	runs := func(name string) string {
-		def, _ := agent.CustomDef(name)
-		return strings.Join(def.Argv, " ")
 	}
 	for name, want := range map[string]string{
 		"webone": "/bin/true --tags a,b {prompt}",
 		"webtwo": "/bin/false {prompt}",
 	} {
-		if got := runs(name); got != want {
+		def, _ := defs.CustomDef(name)
+		if got := strings.Join(def.Argv, " "); got != want {
 			t.Errorf("%s runs %q, want %q", name, got, want)
 		}
-	}
-	restore()
-	if one, two := runs("webone"), runs("webtwo"); one != "" || two != "/bin/echo {prompt}" {
-		t.Errorf("after the dry run webone runs %q and webtwo %q, want nothing and the file's command", one, two)
 	}
 }
 

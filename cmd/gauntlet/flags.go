@@ -80,6 +80,8 @@ type options struct {
 	// agents
 	agents []agent.Spec
 	bin    map[string]string
+	// agentDefs is --agent-cmd. Every name above is resolved through it.
+	agentDefs agent.Overrides
 
 	// execution
 	dir  string
@@ -667,56 +669,13 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	return fs, raw
 }
 
-// configureAgents loads the agent definitions for a run: the user's file
-// first, then the --agent-cmd definitions on the command line, which win.
-func configureAgents(o *options, fs *flag.FlagSet, agentCmds []string) error {
+// configureAgents installs the agent definitions for a run: the user's file,
+// and o.agentDefs over it in place of the last run's.
+func configureAgents(o *options) error {
+	agent.SetOverrides(o.agentDefs)
 	if path := agent.CustomFilePath(); path != "" {
 		if err := agent.LoadCustomFile(path); err != nil {
 			return err
-		}
-	}
-	// A repeated --agent-cmd with a different definition is a typo, not a
-	// choice: the last one would silently win, which is how --bin came to
-	// refuse its own duplicates. The file loaded above is still overridden on
-	// purpose (the command line wins for its run), so this counts only what
-	// the command line itself said. Checking every entry before registering
-	// any also keeps a bad list from half-defining agents.
-	type namedDef struct {
-		raw  string
-		def  agent.Custom
-		name string
-	}
-	if isFlagSet(fs, "agent-cmd") && len(agentCmds) == 0 {
-		return errors.New("--agent-cmd is empty: want NAME=ARGV")
-	}
-	defs := make([]namedDef, 0, len(agentCmds))
-	cmdDefs := map[string]string{}
-	for _, c := range agentCmds {
-		name, def, err := agent.ParseAgentCmd(c)
-		if err != nil {
-			return fmt.Errorf("--agent-cmd %s: %w", c, err)
-		}
-		// The duplicate key is agent.foldName's spelling (NFC, lowercase,
-		// NFC again; ParseAgentCmd already composed the name). Bare
-		// ToLower keyed "T" plus a combining diaeresis apart from the
-		// composed lowercase "ẗ", so one name given twice slipped past
-		// and the last definition silently won.
-		key := fuzzy.NFC(strings.ToLower(name))
-		if prev, dup := cmdDefs[key]; dup && prev != c {
-			return fmt.Errorf("--agent-cmd given twice for %s: %s and %s", name, prev, c)
-		}
-		cmdDefs[key] = c
-		defs = append(defs, namedDef{raw: c, def: def, name: name})
-	}
-	for _, d := range defs {
-		// Whatever the file and the shipped definitions already say about this
-		// name, the command line says something else and that is what runs.
-		// Replace is one locked assignment: a concurrent lookup sees the old
-		// definition or the new one, never a gap between unregister and
-		// register. A built-in tool is not a definition and is not in the
-		// registry, so Replace still refuses to rename it.
-		if err := agent.ReplaceCustom(d.name, d.def); err != nil {
-			return fmt.Errorf("--agent-cmd %s: %w", d.raw, err)
 		}
 	}
 	// The flag gates the reader, not only its capability check: without it
@@ -727,10 +686,11 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds []string) error {
 		return errors.New("--opencode-db needs a build with -tags sqlite")
 	}
 	// A definition may say where its agent keeps transcripts, which is what
-	// gives a non-built-in agent live token counts.
+	// gives a non-built-in agent live token counts. One that says nothing
+	// clears what the last run's definition of the name said.
 	for _, name := range agent.CustomNames() {
 		def, ok := agent.CustomDef(name)
-		if !ok || def.Usage == nil {
+		if !ok {
 			continue
 		}
 		if err := registerTranscript(name, def.Usage); err != nil {
@@ -961,8 +921,15 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		return nil, err
 	}
 
+	if isFlagSet(fs, "agent-cmd") && len(agentCmds) == 0 {
+		return nil, errors.New("--agent-cmd is empty: want NAME=ARGV")
+	}
+	var err error
+	if o.agentDefs, err = agent.ParseAgentCmds(agentCmds); err != nil {
+		return nil, err
+	}
 	if o.usesAgents() && !o.skipAgentConfigure {
-		if err := configureAgents(o, fs, agentCmds); err != nil {
+		if err := configureAgents(o); err != nil {
 			return nil, err
 		}
 	}
@@ -975,7 +942,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		return nil, errors.New("--bin is empty: want TOOL=PATH")
 	}
 	for _, b := range bins {
-		tool, path, err := agent.ParseBin(b)
+		tool, path, err := o.agentDefs.ParseBin(b)
 		if err != nil {
 			return nil, fmt.Errorf("--bin %s: %w", b, err)
 		}
@@ -988,7 +955,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		return nil, errors.New("--agents is empty")
 	}
 	if len(agents) > 0 {
-		specs, err := agent.ParseSpecs(strings.Join(agents, ","))
+		specs, err := o.agentDefs.ParseSpecs(strings.Join(agents, ","))
 		if err != nil {
 			return nil, fmt.Errorf("--agents: %w", err)
 		}
@@ -1002,7 +969,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		// Not an agent: gauntlet itself, reading the tree for signals.
 		o.suggestAgent = &agent.Spec{Tool: evidence.AgentName}
 	} else {
-		specs, err := agent.ParseSpecs(suggestAgent)
+		specs, err := o.agentDefs.ParseSpecs(suggestAgent)
 		if unknown, ok := errors.AsType[agent.UnknownToolError](err); ok {
 			return nil, fmt.Errorf("--suggest-agent: %s", unknown.Describe(evidence.AgentName+" for file signals with no agent"))
 		}

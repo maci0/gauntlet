@@ -9,12 +9,14 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
 )
@@ -352,15 +354,27 @@ func TestWebDryRunLeavesALiveRunsAgentsAlone(t *testing.T) {
 	dir := t.TempDir()
 	base, token, srv := startWebTestServer(t, dir)
 	srv.running = true
-	body, err := json.Marshal(map[string]any{
-		"dir": dir, "once": true, "jobs": 1, "suggestOn": true, "suggestAgent": "claude",
-		"agentCmds": []string{"mine=/bin/false {prompt}"},
-	})
+	live, err := agent.ParseAgentCmds([]string{"pi=/bin/false {prompt}"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/runs/dry-run", token, body)
-	if status != http.StatusConflict || !strings.Contains(env.Msg, "--agent-cmd") {
-		t.Fatalf("dry run beside a live run = %d %q, want 409 naming --agent-cmd", status, env.Msg)
+	agent.SetOverrides(live)
+	t.Cleanup(func() { agent.SetOverrides(nil) })
+	for _, state := range []map[string]any{
+		{"suggestAgent": "claude", "agentCmds": []string{"mine=/bin/false {prompt}"}},
+		{"suggestAgent": "pi"}, // the live run's, not the shipped one this dry run means
+	} {
+		maps.Copy(state, map[string]any{"dir": dir, "once": true, "jobs": 1, "suggestOn": true})
+		body, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, env, _ := webDo(t, http.MethodPost, base+"/api/v1/runs/dry-run", token, body)
+		if status != http.StatusConflict || !strings.Contains(env.Msg, "--agent-cmd") {
+			t.Errorf("dry run %s beside a live run = %d %q, want 409 naming --agent-cmd", body, status, env.Msg)
+		}
+	}
+	if !agent.Overridden("pi") {
+		t.Error("the dry run took the live run's definitions back")
 	}
 }

@@ -15,7 +15,7 @@ First, establish the surface. Derive intent from:
 Review the following:
 
 1. API version currency and deprecations
-- API versions removed in current Kubernetes releases still declared: flowcontrol.apiserver.k8s.io/v1beta2 (removed in 1.29) and v1beta3 (removed in 1.32, and note assuredConcurrencyShares became nominalConcurrencyShares), storage.k8s.io/v1beta1 CSIStorageCapacity (removed in 1.27)
+- API versions removed in current Kubernetes releases still declared: flowcontrol.apiserver.k8s.io/v1beta2 (removed in 1.29, and note assuredConcurrencyShares became nominalConcurrencyShares after it) and v1beta3 (removed in 1.32), storage.k8s.io/v1beta1 CSIStorageCapacity (removed in 1.27)
 - Long-removed versions surviving in vendored or copy-pasted material: policy/v1beta1 PodSecurityPolicy and PodDisruptionBudget, batch/v1beta1 CronJob, autoscaling/v2beta1 and v2beta2 HPA (all gone by 1.26), networking.k8s.io/v1beta1 Ingress
 - Deprecated-but-serving versions that will break on the next cluster upgrade, distinct from already-removed ones; state which is which
 - apiVersion drift within one repo: the same kind declared at different versions in different overlays
@@ -48,8 +48,8 @@ Review the following:
 6. Kustomize composition structure
 - Reusable optional features wired in as resources or copy-pasted across overlays when they should be Components (kind: Component, kustomize.config.k8s.io/v1alpha1): the tell is the same patch or resource block repeated in N overlays with only whitespace differences
 - The inverse: things declared as Components that every overlay includes unconditionally and that are not optional or composable; they belong in the base
-- Directories named components/ whose content is plain kind: Kustomization resource lists pretending — composition semantics differ, a Component patches state already accumulated, a base does not
-- A Component listed under resources:, or a base listed under components: — both misdeclare the composition contract
+- Directories named components/ whose content is plain kind: Kustomization resource lists pretending: composition semantics differ, a Component patches state already accumulated, a base does not
+- A Component listed under resources:, or a base listed under components: (both misdeclare the composition contract)
 - Components patching resources that only some including overlays contain, so the build fails in some environments only; two components patching the same field, where the result silently depends on list order
 - Overlays reaching into other overlays (an overlay whose resources include ../prod or a sibling), and patches targeting names a base rename (namePrefix change) no longer produces
 - Dead manifests referenced by no kustomization.yaml on any path from an entry point
@@ -57,11 +57,11 @@ Review the following:
 
 7. Generators and transformers
 - commonLabels still in use: deprecated in favor of labels, and it also mutates spec.selector and pod template labels, so adding one to a live Deployment hits the immutable-selector error at apply time; labels with includeSelectors false is the fix
-- Other deprecated fields signalling divergent tooling: patchesStrategicMerge and patchesJson6902 (migrate to patches), bases (resources), vars (replacements — and note kustomize edit fix does not migrate vars; leftover $(VAR) strings render literally)
+- Other deprecated fields signalling divergent tooling: patchesStrategicMerge and patchesJson6902 (migrate to patches), bases (resources), vars (replacements; note that kustomize edit fix migrates vars only with --vars, and leftover $(VAR) strings render literally)
 - configMapGenerator output referenced by its unsuffixed name, so pods never see updates; disableNameSuffixHash set without a rationale on config the workload must restart to pick up
 - secretGenerator with committed plaintext literals or env files (the secret value itself belongs to sec-review; the encrypted-secrets delivery strategy to gitops-review)
 - Generator behavior merge/replace targeting a generator absent from the base; namespace/namePrefix/nameSuffix set redundantly at multiple layers so moving an overlay changes names
-- replacements with delimiter or index misuse that corrupts a value (an image field spliced at the wrong segment) — builds clean, fails at deploy
+- replacements with delimiter or index misuse that corrupts a value (an image field spliced at the wrong segment): builds clean, fails at deploy
 
 8. Networking and storage objects
 (container-review owns NetworkPolicy presence and hostNetwork; here own the objects' internal consistency.)
@@ -73,17 +73,17 @@ Review the following:
 9. Layout, duplication, and hygiene
 - Environment overlays that are near-full copies of each other instead of patches over a shared base; count the duplicated lines and name the extraction
 - The same literal value (image repo, domain, replica count) hand-duplicated across files that kustomize could set once
-- YAML foot-guns that survive kubeconform: duplicated keys in one document, unquoted values that retype (a tag 1.30 parsed as a float), multi-document files where one document is empty
+- YAML foot-guns that survive kubeconform: duplicated keys in one document (only -strict rejects them), unquoted values that retype (a tag 1.30 parsed as a float), multi-document files where one document is empty
 - Manifest directories mixing rendered output and sources with nothing stating which is authoritative
 
 Instructions:
 - Fix order: references that make deploys fail or blackhole traffic (broken selectors, missing keys, immutable-field traps queued in the repo) > removed API versions ahead of a stated upgrade > structural kustomize defects (component misuse, overlay copy-paste, unpinned remote bases) > deprecated-field migrations and hygiene.
 - If available, use: `kubeconform` (schema validation against a target version), `kustomize` (`kustomize build` every entry point; the build output is evidence), `kube-linter` (manifest checks), `kube-score` (manifest scoring), `pluto` (deprecated API detection), `conftest` (policy checks if the repo carries policies). Never install tools.
-- Run schema validators on rendered output (`kustomize build <entry> | kubeconform`), never on the raw tree of a kustomize repo. Patch files are not manifests: a JSON6902 patch is a list of operations, and a strategic-merge patch is a deliberately incomplete fragment — both fail standalone schema validation while being exactly right. A file's role in the kustomization graph decides what applies to it: files under `resources:` must validate standalone, files under `patches:`/`patchesStrategicMerge:`/`patchesJson6902:` are judged only by what they do to the render. Validator noise on a patch file is not a finding; the same goes for CRD-typed resources with no schema available (skip unknown kinds rather than reporting them).
+- Run schema validators on rendered output (`kustomize build <entry> | kubeconform`), never on the raw tree of a kustomize repo. Patch files are not manifests: a JSON6902 patch is a list of operations, and a strategic-merge patch is a deliberately incomplete fragment. Both fail standalone schema validation while being exactly right. A file's role in the kustomization graph decides what applies to it: files under `resources:` must validate standalone, files under `patches:`/`patchesStrategicMerge:`/`patchesJson6902:` are judged only by what they do to the render. Validator noise on a patch file is not a finding; the same goes for CRD-typed resources with no schema available (skip unknown kinds rather than reporting them).
 - Review the tree only: do not query live clusters, kubectl contexts, or remote registries. Drift against live state is gitops-review's ground and needs both sides in the tree.
 - Build every kustomize entry point before judging structure: a defect visible only in the rendered output (a patch that no-ops, a name that misses its target) needs the render as evidence.
 - Deprecation findings must name the Kubernetes version boundary and the evidence for the target version; without target-version evidence, report removed-in-all-supported-versions APIs only.
-- In a fix pass make the smallest structural change that removes the duplication or the trap; do not redesign the overlay tree wholesale, and do not convert a working layout to Components just for style — the finding needs concrete duplicated or diverging content.
+- In a fix pass make the smallest structural change that removes the duplication or the trap; do not redesign the overlay tree wholesale, and do not convert a working layout to Components just for style: the finding needs concrete duplicated or diverging content.
 - Do not add new controllers, operators, or policy engines. Do not invent resource quota or limit numbers.
 - Distinguish between:
   - broken declarations (will fail to apply or blackhole traffic)
@@ -149,6 +149,6 @@ Important:
 - Base findings on actual manifests and kustomize build output, not on how repos like this usually look.
 - If you are not sure whether a structure is intentional, skip it.
 - A plain-manifests repo with no kustomize is not a finding; do not recommend introducing kustomize, Components, or any tool for its own sake.
-- Respect the boundaries: pod-spec posture belongs to container-review, delivery behavior to gitops-review, chart authoring to helm-review — do not re-report their ground here.
+- Respect the boundaries: pod-spec posture belongs to container-review, delivery behavior to gitops-review, chart authoring to helm-review. Do not re-report their ground here.
 - Vendored third-party manifests are findings only for currency and pinning, not for upstream's style.
 - Call out when the manifest layout is already clean and should not be churned.

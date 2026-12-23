@@ -532,7 +532,7 @@ func run(argv []string) (code int) {
 	// Beside the review agents, so both missing CLIs are the same usage error.
 	// A resumed run already has its suggestions.
 	if opts.suggest && !resumed && opts.needsAgents() && opts.suggestAgent.Tool != evidence.AgentName {
-		if missing := missingAgentTool([]agent.Spec{*opts.suggestAgent}, opts.bin); missing != "" {
+		if missing := missingAgentTool(opts, *opts.suggestAgent); missing != "" {
 			return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s (named by --suggest-agent)", missing))
 		}
 	}
@@ -1375,12 +1375,12 @@ func resolveRunAgents(opts *options) (agents []agent.Spec, autoDetected bool, er
 		return opts.agents, false, ""
 	}
 	if len(opts.agents) > 0 {
-		if missing := missingAgentTool(opts.agents, opts.bin); missing != "" {
+		if missing := missingAgentTool(opts, opts.agents...); missing != "" {
 			return nil, false, fmt.Sprintf("Required tool not found in PATH: %s", missing)
 		}
 		return opts.agents, false, ""
 	}
-	if agents = agent.Installed(); len(agents) == 0 {
+	if agents = opts.agentDefs.Installed(); len(agents) == 0 {
 		detected := slices.DeleteFunc(agent.AllNames(), agent.IsOptIn)
 		return nil, true, fmt.Sprintf("No auto-detectable agents found in PATH. Install one of: %s, "+
 			"or name an agent explicitly with --agents.", strings.Join(detected, ", "))
@@ -1391,15 +1391,15 @@ func resolveRunAgents(opts *options) (agents []agent.Spec, autoDetected bool, er
 // missingAgentTool returns the binary a run needs and this machine does not
 // have, or "" when every one of them is launchable. dsh is exempt when bunx
 // can build it, because BuildCmd falls back to bunx and the pinned dsh spec.
-func missingAgentTool(agents []agent.Spec, bin map[string]string) string {
+func missingAgentTool(opts *options, agents ...agent.Spec) string {
 	for _, spec := range agents {
-		if bin[spec.Tool] != "" {
+		if opts.bin[spec.Tool] != "" {
 			continue
 		}
 		if spec.Tool == "dsh" && agent.Resolve("dsh") == "" && agent.Resolve("bunx") != "" {
 			continue
 		}
-		if b := agent.Binary(spec.Tool); agent.Resolve(b) == "" {
+		if b := opts.agentDefs.Binary(spec.Tool); agent.Resolve(b) == "" {
 			return b
 		}
 	}

@@ -136,7 +136,7 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 			model = provider
 			provider = ""
 			if model != "" {
-				p, err := agent.DshDefaultProvider(o.Argv[0], o.Now)
+				p, err := agent.DshDefaultProvider(ctx, o.Argv[0], o.Now)
 				if err == nil {
 					provider = p
 				} else if continuing && resume != "" {
