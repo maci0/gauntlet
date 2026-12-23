@@ -116,7 +116,7 @@ func (r *Repo) mergeChanges(ctx context.Context, ref string) ([]mergeChange, err
 		return nil, err
 	}
 	out, err := r.run(ctx, gitNormal, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev",
-		"--end-of-options", "HEAD", tree)
+		"--end-of-options", "HEAD", tree, "--")
 	if err != nil {
 		return nil, err
 	}

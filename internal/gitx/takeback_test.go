@@ -28,7 +28,7 @@ func brokenLanding(t *testing.T, moved bool) *Repo {
 		gitIn(t, r.Dir, "add", "-A")
 		gitIn(t, r.Dir, "commit", "-qm", message)
 	}
-	for _, name := range []string{"changed.txt", "deleted.txt", "sub/deleted.txt", "file-to-dir", "dir-to-file/x", "shut/x", "other.txt"} {
+	for _, name := range []string{"changed.txt", "deleted.txt", "sub/deleted.txt", "file-to-dir", "dir-to-file/x", "shut/x", "other.txt", "HEAD"} {
 		put(t, "old "+name+"\n", r.Dir, name)
 	}
 	if err := os.Symlink("old", filepath.Join(r.Dir, "link")); err != nil {
