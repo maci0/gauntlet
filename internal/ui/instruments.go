@@ -65,36 +65,37 @@ func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8)
 	return dots, steps
 }
 
+// maxGlyph is more bytes than a chart glyph takes: 26 in 24-bit color.
+const maxGlyph = 40
+
 // writeChartRow writes one row of the chart, a cell per column. An unlit cell
 // is blank, except on the bottom row, where it strokes the baseline.
 //
 // The chart is most of a frame's cells, so a row is gathered on the stack: a
-// builder write for each glyph costs a frame a tenth more. A glyph is one byte
-// blank, three without color, and under 40 with it.
+// builder write for each glyph costs a frame a tenth more.
 func writeChartRow(out *strings.Builder, glyphs *chartGlyphs, dots []int, steps []uint8, rowBottom int, isBottom bool) {
-	unlit := " "
-	if isBottom {
-		unlit = glyphs[len(heatSteps)][1]
-	}
+	steps = steps[:len(dots)] // one bounds check, not one a cell
 	var buf [512]byte
 	n := 0
 	for cx, d := range dots {
-		g := unlit
-		if lit := d - rowBottom; lit > 0 {
-			g = glyphs[steps[cx]][min(lit, 4)]
-		}
-		if n+len(g) > len(buf) {
+		if n > len(buf)-maxGlyph {
 			out.Write(buf[:n])
 			n = 0
 		}
-		switch len(g) {
-		case 1:
-			buf[n] = g[0]
+		lit := d - rowBottom
+		if lit <= 0 && !isBottom {
+			buf[n] = ' '
 			n++
-		case 3:
+			continue
+		}
+		g := glyphs[len(heatSteps)][1]
+		if lit > 0 {
+			g = glyphs[steps[cx]][min(lit, 4)]
+		}
+		if len(g) == 3 { // without color
 			buf[n], buf[n+1], buf[n+2] = g[0], g[1], g[2]
 			n += 3
-		default:
+		} else {
 			n += copy(buf[n:], g)
 		}
 	}
