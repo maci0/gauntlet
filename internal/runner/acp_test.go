@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -502,6 +503,42 @@ func TestACPProcessTimeout(t *testing.T) {
 	r := runProc(context.Background(), procOpts{Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt, Timeout: 50 * time.Millisecond})
 	if !r.TimedOut {
 		t.Fatalf("result = %+v, want timeout", r)
+	}
+}
+
+// A prompt larger than the pipe buffer parks the write until the agent reads
+// it. An agent that dies first, or leaves a detached helper holding its stdin,
+// must not hold the launch open.
+func TestACPUnreadPromptDoesNotOutliveTheAgent(t *testing.T) {
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Fatal("perl is required to simulate a detached grandchild")
+	}
+	oldDrain := getDrainGrace()
+	setDrainGrace(250 * time.Millisecond)
+	t.Cleanup(func() { setDrainGrace(oldDrain) })
+	handshake := `
+read -r init
+printf '%s\n' '{"id":1,"result":{"protocolVersion":1}}'
+read -r session
+printf '%s\n' '{"id":2,"result":{"sessionId":"s"}}'
+`
+	for name, end := range map[string]string{"agent exits": "", "helper holds stdin": detachSleep} {
+		t.Run(name, func(t *testing.T) {
+			bin := fakeAgent(t, t.TempDir(), "agent", handshake+end+"\nexit 3\n")
+			prompt := strings.Repeat("review ", 1<<18)
+			done := make(chan procResult, 1)
+			go func() {
+				done <- runProc(context.Background(), procOpts{Argv: []string{bin}, Dir: t.TempDir(), NoSandbox: true, ACPPrompt: &prompt})
+			}()
+			select {
+			case r := <-done:
+				if r.ExitCode != 3 || r.StreamErr == nil {
+					t.Fatalf("result = %+v, want exit 3 and a broken session", r)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("the launch outlived its agent")
+			}
+		})
 	}
 }
 

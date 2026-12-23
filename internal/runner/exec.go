@@ -352,18 +352,18 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			return procResult{ExitCode: -1, Err: err}
 		}
 	}
-	var acpIn *os.File
+	var childIn, acpIn *os.File
 	// acpSessionID is written by the ACP goroutine and read after the
 	// drain below joins it, so it needs no guard of its own.
 	acpSessionID := ""
 	if o.ACPPrompt != nil {
-		read, write, err := os.Pipe()
-		if err != nil {
+		var err error
+		if childIn, acpIn, err = os.Pipe(); err != nil {
 			return procResult{ExitCode: -1, Err: err}
 		}
-		cmd.Stdin, acpIn = read, write
-		defer read.Close()
-		defer write.Close()
+		cmd.Stdin = childIn
+		defer childIn.Close()
+		defer acpIn.Close()
 	}
 
 	// Explicitly owned pipes, not cmd.StdoutPipe: Wait closes the pipes it
@@ -389,9 +389,11 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		return procResult{ExitCode: -1, Err: err}
 	}
 	// The child holds its own copies now; the parent must drop the write ends
-	// or the readers never see EOF.
+	// or the readers never see EOF, and the ACP read end or a prompt larger
+	// than the pipe never gets EPIPE from a child that died without reading it.
 	outW.Close()
 	errW.Close()
+	childIn.Close()
 	// Kill the entire session group on all exit paths, including the normal
 	// one: a grandchild that outlived the agent (a background task, a
 	// language server) must not survive the review as an orphaned process.
@@ -728,7 +730,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 
 	// EOF follows the child and, via the group kill, its children. A
 	// grandchild that somehow holds a pipe open only costs this grace period:
-	// the deferred closes below evict any read still parked on these
+	// the closes below evict any read or prompt write still parked on these
 	// descriptors, so neither the pumps nor this function outlive it.
 	drained := make(chan struct{})
 	go func() { wg.Wait(); close(drained) }()
@@ -739,6 +741,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		runx.KillGroup(cmd, syscall.SIGKILL)
 		outR.Close()
 		errR.Close()
+		acpIn.Close()
 		<-drained
 	}
 	stopDrain()
