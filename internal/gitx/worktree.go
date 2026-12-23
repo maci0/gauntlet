@@ -1168,15 +1168,14 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	return deleted, pruneErr
 }
 
-// listBranchesMatching is `branch --list` over the pattern, one name per
-// line with blanks dropped. See DeleteMergedBranchesMatching for why this is
-// not localRefNames.
+// listBranchesMatching is `branch --list` over the pattern. See
+// DeleteMergedBranchesMatching for why this is not localRefNames.
 func (r *Repo) listBranchesMatching(ctx context.Context, pattern string) ([]string, error) {
-	out, err := r.run(ctx, gitQuick, "branch", "--list", "--no-column", "--format=%(refname:short)", "--", pattern)
+	out, err := r.run(ctx, gitQuick, "branch", "--list", "--no-column", "--format=%(refname:lstrip=2)", "--", pattern)
 	if err != nil {
 		return nil, err
 	}
-	return refNames(out), nil
+	return slices.Collect(outLines(out)), nil
 }
 
 // PruneWorktrees clears bookkeeping for checkouts that no longer exist, which

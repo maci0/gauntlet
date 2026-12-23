@@ -4,11 +4,11 @@
 package gitx
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,32 +29,14 @@ func trimLineEnd(line string) string {
 	return strings.TrimRight(line, "\r\n")
 }
 
-// refNames reads a listing of refnames one per line, blanks dropped. Both
-// listings that answer a name split them the same way here, so a name read
-// one way cannot be listed the other.
-func refNames(out []byte) []string {
-	var names []string
-	eachLine(out, func(line []byte) {
-		if name := trimLineEnd(string(line)); name != "" {
-			names = append(names, name)
+// outLines yields the lines of git's output without their terminators.
+func outLines(out []byte) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for line := range strings.Lines(string(out)) {
+			if !yield(trimLineEnd(line)) {
+				return
+			}
 		}
-	})
-	return names
-}
-
-// eachLine calls fn once per newline-terminated line of out, with the
-// terminator stripped, without copying: callers that only inspect a line
-// (renamedAlready, BranchUpstream) avoid one allocation per ref plus the
-// slice the old refNames-then-split path built. fn must not retain line.
-func eachLine(out []byte, fn func(line []byte)) {
-	for len(out) > 0 {
-		var line []byte
-		if i := bytes.IndexByte(out, '\n'); i >= 0 {
-			line, out = out[:i], out[i+1:]
-		} else {
-			line, out = out, nil
-		}
-		fn(bytes.TrimSuffix(line, []byte("\r")))
 	}
 }
 
@@ -87,15 +69,6 @@ const (
 // keeps concurrent runs apart and the review's own slug.
 func LaneBranch(tag, slug string) string { return LaneBranchPrefix + tag + "/" + slug }
 
-// jobsTargetPattern selects the parked --jobs-target landings JobsTargetRef
-// holds. Derived from JobsTargetRef("x") rather than restated, so the
-// listing and the writer cannot drift apart: a side ref the pattern missed
-// would read as landed work that no backup carries.
-var jobsTargetPattern = func() string {
-	ref := JobsTargetRef("x")
-	return strings.TrimSuffix(ref, "x") + "*"
-}()
-
 // Branches lists local branch names, excluding gauntlet's own review
 // branches (a run's lane scratch space under gauntlet/ and stacked-PR layers
 // under review/), since neither is ever a merge target. A listing that fails
@@ -114,25 +87,25 @@ func (r *Repo) Branches(ctx context.Context) ([]string, error) {
 	}), nil
 }
 
-// localRefNames lists the short names of the local branches matching the given
-// ref patterns, one name per line with blanks dropped. Every branch listing
-// that reports names to a person reads the same command and splits it the same
-// way, so the spelling of a ref pattern and the shape of a name are decided in
-// one place: a second copy is where "the list the run deleted" and "the list
-// the run reports" would start to disagree.
+// localRefNames lists the local branches that match the given ref patterns, by
+// the name every other command takes: git's own short form of a branch that
+// shares its name with a tag is "heads/NAME". A ref outside refs/heads/ keeps
+// its full name.
 //
-// A sweep is the exception and does not come here: `branch --list` globs a
-// pattern through a slash where for-each-ref's star stops, so a pattern
-// selecting "gauntlet/<run>-lane0-00/a-review" needs that command. See
+// A sweep does not come here: `branch --list` globs a pattern through a slash
+// where for-each-ref's star stops, so a pattern selecting
+// "gauntlet/<run>-lane0-00/a-review" needs that command. See
 // listBranchesMatching.
 func (r *Repo) localRefNames(ctx context.Context, patterns ...string) ([]string, error) {
-	out, err := r.run(ctx, gitQuick, append([]string{
-		"for-each-ref", "--format=%(refname:short)",
-	}, patterns...)...)
+	out, err := r.run(ctx, gitQuick, append([]string{"for-each-ref", "--format=%(refname)"}, patterns...)...)
 	if err != nil {
 		return nil, classifyNotRepo(err)
 	}
-	return refNames(out), nil
+	var names []string
+	for ref := range outLines(out) {
+		names = append(names, strings.TrimPrefix(ref, "refs/heads/"))
+	}
+	return names, nil
 }
 
 // LaneBranches lists the local lane branches still on disk.
@@ -157,22 +130,7 @@ func (r *Repo) LaneBranches(ctx context.Context) ([]string, error) {
 	if r == nil || !Available() {
 		return nil, nil
 	}
-	lanes, err := r.localRefNames(ctx, "refs/heads/"+LaneBranchPrefix)
-	if err != nil {
-		return nil, err
-	}
-	parked, err := r.localRefNames(ctx, jobsTargetPattern)
-	if err != nil {
-		return nil, err
-	}
-	// localRefNames prints short names, which drop the refs/gauntlet/
-	// prefix; restore the full ref so doctor names the side ref itself
-	// rather than a branch that reads as a lane under gauntlet/.
-	prefix := strings.TrimSuffix(JobsTargetRef("x"), "x")
-	for i, name := range parked {
-		parked[i] = prefix + strings.TrimPrefix(name, strings.TrimPrefix(prefix, "refs/"))
-	}
-	return append(lanes, parked...), nil
+	return r.localRefNames(ctx, "refs/heads/"+LaneBranchPrefix, JobsTargetRef(""))
 }
 
 // Tip returns the commit the given ref points at.
@@ -385,6 +343,7 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 		}
 	}()
 
+	branch = "refs/heads/" + branch // a tag of that name would win
 	sub := r.subRepo(dir)
 	out, err := sub.run(ctx, gitSlow,
 		"merge", "--no-ff", "--no-verify", "-m", message, "--", branch)
@@ -759,16 +718,13 @@ func (r *Repo) remoteBranches(ctx context.Context, remote string, fromPush bool,
 		return nil, err
 	}
 	tips := make(map[string]string)
-	eachLine(out, func(line []byte) {
+	for line := range outLines(out) {
 		// A tab, because a refname may hold any other space.
-		oid, ref, ok := strings.Cut(trimLineEnd(string(line)), "\t")
-		if !ok {
-			return
-		}
+		oid, ref, _ := strings.Cut(line, "\t")
 		if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
 			tips[name] = oid
 		}
-	})
+	}
 	return tips, nil
 }
 
@@ -807,26 +763,9 @@ func (r *Repo) RenameBranch(ctx context.Context, from, to string) error {
 // renamedAlready reports whether from is gone and to exists, which is what a
 // rename of from to to leaves behind. The caller holds wtMu.
 func (r *Repo) renamedAlready(ctx context.Context, from, to string) bool {
-	// One for-each-ref for both names: two rev-parse processes for a check
-	// whose answer is two booleans. The tab separates the fields because a
-	// refname may hold any other space (see RemoteBranchesWithPrefix).
-	out, err := r.run(ctx, gitQuick, "for-each-ref", "--format=%(refname)%09%(objectname)",
-		"--", "refs/heads/"+from, "refs/heads/"+to)
-	if err != nil {
-		return false // let the rename below report the failure
-	}
-	var fromSeen, toSeen bool
-	fromRef, toRef := "refs/heads/"+from, "refs/heads/"+to
-	eachLine(out, func(line []byte) {
-		ref, _, _ := bytes.Cut(line, []byte("\t"))
-		switch string(ref) {
-		case fromRef:
-			fromSeen = true
-		case toRef:
-			toSeen = true
-		}
-	})
-	return !fromSeen && toSeen
+	names, err := r.localRefNames(ctx, "refs/heads/"+from, "refs/heads/"+to)
+	// A failure is left for the rename to report.
+	return err == nil && !slices.Contains(names, from) && slices.Contains(names, to)
 }
 
 // FetchRemoteBranchTip downloads the selected remote branch and returns the
@@ -1093,21 +1032,11 @@ func (r *Repo) BranchUpstream(ctx context.Context, branch string) (remote, ref s
 	if err != nil {
 		return "", "", err
 	}
-	var remoteName, upstreamRef string
-	eachLine(out, func(line []byte) {
-		if remoteName != "" {
-			return
+	for line := range outLines(out) {
+		f := strings.Split(line, "\t")
+		if len(f) == 3 && f[0] == target && f[1] != "" && f[1] != "." && strings.HasPrefix(f[2], "refs/heads/") {
+			return f[1], f[2], nil
 		}
-		f0, rest, ok0 := bytes.Cut(line, []byte("\t"))
-		f1, f2, ok1 := bytes.Cut(rest, []byte("\t"))
-		if !ok0 || !ok1 || string(f0) != target || bytes.IndexByte(f2, '\t') >= 0 ||
-			len(f1) == 0 || string(f1) == "." || !bytes.HasPrefix(f2, []byte("refs/heads/")) {
-			return
-		}
-		remoteName, upstreamRef = string(f1), string(f2)
-	})
-	if remoteName != "" {
-		return remoteName, upstreamRef, nil
 	}
 	return "", "", fmt.Errorf("branch %q needs an upstream branch on a remote", branch)
 }
