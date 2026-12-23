@@ -381,12 +381,12 @@ backend sees tokens per second during a review. `thinking` is part of
 agent's own `gen_ai.client.*` metrics.
 
 No prompt text, file contents, agent output, or header value is exported.
-Spans queue up to 2048 and go out every 5 seconds, metrics every
-`OTEL_METRIC_EXPORT_INTERVAL`; a full queue drops spans. A failed push is
-one log line per failure streak, naming the URL and error but never a header,
-and never fails or slows the run. On exit the endpoint closes, the run span
-ends, and everything pending is flushed, bounded by 10 seconds; a failure there
-is a `Warning:` on stderr.
+Spans queue up to 2048 and go out 5 seconds after the first one queues,
+metrics every `OTEL_METRIC_EXPORT_INTERVAL`; a full queue drops spans. A failed
+push is one log line per failure streak, naming the URL and error but never a
+header, and never fails or slows the run. On exit the endpoint closes, the run
+span ends, and everything pending is flushed, bounded by 10 seconds; a failure
+there is a `Warning:` on stderr.
 
 ## Where this code lives
 

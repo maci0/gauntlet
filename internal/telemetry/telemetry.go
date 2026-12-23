@@ -116,8 +116,10 @@ type Telemetry struct {
 
 	open map[openKey]*openReview // touched by Consume only
 
-	mu      sync.Mutex
-	spans   []span
+	mu    sync.Mutex
+	spans []span
+	// queued tells the loop the span queue is no longer empty.
+	queued  chan struct{}
 	dropped bool
 	// failingSpans and failingMetrics each track one export signal's
 	// failure streak: a shared flag let a succeeding signal clear the
@@ -345,6 +347,7 @@ func FromEnv(version string) (*Telemetry, error) {
 		open:   map[openKey]*openReview{},
 		tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{},
 		lastSpan: map[point]exemplar{},
+		queued:   make(chan struct{}, 1),
 	}
 	for _, k := range slices.Sorted(maps.Keys(attrs)) {
 		// Resource attributes leave the machine on the OTLP push and the
@@ -1104,19 +1107,35 @@ func (t *Telemetry) queue(s span) {
 		return
 	}
 	t.spans = append(t.spans, s)
+	if len(t.spans) == 1 {
+		select {
+		case t.queued <- struct{}{}:
+		default: // the loop has not taken the last one yet, or has stopped
+		}
+	}
 }
 
+// loop exports metrics every interval and spans spanInterval after the first
+// one queues. A signal with no destination arms no timer, and an idle run
+// wakes for nothing: a span tick with an empty queue would also end a failure
+// streak no export had ended.
 func (t *Telemetry) loop(stop <-chan struct{}, stopCtx context.Context) {
-	spans, metrics := time.NewTicker(spanInterval), time.NewTicker(t.interval)
-	defer spans.Stop()
-	defer metrics.Stop()
+	var metrics, flush <-chan time.Time
+	if t.metricsURL != "" {
+		tick := time.NewTicker(t.interval)
+		defer tick.Stop()
+		metrics = tick.C
+	}
 	for {
 		select {
 		case <-stop:
 			return
-		case <-spans.C:
+		case <-t.queued:
+			flush = time.After(spanInterval)
+		case <-flush:
+			flush = nil
 			t.report(true, t.exportSpans(stopCtx))
-		case <-metrics.C:
+		case <-metrics:
 			t.report(false, t.exportMetrics(stopCtx))
 		}
 	}

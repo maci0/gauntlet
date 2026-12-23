@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
@@ -451,6 +452,49 @@ func TestExportFailureWarnsOnceWithoutHeaders(t *testing.T) {
 	if len(c.bodies) == 0 {
 		t.Fatal("collector saw no request")
 	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Reviews finish minutes apart. The idle time between two failed batches is
+// not a success, so a dead collector stays one warning, and no request goes
+// out for an empty queue.
+func TestIdleGapKeepsTheFailureStreak(t *testing.T) {
+	clearEnv(t)
+	t.Setenv(envEndpoint, "http://127.0.0.1:1")
+	t.Setenv(envMetricsExport, "none")
+	synctest.Test(t, func(t *testing.T) {
+		tel, err := FromEnv("1.2.3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		posts := 0
+		tel.client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			posts++
+			return nil, errors.New("collector down")
+		})}
+		var warned []string
+		tel.Start(time.Now, func(s string) { warned = append(warned, s) })
+		for range 3 {
+			events := make(chan runner.Event, 1)
+			events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK}
+			close(events)
+			tel.Consume(events)
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}
+		if posts != 3 {
+			t.Errorf("posts = %d, want one per batch", posts)
+		}
+		if len(warned) != 1 {
+			t.Errorf("warned = %q, want one line for the streak", warned)
+		}
+		if err := tel.Close(); err == nil {
+			t.Error("Close = nil, want the failed flush of the run span")
+		}
+	})
 }
 
 // A run that measured no tokens sends no gauntlet.tokens metric, not an
