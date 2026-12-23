@@ -231,14 +231,6 @@ func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx i
 			}
 		}()
 	}
-	var snap gitx.Snapshot
-	if wt == nil && r.repo != nil && r.mayRetry() && gitx.Available() {
-		var err error
-		snap, err = r.repo.Snapshot(ctx)
-		if err != nil {
-			r.logReview(loopNo, laneIdx, review, "Warning: cannot snapshot the tree before %s: %v", review, err)
-		}
-	}
 	lease, err := r.acquireAgent(ctx, review, nil, "", true)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, errPoolStopped) {
@@ -249,7 +241,7 @@ func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx i
 		r.publishReviewEnd(res, loopNo, laneIdx, "", "", 1)
 		return res
 	}
-	return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, nil, lease, 1, 0, snap)
+	return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, nil, lease, 1, 0)
 }
 
 func unstarted(review string) Result {
@@ -304,7 +296,7 @@ func (r *Runner) shouldResume(spec agent.Spec, wt *gitx.Worktree) (bool, bool) {
 }
 
 func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, laneIdx int,
-	wt *gitx.Worktree, exclude map[string]bool, lease agentLease, firstAttempt, attempt int, snap gitx.Snapshot) Result {
+	wt *gitx.Worktree, exclude map[string]bool, lease agentLease, firstAttempt, attempt int) Result {
 
 	defer r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
 	spec := lease.spec
@@ -330,6 +322,16 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	// releases it, and an attempt the stop catches here does not launch.
 	if err := r.cfg.Gate.Wait(ctx); err != nil || r.soft.Load() || r.finish.Load() {
 		return unstarted(review)
+	}
+
+	// A retry restores this. Taken after the waits above, so it does not undo
+	// what the user edited while the attempt was held.
+	var snap gitx.Snapshot
+	if wt == nil && r.repo != nil && r.mayRetry() && gitx.Available() {
+		var err error
+		if snap, err = r.repo.Snapshot(ctx); err != nil {
+			r.logReview(loopNo, laneIdx, review, "Warning: cannot snapshot the tree before %s: %v", review, err)
+		}
 	}
 
 	rev, ok := r.cfg.Set.Get(review)
@@ -728,11 +730,11 @@ func retryDelays() (base, max time.Duration) {
 // deliberately not retried: the next attempt would most likely spend the same
 // budget for the same reason.
 //
-// A retried review starts from the same state as the first attempt: in an
-// isolated review the worktree is reset to its base commit; in place, the
-// working tree is restored to the snapshot taken before the first attempt,
-// including the user's own uncommitted files. Either way the failed attempt's
-// half-applied fixes cannot leak into what the retry sees, commits, or merges.
+// A retried review starts from the state the failed attempt launched from: an
+// isolated review resets its worktree to the base commit, an in-place one
+// restores that attempt's snapshot, the user's own uncommitted files included.
+// Either way the failed attempt's half-applied fixes cannot leak into what the
+// retry sees, commits, or merges.
 //
 // note is the agent's own last line, and it can end the same-agent attempts
 // before they start: a spent quota or a rejected key is a statement about the
@@ -774,7 +776,7 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 				r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
 				return Result{}, false
 			default:
-				res := r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, exclude, lease, firstAttempt, saturatingAdd(attempt, 1), snap)
+				res := r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, exclude, lease, firstAttempt, saturatingAdd(attempt, 1))
 				return res, !res.unstarted
 			}
 		}
@@ -791,7 +793,7 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 		r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
 		return Result{}, false
 	}
-	res := r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, next, lease, saturatingAdd(saturatingAdd(firstAttempt, attempt), 1), 0, snap)
+	res := r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, next, lease, saturatingAdd(saturatingAdd(firstAttempt, attempt), 1), 0)
 	return res, !res.unstarted
 }
 
@@ -804,7 +806,7 @@ func (r *Runner) resetForRetrySnap(ctx context.Context, review string, loopNo, l
 		return true
 	}
 	if !snap.Valid() {
-		r.logReview(loopNo, laneIdx, review, "Cannot retry %s: the tree before the first attempt was not captured", review)
+		r.logReview(loopNo, laneIdx, review, "Cannot retry %s: the tree before the failed attempt was not captured", review)
 		return false
 	}
 	if err := r.repo.Restore(ctx, snap); err != nil {

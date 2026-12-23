@@ -5,6 +5,8 @@ package runner
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -261,5 +263,54 @@ func TestPauseGateWaitReleasePaths(t *testing.T) {
 	nilGate.Resume()
 	if err := nilGate.Wait(context.Background()); err != nil {
 		t.Fatalf("nil gate Wait: %v", err)
+	}
+}
+
+// A retry restores the tree its first attempt started from. The user is free
+// to edit while the web pause holds that attempt, so those edits are part of
+// the tree a retry comes back to.
+func TestRetryKeepsEditsMadeWhileTheReviewWasPaused(t *testing.T) {
+	oldBase, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, time.Millisecond)
+	t.Cleanup(func() { setRetryDelays(oldBase, oldMax) })
+	repo := testRepo(t)
+	failed := filepath.Join(t.TempDir(), "failed")
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, repo, set, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", `
+if [ ! -e "`+failed+`" ]; then
+	echo half-applied > agent.txt
+	: > "`+failed+`"
+	exit 7
+fi`))
+	cfg.Retries, cfg.Gate = 1, NewPauseGate()
+	cfg.Gate.Pause()
+	bus := NewBus()
+	drain(bus)
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); r.Run(t.Context()) }()
+	for deadline := time.Now().Add(20 * time.Second); r.agentRows()[0].Busy == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the review never reached the pause")
+		}
+	}
+	const edit = "package main // edited while paused\n"
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte(edit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Gate.Resume()
+	<-ended
+	bus.Close()
+	if c := r.Stats().Counts(); c.OK != 1 {
+		t.Fatalf("counts %+v, want the retry to pass", c)
+	}
+	if body, err := os.ReadFile(filepath.Join(repo, "main.go")); err != nil || string(body) != edit {
+		t.Errorf("main.go = %q (%v), want the user's edit", body, err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "agent.txt")); !os.IsNotExist(err) {
+		t.Errorf("the failed attempt's file survived the retry: %v", err)
 	}
 }

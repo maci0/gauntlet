@@ -275,10 +275,11 @@ the unit of safe parallelism is **the directory**, not the agent.
 - `--stacked-prs` turns on an **isolated sequential stack**, described below.
 - A review that fails to launch or exits non-zero is retried on the same
   agent (`--retries`, default 2), then on further agents until the pool is
-  exhausted. Timeouts are not retried. Each retry starts from the same
-  files the first attempt saw: an isolated review resets its worktree to
-  the base commit, an in-place review restores a snapshot of the working
-  tree (including the user's uncommitted files) taken before the attempt.
+  exhausted. Timeouts are not retried. Each retry starts from the files
+  the failed attempt launched from: an isolated review resets its worktree
+  to the base commit, an in-place review restores a snapshot of the working
+  tree (including the user's uncommitted files) taken as the attempt
+  launched, after any wait for an agent or a pause.
   A missing snapshot or failed restoration blocks both retries and agent
   fallback rather than applying another attempt to unknown state.
   The runtime budget is checked before retry or fallback and again after
