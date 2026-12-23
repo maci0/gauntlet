@@ -20,17 +20,11 @@ import (
 )
 
 // saveHandoff writes the reload handoff where the successor reads it, and
-// refuses a state root that is not usable.
-//
-// gauntlethome degrades to ".gauntlet" beside the working directory when
-// GAUNTLET_HOME cannot be stat-ed, is empty after expansion, and no usable
-// HOME is there. The journal accepts that location, since nothing it writes
-// is load-bearing; a handoff is not that. It carries the argv of the agents
-// the successor launches, and the fallback sits inside the tree under review,
-// so a repository could plant one there and a run could read it back. The
-// same rule already refuses the working-directory fallback for agents.json
-// (agent.CustomFilePath), and a reload with no state to hand over is better
-// than one that hands over a file a hostile tree owns.
+// refuses gauntlethome's ".gauntlet" fallback for an unusable root. That is
+// inside the tree under review, where a repository could plant the argv a
+// successor executes: agents.json is refused there for the same reason
+// (agent.CustomFilePath). The journal accepts it, since nothing runs from
+// what it holds.
 func saveHandoff(runID string, h handoff) (string, error) {
 	if _, ok := gauntlethome.Dir(); !ok {
 		return "", errors.New("no usable state root: set GAUNTLET_HOME to a directory this process can write")
@@ -44,49 +38,36 @@ func saveHandoff(runID string, h handoff) (string, error) {
 type handoff struct {
 	RunID     string    `json:"run_id"`
 	StartedAt time.Time `json:"started_at"`
-	// Elapsed is how long the run had been going when this handoff was
-	// written, measured on the predecessor's monotonic clock. The successor
-	// reconstructs a start from it so --runtime and the dashboard do not
-	// jump when the wall clock steps (NTP, a manual set) during the exec.
-	// Omitempty keeps an old handoff that lacks the field readable: resume
-	// then falls back to the wall-clock difference from StartedAt.
+	// Elapsed is how long the run had been going, on the predecessor's
+	// monotonic clock, so a wall-clock step during the exec moves neither
+	// --runtime nor the dashboard. Without it, as in an old handoff, the
+	// start is StartedAt.
 	//
-	// A time.Duration, so this is nanoseconds, the opposite unit from the
-	// `elapsed_s` of a journal row and an event, which is JSON seconds. The
-	// name is what keeps the two apart: a handoff is written and read by this
-	// binary alone, and nothing outside it is in the contract.
+	// In nanoseconds, unlike the elapsed_s of a journal row. Only this
+	// binary reads a handoff.
 	Elapsed time.Duration `json:"elapsed,omitempty"`
-	// Seed is the run's effective RNG seed, the one the journal prints with
-	// the summary. A successor keeps it, so the reviews it still has to run
-	// draw from the same seed the interrupted process drew from and the run
-	// as a whole replays from that one number. Omitempty: a handoff written
-	// before the field existed resolves a fresh seed.
+	// Seed is the run's effective RNG seed, which the journal prints. The
+	// successor keeps it, so one number replays the whole run. A handoff
+	// without one resolves a fresh seed.
 	Seed    uint64 `json:"seed,omitempty"`
 	Reloads int    `json:"reloads"`
-	// HelperTokens is what the launches that belong to no directory's results
-	// spent, the suggest step and the commit offered before a --jobs run. They
-	// count against --token-budget, so a successor starts its tally with them.
+	// HelperTokens is what the suggest step and the commit offered before a
+	// --jobs run spent. They belong to no directory's results, but count
+	// against --token-budget.
 	HelperTokens int `json:"helper_tokens,omitempty"`
-	// JournalError and JournalDropped carry a predecessor's journal
-	// failure across the exec: the quiet close that precedes a reload
-	// records what this process could not write, and the exec ends the
-	// only process that could report it. The successor seeds its own
-	// journal with it, so its Close names the whole run's loss. The
-	// message already carries its dropped count; JournalDropped is the
-	// count itself, for the successor's own suffix. Empty in a handoff
-	// written before the fields existed, which reads as no loss.
+	// JournalError and JournalDropped are the predecessor's journal failure,
+	// which its quiet close found and the exec left nobody to report. The
+	// successor seeds its own journal with it, so its Close reports the
+	// whole run's loss.
 	JournalError   string                `json:"journal_error,omitempty"`
 	JournalDropped int                   `json:"journal_dropped,omitempty"`
 	Dirs           map[string]dirHandoff `json:"dirs"`
 }
 
 // handoffKey is the name one directory's progress is filed under: its path,
-// which `gauntlet resume` also locks. A path may hold bytes that are not valid
-// UTF-8, and JSON rewrites those to U+FFFD in both directions. Written raw,
-// such a directory would come back under another name, every lookup would miss,
-// and the successor would repeat the loops it had finished and refetch the base
-// commit a resumed stack was pinned to. Repairing on both sides gives the two
-// lookups one spelling.
+// which `gauntlet resume` also locks. JSON rewrites bytes that are not valid
+// UTF-8 to U+FFFD, so such a path would miss every lookup, and the successor
+// would repeat finished loops and refetch a stack's pinned base.
 func handoffKey(dir string) string { return normalize.Repair(dir) }
 
 // Dir returns what the interrupted process recorded for dir, or the zero
@@ -102,34 +83,28 @@ type dirHandoff struct {
 	// Pending is what the interrupted loop had not started yet, so the
 	// successor finishes that loop instead of starting it over.
 	Pending []string `json:"pending,omitempty"`
-	// Reviews is the schedule this directory resolved, so a successor
-	// continues the same run instead of deciding again: a suggest step would
-	// ask an agent (and the user) a second time, and a launcher-composed run
-	// would open the launcher.
+	// Reviews is the schedule this directory resolved. Deciding again would
+	// repeat the suggest step, or reopen the launcher.
 	Reviews     []string        `json:"reviews,omitempty"`
 	CommitRuns  int             `json:"commit_runs,omitempty"`
 	CommitFails int             `json:"commit_fails,omitempty"`
 	Results     []runner.Result `json:"results,omitempty"`
-	// StackBase and StackBaseTip pin a stacked run to the exact remote base
-	// commit its first process fetched. The successor resumes from this
-	// commit rather than fetching a tip that may have advanced, which would
-	// rename every layer and split the run into a new stack.
+	// StackBase and StackBaseTip pin a stacked run to the remote base commit
+	// its first process fetched. A later tip would rename every layer and
+	// split the run into a new stack.
 	StackBase    string `json:"stack_base,omitempty"`
 	StackBaseTip string `json:"stack_base_tip,omitempty"`
-	// StackHead / StackHeadTip are the last published layer when the run was
-	// interrupted. The next --max-loops pass cuts from this tip so later
-	// rounds see earlier fixes. StackPublished is how many PRs are already
-	// in the chain, for layer numbers in later PR bodies.
+	// StackHead and StackHeadTip are the last published layer, which the
+	// next --max-loops pass cuts from. StackPublished numbers the layers in
+	// later PR bodies.
 	StackHead      string `json:"stack_head,omitempty"`
 	StackHeadTip   string `json:"stack_head_tip,omitempty"`
 	StackPublished int    `json:"stack_published,omitempty"`
 }
 
-// Loops totals the loops finished before the reload. The sum saturates:
-// a handoff is read back from disk, so a corrupt or planted file can carry
-// math.MaxInt per directory, and a plain sum would wrap negative and read
-// as a run that finished no loops (checkpoint.go saturates Reloads the
-// same way). A negative recorded count is not a count and adds nothing.
+// Loops totals the loops finished before the reload. Saturating, since a
+// corrupt or planted file can hold MaxInt per directory. A negative count
+// adds nothing.
 func (h handoff) Loops() int {
 	n := 0
 	for _, d := range h.Dirs {
@@ -138,14 +113,10 @@ func (h handoff) Loops() int {
 	return n
 }
 
-// nextReloads is the reload count a successor records. It saturates at
-// math.MaxInt rather than wrapping negative, for the same corrupt-handoff
-// reason Loops saturates (and the same guard checkpoint.go applies to the
-// resume path into doReload). A negative recorded count is not a count
-// either: it reads as zero prior reloads, so its successor is the first
-// reload rather than staying negative. A negative Generation is dropped
-// by laneTag's > 0 guard, which would name the resumed run as generation
-// 0, indistinguishable from a fresh run it must not reuse branches with.
+// nextReloads is the reload count a successor records, saturating at MaxInt.
+// A negative count reads as none, so the successor is the first reload:
+// laneTag ignores a generation below 1, and would name its branches like a
+// fresh run's.
 func nextReloads(prior int) int {
 	if prior < 0 {
 		return 1
@@ -156,17 +127,13 @@ func nextReloads(prior int) int {
 	return math.MaxInt
 }
 
-// resumeStart reconstructs a start time that carries this process's
-// monotonic clock, offset by the elapsed the predecessor already measured.
-// time.Since of the result equals that elapsed plus whatever this process
-// then spends, even if the wall clock stepped during the exec.
+// resumeStart is a start time on this process's monotonic clock, as far back
+// as the predecessor measured, so a wall-clock step during the exec does not
+// count.
 //
-// An old handoff with no elapsed field falls back to the wall-clock span
-// from StartedAt, which is what those binaries already measured against.
-// A handoff written before a wall clock that was later set back (or carrying
-// a corrupt negative) would otherwise resume in the future, so the run then
-// has extra runtime no clock reading can account for; treat that as a fresh
-// start instead.
+// An old handoff without an elapsed time falls back to the span from
+// StartedAt. A negative one, as after a clock set back, counts as zero: a
+// start in the future would extend the run.
 func resumeStart(now time.Time, prior handoff) time.Time {
 	elapsed := prior.Elapsed
 	if elapsed == 0 && !prior.StartedAt.IsZero() {
@@ -175,11 +142,9 @@ func resumeStart(now time.Time, prior handoff) time.Time {
 	return now.Add(-max(elapsed, 0))
 }
 
-// resumeOrigin is the run's wall-clock start, for the paths that want the
-// instant rather than the monotonic-reconstructable one. A handoff that never
-// wrote a start, or one written before the clock was set back, resolves to
-// the resumed start: an origin in the future would hand the run runtime no
-// clock reading can account for.
+// resumeOrigin is the run's wall-clock start. One that was never written, or
+// lies in the future because the clock was set back, resolves to the resumed
+// start.
 func resumeOrigin(now time.Time, prior handoff) time.Time {
 	if prior.StartedAt.IsZero() || prior.StartedAt.After(now) {
 		return resumeStart(now, prior)
@@ -187,13 +152,10 @@ func resumeOrigin(now time.Time, prior handoff) time.Time {
 	return prior.StartedAt
 }
 
-// effectiveSeed is the run's one RNG seed: what --seed named, else the seed
-// the interrupted process recorded, else a value derived from the clock. It is
-// resolved once per process because two consumers draw from it (the suggest
-// step's agent order and the schedule's shuffles) and two clock reads would
-// hand them two seeds, leaving the one the journal prints replaying only the
-// schedule. priorSeed 0 means no handoff carried one, which is also a handoff
-// written before the field existed.
+// effectiveSeed is the run's one RNG seed: --seed, else the interrupted
+// process's, else one from the clock. Resolved once per process: the suggest
+// step's agent order and the schedule's shuffles both draw from it, and the
+// journal prints one.
 func effectiveSeed(flagSeed, priorSeed uint64, now func() time.Time) uint64 {
 	if flagSeed != 0 {
 		return flagSeed
@@ -218,15 +180,11 @@ func pendingReload(path *atomic.Pointer[string], rerun, ending bool) string {
 var reloadPoll = 5 * time.Second
 
 // startReloadWatch arms the hot-reload watcher. When the executable changes,
-// every runner is asked to stop at its next quiescent point; the exec happens
-// before anything final is printed, and the successor writes the one summary
-// that covers the whole run.
+// every runner is asked to stop at its next quiescent point, and the
+// successor writes the summary of the whole run.
 //
-// The watcher goroutine stops the runners built by arm time, snapshotted
-// here before it starts: reading dirRun.r from that goroutine raced the
-// assignment in run() and the checkpoint writer's reads of the same
-// field. run() assigns every runner before arming, and no runner is
-// built after, so the snapshot is the whole set.
+// The runners are read here, not in the goroutine, which would race run()'s
+// assignments. All of them exist by now.
 func startReloadWatch(ctx context.Context, opts *options, runs []*dirRun, bus *runner.Bus) *atomic.Pointer[string] {
 	var pending atomic.Pointer[string]
 	if !opts.hotReload {
@@ -315,12 +273,9 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 	return h
 }
 
-// doReload hands control to the new binary. It returns only when that failed,
-// because the handoff could not be saved or the exec itself failed, and the
-// caller should finish the run instead.
-// journalErr is this process's quiet-close journal failure, if any: it rides
-// the handoff so the successor's Close reports the whole run's loss, and a
-// second reload in a row carries it forward unchanged.
+// doReload hands control to the new binary. It returns only when saving the
+// handoff or the exec failed, and the caller then finishes the run.
+// journalErr, or else the predecessor's, goes with the handoff.
 func doReload(path, runID string, start time.Time, elapsed time.Duration, runs []*dirRun, prior handoff,
 	seed uint64, argv []string, out io.Writer, journalErr error) {
 	h := buildHandoff(runID, start, elapsed, seed, nextReloads(prior.Reloads), prior.HelperTokens, runs, false)
@@ -332,13 +287,10 @@ func doReload(path, runID string, start time.Time, elapsed time.Duration, runs [
 	}
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
-		// Without the handoff the successor would start a fresh run: a new
-		// run id, every loop restarted, and this process's journal already
-		// quiet-closed with no index row, so the run would vanish from
-		// `gauntlet runs` and the history weighting while its reviews ran a
-		// second time. Stay in this process instead: the caller finishes the
-		// run normally (summary, index row, lock release), and the new binary
-		// is picked up at the next start.
+		// Without the handoff the successor would start a fresh run and
+		// repeat every review, and this one, its journal quiet-closed, would
+		// have no index row. The caller finishes the run, and the next start
+		// uses the new binary.
 		fmt.Fprintf(os.Stderr, "Reload aborted: cannot save reload state: %v\n", err)
 		return
 	}
@@ -346,11 +298,8 @@ func doReload(path, runID string, start time.Time, elapsed time.Duration, runs [
 	releaseAll(runs)
 	fmt.Fprintf(out, "Reloading into the new binary at %s\n", path)
 	msg := fmt.Sprintf("Reload failed: %v", selfupdate.Reexec(path, statePath, argv))
-	// The exec failed, so no successor will pick the handoff up; leaving
-	// it would strand one file in the state dir per failed reload. The
-	// drop is durable for the same reason the successor's is: a handoff
-	// the filesystem never recorded as gone comes back after a power cut
-	// and resumes a run that has already finished.
+	// No successor will pick the handoff up. The drop is durable: one that
+	// came back after a power cut would resume a finished run.
 	if err := selfupdate.DropState(statePath); err != nil {
 		msg += fmt.Sprintf("; the handoff at %s could not be dropped: %v", statePath, err)
 	}

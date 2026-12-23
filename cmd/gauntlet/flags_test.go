@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1523,6 +1524,20 @@ func TestParseFlagsRejectsUnresolvableGauntletHome(t *testing.T) {
 	_, err := parseFlags([]string{"--list"})
 	if err == nil || !strings.Contains(err.Error(), "GAUNTLET_HOME") {
 		t.Fatalf("want GAUNTLET_HOME error, got %v", err)
+	}
+}
+
+// A root that cannot be read is refused by its own path and the reason, not by
+// the name of the fallback a run would never use.
+func TestParseFlagsNamesTheUnreadableGauntletHome(t *testing.T) {
+	loop := filepath.Join(t.TempDir(), "state")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAUNTLET_HOME", loop)
+	_, err := parseFlags([]string{"--list"})
+	if err == nil || !strings.Contains(err.Error(), loop) || !strings.Contains(err.Error(), syscall.ELOOP.Error()) {
+		t.Fatalf("error = %v, want it to name %s and say %q", err, loop, syscall.ELOOP)
 	}
 }
 

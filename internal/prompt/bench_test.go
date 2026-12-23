@@ -47,6 +47,22 @@ func BenchmarkBundledMetadata(b *testing.B) {
 
 var signalSink []string
 
+// BenchmarkBundledSummaries reads every bundled prompt's summary as the first
+// listing of a process does, with nothing cached.
+func BenchmarkBundledSummaries(b *testing.B) {
+	names := BundledNames()
+	b.ReportAllocs()
+	for b.Loop() {
+		bundledMetadataCache.Clear()
+		bundledBodyCache.Clear()
+		for _, name := range names {
+			if (Review{Name: name, Origin: Bundled}).Summary() == "" {
+				b.Fatalf("%s has no summary", name)
+			}
+		}
+	}
+}
+
 func BenchmarkCompose(b *testing.B) {
 	body := "Your goal is to review the parser.\n\n" + strings.Repeat("- Read the callers of each function first.\n", 200) +
 		"\nFor each finding include:\n- the file\n\nImportant:\n- Fix the cause.\n"

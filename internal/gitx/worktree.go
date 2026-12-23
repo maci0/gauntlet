@@ -45,9 +45,9 @@ type Worktree struct {
 	// unmarked holds the files the last merge conflicted on without writing a
 	// marker, as it left them: binary ones, and ones a side deleted.
 	unmarked map[string]fs.FileInfo
-	link   []byte // what git wrote in the checkout's .git file
-	gitDir string // the directory it names
-	dirty  bool   // cleanAt failed, so another review's edits may be there
+	link     []byte // what git wrote in the checkout's .git file
+	gitDir   string // the directory it names
+	dirty    bool   // cleanAt failed, so another review's edits may be there
 }
 
 // newWorktree builds the handle and the repository that drives the checkout.
