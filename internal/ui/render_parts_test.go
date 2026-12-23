@@ -47,7 +47,7 @@ func chart(vals []float64, w, h int) string {
 		if cy > 0 {
 			b.WriteByte('\n')
 		}
-		writeChartRow(&b, glyphs, dots, steps, w, dotH-(cy+1)*4, cy == h-1)
+		writeChartRow(&b, glyphs, dots, steps, dotH-(cy+1)*4, cy == h-1)
 	}
 	return b.String()
 }

@@ -98,84 +98,18 @@ func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8)
 	return dots, steps
 }
 
-func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][5]string, dots []int, steps []uint8, w, rowBottom int, isBottom bool) {
-	dots = dots[:w]
-	steps = steps[:w]
-	var buf [512]byte
-	pos := 0
-	if isBottom {
-		empty := glyphs[len(heatSteps)][1]
-		for cx, d := range dots {
-			var g string
-			lit := d - rowBottom
-			if lit <= 0 {
-				g = empty
-			} else {
-				if lit > 4 {
-					lit = 4
-				}
-				g = glyphs[steps[cx]][lit]
-			}
-			if pos+len(g) > len(buf) {
-				if pos > 0 {
-					out.Write(buf[:pos])
-					pos = 0
-				}
-				if len(g) > len(buf) {
-					out.WriteString(g)
-					continue
-				}
-			}
-			if len(g) == 3 {
-				buf[pos] = g[0]
-				buf[pos+1] = g[1]
-				buf[pos+2] = g[2]
-				pos += 3
-			} else {
-				pos += copy(buf[pos:], g)
-			}
-		}
-		if pos > 0 {
-			out.Write(buf[:pos])
-		}
-		return
-	}
+// writeChartRow writes one row of the chart, a cell per column. An unlit cell
+// is blank, except on the bottom row, where it strokes the baseline.
+func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][len(brailleSuffix)]string, dots []int, steps []uint8, rowBottom int, isBottom bool) {
 	for cx, d := range dots {
-		lit := d - rowBottom
-		if lit <= 0 {
-			if pos == len(buf) {
-				out.Write(buf[:pos])
-				pos = 0
-			}
-			buf[pos] = ' '
-			pos++
-			continue
+		switch lit := min(d-rowBottom, 4); {
+		case lit > 0:
+			out.WriteString(glyphs[steps[cx]][lit])
+		case isBottom:
+			out.WriteString(glyphs[len(heatSteps)][1])
+		default:
+			out.WriteByte(' ')
 		}
-		if lit > 4 {
-			lit = 4
-		}
-		g := glyphs[steps[cx]][lit]
-		if pos+len(g) > len(buf) {
-			if pos > 0 {
-				out.Write(buf[:pos])
-				pos = 0
-			}
-			if len(g) > len(buf) {
-				out.WriteString(g)
-				continue
-			}
-		}
-		if len(g) == 3 {
-			buf[pos] = g[0]
-			buf[pos+1] = g[1]
-			buf[pos+2] = g[2]
-			pos += 3
-		} else {
-			pos += copy(buf[pos:], g)
-		}
-	}
-	if pos > 0 {
-		out.Write(buf[:pos])
 	}
 }
 
@@ -201,7 +135,7 @@ func writeChartPanelRows(out *strings.Builder, f *frameParts, vals []float64, in
 	dotH := innerH * 4
 	for cy := range limit {
 		out.WriteString(f.left)
-		writeChartRow(out, glyphs, dots, steps, innerW, dotH-(cy+1)*4, cy == innerH-1)
+		writeChartRow(out, glyphs, dots, steps, dotH-(cy+1)*4, cy == innerH-1)
 		out.WriteString(f.right)
 		out.WriteByte('\n')
 	}
@@ -216,100 +150,10 @@ func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
 	if limit <= 0 {
 		return
 	}
-	vs := vals
-	if len(vs) > w {
-		vs = vs[len(vs)-w:]
-	}
-	peak := 0.0
-	for _, v := range vs {
-		if v > peak && !math.IsInf(v, 0) {
-			peak = v
-		}
-	}
-	if peak <= 0 {
-		peak = 1
-	}
-	off := w - len(vs)
-	glyphs := chartGlyphTable()
-	cellBytes := max(len(glyphs[0][1]), 1)
-	b.Grow(limit * cellBytes)
-	empty := glyphs[len(heatSteps)][1]
-	pad := min(off, limit)
-	var buf [512]byte
-	pos := 0
-	for range pad {
-		if pos+len(empty) > len(buf) {
-			if pos > 0 {
-				b.Write(buf[:pos])
-				pos = 0
-			}
-			if len(empty) > len(buf) {
-				b.WriteString(empty)
-				continue
-			}
-		}
-		if len(empty) == 3 {
-			buf[pos] = empty[0]
-			buf[pos+1] = empty[1]
-			buf[pos+2] = empty[2]
-			pos += 3
-		} else {
-			pos += copy(buf[pos:], empty)
-		}
-	}
-	for cx := pad; cx < limit; cx++ {
-		v := vs[cx-off]
-		var g string
-		if !(v > 0) || v > peak {
-			g = empty
-		} else {
-			frac := v / peak
-			var lit int
-			if frac >= 1.0 {
-				lit = 4
-			} else {
-				rem := 4.0 - frac*4.0
-				switch {
-				case rem > 3.0:
-					lit = 0
-				case rem > 2.0:
-					lit = 1
-				case rem > 1.0:
-					lit = 2
-				case rem > 0.0:
-					lit = 3
-				default:
-					lit = 4
-				}
-			}
-			if lit <= 0 {
-				g = empty
-			} else {
-				g = glyphs[heatIndex(frac)][lit]
-			}
-		}
-		if pos+len(g) > len(buf) {
-			if pos > 0 {
-				b.Write(buf[:pos])
-				pos = 0
-			}
-			if len(g) > len(buf) {
-				b.WriteString(g)
-				continue
-			}
-		}
-		if len(g) == 3 {
-			buf[pos] = g[0]
-			buf[pos+1] = g[1]
-			buf[pos+2] = g[2]
-			pos += 3
-		} else {
-			pos += copy(buf[pos:], g)
-		}
-	}
-	if pos > 0 {
-		b.Write(buf[:pos])
-	}
+	var dotsBuf [64]int
+	var stepsBuf [64]uint8
+	dots, steps := prepareChartCols(vals, w, 1, dotsBuf[:], stepsBuf[:])
+	writeChartRow(b, chartGlyphTable(), dots[:limit], steps, 0, true)
 }
 
 // meter renders a quantized segment bar with its unlit remainder visible. The
