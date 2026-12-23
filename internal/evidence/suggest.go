@@ -1289,14 +1289,9 @@ func (s scored) topReasons(n int) string {
 // over. The file evidence stands on its own, so the picks are still worth
 // having; the caller says why the weighting is missing.
 //
-// now is the clock the churn window is measured back from. It is required:
-// a nil clock read wall time here, so a replay that forgot to pass the run's
-// clock judged churn against the calendar instead of the run's seed, and
-// proposed a different set for the same tree on a later date -- a verdict
-// that decided nothing about the tree. The caller passes the run's bus clock,
-// so a seeded run replayed later reads the same churn over the same tree and
-// proposes the same reviews instead of a different set because the calendar
-// moved.
+// now is the clock the churn window is measured back from. It is required, and
+// the caller passes the run's: a seeded run replayed later then reads the same
+// churn over the same tree and proposes the same reviews, whatever the date.
 func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([]prompt.Suggestion, error) {
 	if now == nil {
 		return nil, errors.New("evidence: Reviews needs the run's clock, not wall time")
@@ -1462,11 +1457,6 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	// Git listed the tree, so it can also say which part of it is alive.
 	// The same handle already paid for the safe-config overlay on ListFiles;
 	// a second Open would build that overlay again for the same repo.
-	//
-	// The window is measured back from the run's own clock, so a replay of the
-	// same tree on the same seed sees the same churn: git resolving "90 days
-	// ago" against its wall clock would let the calendar, not the seed, decide
-	// which parts of a tree count as alive.
 	cutoff := now().Add(-churnWindow)
 	changed, churnErr := repo.ChangedSince(ctx, cutoff)
 	switch {
@@ -1475,14 +1465,8 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 		// dormant area as live. That is a silent change to the suggestion
 		// set, so it is reported rather than absorbed.
 		//
-		// The date is rendered in UTC because that is the zone the instant
-		// goes to git in (ChangedSince carries the cutoff as
-		// cutoff.UTC().Format(RFC3339)), and one message must not describe a
-		// window in a second zone than the one the read actually used: the
-		// run clock carries the host's zone, so a cutoff an hour ahead of
-		// UTC in Europe/Warsaw printed 2025-10-17 while git was asked about
-		// 2025-10-16T23:30:00Z, and the operator who ran the suggester to
-		// see which day was read was sent after the wrong one.
+		// The date is in UTC, the zone ChangedSince hands the cutoff to git
+		// in, so the message names the day that was read.
 		churnErr = fmt.Errorf("cannot read which files changed since %s: %w",
 			cutoff.UTC().Format(time.DateOnly), churnErr)
 	case len(changed) > 0:

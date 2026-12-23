@@ -45,30 +45,19 @@ var importSubjects = map[string]string{
 var moduleImport = regexp.MustCompile(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+from\s+)?["']([^"']+)["']|(?:const|let|var)\s+[^=\n]+\s*=\s*(?:await\s+)?(?:require|@?import)\(\s*["']([^"']+)["']\s*\)|(?:use|extern\s+crate)\s+([a-zA-Z_]\w*))`)
 var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
 
-// hasModuleVersionDelim reports whether b can match moduleVersion at
-// all, the cheap pre-test for its regex scan: every alternative ends
-// `=\s*["']`, so a match needs an '=' whose following bytes are spaces
-// and then a quote. The scan below skips those bytes (plus \v, which
-// only admits an extra candidate for the regex to refuse) after each
-// '=' and asks only whether a quote follows, so a version assignment
-// with any amount of spacing — the tab and multi-space forms a fixed
-// literal list would miss — still gates the regex in, while a head
-// whose '=' bytes never reach a quote skips the scan. One pass over
-// b, stopping at the first candidate `=`+quote.
+// hasModuleVersionDelim is the cheap pre-test for moduleVersion, whose every
+// alternative ends in `=\s*["']`.
 func hasModuleVersionDelim(b []byte) bool {
-	for i := range b {
-		if b[i] != '=' {
-			continue
+	for {
+		_, after, ok := bytes.Cut(b, impEqual)
+		if !ok {
+			return false
 		}
-		j := i + 1
-		for j < len(b) && (b[j] == ' ' || b[j] == '\t' || b[j] == '\n' || b[j] == '\f' || b[j] == '\r' || b[j] == '\v') {
-			j++
-		}
-		if j < len(b) && (b[j] == '"' || b[j] == '\'') {
+		b = bytes.TrimLeft(after, " \t\n\f\r")
+		if len(b) > 0 && (b[0] == '"' || b[0] == '\'') {
 			return true
 		}
 	}
-	return false
 }
 
 // mayImport gates moduleImport as hasModuleVersionDelim gates moduleVersion:
@@ -94,6 +83,7 @@ var (
 	impDocQuotes   = [][]byte{[]byte(`"""`), []byte(`'''`), []byte("`")}
 	impNewline     = []byte{'\n'}
 	impComma       = []byte(",")
+	impEqual       = []byte("=")
 	impFrom        = []byte("from")
 	impImport      = []byte("import")
 	impImportType  = []byte("import type ")
@@ -107,10 +97,7 @@ var (
 // of the project's own.
 func imported(s *signals, module string, inFixture bool) {
 	// Every registered name the module is, or sits under at a "." or "/"
-	// boundary: the module itself first, then each segment-trimmed prefix.
-	// Walking the module's own prefixes replaces a scan of the whole table
-	// per import, which peek paid once per imported module in up to
-	// peekMaxFiles files.
+	// boundary.
 	for rest := module; ; {
 		if subject, ok := importSubjects[rest]; ok && (subject != "test_runner" || !inFixture) {
 			s.setMark(subject)
@@ -129,12 +116,9 @@ func imported(s *signals, module string, inFixture bool) {
 func sourceImports(s *signals, f file, head, codeBuf []byte) {
 	ext, isTest, atRoot := f.ext, f.named, !strings.Contains(f.rel, "/")
 	if ext == ".go" {
-		// A partial AST preserves complete imports and top-level declarations
-		// before a cut-off body. Comments and strings never become declarations.
-		// When declarations cannot establish any unset mark, ImportsOnly stops
-		// parsing after the import block instead of walking the full head.
-		// SkipObjectResolution drops the deprecated resolver pass on full
-		// parses; AllErrors keeps partial-AST behaviour on truncated heads.
+		// AllErrors keeps the complete imports and top-level declarations before
+		// a cut-off body. When no declaration can set a mark still unset, the
+		// parse stops after the import block.
 		needDecls := !isTest && (s.mark["library"] == 0 && atRoot || (s.mark["release"] == 0 && bytes.IndexByte(head, '=') >= 0))
 		mode := parser.ImportsOnly | parser.AllErrors
 		if needDecls {
@@ -226,11 +210,7 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 		}
 		if ext == ".py" {
 			markReleaseVersion(s, line, isTest)
-			// Gate on the substring both import forms contain: Fields
-			// allocated a slice per line over every Python head, most of
-			// which import nothing. The forms are `import x` and
-			// `from x import y`; both spell "import" (the second only
-			// after its module, so a prefix test would miss it).
+			// The forms are `import x` and `from x import y`.
 			if bytes.Contains(trim, impImport) {
 				fields := bytes.Fields(trim)
 				if len(fields) >= 3 && bytes.Equal(fields[0], impFrom) && bytes.Equal(fields[2], impImport) {
@@ -255,11 +235,6 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 	if !mayImport(code) {
 		return
 	}
-	// SubmatchIndex spans, not FindAllSubmatch: the latter copies every
-	// match's whole bytes and every capture group per import, then the
-	// groups beyond the first surviving one are discarded unread. The
-	// spans keep each capture in code, and only the groups that are
-	// actually imported are copied to a string below.
 	for _, m := range moduleImport.FindAllSubmatchIndex(code, -1) {
 		if bytes.HasPrefix(bytes.TrimSpace(code[m[0]:m[1]]), impImportType) {
 			continue
