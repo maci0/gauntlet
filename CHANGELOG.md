@@ -100,6 +100,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   ignores an inherited `GIT_DIR`.
 - `gauntlet pick` and `gauntlet resume` print the run's command quoted for the
   shell.
+- Text from an agent or a prompt shows as plain text in a pull request body: no
+  link, mention, issue reference, math, or formatting in it takes effect.
+- A stacked run no longer publishes commits an agent made before an earlier run
+  was killed. They are kept on a `gauntlet/` branch the log names.
+- The commit step no longer rewrites the last commit of a branch its agent
+  switched to, or a commit the remote already holds.
 - `runs --json` writes control and bidirectional characters in directory names
   as `\u` escapes.
 - An ACP launch whose agent exits before it reads its prompt ends instead of
