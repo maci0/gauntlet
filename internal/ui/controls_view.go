@@ -87,6 +87,9 @@ func (m *model) renderControlBody(h int) string {
 
 	title := m.controlTabTitle()
 	footer := "? help  Esc back  Enter actions  / search"
+	if m.controlsReadOnly() {
+		footer = "? help  Esc back  / search"
+	}
 	if p.reviewSets {
 		footer = "g reviews  " + footer
 	} else if p.tab == controlReviews {
@@ -152,9 +155,7 @@ func (m *model) renderControlBody(h int) string {
 		case cursor < 0:
 			lines = append(lines, line)
 		case start+i == cursor:
-			// The cursor bar names itself, as the picker's does: a bare
-			// ">" is a shape a screen reader has to guess at (SC 1.3.3).
-			lines = append(lines, renderPalette(paletteInfo, "cursor:> ")+line)
+			lines = append(lines, cursorLine("> ", m.w, line, ""))
 		default:
 			lines = append(lines, "  "+line)
 		}

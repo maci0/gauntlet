@@ -1170,23 +1170,28 @@ func checkbox(on bool) string {
 }
 
 // pickLine lays one row out: left text, right text, and the mark on the row the
-// keys will act on. The mark's ❯ takes the two cells every row is indented by, so
-// no column moves with the cursor. Its word is for a reader that cannot rely on
-// hue or on an unlabelled glyph (SC 1.3.3, 1.4.1): it stands before the right
-// text, in the row's empty cells, and where there are none the left text gives
-// way first, keeping the value whole.
+// keys will act on.
 func pickLine(cursor bool, w int, left, right string) string {
-	w = max(w-2, 1)
-	if !cursor {
-		return "  " + spread(left, right, w)
+	if cursor {
+		return cursorLine("❯ ", w, left, right)
 	}
+	return "  " + spread(left, right, max(w-2, 1))
+}
+
+// cursorLine is a row under the cursor. Its glyph takes the two cells every row
+// is indented by, so no column moves with the cursor. Its word is for a reader
+// that cannot rely on hue or on an unlabelled glyph (SC 1.3.3, 1.4.1): it stands
+// before the right text, in the row's empty cells, and where there are none the
+// left text gives way first, keeping the value whole.
+func cursorLine(glyph string, w int, left, right string) string {
+	w = max(w-2, 1)
 	word := renderPalette(paletteInfo, "cursor")
 	if right != "" {
 		word += " " + right
 	}
 	word = clipEllipsis(word, w-1)
 	left = clipEllipsis(left, w-1-cellWidth(word))
-	return renderPalette(paletteInfo, "❯ ") + spread(left, word, w)
+	return renderPalette(paletteInfo, glyph) + spread(left, word, w)
 }
 
 // threeFifths is w*3/5 without the intermediate product: splitting

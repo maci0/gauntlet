@@ -88,28 +88,31 @@ type controlResultMsg struct {
 
 func (m *model) initControlDirs() {
 	m.controlDirs = make(map[string]*controlPanel, max(len(m.cfg.Dirs), 1))
-	basenames := make(map[string]bool, len(m.cfg.Dirs))
-	duplicateBasenames := false
+	m.dirTags = make(map[string]string, len(m.cfg.Dirs))
 	for _, dir := range m.cfg.Dirs {
 		m.controlDirs[dir] = &controlPanel{}
-		base := filepath.Base(dir)
-		duplicateBasenames = duplicateBasenames || basenames[base]
-		basenames[base] = true
-	}
-	if len(m.cfg.Dirs) >= 2 {
-		m.dirTags = make(map[string]string, len(m.cfg.Dirs))
-		for i, dir := range m.cfg.Dirs {
-			if duplicateBasenames {
-				m.dirTags[dir] = "#" + itoa(i+1) + " " + filepath.Base(dir)
-			} else {
-				m.dirTags[dir] = filepath.Base(dir)
-			}
-		}
+		m.dirTags[dir] = shortestTail(dir, m.cfg.Dirs)
 	}
 	if len(m.cfg.Dirs) == 0 {
 		m.controlDirs[""] = &controlPanel{}
 	}
 	m.controls = m.controlDirs[m.controlDir()]
+}
+
+// shortestTail is the fewest last elements of dir that no other of dirs ends in,
+// so two checkouts of one name read as "left/api" and "right/api".
+func shortestTail(dir string, dirs []string) string {
+	for i := len(dir) - 1; i > 0; i-- {
+		if dir[i-1] != filepath.Separator {
+			continue
+		}
+		if tail := dir[i-1:]; !slices.ContainsFunc(dirs, func(other string) bool {
+			return other != dir && strings.HasSuffix(other, tail)
+		}) {
+			return dir[i:]
+		}
+	}
+	return dir
 }
 
 func (m *model) controlDir() string {
