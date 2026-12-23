@@ -548,250 +548,204 @@ Untrusted inputs with their validation point:
 
 **B1 -> B2 (the injection path).** A hostile repository plants
 `evil-review.md`; discovery prefers it over the bundled prompt of the same
-name, composition fences it between markers, and both the opening and closing
-marker strings in the body are escaped, and the rewrite is repeated up to
-`markerEscapePasses` (8) so a body that kept re-forming a marker is delivered
-rewritten rather than never delivered (`escapeMarkers`,
-`internal/prompt/compose.go:58-71`). The seam the bound was written for does
-not survive the rewrite order: the closing marker is replaced before the
-opening one, so dashes the two markers share are consumed by the first
-replacement. The operator's `--append` instruction is escaped on its own,
-after the body, so it cannot ride a marker the body re-formed out of the fence
-(`internal/prompt/compose.go:237-237`). The agent that
-receives it has its own permission system disabled or auto-approved (or, for a
-custom agent, whatever the operator put in argv). Applicable classes: elevation of privilege (repo
-author -> code execution with user rights), tampering (working tree,
-commits), info disclosure (secrets, source exfiltration). The fence is
-advisory: the ground rules forbid git, deletion, and persistence, and
-prompt-review gets a narrow exception (`compose.go:200-228`), but nothing
-technical stops a sufficiently persuasive prompt from talking an agent out of
-them. This is the accepted core risk; [DESIGN.md](DESIGN.md#non-goals) answers it operationally: run
-untrusted repos in a container.
-The operator's own text is a second fence, and on this path the one an attacker
-does not need the repository to reach: `--paths` is pasted into the same prompt
-as a scope the agent is told the review body cannot widen
-(`pathsNote`, `internal/prompt/compose.go:254-294`). An entry that is not a
-path is refused at the flag, and the entries that survive are capped, counted,
-and rendered so none can read as an instruction around the list
-(`PathEntrySafe`, `compose.go:177-192`; `PathsNamed`, `compose.go:238-252`).
-The scope is advisory in the way the rest of the suffix is: an agent can ignore
-a narrow list and edit the whole tree, which is why the count of what was left
-out is stated in the prompt, and why a scope of nothing asks for no findings and
-no edits rather than naming an empty list.
+name, and composition fences it between markers (`Compose`,
+`internal/prompt/compose.go:331-371`). Both marker strings are escaped in the body,
+and the rewrite repeats until neither is left, at most eight times, so a body
+whose pieces re-form a marker cannot leave the fence open and one that kept
+re-forming is still delivered rewritten (`escapeMarkers`,
+`internal/prompt/compose.go:55-69`; `markerEscapePasses`,
+`internal/prompt/compose.go:71-73`). The operator's `--append` text is escaped on its
+own, after the body. The agent that receives the prompt has its own permission
+system disabled or auto-approved (or, for a custom agent, whatever the operator
+put in argv). Applicable classes: elevation of privilege (repository author ->
+code execution with user rights), tampering (working tree, commits), information
+disclosure (secrets, source). The fence is advisory: the ground rules forbid git
+writes, deletion of prompts, and persistence, with a narrow exception for
+prompt-review, but nothing technical stops a persuasive prompt from talking an
+agent out of them. This is the accepted core risk;
+[DESIGN.md](DESIGN.md#non-goals) answers it operationally: run untrusted
+repositories in a container.
 
-**B1 -> B3 (the indexer path).** `--semcode` builds the optional semantic
-index before the first review launches, and the indexer is the one child
-process whose output is not parsed: it names files and symbols out of a tree
-the reviewed repository controls, so its stdout and stderr are untrusted
-display input like any agent stream. It is now filtered as one:
-`runIndexer` gives each stream its own `normalize.DisplayWriter`
-(`cmd/gauntlet/semcode.go:100-102`), which passes every complete line through
-`Display` and holds a partial line until the child is done, then `Flush`es
-after `Run` has joined both copy goroutines
-(`internal/normalize/display.go:167-263`). One writer per stream matters:
-`DisplayWriter` is per-stream state and the two copy goroutines run
-concurrently, so sharing one would interleave held bytes. The held partial line
-is capped at 1 MiB and released on a rune boundary, so an indexer streaming one
-endless line grows the buffer to the cap and no further
-(`internal/normalize/display.go:209-230`).
-What remains on this path is display integrity, not a second code-execution
-path. The indexer's working directory is the reviewed tree (`cmd.Dir = d.dir`),
-so the tree decides what it walks, and the binary itself is not plantable from
-the tree: it is resolved with `agent.Resolve`, whose `pathNoCWD` PATH drops
-cwd-relative entries (`internal/agent/agent.go:202-211,242-258`), and it
-runs argv-only with an absolute-only-PATH environment, a 30-minute per-directory
-cap, and a deferred process-group SIGKILL
-(`cmd/gauntlet/semcode.go:24-28,38-44`). The filter removes escape, control,
-and bidi sequences; it does not make a symbol name the indexer chose true.
+The operator's own text is a second way in, and an attacker who controls it
+needs no repository: `--paths` is pasted into the same prompt as a scope the
+review body is told it cannot widen (`pathsNote`,
+`internal/prompt/compose.go:254-294`). An entry that is not a path, or names
+something outside the reviewed directory, is refused at the flag
+(`PathEntrySafe`, `compose.go:177-192`); the rest are capped, counted, and rendered so
+none reads as an instruction around the list (`PathsNamed`, `compose.go:238-252`). The
+scope is advisory too: an agent can ignore it and edit the whole tree. So the
+prompt states how many entries were left out, and a scope of nothing asks for no
+findings and no edits rather than naming an empty list.
 
-**B2 (agent misbehavior directly).** Spoofing: fabricated agent output cannot
-drive the terminal (B3 mitigations) but fabricated *content* flows into
-commits, so attribution of prose is by review name, not by verified origin.
-Who authors the commits depends on the mode, and the difference is a real
-privilege transition:
+**B1 -> B3 (the indexer path).** `--semcode` builds an index before the first
+review. The indexer walks a tree the reviewed repository controls and names its
+files and symbols, so its output is untrusted display input like any agent
+stream. `runIndexer` (`cmd/gauntlet/semcode.go:144-177`) gives each stream its own
+`DisplayWriter` (`internal/normalize/display.go:413-427`), because the
+two copy goroutines run concurrently and one writer would interleave held bytes.
+It passes complete lines through `Display`, holds a partial line until the child
+is done, and caps that line at 1 MiB, released on a rune boundary.
+What remains is display integrity, not a second code-execution path: the binary
+is resolved on the absolute-only `PATH` (`Resolve`,
+`internal/agent/agent.go:268-278`), so the tree cannot plant it, and it runs argv-only
+with a 30-minute cap per directory (`semcodeIndexTimeout`,
+`cmd/gauntlet/semcode.go:29-32`) and a process-group kill on return. The filter
+removes escape, control, and bidi sequences; it does not make a symbol name true.
+
+**B2 (agent misbehavior directly).** Fabricated output cannot drive the terminal
+(B3 mitigations), but fabricated *content* flows into commits, so prose is
+attributed by review name, not by verified origin. Who authors the commits
+depends on the mode, and each is a real privilege transition:
 
 - **`--jobs > 1` (worktree isolation):** the runner stages and commits each
-  worktree itself (`Worktree.CommitAll`, called from `runLaneReview` in
-  `internal/runner/attempt.go:98`); agents stay forbidden to run git ([DESIGN.md](DESIGN.md#isolated-parallel-reviews---jobs-n)
-  rule 3). Between retry attempts the runner alone rewinds its worktree to
-  the base commit so attempt N+1 starts where N did (`ResetToBase` in
-  `internal/gitx/worktree.go:550-570`, called from `resetForRetry`): more runner-side
-  git authority, exercised only inside gauntlet-created worktrees.
-  Persistent lanes reuse one worktree across reviews; each advance or retry
-  still starts from a known commit.
-- **`--jobs-target` (pinned branch landing):** the operator supplies a local
-  branch name or asks the runner to resolve the starting branch. The runner
-  validates the name and uses a full local ref. Squash merges and their
-  cleanup run in a detached scratch checkout with the same Git overlay as
-  the lanes. The landed tip is recorded on `refs/gauntlet/jobs-target/<branch>`.
-  The local branch ref moves only when the launch checkout is not on it and
-  its tip is an ancestor of the landed commit, so a checkout sitting on the
-  target does not have its HEAD moved. With `--push`, the runner uses an
-  explicit refspec to the target's configured upstream branch, with the
-  remote separated from options.
-- **`--stacked-prs` (worktree isolation plus publication):** the runner has
-  the same staging, commit, and retry-reset authority inside one scratch
-  worktree, then invokes Git to push each committed child branch and `gh` to
-  create its PR. `PrepareStack` (`internal/runner/stack.go:75-202`) runs every
-  check before any agent starts, the suggestion agent included, in a fixed
-  order: local validation, then the dirty-checkout boundary (interactive
-  consent or `--yes` before anything touches the network), then remote-URL
-  validation (the base repository from the configured fetch URL, the PR head
-  owner from the configured push URL, so a fork workflow opens its PRs with
-  an OWNER:BRANCH head), and only then the fetch of the named remote base,
-  `gh` authentication and repository access, and a dry-run new-branch push.
-  The fetched base commit is pinned for the whole run and carried across a
-  hot reload, and project prompts and suggestion signals are read from a
-  snapshot worktree of that commit, never from uncommitted files in the
-  checkout. A failed push records the layer and later reviews branch from
-  the last base that did push, so no agent runs on a commit that is not on
-  the remote. A push that landed whose pull request the lookup cannot see
-  stays in the chain (`ensurePullRequest`, `launchCheckoutChanged`,
-  `runLoopStack`). An unreadable tip after that push stops the pass rather
-  than branching the next review from the previous base. Adopting a kept
-  checkout compares the registered path after symlink resolution
-  (`worktreeListed`). The scratch checkout is removed only when every changed
-  layer was pushed and that lookup confirmed each pull request. Stack branch names
-  are derived from a public base commit, so a pull request is only reused as
-  a run's own layer when its head branch lives in the repository gauntlet
-  pushes to (`ownsHead` in `internal/ghx/ghx.go:126-146`): a PR opened from
-  someone else's fork under a name a run is about to use is ignored, not
-  adopted. Git and `gh` receive fixed argv elements rather than shell text;
-  branch commands separate branch names with `--` option delimiters and
-  rev-parse, log, and diff separate options with `--end-of-options`
-  (`internal/gitx/branch.go:111,157,201,264,366,379,453,485,529,550,566,588,599`, `internal/gitx/worktree.go:247,322,458,579,612,677,714,791,1039`, `internal/gitx/status.go:19,38`);
-  review names, commit subjects, and PR bodies cannot become commands. A PR
-  body is assembled from values that originate in the reviewed repository --
-  the agent's commit subject, the review prompt's own summary line, the paths
-  its commit touched -- so each is stripped of control characters, flattened
-  to a single line, NFC-normalized to prevent rune splitting, and length-bounded
-  before it is rendered (with overview notes deduplicated across NFC/NFD forms), the inline delimiters are escaped so a note cannot close a link, an autolink, a raw tag, or an emphasis span without a line break (`escapeInline`, `prbody.go:171-185`), and a path is escaped into a code span that a backtick
-  in it cannot close (`internal/runner/prbody.go:26-50,88,147-175`, `internal/runner/stack.go:561`). Markdown posted to
-  GitHub is display, not execution, but a forged heading, a tracking image, a
-  look-alike host, or an unbounded path
-  list is still a reviewer reading something the run did not say. Git itself
-  runs hardened against the reviewed repository's own config (see the `.git/config`
-  row). Gauntlet's scratch worktrees are refused when `.gauntlet` or
-  `.gauntlet/worktrees` is a symlink or not a real directory inside the
-  repository (`ensureWorktreeRoot` in `internal/gitx/worktree.go:154-178`);
-  worktree paths are verified to remain strictly inside `.gauntlet/worktrees`,
-  leftover checkout directories and pruned metadata are purged on preparation
-  and removal, and worktree operations on removed checkouts safely error or
-  no-op (`removeWorktreeDir` and `Worktree.Remove` in `internal/gitx/worktree.go:237-240,590-628`); a failed `worktree prune` is now returned by `PruneWorktrees` and joined into the branch-sweep errors that depend on it rather than discarded (`internal/gitx/worktree.go:995-1071,1073-1125,1073-1125`), and an empty worktree root that still cannot be removed is returned by `CleanWorktreeRoot` and logged at lane/stacked teardown (`worktree.go:1174-1192`; `internal/runner/rolling.go:469-473`; `internal/runner/runner.go:467-471`) instead of reading as a finished sweep.
-  The startup sweep is the one path that deletes every entry under that root,
-  so it makes the same `ensureWorktreeRoot` proof and skips any entry that is
-  not a real directory, leaving a planted link unfollowed
-  (`SweepWorktreeRoot` in `internal/gitx/worktree.go`). It runs only where the
-  run lock for that directory is already held, which is what keeps another run
-  in the same clone from having a checkout there.
-- **Sequential in-place with `--commit`/`--push`:** a failed review's retry
+  worktree itself (`commitReview`, `internal/runner/subject.go:87-147`; `CommitAll`,
+  `internal/gitx/worktree.go:651-683`); agents stay forbidden to run git
+  ([DESIGN.md](DESIGN.md#isolated-parallel-reviews---jobs-n) rule 3). Between
+  attempts the runner puts the worktree back on its own branch at the base
+  commit and removes untracked files, so attempt N+1 starts where N did
+  (`resetForRetrySnap`, `internal/runner/attempt.go:815-832`; `ResetToBase`,
+  `internal/gitx/worktree.go:918-936`). It names the branch rather than resetting the
+  one HEAD is on, because an agent may have switched to one that is the user's
+  (`forceCheckout`, `internal/gitx/worktree.go:951-966`). This authority is exercised
+  only inside worktrees the runner created. Lanes reuse one worktree across
+  reviews; each advance starts from a known commit.
+- **`--jobs-target` (pinned branch landing):** the operator names a local branch
+  or asks the runner to resolve the starting one. The runner validates the name
+  and uses a full ref. Squash merges and their cleanup run in a detached scratch
+  checkout with the same git overlay as the lanes. The landed tip is recorded on
+  `refs/gauntlet/jobs-target/<branch>`. The branch itself moves only when the
+  launch checkout is not on it and its tip is an ancestor of the landed commit,
+  so a checkout sitting on the target keeps its HEAD. `--push` uses an explicit
+  refspec to the target's configured upstream, with the remote separated from
+  options.
+- **`--stacked-prs` (worktree isolation plus publication):** the same staging,
+  commit, and reset authority inside one scratch worktree, plus a push of each
+  committed branch and a `gh` call that opens its PR.
+  - *Before any agent starts*, the suggestion agent included, `PrepareStack`
+    (`internal/runner/stack.go:75-202`) runs in a fixed order: local validation; the
+    dirty-checkout stop (interactive consent or `--yes` before anything touches
+    the network); the remote URLs, with the base repository from the fetch URL
+    and the PR head owner from the push URL, so a fork opens PRs as
+    OWNER:BRANCH; then the fetch of the base, `gh` authentication and repository
+    access, and a dry-run push of a new branch. The fetched base is pinned for
+    the whole run and across a hot reload; project prompts and suggestion
+    signals come from a snapshot worktree of it, never from uncommitted files.
+  - *Publication:* a failed push records the layer, and later reviews branch
+    from the last base that did push, so no agent runs on a commit the remote
+    lacks. A push that landed but whose PR the lookup cannot see stays in the
+    chain; if the pushed tip then cannot be read, the pass stops rather than
+    branching from the previous base (`publishStackLayer`,
+    `internal/runner/stack.go:396-496`; `ensurePullRequest`,
+    `internal/runner/stack.go:802-821`). A review that changed the launch checkout
+    instead of its own worktree fails (`launchCheckoutChanged`,
+    `internal/runner/stack.go:823-835`). The scratch checkout is removed only when
+    every changed layer was pushed and its PR confirmed (`runLoopStack`,
+    `internal/runner/stack.go:221-394`). Branch names derive from a public commit, so
+    an existing PR is reused only when its head lives in the repository the
+    runner pushes to (`ownsHead`, `internal/ghx/ghx.go:205-218`); one from someone
+    else's fork under the same name is ignored.
+  - *Text:* git and `gh` get fixed argv elements, and names follow `--` or
+    `--end-of-options`, so review names, subjects, and PR bodies cannot become
+    commands. A PR body is built from repository values: the agent's subject and
+    notes, the prompt's summary line, and the paths touched. Each is stripped of
+    controls, flattened to one line, NFC-normalized, and bounded in length
+    (`prBody`, `internal/runner/prbody.go:43-63`; `mdText`,
+    `internal/runner/prbody.go:141-157`); inline delimiters are escaped, so a note
+    cannot open or close a link, an autolink, a raw tag, or an emphasis span
+    (`escapeInline`, `internal/runner/prbody.go:171-185`), and a path sits in a code
+    span its own backtick cannot close (`mdCode`,
+    `internal/runner/prbody.go:202-210`). Markdown on GitHub is display, not
+    execution, but a forged heading, a tracking image, or a look-alike host is
+    still a reviewer reading something the run did not say.
+  - *Scratch checkouts* are refused when `.gauntlet` or `.gauntlet/worktrees` is
+    a symlink or not a directory inside the repository (`ensureWorktreeRoot`,
+    `internal/gitx/worktree.go:257-285`), and a removal must resolve strictly inside
+    that root (`removeWorktreeDir`, `internal/gitx/worktree.go:417-448`). A failed
+    prune or an empty root that cannot be removed is reported, not read as a
+    finished sweep (`PruneWorktrees`, `internal/gitx/worktree.go:1138-1154`;
+    `CleanWorktreeRoot`, `internal/gitx/worktree.go:1221-1246`). The startup sweep
+    deletes every entry under the root, so it makes the same proof first, skips
+    anything that is not a real directory, and runs only while the run lock is
+    held, so no other run in the clone has a checkout there
+    (`SweepWorktreeRoot`, `internal/gitx/worktree.go:1156-1219`).
+- **Sequential in place with `--commit`/`--push`:** a failed review's retry
   restores a snapshot of the user's checkout taken before the attempt
-  (`Snapshot`/`Restore` in `internal/gitx/snapshot.go`), the same rewind
-  authority as a worktree reset, bounded to putting back files the user
-  already had. The commit step is itself an agent launch. `runCommitStep`
-  (`commit.go:138-231`) execs one agent with
-  `prompt.CommitPrompt`, which instructs it to run `git commit` and never
-  to push; the runner strips injected AI attribution trailers from the new
-  commit (`StripAITrailers`, `internal/gitx/trailers.go:127-161`) and pushes itself under `--push`
-  (`internal/runner/commit.go:224-232`). Neither trailer stripping nor a clean
-  tracked-file status is a security inspection of the committed content, and
-  neither prevents the agent from invoking Git itself. Under `--yolo` a
-  rejected push escalates to a runner-side `git pull --rebase` and retry, at
-  the commit step and after each `--jobs` landing (`internal/runner/loop.go:433`,
-  under the merge lock); a push whose response was lost but which landed is
-  recognized first — `remoteHoldsHEAD` asks the remote tip through
-  `RemoteBranchTip` and treats "already HEAD" as success rather than
-  diverging into the recovery (`pushAfterCommit`, `remoteHoldsHEAD`,
-  `internal/runner/commit.go:138-207`), and any failure to ask falls through
-  to the recovery rather than treating an unanswerable question as success;
-  a rebase conflict cleans up mid-rebase state via `git rebase --abort`
-  (`internal/gitx/branch.go:338-345`) and fails the step rather than returning to the agent. The
-  same launch, offered standalone when a dirty tree blocks `--jobs`, is
-  gated on explicit consent (`cmd/gauntlet/main.go:1670-1704`). The prompt is embedded
-  text only (`rules/commit.md`), capped at 5 minutes (`commit.go:24`),
-  under the same process discipline as any review.
-- **Conflict resolution:** `resolveConflict` (`conflict.go:29-106`) cuts a
-  scratch checkout, replays the branch, and launches one agent with
-  `ConflictPrompt` (`compose.go:403-414`, rules in `rules/conflict.md`) for up to
-  10 minutes (`conflict.go:27`). The prompt lists only sanitization-safe
-  paths and forbids git; conflict hints quote branch and message via `runx.ShQuote`
-  (`conflict.go:319-322`) to prevent shell injection if pasted; the marker
-  scan before the commit covers the resolution's whole commit scope, the
-  conflicted paths plus everything the resolver touched in the scratch
-  checkout, because the commit stages it whole
-  (`commitScope`, `conflict.go:222-251`, fed by `Worktree.CommitScope`,
-  `internal/gitx/worktree.go:459-475`); a status that cannot be read falls back
-  to the conflicted list. The runner commits and merges the result, or keeps the
-  original branch if markers remain. Same
-  advisory fence, same permission-bypassed process, narrower file set.
-- **`--usage-cmd` (the usage-limit probe):** the operator supplies argv to
-  decide whether more reviews start (`internal/runner/usagelimit.go:49-74`).
-  `probeUsage` isolates execution from the reviewed directory: `cmd.Dir` is
-  set to `os.TempDir()`, `cmd.Env` isolates the child environment with an
-  absolute-only PATH (`runx.AbsPATHEnv()`, `probeUsage`), and bare executable
-  names are resolved only against absolute PATH entries (`runx.LookPath`) (`internal/runner/usagelimit.go:86-115`).
-  No shell is added, but an operator-selected relative executable or script path
-  (e.g. `./probe.sh` or an explicit path into the tree) can still consume
-  repository content. The probe has a 10-second deadline, a 5-second pipe
-  wait bound, and 4 KiB per output stream; excess output fails the probe.
-  `runx.Bound` provides a process group and cancellation kill (`internal/runx/runx.go:87-121`); a deferred
-  group kill also cleans up remaining group members after the direct child exits
-  (`internal/runner/usagelimit.go:104-105`). Neither prevents a child from
-  deliberately escaping its process group.
-  Parsing takes the last non-empty line, accepts a trailing `%`, and rejects
-  non-finite, NaN, or out-of-range values (`internal/runner/usagelimit.go:49,40-168`).
-  Failure warns once and leaves the usage threshold unenforced; later checks
-  may succeed. Spending can continue beyond the intended threshold, though
-  this does not enlarge the independently configured runtime budget. A valid
-  but false low reading also permits continued scheduling. The probe is
-  trusted telemetry, not an authenticated quota service.
+  (`Snapshot`, `internal/gitx/snapshot.go:36-70`; `Restore`,
+  `internal/gitx/snapshot.go:72-109`), which puts back only files the user already
+  had. The commit step is an agent launch: `runCommitStep`
+  (`internal/runner/commit.go:250-369`) tells one agent to run `git commit` and never
+  to push, for at most five minutes (`commitTimeout`,
+  `internal/runner/commit.go:23-25`). The runner then strips AI attribution
+  trailers from that commit (`StripAITrailers`, `internal/gitx/trailers.go:127-161`)
+  and pushes itself under `--push`. Neither the strip nor a clean tracked-file
+  status inspects what was committed, and neither stops the agent from invoking
+  git. Under `--yolo` a rejected push is recovered at the commit step and after
+  each `--jobs` landing (`pushAfterCommit`, `internal/runner/commit.go:146-178`). A
+  push that landed although its response was lost is recognized by asking the
+  remote for its tip (`remoteHoldsHEAD`, `internal/runner/commit.go:180-207`), and a
+  question that cannot be answered counts as not landed. Otherwise the runner
+  runs `git pull --rebase` and retries. A conflict aborts the rebase, and the upstream is
+  merged once in a scratch checkout under the conflict step below
+  (`mergeUpstream`, `internal/runner/conflict.go:121-173`); a standalone commit has no such
+  merge and fails. The same launch
+  offered on its own, when a dirty tree blocks `--jobs`, needs explicit consent
+  (`confirmCommit`, `cmd/gauntlet/main.go:1667-1686`).
+- **Conflict resolution:** `resolveConflict` (`internal/runner/conflict.go:29-106`)
+  cuts a scratch checkout, replays the branch, and launches one agent for at
+  most ten minutes (`conflictTimeout`, `internal/runner/conflict.go:24-27`) with a
+  prompt that names only sanitization-safe paths and forbids git
+  (`ConflictPrompt`, `compose.go:403-414`). An agent that commits or changes branch
+  itself fails the step. The marker scan covers the whole commit, the conflicted
+  paths plus everything else the agent touched, because the commit stages it
+  whole; a status that cannot be read keeps the branch for a human
+  (`resolveAndVerifyConflict`, `internal/runner/conflict.go:190-220`; `commitScope`,
+  `internal/runner/conflict.go:222-251`). The runner commits and merges a clean result.
+  Same advisory fence, same permission-bypassed process, narrower file set.
+- **`--usage-cmd` (the usage-limit probe):** operator argv that decides whether
+  more reviews start (`checkUsageLimit`, `internal/runner/usagelimit.go:43-92`). The
+  probe runs in `os.TempDir()` with an absolute-only `PATH` and no shell
+  (`probeUsage`, `internal/runner/usagelimit.go:94-129`), but an explicit path into
+  the tree can still consume repository content. It has ten seconds, five more
+  for the pipes, and 4 KiB per stream, and its process group is killed on
+  return; a child can still leave that group on purpose. The last non-empty line
+  must be a finite 0-100, a trailing `%` allowed (`parseUsagePercent`,
+  `internal/runner/usagelimit.go:134-168`). A failure warns once and leaves the
+  threshold unenforced, so spending can pass it, though not the separate runtime
+  budget; a valid but false low reading does the same. The probe is trusted
+  telemetry, not an authenticated quota service.
 
-**B2, spend.** Runtime uses the monotonic clock. The token total includes
-reported usage from review, commit, and conflict launches and spans all
-directories. It survives hot reload (`Stats.addTokens`,
-`internal/runner/stats.go:284-341`, `Stats.Tokens`, `internal/runner/stats.go:606-621`).
-Each directory's USD budget uses measured charges from terminal result
-envelopes first, then operator-set token or flat rates. Token estimates
-require consistent input and output counters and count cached input once.
-Missing data remains unpriced. A positive USD budget blocks new launches
-when any attempt is unpriced or measured and estimated charges reach the limit
-(`recordBilling`, `internal/runner/cost.go:179-211`, `streamBilling.read`
-and `tokenBilling`, `internal/runner/cost_usage.go:28-61,101-176`,
-`runBilledProc`, `internal/runner/cost.go:295-308`).
-Rate and budget inputs require nonnegative decimal USD with at most nine
-fractional digits; the whole-part bound counts significant digits, so
-leading zeros are accepted at their value and a value past the largest
-int64 is refused however it is spelled (`parseCostAmount`,
-`internal/runner/cost.go:55-72`,
-`settingControl`, `internal/runner/settings.go:78-193`).
+**B2, spend.** The token total covers review, commit, and conflict launches in
+every directory and survives hot reload (`addTokens`,
+`internal/runner/stats.go:276-289`; `Tokens`, `internal/runner/stats.go:606-621`).
+Each directory's USD budget uses the charges agents report first, then
+operator-set token or flat rates; estimates need consistent input and output
+counters and count cached input once, and missing data stays unpriced. A positive
+budget blocks new launches when any attempt is unpriced or the total reaches the
+limit (`recordBilling`, `internal/runner/cost.go:179-211`; `tokenBilling`,
+`internal/runner/cost_usage.go:143-221`; `runBilledProc`, `internal/runner/cost.go:295-308`).
+Amounts are nonnegative decimal USD with at most nine fractional digits, and one
+past the largest int64 is refused however it is spelled (`parseCostAmount`,
+`internal/runner/cost.go:56-73`).
 
-Scheduling checks run before new work and retries (`budgetExhausted`,
-`internal/runner/loop.go:401-419`). The live token cap cancels a launch that
-reports the whole token ceiling on its own and records `OVER BUDGET`
-(`internal/runner/attempt.go:410-423,488-497`, `internal/runner/reviewcap.go:49-92`).
-It uses machine-readable usage or transcript counters. Commit and conflict
-launches use the same cap through `boundedLaunch`
-(`internal/runner/reviewcap.go:94-132`), and helper launches that are not
-reviews (suggest triage, a standalone commit) run under a shared helper
-ceiling of 250,000 tokens (`helperCapLimit`, `reviewcap.go:134-140`) through
-`cappedLaunch` and `helperTally` (`reviewcap.go:134-186`): one cap and tally
-across a triage's tries, so five agents cannot each spend the whole helper
-budget, and a caller with no token budget keeps the uncapped behavior. A
-helper over budget is stopped and reported, never counted as landed.
-Agent budgets can further cap the tokens an agent reports.
+Budgets are checked before new work and retries (`budgetExhausted`,
+`internal/runner/loop.go:408-422`; runtime on the monotonic clock). A live cap cancels a
+launch that reports the whole token ceiling on its own and records `OVER BUDGET`
+(`reviewCap`, `internal/runner/reviewcap.go:22-41`), from machine-readable usage or,
+for reviews, transcript counters. Commit and conflict launches are capped by
+`boundedLaunch` (`internal/runner/reviewcap.go:94-132`). Suggest triage and a
+standalone commit share a helper ceiling of 250,000 tokens across all their
+tries, so five agents cannot each spend it, unless no token budget is set
+(`helperCap`, `internal/runner/reviewcap.go:142-149`; `helperCapLimit`,
+`internal/runner/reviewcap.go:134-140`). A launch over budget is reported, never
+counted as landed. Agent budgets can lower the cap per agent.
 
-In-flight work can consume more than the remaining budget. Under-reporting
-or low estimates undercount spend. Runtime stops dispatch without
-shortening an active attempt's timeout. These controls provide no provider
-spend guarantee. Host memory pressure can reduce worker count but applies
-no process or cgroup resource limit (`settingTick`,
-`internal/runner/settings_tick.go:13-45`; the tick is driven by the run
-bus clock (`startSettingTicks`, `settings_tick.go:76-110`), so timed
-resumes and memory-pressure jobs decisions follow simulated time under a
-pinned clock rather than host speed. Host memory pressure itself reads
-`/proc/meminfo` bounded to 64 KiB (`hostMemoryPressure`,
-`internal/runner/settings_memory_linux.go:13-27`).
-Provider retry hints come from failed launch output and are capped at 24 hours
+Limits: work in flight can pass the remaining budget, under-reporting
+undercounts, and an expired runtime stops dispatch without shortening an active
+attempt. None of this is a provider spend guarantee. Low host memory can lower
+the worker count (`settingTick`, `internal/runner/settings_tick.go:13-45`; reads
+`/proc/meminfo` to 64 KiB, `hostMemoryPressure`,
+`internal/runner/settings_memory_linux.go:13-27`) but sets no process or cgroup
+limit. Retry hints from failed launches are capped at 24 hours
 (`explicitRetryDelay`, `internal/runner/live_pool.go:541-573`).
 
 Repudiation is only partly addressed: when journaling is available, a run
