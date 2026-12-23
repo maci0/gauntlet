@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/text/unicode/norm"
-
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
@@ -82,18 +80,14 @@ type handoff struct {
 	Dirs           map[string]dirHandoff `json:"dirs"`
 }
 
-// handoffKey is the name one directory's progress is filed under. A path is a
-// filesystem string and a filesystem may hold any byte outside NUL and the
-// separator, but the handoff is written as JSON, and encoding/json rewrites
-// every byte that is not valid UTF-8 to U+FFFD in both directions. Keyed by
-// the raw path, such a directory therefore comes back under a name that is not
-// the one it was written with, every lookup misses, and the successor repeats
-// the loops it had already finished and refetches the base commit a resumed
-// stack was pinned to. Repairing and composing on both sides puts the same
-// spelling on the way out and the way back in.
-func handoffKey(dir string) string {
-	return norm.NFC.String(normalize.Repair(dir))
-}
+// handoffKey is the name one directory's progress is filed under: its path,
+// which `gauntlet resume` also locks. A path may hold bytes that are not valid
+// UTF-8, and JSON rewrites those to U+FFFD in both directions. Written raw,
+// such a directory would come back under another name, every lookup would miss,
+// and the successor would repeat the loops it had finished and refetch the base
+// commit a resumed stack was pinned to. Repairing on both sides gives the two
+// lookups one spelling.
+func handoffKey(dir string) string { return normalize.Repair(dir) }
 
 // Dir returns what the interrupted process recorded for dir, or the zero
 // dirHandoff when it recorded nothing.
