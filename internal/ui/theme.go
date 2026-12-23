@@ -766,42 +766,35 @@ func frameEdge(t *frameParts, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	if n < len(edgeRuns) {
-		return t.edgeOpen + edgeRuns[n] + t.reset
-	}
-	return t.edgeOpen + strings.Repeat("\u2500", n) + t.reset
+	return t.edgeOpen + edgeRun.of(n) + t.reset
 }
 
-func repeatTable(s string, n int) []string {
-	t := make([]string, n)
-	for i := range n {
-		t[i] = strings.Repeat(s, i)
-	}
-	return t
+// glyphRun is a prebuilt run of one glyph. A frame draws the same few runs over
+// and over, so a run is a slice of it, and only one past its end is built.
+type glyphRun struct{ glyph, run string }
+
+func newGlyphRun(glyph string, n int) glyphRun {
+	return glyphRun{glyph: glyph, run: strings.Repeat(glyph, n)}
 }
 
-// edgeRuns and spaceRuns are the runs frameEdge and the padding below draw
-// again and again: a panel edge is the pane width every frame and a padding
-// gap is a handful of spaces, so both were rebuilt by strings.Repeat per
-// call. A run past the table falls back to the repeat it replaces.
+// of is n glyphs. A negative count is no run at all: a pane width past its
+// chrome (w-4 at a tiny pane) reaches here as one, and a repeat would panic.
+func (r glyphRun) of(n int) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n <= len(r.run)/len(r.glyph):
+		return r.run[:n*len(r.glyph)]
+	}
+	return strings.Repeat(r.glyph, n)
+}
+
 var (
-	edgeRuns  = repeatTable("\u2500", 512)
-	spaceRuns = repeatTable(" ", 513)
+	edgeRun  = newGlyphRun("\u2500", 512)
+	spaceRun = newGlyphRun(" ", 512)
 )
 
-// spaces is n spaces: the table above for the short runs a frame pads and
-// spreads, the repeat past it. A negative count is no run at all, like
-// frameEdge above: a pane width past its chrome (w-4 at a tiny pane) reaches
-// here as a negative innerW, and the repeat would panic on it.
-func spaces(n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if n < len(spaceRuns) {
-		return spaceRuns[n]
-	}
-	return strings.Repeat(" ", n)
-}
+func spaces(n int) string { return spaceRun.of(n) }
 
 func writeSpaces(b *strings.Builder, n int) {
 	if n > 0 {
@@ -936,9 +929,6 @@ func paddedLines(content string, innerW, innerH int) []string {
 		}
 		lines[i] = ln + spaces(innerW-w)
 	}
-	// One blank row value fills every missing row: spaces(innerW) reads the
-	// prebuilt table, so the fill was never an allocation, only a lookup
-	// repeated per row.
 	if n := innerH - len(lines); n > 0 {
 		blank := spaces(innerW)
 		for range n {

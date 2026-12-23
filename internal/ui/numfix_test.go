@@ -42,13 +42,15 @@ func TestThreeFifths(t *testing.T) {
 	}
 }
 
-// A negative meter run is no run, not a panic: strings.Repeat panics on
-// a negative count, and spaces and frameEdge already answer zero there.
-func TestMeterRunsRejectNegative(t *testing.T) {
-	if got := meterFillRun(-1); got != "" {
-		t.Errorf("meterFillRun(-1) = %q, want empty", got)
-	}
-	if got := meterTrackRun(-1); got != "" {
-		t.Errorf("meterTrackRun(-1) = %q, want empty", got)
+// A run is its glyph repeated, on either side of the prebuilt length, and a
+// negative one is no run, not a panic: strings.Repeat panics on a negative count.
+func TestGlyphRunRepeatsItsGlyph(t *testing.T) {
+	for _, r := range []glyphRun{meterFill, meterTrack, edgeRun, spaceRun} {
+		built := len(r.run) / len(r.glyph)
+		for _, n := range []int{-1, 0, 1, built, built + 1} {
+			if got, want := r.of(n), strings.Repeat(r.glyph, max(n, 0)); got != want {
+				t.Errorf("%d of %q = %q, want %q", n, r.glyph, got, want)
+			}
+		}
 	}
 }

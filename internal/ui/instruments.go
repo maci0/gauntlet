@@ -171,50 +171,19 @@ func writeMeterEntry(b *strings.Builder, pal *[paletteStyleCount]plainFormat, fr
 	w = max(w, 3)
 	filled := int(clamp01(frac)*float64(w) + 0.5)
 	if filled > 0 {
-		writeStyledEntryPlain(b, on, meterFillRun(filled))
+		writeStyledEntryPlain(b, on, meterFill.of(filled))
 	}
 	if filled < w {
-		writePalettePlain(b, pal, paletteTrack, meterTrackRun(w-filled))
+		writePalettePlain(b, pal, paletteTrack, meterTrack.of(w-filled))
 	}
 }
 
-// meterFillRun and meterTrackRun are the two segment runs a meter draws,
-// rendered once per run length the meters use. Widths are fixed by the lane
-// tiers (3..12) and the budget meter (10), and a request past the table
-// falls back to the repeat it replaces.
-func meterFillRun(n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if n < len(meterFillRuns) {
-		return meterFillRuns[n]
-	}
-	return strings.Repeat("▰", n)
-}
-
-func meterTrackRun(n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if n < len(meterTrackRuns) {
-		return meterTrackRuns[n]
-	}
-	return strings.Repeat("▱", n)
-}
-
-var meterFillRuns = func() (t [13]string) {
-	for i := range t {
-		t[i] = strings.Repeat("▰", i)
-	}
-	return t
-}()
-
-var meterTrackRuns = func() (t [13]string) {
-	for i := range t {
-		t[i] = strings.Repeat("▱", i)
-	}
-	return t
-}()
+// The two segment runs a meter draws, at the widest meter there is: the lane
+// tiers stop at 12 cells and the budget meter at 10.
+var (
+	meterFill  = newGlyphRun("▰", 12)
+	meterTrack = newGlyphRun("▱", 12)
+)
 
 // statusGlyph is the review grid's cell: one column, one meaning.
 func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {

@@ -588,7 +588,7 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 		writePalettePlain(out, pal, paletteDim, "idle")
 		writeSpaces(out, revW-4)
 		out.WriteByte(' ')
-		writePalettePlain(out, pal, paletteTrack, meterTrackRun(meterW))
+		writePalettePlain(out, pal, paletteTrack, meterTrack.of(meterW))
 		out.WriteByte(' ')
 		writeSpaces(out, elapsedW)
 	}
