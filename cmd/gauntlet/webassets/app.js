@@ -447,6 +447,72 @@
     };
   }
 
+  // What a reload would take from the reader: the directory, every option, and
+  // the ticked reviews and agents. It stays in this tab's session storage.
+  function formState() {
+    var fields = {};
+    for (var el of optionFields()) {
+      fields[el.getAttribute("id")] = el.type === "checkbox" ? el.checked : el.value;
+    }
+    return {
+      dir: currentConfigDir,
+      fields: fields,
+      reviews: Object.fromEntries(reviewEntries.map((e) => [e.review.name, e.toggleEl.checked])),
+      agents: Object.fromEntries(
+        agentRowsState.map((row) => [
+          row.tool,
+          {
+            include: row.includeEl.checked,
+            model: row.modelEl.value,
+            effort: row.effortEl.value,
+          },
+        ]),
+      ),
+    };
+  }
+
+  // The fields of index.html that shape a run. The rows built from the
+  // configuration have no id.
+  function optionFields() {
+    return ["input", "select", "textarea"]
+      .flatMap((tag) => [...document.querySelectorAll(`[data-panel] ${tag}`)])
+      .filter((el) => el.getAttribute("id") && el !== reviewFilterEl && !panel.contains(el));
+  }
+
+  // Set from a reload until the configuration it needs has loaded.
+  var restored = null;
+
+  function restoreForm() {
+    if (performance.getEntriesByType("navigation")[0]?.type !== "reload") {
+      return;
+    }
+    try {
+      restored = JSON.parse(sessionStorage.getItem("form"));
+    } catch {
+      // Storage is off, so nothing was saved.
+    }
+    if (!restored) {
+      return;
+    }
+    dirInputEl.value = restored.dir;
+    for (var el of optionFields()) {
+      var was = restored.fields[el.getAttribute("id")];
+      if (typeof was === "boolean") {
+        el.checked = was;
+      } else if (was !== undefined) {
+        el.value = was;
+      }
+    }
+  }
+
+  window.addEventListener("pagehide", () => {
+    try {
+      sessionStorage.setItem("form", JSON.stringify(restored ?? formState()));
+    } catch {
+      // Storage is off or full: a reload starts from the defaults.
+    }
+  });
+
   // The header line under the repository field. The tree state in it is
   // re-read with every command preview, so it cannot disagree with a
   // refusal that is about the tree.
@@ -637,7 +703,7 @@
   }
 
   function repopulateSelect(el, pairs) {
-    var preserved = el.value;
+    var preserved = restored?.fields[el.getAttribute("id")] ?? el.value;
     el.textContent = "";
     var seen = Object.create(null);
     for (var i = 0; i < pairs.length; i++) {
@@ -708,6 +774,7 @@
     buildReviews(cfg);
     buildMergeInto(cfg);
     buildTargetBranches(cfg);
+    restored = null;
     updateSuggestPreviewState();
     serverBlocked = "";
     configLoaded = true;
@@ -884,20 +951,12 @@
   }
 
   function buildAgents(cfg) {
-    var previous = Object.create(null);
-    for (var i = 0; i < agentRowsState.length; i++) {
-      var prev = agentRowsState[i];
-      previous[prev.tool] = {
-        include: prev.includeEl.checked,
-        model: prev.modelEl.value,
-        effort: prev.effortEl.value,
-      };
-    }
+    var previous = new Map(Object.entries((restored ?? formState()).agents));
     agentRowsState = [];
     agentRowsEl.textContent = "";
     for (var agent of cfg.agents) {
       var tool = agent.tool;
-      var prior = previous[tool];
+      var prior = previous.get(tool);
 
       var tr = document.createElement("tr");
       var includeEl = mkCheck(`Include agent ${tool}`, prior ? prior.include : true);
@@ -1146,7 +1205,7 @@
   }
 
   function buildReviews(cfg) {
-    var wasOn = new Map(reviewEntries.map((e) => [e.review.name, e.toggleEl.checked]));
+    var wasOn = new Map(Object.entries((restored ?? formState()).reviews));
     var rememberedName = selectedEntry?.review.name;
     reviewGroupsEl.textContent = "";
     setChipsEl.textContent = "";

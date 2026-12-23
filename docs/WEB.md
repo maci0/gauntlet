@@ -193,6 +193,9 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   and there is no command to copy until it is fixed. Copying a command or
   confirming a run waits for the preview of the form as it stands.
 
+A reload keeps the form: the directory, every option, and the ticked reviews and
+agents, in the tab's session storage. A new tab starts from the defaults.
+
 ### Run
 
 Fed by SSE (below): state pill (Starting, Running, Paused, Finishing, Stopping, Connection

@@ -393,6 +393,13 @@ class Page {
     );
   }
 
+  async reload() {
+    this.view.fire("pagehide");
+    const page = new Page(this);
+    await page.run(1000);
+    return page;
+  }
+
   after(ms, run, every) {
     this.timers.set(++this.lastTimer, { at: this.now + (ms ?? 0), run, every });
     return this.lastTimer;
@@ -527,6 +534,53 @@ test("a note on a dry run goes with the form it ran", async () => {
   assert.equal(page.text("footerStatus"), "");
   page.$("jobsDec").click();
   assert.equal(page.text("footerStatus"), "Jobs is already at 1.");
+});
+
+test("a reload keeps the form", async () => {
+  let page = new Page();
+  await page.run(1000);
+  const all = page.text("argvPreview");
+  page = await page.reload();
+  assert.equal(page.text("argvPreview"), all, "a reload of an untouched form changes it");
+  const set = (id, value) => {
+    const el = page.$(id);
+    el[typeof value === "boolean" ? "checked" : "value"] = value;
+    el.fire("change");
+  };
+  const rows = () => page.$("reviewGroups").querySelectorAll("input");
+  page.$("reviewsAllOff").click();
+  for (const box of rows().slice(1, 3)) {
+    box.checked = true;
+    box.fire("change");
+  }
+  set("yolo", true);
+  set("maxFixes", "7");
+  set("append", "mind the $PATH");
+  set("suggestAgent", "gauntlet");
+  set("timeout", "45m");
+  await page.run(1000);
+  const [command, summary] = [page.text("argvPreview"), page.text("runSummary")];
+  assert.match(command, / --timeout 45m .*--max-fixes 7/);
+  for (let i = 0; i < 2; i++) {
+    page = await page.reload();
+    assert.equal(page.text("argvPreview"), command);
+    assert.equal(page.text("runSummary"), summary);
+    const ticked = rows().map((box) => box.checked);
+    assert.deepEqual(ticked.slice(0, 4), [false, true, true, false]);
+    assert.equal(page.$("suggestAgent").value, "gauntlet");
+    assert.equal(page.$("yolo").getAttribute("aria-checked"), "true");
+  }
+  const fresh = new Page();
+  fresh.stored = page.stored;
+  await fresh.run(1000);
+  assert.equal(fresh.text("argvPreview"), all);
+});
+
+test("no ticked review is said to run them all", async () => {
+  const page = new Page();
+  await page.run(1000);
+  page.$("reviewsAllOff").click();
+  assert.match(page.text("runSummary"), /^No review selected, so all \d+ run, /);
 });
 
 test("a number that is not one starts nothing", async () => {
