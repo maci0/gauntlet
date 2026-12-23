@@ -294,10 +294,7 @@ func RedactHome(s string) string {
 	for ; i >= 0; i = strings.Index(s, home) {
 		b.WriteString(s[:i])
 		s = s[i+len(home):]
-		// A dot or a dash belongs to the component only when more of it follows:
-		// a sentence may end in the path.
-		if r, size := utf8.DecodeRuneInString(strings.TrimLeft(s, ".-")); size > 0 &&
-			(r < utf8.RuneSelf && isWordByte(byte(r)) || r >= utf8.RuneSelf && !unicode.IsPunct(r) && !unicode.IsSpace(r)) {
+		if s != "" && s[0] != '/' && continuesName(s) {
 			b.WriteString(home)
 		} else {
 			b.WriteByte('~')
@@ -305,6 +302,16 @@ func RedactHome(s string) string {
 	}
 	b.WriteString(s)
 	return b.String()
+}
+
+// continuesName reports whether the path component before s goes on in s. A dot
+// or a dash belongs to it only when more follows: a sentence may end in a path.
+func continuesName(s string) bool {
+	r, size := utf8.DecodeRuneInString(strings.TrimLeft(s, ".-"))
+	if r < utf8.RuneSelf {
+		return size > 0 && isWordByte(byte(r))
+	}
+	return size > 0 && !unicode.IsPunct(r) && !unicode.IsSpace(r)
 }
 
 // maxPendingBytes caps the partial line a DisplayWriter holds while waiting
