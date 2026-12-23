@@ -43,3 +43,65 @@ func BenchmarkComparator(b *testing.B) {
 		})
 	}
 }
+
+// SearchFold past the short names of BenchmarkSearchFold: a description, and
+// the scripts whose letters the tables do not hold.
+func BenchmarkSearchFoldText(b *testing.B) {
+	for _, bc := range []struct{ name, in, want string }{
+		{"ascii_long", "Review the error paths: every failure is handled once, reported, and tested.", "REVIEW THE ERROR PATHS: EVERY FAILURE IS HANDLED ONCE, REPORTED, AND TESTED."},
+		{"latin_long", "Prüft die Fehlerpfade: jeder Fehler wird einmal behandelt, gemeldet und getestet.", "PRUFT DIE FEHLERPFADE: JEDER FEHLER WIRD EINMAL BEHANDELT, GEMELDET UND GETESTET."},
+		{"cyrillic", "обзор-кода", "ОБЗОР-КОДА"},
+		{"cyrillic_marked", "мой-обзор", "МОИ-ОБЗОР"},
+		{"vietnamese", "tiếng-việt", "TIENG-VIET"},
+		{"cjk", "日本語-REVIEW", "日本語-REVIEW"},
+		{"hangul", "한국어", "\u1112\u1161\u11ab\u1100\u116e\u11a8\u110b\u1165"},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := SearchFold(bc.in); got != bc.want {
+					b.Fatalf("SearchFold(%q) = %q, want %q", bc.in, got, bc.want)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkFoldKey(b *testing.B) {
+	for _, bc := range []struct{ name, in, want string }{
+		{"plain", "perf-review", "perf-review"},
+		{"cased", "Perf-Review", "perf-review"},
+		{"path", "/home/reader/Projects/service/internal/handlers/README.md", "/home/reader/projects/service/internal/handlers/readme.md"},
+		{"nonascii", "Café-Review", "café-review"},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := FoldKey(bc.in); got != bc.want {
+					b.Fatalf("FoldKey(%q) = %q, want %q", bc.in, got, bc.want)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkIsASCII(b *testing.B) {
+	for _, bc := range []struct {
+		name, in string
+		want     bool
+	}{
+		{"short", "quick", true},
+		{"name", "perf-review", true},
+		{"path", "/home/reader/projects/service/internal/handlers/readme.md", true},
+		{"nonascii", "café-review", false},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := IsASCII(bc.in); got != bc.want {
+					b.Fatalf("IsASCII(%q) = %v", bc.in, got)
+				}
+			}
+		})
+	}
+}

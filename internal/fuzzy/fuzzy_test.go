@@ -4,6 +4,7 @@
 package fuzzy
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -212,20 +213,63 @@ func TestEditDistance(t *testing.T) {
 		{"日本語", "日本", 1},
 	}
 	for _, tt := range tests {
-		if got := editDistance(tt.a, tt.b); got != tt.want {
-			t.Errorf("editDistance(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
+		if got := distance(tt.a, tt.b); got != tt.want {
+			t.Errorf("distance(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
 		}
 	}
 }
 
-func foldRunes(s string) []rune {
-	return foldRunesInto(s, make([]rune, 0, len(s)))
+// distance is editDistance with no bound.
+func distance(a, b string) int {
+	return editDistance(foldRunes(nil, a), foldRunes(nil, b), nil, math.MaxInt)
 }
 
-func editDistance(a, b string) int {
-	var dpArr [64]int
-	d, _ := editDistanceFoldedWithin(foldRunes(a), foldRunes(b), dpArr[:], maxInt)
-	return d
+// The banded, single-row distance agrees with the textbook matrix below its
+// bound and reports nothing below the bound otherwise, over bytes and runes
+// alike.
+func FuzzEditDistance(f *testing.F) {
+	for _, p := range [][2]string{
+		{"", ""}, {"a", ""}, {"abc", "ABC"}, {"kitten", "sitting"}, {"flaw", "lawn"},
+		{"secreview", "sec-review"}, {"code-reveiw", "code-review"}, {"zzzzzz", "standard"},
+		{"a11y-review", "API-REVIEW"}, {"xaby", "aby"}, {"abcdefgh", "bcdefghi"},
+		{"日本語-review", "日本-REVIEW"},
+		{strings.Repeat("ab", 40), strings.Repeat("ba", 40)},
+	} {
+		f.Add(p[0], p[1])
+	}
+	f.Fuzz(func(t *testing.T, a, b string) {
+		if len(a) > 200 || len(b) > 200 {
+			return
+		}
+		ar, br := []rune(Fold(a)), []rune(Fold(b))
+		m := make([][]int, len(ar)+1)
+		for i := range m {
+			m[i] = make([]int, len(br)+1)
+			for j := range m[i] {
+				switch {
+				case i == 0 || j == 0:
+					m[i][j] = i + j
+				case ar[i-1] == br[j-1]:
+					m[i][j] = m[i-1][j-1]
+				default:
+					m[i][j] = min(m[i-1][j-1], m[i-1][j], m[i][j-1]) + 1
+				}
+			}
+		}
+		want := m[len(ar)][len(br)]
+		var row [33]int
+		for _, bound := range []int{1, 2, 3, 4, 7, math.MaxInt} {
+			got := editDistance(foldRunes(nil, a), foldRunes(nil, b), row[:], bound)
+			if want < bound && got != want || want >= bound && got < bound {
+				t.Fatalf("editDistance(%q, %q, %d) = %d, want %d", a, b, bound, got, want)
+			}
+			if IsASCII(a) && IsASCII(b) {
+				if ascii := editDistance([]byte(a), []byte(b), row[:], bound); ascii != got {
+					t.Fatalf("editDistance(%q, %q, %d) = %d over bytes, %d over runes", a, b, bound, ascii, got)
+				}
+			}
+		}
+	})
 }
 
 // closestSink is package-level and read back every iteration so the
@@ -273,7 +317,7 @@ func BenchmarkClosest(b *testing.B) {
 		{name: "miss", query: "zzzzzz", want: ""},
 		// Non-ASCII classes, never pooled with the ASCII ones above:
 		// a non-ASCII candidate or query takes the generic fold path
-		// (foldRunesInto per candidate, NFC, SimpleFold orbits) that
+		// (foldRunes per candidate, NFC, SimpleFold orbits) that
 		// BenchmarkClosest's ASCII candidates never reach, so a
 		// regression there -- or a fast path that wrongly routed
 		// non-ASCII names into the ASCII fold -- passes the ASCII
@@ -359,7 +403,7 @@ func FuzzClosest(f *testing.F) {
 			if !slices.Contains(candidates, got) {
 				t.Fatalf("Closest(%q) returned %q which is not in candidates", want, got)
 			}
-			d := editDistance(norm.NFC.String(want), norm.NFC.String(got))
+			d := distance(norm.NFC.String(want), norm.NFC.String(got))
 			if d > Limit {
 				t.Fatalf("Closest(%q) = %q has distance %d > limit %d", want, got, d, Limit)
 			}
@@ -379,7 +423,7 @@ func FuzzClosest(f *testing.F) {
 			if selfMatch == "" {
 				t.Fatalf("Closest(%q) failed to find itself in candidates", want)
 			}
-			if d := editDistance(norm.NFC.String(want), norm.NFC.String(selfMatch)); d != 0 {
+			if d := distance(norm.NFC.String(want), norm.NFC.String(selfMatch)); d != 0 {
 				t.Fatalf("Closest(%q) self-match has distance %d != 0", want, d)
 			}
 		}
@@ -389,6 +433,15 @@ func FuzzClosest(f *testing.F) {
 var foldSink string
 
 var sortSink []string
+
+// listClass is the class Sort dispatches a list by.
+func listClass(names []string) uint8 {
+	var class uint8
+	for _, name := range names {
+		class = max(class, nameClass(name))
+	}
+	return class
+}
 
 func BenchmarkSortASCII(b *testing.B) {
 	base := []string{"sec-review", "a11y-review", "code-review", "error-review", "lint-review", "mobile-review", "privacy-review", "api-review", "arch-review", "authz-review", "build-review", "cli-review", "compat-review", "concurrency-review", "config-review", "container-review", "db-review", "deps-review", "doc-review", "fuzz-review", "gitops-review", "helm-review", "i18n-review", "quick", "standard", "zeta-review", "alpha-review", "beta-review", "gamma-review", "delta-review", "omega-review", "kappa-review", "lambda-review", "sigma-review", "theta-review", "vector-review", "query-review", "cache-review", "perf-review", "hotpath-review", "webperf-review", "sec2-review", "x-review", "y-review", "z-review", "w-review", "v-review", "u-review", "t-review"}
@@ -404,7 +457,7 @@ func BenchmarkSortASCII(b *testing.B) {
 	if !slices.Equal(got, want) {
 		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, got, want)
 	}
-	if !plainNames(base) {
+	if listClass(base) != charPlain {
 		b.Fatal("ASCII fixture is not all plain names; it times the wrong class")
 	}
 	// sink holds one buffer reused every iteration, restored to base's
@@ -442,7 +495,7 @@ func BenchmarkSortASCII(b *testing.B) {
 // letters, digits, and hyphens sends the whole list through the collator
 // under a mutex, so the class pays Comparator's per-comparison lock and
 // collation state on top of the sort. Gating only the ASCII class lets a
-// regression in Comparator -- or in the plainNames dispatch that routes
+// regression in Comparator -- or in the class dispatch that routes
 // lists to it -- pass unseen behind the fast path's verdict. The names
 // stay real review names with one uppercase each: enough to leave the
 // plain class, close enough to production lists that the collator still
@@ -461,8 +514,8 @@ func BenchmarkSortCollation(b *testing.B) {
 	if !slices.Equal(got, want) {
 		b.Fatalf("Sort(%q) = %q, want collated %q", base, got, want)
 	}
-	if plainNames(base) {
-		b.Fatal("collation fixture is all plain names; it times the wrong class")
+	if listClass(base) != charUpper {
+		b.Fatal("the fixture is not all ASCII letters in both cases; it times the wrong class")
 	}
 	sortSink = slices.Clone(base)
 	b.ReportAllocs()
@@ -542,8 +595,7 @@ func BenchmarkFold(b *testing.B) {
 		{name: "changed", in: "cafe-review", want: "CAFE-REVIEW"},
 		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
 		// Non-ASCII classes, never pooled with the ASCII ones above:
-		// any byte >= 0x80 sends Fold to foldString (DecodeRuneInString
-		// and foldRune's SimpleFold orbit walk per rune), a path the
+		// any byte >= 0x80 sends Fold to the rune loop, a path the
 		// two ASCII classes never reach, so a regression there -- or
 		// an ASCII fast path that wrongly claimed a non-ASCII string
 		// unchanged -- passes unseen. The folded class pins that a
@@ -769,7 +821,7 @@ func TestSortPlainNamesMatchesCollation(t *testing.T) {
 			t.Fatalf("Sort(%q) = %q, want collation order %q", in, got, want)
 		}
 	}
-	if !plainNames(plain) {
+	if listClass(plain) != charPlain {
 		t.Fatal("probe list is not all plain names")
 	}
 	byteSorted := slices.Clone(plain)
@@ -801,7 +853,7 @@ func TestSortASCIINamesMatchesCollation(t *testing.T) {
 		}
 	}
 	gen("", 3)
-	if !asciiNames(list) {
+	if listClass(list) != charUpper {
 		t.Fatal("probe list is not all ASCII names")
 	}
 	c := collate.New(language.Und)
@@ -972,27 +1024,59 @@ func TestLatinTablesMatchReference(t *testing.T) {
 	}
 }
 
-func TestEditDistanceASCIIWithinMatchesRune(t *testing.T) {
-	pairs := [][2]string{
-		{"", ""},
-		{"a", ""},
-		{"abc", "ABC"},
-		{"secreview", "sec-review"},
-		{"code-reveiw", "code-review"},
-		{"kitten", "sitting"},
-		{"zzzzzz", "standard"},
-		{"a11y-review", "API-REVIEW"},
+// foldReference is Fold, and with strip SearchFold, by definition.
+func foldReference(s string, strip bool) string {
+	if strip {
+		// An invalid byte would leave the rune after it whole.
+		s = norm.NFD.String(string([]rune(s)))
 	}
-	var dp1, dp2 [64]int
-	for _, p := range pairs {
-		for _, bound := range []int{0, 1, 2, 3, 4, 10, maxInt} {
-			da, _ := editDistanceASCIIWithin(p[0], p[1], dp1[:], bound)
-			dr, _ := editDistanceFoldedWithin(foldRunes(p[0]), foldRunes(p[1]), dp2[:], bound)
-			if (da < bound) != (dr < bound) || (da < bound && da != dr) {
-				t.Errorf("pair (%q, %q) bound=%d: ASCII=%d, rune=%d", p[0], p[1], bound, da, dr)
-			}
+	var b strings.Builder
+	for _, r := range s {
+		if !strip || !unicode.Is(unicode.Mn, r) {
+			b.WriteRune(foldRuneSlow(r))
 		}
 	}
+	return b.String()
+}
+
+func checkFolds(t *testing.T, s string) {
+	t.Helper()
+	if got, want := Fold(s), foldReference(s, false); got != want {
+		t.Fatalf("Fold(%q) = %q, want %q", s, got, want)
+	}
+	if got, want := SearchFold(s), foldReference(s, true); got != want {
+		t.Fatalf("SearchFold(%q) = %q, want %q", s, got, want)
+	}
+}
+
+// Runs of every rune, and one rune of each length at every offset: eight ASCII
+// bytes fold at once, and the text moves from one buffer to another as it grows.
+func TestFoldsMatchReference(t *testing.T) {
+	for r := rune(0); r < 0x20000; r += 40 {
+		var b strings.Builder
+		for i := range rune(40) {
+			b.WriteRune(r + i) // a surrogate writes U+FFFD
+		}
+		checkFolds(t, b.String())
+	}
+	for n := range 140 {
+		pad := strings.Repeat("aB", n)[:n]
+		for _, s := range []string{"é", "É", "ж", "Ж", "ế", "語", "𐐨", "한", "\xff", "e\u0301"} {
+			checkFolds(t, pad+s)
+			checkFolds(t, pad+s+pad)
+			checkFolds(t, strings.ToUpper(pad)+s+strings.ToUpper(pad)+s)
+		}
+	}
+}
+
+func FuzzFolds(f *testing.F) {
+	for _, s := range []string{
+		"", "cafe-review", "Café-Review", "tiếng-việt", "мой-обзор", "日本語-REVIEW", "한국어",
+		"\u0301x", "x\u302e\u1b44\u0323", "\U0001d15f\u1b44", "\u09cb\u0344",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) { checkFolds(t, strings.ToValidUTF8(s, "\uFFFD")) })
 }
 
 func TestSuggestCompletesACutShortName(t *testing.T) {
