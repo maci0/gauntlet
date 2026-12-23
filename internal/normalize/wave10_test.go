@@ -54,13 +54,8 @@ func TestFusedANSIMatchesRegexReference(t *testing.T) {
 		if got := Display(s); got != wantDisplay {
 			t.Errorf("Display(%q) = %q, want %q", s, got, wantDisplay)
 		}
-		// Clean's fused sanitizeFrom(s, idx, "    ", true) vs ansiRe + stripControl.
-		idx := firstNonPrintableASCII(s)
-		gotClean := s
-		if idx < len(s) {
-			gotClean = sanitizeFrom(s, idx, "    ", true)
-		}
-		wantClean := stripControl(refAnsiRe.ReplaceAllString(s, ""))
+		gotClean := strip(s, firstNonPrintableASCII(s), "    ", true)
+		wantClean := strip(refAnsiRe.ReplaceAllString(s, ""), 0, "    ", false)
 		if gotClean != wantClean {
 			t.Errorf("fused clean(%q) = %q, want %q", s, gotClean, wantClean)
 		}

@@ -29,6 +29,7 @@ func BenchmarkPush(b *testing.B) {
 		{"gutter", "  ⎿  \x1b[2mread 240 lines from internal/parser/reader.go\x1b[0m", Tool},
 		{"diff", "--- a/internal/parser/reader.go", DiffDel},
 		{"long", strings.Repeat("var a=function(b){return b+1};", 1000), Plain},
+		{"long_utf8", strings.Repeat("der Leser gibt den Puffer zurück; ", 1000), Plain},
 	} {
 		b.Run(bc.name, func(b *testing.B) {
 			n := New(Config{MaxWidth: 2000})
@@ -66,6 +67,23 @@ func BenchmarkDisplay(b *testing.B) {
 			for b.Loop() {
 				if benchText = Display(bc.in); benchText != bc.want {
 					b.Fatalf("Display(%q) = %q, want %q", bc.in, benchText, bc.want)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkRedactHome(b *testing.B) {
+	b.Setenv("HOME", "/home/alice")
+	for _, bc := range []struct{ name, in, want string }{
+		{"none", "read 240 lines from internal/parser/reader.go", "read 240 lines from internal/parser/reader.go"},
+		{"hit", "read 240 lines from /home/alice/src/parser/reader.go", "read 240 lines from ~/src/parser/reader.go"},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if benchText = RedactHome(bc.in); benchText != bc.want {
+					b.Fatalf("RedactHome(%q) = %q, want %q", bc.in, benchText, bc.want)
 				}
 			}
 		})

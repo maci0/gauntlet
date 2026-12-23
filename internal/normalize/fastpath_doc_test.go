@@ -11,10 +11,9 @@ import (
 )
 
 // TestDocumentFastPathMatchesPerLineDisplay pins Document's whole-string
-// fast path (no ESC and documentClean) to scalar per-line Display, and
-// documentClean itself to the same reference: a clean document must be
-// returned unchanged, and any byte needing a rewrite (tab, control,
-// formatting, invalid UTF-8) anywhere must reach the split path.
+// copy-free path to per-line Display: a clean document must be returned
+// unchanged, and a line needing a rewrite (tab, control, formatting,
+// invalid UTF-8) anywhere must come back rewritten.
 // Display stays the reference, not a reimplementation of its scan.
 func TestDocumentFastPathMatchesPerLineDisplay(t *testing.T) {
 	refDocument := func(s string) string {
@@ -61,10 +60,6 @@ func TestDocumentFastPathMatchesPerLineDisplay(t *testing.T) {
 	for _, in := range inputs {
 		if got, want := Document(in), refDocument(in); got != want {
 			t.Errorf("Document(%q) = %q, per-line Display reference %q", in, got, want)
-		}
-		wantClean := refDocument(in) == in && !strings.Contains(in, "\x1b")
-		if got := documentClean(in); got != wantClean {
-			t.Errorf("documentClean(%q) = %v, want %v", in, got, wantClean)
 		}
 	}
 }
