@@ -869,19 +869,10 @@ func (p *picker) window(which pane, n, h int) (from, to int) {
 	return top, min(n, top+h)
 }
 
-// paneHidden names what a scrolled pane is not showing, for the pane title.
-// One count of what is below the fold cannot describe a pane whose cursor is
-// part way down: the rows already scrolled off the top are hidden too, and a
-// title reading "+6 more" under a list whose last row is at the cursor says
-// there is more below when there is none. The dashboard's feed already
-// answers this the same way ("N lines back, esc to live"), and its help
-// overlay names a page ("page 2/5"), so this is the app's own pattern rather
-// than a new one.
-//
-// below is the rows past the slice, above the ones before it. Either side
-// alone is said in the word for it and both together as a range, so a reader
-// never has to work out which end a bare count came from. "" when the pane
-// holds everything, which is the title a pane that fits has always had.
+// paneHidden names what a scrolled pane is not showing, for its title: the rows
+// above, those below, or both as a range, each side in its own word, since a bare
+// count under a cursor on the last row would promise more below. "" when the pane
+// holds everything.
 func paneHidden(from, to, n int) string {
 	above, below := from, n-to
 	switch {
@@ -1154,18 +1145,10 @@ func (p *picker) runPanel(w, h int) string {
 	return panel(paneTitle(segs, inner), strings.Join(lines, "\n"), inner, h)
 }
 
-// inertRow lays a run-pane row that cannot apply in the current mode.
-//
-// The note is why the row is dim, and it is a whole reading in its own right:
-// appending it to the label made the label compete with the value for a row
-// the right column is already too narrow for, and a row that then had to cut
-// both read as "suggest agent …" beside "gauntlet (defaul…", naming neither
-// the option nor the reason it is unavailable. So the note takes the value's
-// place, whole. Only a row with no note falls back to drawing the value, dim
-// like the label, which is what a stacked row's own ceiling produces.
-//
-// left is the row's label as its own kind already laid it out, so the two
-// spaces a count or a cycle row indents by stay on the row that has them.
+// inertRow lays a run-pane row that cannot apply in the current mode. note, why it
+// is dim, takes the value's place whole: beside both, the narrow column cut each of
+// them. With no note the value is drawn, dim like the label. left keeps the indent
+// of the row's own kind.
 func inertRow(left, note, value string) (string, string) {
 	if note = strings.TrimSpace(note); note != "" {
 		value = note

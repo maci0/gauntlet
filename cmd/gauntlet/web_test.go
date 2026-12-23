@@ -903,7 +903,7 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	// spelling 1000 in exponent form launched --token-budget=1, and
 	// parseInt("12.9") truncated instead of refusing. A value past 2^53
 	// has already rounded in the double and must not ride along either.
-	for _, want := range []string{"Number.isSafeInteger(n)", "Number.isSafeInteger(value)", "Number.isFinite(ok)", "Number.isFinite(ms)"} {
+	for _, want := range []string{"Number.isSafeInteger(n)", "Number.isFinite(ok)", "Number.isFinite(ms)"} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost the whole-string/non-finite numeric guard (%q)", want)
 		}
@@ -1550,7 +1550,7 @@ func TestWebReviewStaysRunningUntilItsLastWorkerEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "endReviews(ev, 1);\n        if (agentRunning(ev.review)) {\n          liveMarkReview(ev.review, \"running\", agentRunning(ev.review));"
+	const want = "var still = agentRunning(ev.review);\n    liveMarkReview(ev.review, still ? \"running\" : ev.status, still || ev.agent).runs += runs;"
 	if !strings.Contains(string(js), want) {
 		t.Errorf("app.js lost %q", want)
 	}

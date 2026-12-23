@@ -212,42 +212,11 @@
     }
   }
 
-  // Number reads hex ("0x10" as 16); the Go flags read decimal, so a hex
-  // spelling must not become a different value than the field shows.
-  function parseDecimalNumber(value) {
-    var raw = String(value).trim();
-    if (raw === "") {
-      return Number.NaN;
-    }
-    var lower = raw.toLowerCase();
-    if (lower.indexOf("0x") === 0 || lower.indexOf("+0x") === 0 || lower.indexOf("-0x") === 0) {
-      return Number.NaN;
-    }
-    return Number(raw);
-  }
-
-  // Whole-string integer read, not parseInt: parseInt("1e3") is 1 and
-  // parseInt("12.9") truncates to 12, so a number field holding 1000 (the
-  // browser spells it 1e3 at that magnitude) or 12.9 launched a different
-  // budget than typed. Number reads the field whole; a non-finite or
-  // fractional result is no integer (fallback), and a value past 2^53 has
-  // already lost digits in the double, so it goes back as fallback rather
-  // than as a rounded budget the server then clamps in silence.
+  // The integer in a number field, or fallback for an empty one and for one past
+  // 2^53, which has lost digits. Not parseInt, which reads 1e3 as 1.
   function parseIntOr(value, fallback) {
-    if (typeof value === "number") {
-      return Number.isSafeInteger(value) ? value : fallback;
-    }
-    var n = parseDecimalNumber(value);
+    var n = value === "" ? Number.NaN : Number(value);
     return Number.isSafeInteger(n) ? n : fallback;
-  }
-
-  // usageLimitValue reads the usage-limit field whole: empty or
-  // non-numeric (including a partial parse like "80abc", and an overflow
-  // to Infinity like "1e400") is no limit, 0. A finite out-of-range
-  // value is kept so the server names the 0..100 refusal.
-  function usageLimitValue() {
-    var n = parseDecimalNumber($("usageLimit").value);
-    return Number.isFinite(n) ? n : 0;
   }
 
   function splitTrimmed(value, sep) {
@@ -348,9 +317,25 @@
     return v;
   }
 
+  // The first number the browser rejects, in its words. Such a field reads as
+  // empty or 0, and 0 lifts a limit. Jobs corrects itself.
+  function badNumber() {
+    for (var el of document.querySelectorAll('input[type="number"]')) {
+      if (el !== jobsEl && !el.validity.valid) {
+        var label = document.querySelector(`label[for="${el.getAttribute("id")}"]`);
+        return `${label.textContent}: ${el.validationMessage}`;
+      }
+    }
+    return "";
+  }
+
   function clientBlockedText() {
     if (live.running) {
       return "A run is already in progress: open Run to watch, pause, or stop it.";
+    }
+    var bad = badNumber();
+    if (bad) {
+      return bad;
     }
     if (targetBranchEl.value) {
       return (
@@ -433,7 +418,7 @@
       timeout: timeoutEl.value.trim(),
       runtime: $("runtime").value.trim(),
       tokenBudget: parseIntOr($("tokenBudget").value, 0),
-      retries: retriesEl.value.trim() === "" ? null : parseIntOr(retriesEl.value, 0),
+      retries: parseIntOr(retriesEl.value, null),
       once: onceEl.checked,
       maxLoops: parseIntOr(maxLoopsEl.value, 0),
       seed: seedValue,
@@ -444,24 +429,16 @@
       prBase: $("prBase").value.trim(),
       pushRemote: $("pushRemote").value.trim(),
       resolveConflicts: $("resolveConflicts").checked,
-      maxFixes: maxFixesEl.value.trim() === "" ? null : parseIntOr(maxFixesEl.value, 0),
-      maxFixLines: maxFixLinesEl.value.trim() === "" ? null : parseIntOr(maxFixLinesEl.value, 0),
+      maxFixes: parseIntOr(maxFixesEl.value, null),
+      maxFixLines: parseIntOr(maxFixLinesEl.value, null),
       yolo: yoloEl.checked,
       yes: yesEl.checked,
       noSandbox: noSandboxEl.checked,
       sandboxWrite: parseLines($("sandboxWrite").value),
-      keepRuns: keepRunsEl.value.trim() === "" ? null : parseIntOr(keepRunsEl.value, 0),
+      keepRuns: parseIntOr(keepRunsEl.value, null),
       semcode: $("semcode").checked,
       usageCmd: $("usageCmd").value.trim(),
-      // Full-string Number, not parseFloat: parseFloat("80abc") is 80 and
-      // parseFloat("1e400") is Infinity, which JSON serializes as null and
-      // the server then refuses with an unexplained 400. An empty or
-      // non-numeric field is no limit (0), as before; a negative or
-      // over-100 value passes through for the server's flag parser to
-      // name, matching --usage-limit's 0..100 range. Locale decimal comma
-      // is not converted: the field is type=number, so its value is the
-      // invariant spelling.
-      usageLimit: usageLimitValue(),
+      usageLimit: Number($("usageLimit").value),
       logFile: $("logFile").value.trim(),
       quiet: $("quiet").checked,
       raw: $("raw").checked,
@@ -497,8 +474,19 @@
     previewTimer = setTimeout(refreshArgvPreview, 300);
   }
 
+  function noPreview(reason) {
+    argvPreviewEl.textContent = argvPreviewEl.title = "n/a";
+    argvCopyEl.disabled = true;
+    serverBlocked = reason;
+    renderBlocked();
+  }
+
   function refreshArgvPreview() {
     var seq = ++previewSeq;
+    if (badNumber()) {
+      noPreview("");
+      return;
+    }
     var state = collectState();
     apiPost("/api/v1/runs/argv", { state: state }).then(
       (data) => {
@@ -523,13 +511,9 @@
         renderBlocked();
       },
       (err) => {
-        if (seq !== previewSeq) {
-          return;
+        if (seq === previewSeq) {
+          noPreview(err.message);
         }
-        argvPreviewEl.textContent = argvPreviewEl.title = "n/a";
-        argvCopyEl.disabled = true;
-        serverBlocked = err.message;
-        renderBlocked();
       },
     );
   }
@@ -1643,7 +1627,8 @@
       lane.failed += runs;
     }
     live.counts[ev.status] = (live.counts[ev.status] || 0) + runs;
-    liveMarkReview(ev.review, ev.status, ev.agent).runs += runs;
+    var still = agentRunning(ev.review);
+    liveMarkReview(ev.review, still ? "running" : ev.status, still || ev.agent).runs += runs;
   }
 
   // The agent running name now, if one is. A split or weighted review is on
@@ -1883,11 +1868,14 @@
         }
         live.runs.delete(ev.lane || 0);
         endReviews(ev, 1);
-        if (agentRunning(ev.review)) {
-          liveMarkReview(ev.review, "running", agentRunning(ev.review));
-        }
         break;
       case "merge":
+      case "pull_request":
+        if (ev.agent && ev.status !== "ok") {
+          // The review had passed, but its work did not land.
+          endReviews({ ...ev, status: "ok" }, -1);
+          endReviews(ev, 1);
+        }
         if (ev.status === "conflict") {
           pushLiveFeed({
             lane: ev.lane,

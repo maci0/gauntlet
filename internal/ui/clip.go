@@ -209,20 +209,10 @@ func escapeEnd(s string, i int) int {
 	return j
 }
 
-// walkTokens calls fn on each atomic unit of column math in s: each ANSI
-// escape sequence is one zero-width unit, and everything between them is
-// split into grapheme clusters, so a wide glyph or an emoji sequence moves
-// as one piece. Stopping when fn returns false is the point: clipNarrow and
-// trim consume tokens one at a time until their budget runs out, and
-// collecting the whole list first allocated it for text the cut threw away.
-//
-// A run of printable ASCII between escapes is one token of one cell per
-// byte, so it is handed over whole: a styled ASCII row is hundreds of
-// clusters when it is one run, and segmenting each byte re-walked the
-// grapheme state machine per byte per frame. Callers that measure a token
-// with uniseg.StringWidth treat the run the same either way, one cell per
-// byte, and treat a cut at its end the same: a token past the budget is
-// dropped whole, exactly as its last byte would have been.
+// walkTokens calls fn on each atomic unit of column math in s until fn returns
+// false: an ANSI escape (zero width), a run of printable ASCII (one cell per byte),
+// or a grapheme cluster, so a wide glyph moves as one piece. An ASCII run is handed
+// over whole, which saves the grapheme walk per byte per frame.
 func walkTokens(s string, fn func(string) bool) {
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {

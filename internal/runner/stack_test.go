@@ -1027,9 +1027,9 @@ case "$*" in
 esac
 echo 'RESULT: changed=1'`)
 
-	r := runQuiet(t, cfg)
-	if got := r.Stats().Counts(); got.Fail != 2 || got.OK != 0 {
-		t.Fatalf("push failure counts: %+v", got)
+	r, events := runRecorded(t, cfg)
+	if got := r.Stats().Counts(); got.Fail != 2 || got.OK != 0 || outcomes(events) != got {
+		t.Fatalf("push failure counts: %+v, and from the events %+v", got, outcomes(events))
 	}
 	started, _ := os.ReadFile(marker)
 	if strings.Count(string(started), "x") != 2 {

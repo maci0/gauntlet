@@ -882,22 +882,10 @@ func (p *picker) groupOn(i int) int {
 	return n
 }
 
-// matching is the members of a group the current filter keeps: all of them
-// under a needle that names the set, otherwise those whose name or description
-// carries it.
-//
-// SearchFold on both sides: discovery stores every name NFC (see
-// prompt.Set), but typed text arrives in whatever form the terminal sends,
-// and a dead-key or IME spelling of the same word must find the same review
-// here that --reviews finds on the command line. Case is folded in
-// SearchFold, not lowercased, so one spelling of a letter (final and
-// ordinary sigma) finds the other; its diacritic stripping finds "café" by
-// "cafe" and back. The "did you mean" hints (see fuzzy.Closest) stay exact:
-// a hint is a correction, not a search.
-//
-// The haystack side never changes during a session, so its folded forms are
-// cached: folding walks unicode.SimpleFold orbits per rune, and doing that
-// for every review on every keystroke would buy nothing.
+// matching is the members of a group the filter keeps: all of them when it names
+// the set, else those whose name or description holds it. fuzzy.SearchFold on both
+// sides makes a dead-key or IME spelling, another case, or a missing accent find
+// the same review. The haystack never changes in a session, so its folds are kept.
 func (p *picker) matching(g PickGroup) []PickReview {
 	if p.filter == "" {
 		return g.Reviews

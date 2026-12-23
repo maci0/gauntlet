@@ -367,7 +367,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 				r.recordTaken(res, q)
 			}
 			if err := wt.DiscardCurrent(context.WithoutCancel(ctx)); err != nil {
-				r.publishStackFailure(loopNo, review, branch, parent,
+				r.publishStackFailure(Event{Review: review, Loop: loopNo, Branch: branch, Base: parent, Status: StatusFail},
 					fmt.Errorf("discard failed layer: %w", err))
 				return false
 			}
@@ -497,7 +497,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	branchTip, err := r.repo.Tip(context.WithoutCancel(ctx), "refs/heads/"+branch)
 	if err != nil {
 		r.st.addCommitFail()
-		r.publishStackFailure(loopNo, review, branch, parent, err)
+		r.publishStackFailure(Event{Review: review, Loop: loopNo, Branch: branch, Base: parent, Status: StatusFail}, err)
 		return "", "", false
 	}
 	return branch, branchTip, true
@@ -521,7 +521,8 @@ func (r *Runner) failStackLayer(ctx context.Context, res *Result, loop int, q qu
 	res.Status = StatusFail
 	interruptedOnCancel(ctx, res)
 	res.Detail = err.Error()
-	r.publishStackFailure(loop, q.review, branch, base, err)
+	r.publishStackFailure(Event{Review: q.review, Agent: res.Agent.Label(), Loop: loop,
+		Branch: branch, Base: base, Status: res.Status}, err)
 	r.recordTaken(*res, q)
 }
 
@@ -977,10 +978,12 @@ func (r *Runner) publishPullRequest(loop int, review, branch, base, prURL string
 	r.bus.Publish(ev)
 }
 
-func (r *Runner) publishStackFailure(loop int, review, branch, base string, err error) {
-	r.log("STACK STOPPED after %s: %v", review, err)
-	r.bus.Publish(Event{Kind: EvPullRequest, Dir: r.cfg.Dir, Review: review,
-		Loop: loop, Branch: branch, Base: base, Status: StatusFail, Text: err.Error()})
+// publishStackFailure names an agent only when the failure overturns the end its
+// review published: see Event.NotLanded.
+func (r *Runner) publishStackFailure(ev Event, err error) {
+	r.log("STACK STOPPED after %s: %v", ev.Review, err)
+	ev.Kind, ev.Dir, ev.Text = EvPullRequest, r.cfg.Dir, err.Error()
+	r.bus.Publish(ev)
 }
 
 func (r *Runner) recordStackFailure(ctx context.Context, loop int, q queued, branch, base, step string, err error) {
@@ -996,7 +999,7 @@ func (r *Runner) recordStackFailure(ctx context.Context, loop int, q queued, bra
 	}
 	r.publishReviewEnd(res, loop, noLane, "", "", 1)
 	if res.Status == StatusFail {
-		r.publishStackFailure(loop, q.review, branch, base, detail)
+		r.publishStackFailure(Event{Review: q.review, Loop: loop, Branch: branch, Base: base, Status: StatusFail}, detail)
 	}
 	r.recordTaken(res, q)
 }

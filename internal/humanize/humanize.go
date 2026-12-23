@@ -16,27 +16,11 @@ import (
 	"unicode"
 )
 
-// Seconds decodes the elapsed seconds a journal and an event stream persist as
-// a JSON number, and reports whether there is one. It is the only reader of
-// that field: the seconds are elapsed, not wall time, and the field is JSON
-// seconds rather than a time.Duration's nanoseconds, so the multiply is the
-// conversion and every reader has to make it.
-//
-// Values at or below zero, NaN, infinity, and magnitudes at or past the
-// nanosecond range are refused, not clamped: json.Unmarshal returns
-// whatever the bytes held, and a corrupt or hostile journal is a file
-// this tool reads. A negative duration renders as a run that never
-// ended, and a past-the-range value wraps to a negative int64 likewise.
-//
-// A positive value below one nanosecond is refused for the same reason:
-// it multiplies to a fraction of a nanosecond, which truncates to a zero
-// duration that a caller reads back as a measured zero rather than as
-// missing (see the callers: a zero elapsed falls back to wall-clock
-// timestamps in journal.Summary.Duration, and clears a cleared row
-// without a measurement in the reporter and dashboard). The writer side
-// measures with time.Duration already, so its smallest nonzero report
-// is one nanosecond, never this band; only a corrupt or hostile journal
-// reaches it.
+// Seconds decodes the elapsed seconds that a journal and an event stream store as
+// a JSON number, and reports whether they are a measurement. It refuses what a
+// corrupt or hostile journal can hold: zero and below, NaN, infinity, more than a
+// Duration can carry (it would wrap negative) and less than a nanosecond (it would
+// truncate to a measured zero).
 func Seconds(secs float64) (time.Duration, bool) {
 	if secs <= 0 || math.IsNaN(secs) || math.IsInf(secs, 0) {
 		return 0, false

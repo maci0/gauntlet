@@ -191,17 +191,27 @@ func (t *webTally) apply(ev runner.Event, now time.Time) {
 			return
 		}
 		delete(t.running, ev.Lane)
-		end := webReviewsDone{Agent: ev.Agent, Review: ev.Review, Status: ev.Status}
-		if i := slices.IndexFunc(t.done, func(d webReviewsDone) bool {
-			return d.Agent == end.Agent && d.Review == end.Review && d.Status == end.Status
-		}); i >= 0 {
-			end = t.done[i]
-			t.done = slices.Delete(t.done, i, i+1)
+		t.end(ev, ev.Status, 1)
+	case runner.EvMerge, runner.EvPullRequest:
+		if ev.NotLanded() {
+			t.end(ev, runner.StatusOK, -1)
+			t.end(ev, ev.Status, 1)
 		}
-		end.Runs++
-		runner.AddSaturating(&end.Tokens, ev.Tokens)
-		t.done = append(t.done, end)
 	}
+}
+
+// end adds runs of ev's review to those its agent ended with status.
+func (t *webTally) end(ev runner.Event, status runner.Status, runs int) {
+	end := webReviewsDone{Agent: ev.Agent, Review: ev.Review, Status: status}
+	if i := slices.IndexFunc(t.done, func(d webReviewsDone) bool {
+		return d.Agent == end.Agent && d.Review == end.Review && d.Status == end.Status
+	}); i >= 0 {
+		end = t.done[i]
+		t.done = slices.Delete(t.done, i, i+1)
+	}
+	end.Runs += runs
+	runner.AddSaturating(&end.Tokens, ev.Tokens)
+	t.done = append(t.done, end)
 }
 
 // stateEvent is the web_state frame: the whole run as of now, which a page draws

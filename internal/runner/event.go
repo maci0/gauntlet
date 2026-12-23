@@ -74,6 +74,13 @@ func (ev Event) NeverStarted() bool {
 	return ev.Kind == EvReviewEnd && ev.Status == StatusInterrupted && ev.PromptSHA == ""
 }
 
+// NotLanded reports whether ev overturns the passing end of a review: it ran,
+// but its work was not merged or published. Agent is who ran it, and Status the
+// outcome the run counts.
+func (ev Event) NotLanded() bool {
+	return (ev.Kind == EvMerge || ev.Kind == EvPullRequest) && ev.Agent != "" && ev.Status != StatusOK
+}
+
 // Event is one thing that happened during a run. It is both the TUI's input
 // and one line of the JSONL journal, so fields stay flat and omitempty.
 type Event struct {

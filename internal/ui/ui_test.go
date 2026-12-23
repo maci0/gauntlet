@@ -5,6 +5,7 @@ package ui
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -489,6 +490,42 @@ func TestHiddenAgentsAreAnnouncedNotSilent(t *testing.T) {
 	}
 }
 
+// A run on every installed agent has more of them than rows, and the one at work
+// was behind the count while idle ones filled the panel.
+func TestRunningAgentsKeepTheirRows(t *testing.T) {
+	cfg := demoConfig()
+	cfg.Agents = nil
+	for i := range 12 {
+		cfg.Agents = append(cfg.Agents, fmt.Sprintf("agent%02d", i))
+	}
+	start := func(agents ...int) (evs []runner.Event) {
+		for _, i := range agents {
+			evs = append(evs, runner.Event{Kind: runner.EvReviewStart, Review: "sec-review", Agent: cfg.Agents[i], Lane: i})
+		}
+		return evs
+	}
+	rowRe := regexp.MustCompile(`agent(\d\d) `)
+	for _, tc := range []struct {
+		running []int
+		rows    string // in the order of --agents
+		more    string
+	}{
+		{nil, "00 01 02", "+9 more agents "},
+		{[]int{11}, "00 01 11", "+9 more agents "},
+		{[]int{11, 1, 10}, "01 10 11", "+9 more agents "},
+		{[]int{11, 9, 2, 1, 10}, "01 02 09", "+9 more agents, 2 running "},
+	} {
+		frame := stripANSI(staticFrame(cfg, start(tc.running...), 80, 24))
+		var rows []string
+		for _, m := range rowRe.FindAllStringSubmatch(frame, -1) {
+			rows = append(rows, m[1])
+		}
+		if got := strings.Join(rows, " "); got != tc.rows || !strings.Contains(frame, tc.more) {
+			t.Errorf("with %v running: rows %s, want %s and %q:\n%s", tc.running, got, tc.rows, tc.more, frame)
+		}
+	}
+}
+
 func TestLiveTokenRateIsMeasuredNotInvented(t *testing.T) {
 	m := newModel(demoConfig())
 	m.w, m.h, m.ready = 120, 40, true
@@ -608,6 +645,46 @@ func TestCountersReflectResults(t *testing.T) {
 	}
 	if m.lanes["claude"].done != 2 || m.lanes["claude"].failed != 1 {
 		t.Fatalf("lane tally wrong: %+v", m.lanes["claude"])
+	}
+}
+
+// A review ends before its work is merged or published. The dashboard counted
+// that end alone, so a run whose branch conflicted read as all passed while its
+// summary and exit code said otherwise.
+func TestWorkThatDidNotLandIsNotAPass(t *testing.T) {
+	for _, tc := range []struct {
+		kind         runner.Kind
+		agent        string
+		status       runner.Status
+		done, failed int
+	}{
+		{runner.EvMerge, "claude", runner.StatusConflict, 2, 1},
+		{runner.EvMerge, "claude", runner.StatusFail, 2, 1},
+		{runner.EvPullRequest, "claude", runner.StatusFail, 2, 1},
+		{runner.EvPullRequest, "claude", runner.StatusInterrupted, 1, 0},
+		{runner.EvMerge, "claude", runner.StatusOK, 2, 0},
+		// The merge into --merge-into's branch is no review's.
+		{runner.EvMerge, "", runner.StatusConflict, 2, 0},
+	} {
+		m := newModel(demoConfig())
+		for _, review := range []string{"doc-review", "sec-review"} {
+			m.apply(runner.Event{Kind: runner.EvReviewStart, Review: review, Agent: "claude", Lane: 1})
+			m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: review, Agent: "claude", Lane: 1, Status: runner.StatusOK})
+		}
+		m.apply(runner.Event{Kind: tc.kind, Review: "sec-review", Agent: tc.agent, Lane: 1, Branch: "b", Status: tc.status})
+		want := map[string]int{"ok": 2}
+		status := runner.StatusOK
+		if tc.agent != "" && tc.status != runner.StatusOK {
+			want, status = map[string]int{"ok": 1, string(tc.status): 1}, tc.status
+		}
+		if !maps.Equal(m.counts, want) || m.reviews["sec-review"].status != status {
+			t.Errorf("%s %s by %q: counts %v and status %q, want %v and %q",
+				tc.kind, tc.status, tc.agent, m.counts, m.reviews["sec-review"].status, want, status)
+		}
+		if l := m.lanes["claude"]; l.done != tc.done || l.failed != tc.failed {
+			t.Errorf("%s %s by %q: lane %d done, %d failed, want %d and %d",
+				tc.kind, tc.status, tc.agent, l.done, l.failed, tc.done, tc.failed)
+		}
 	}
 }
 

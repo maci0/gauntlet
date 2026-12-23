@@ -253,17 +253,9 @@ func webOriginString(origin prompt.Origin) string {
 	}
 }
 
-// webDurString formats a duration in one unit, the spelling the form's
-// hints use: whole minutes as "30m", anything else as total seconds. A negative
-// duration clamps to "0s", as durationSpelling and humanize.Duration
-// clamp theirs: parseDuration refuses negatives, so "-90s" would
-// publish a default no consumer can pass back. The figures are int64,
-// not int, so a duration past int range on a 32-bit build does not
-// truncate: seconds of a MaxInt64 duration fit int64 on every word
-// size. Durations are whole seconds by construction where this is
-// read (the flag defaults), so the seconds division is exact there;
-// a sub-second remainder truncates toward zero, as every other
-// whole-second spelling in the CLI does.
+// webDurString formats a whole-second flag default in one unit, as the form's hints
+// do: whole minutes as "30m", anything else as seconds, and a negative one as "0s",
+// since parseDuration refuses it. int64 holds every figure on a 32-bit build.
 func webDurString(d time.Duration) string {
 	if d < 0 {
 		return "0s"
