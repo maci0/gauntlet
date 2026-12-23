@@ -38,16 +38,18 @@ func renderModel(b *testing.B) *model {
 	m.cfg.Dirs = append(m.cfg.Dirs, dirs...)
 	agents := []string{"claude", "codex", "gemini", "copilot", "opencode", "crush", "aider", "kilo"}
 	for i, a := range agents {
+		// As apply keys the reviews below, so the rows drawn are at work.
+		key := m.laneKey(runner.Event{Agent: a, Dir: dirs[i%2]})
 		l := &laneState{
-			label: a, review: "security-review", start: m.now.Add(-90 * time.Second),
+			label: key, review: "security-review", start: m.now.Add(-90 * time.Second),
 			done: 4 + i, failed: i % 3, tokens: 120000 * (i + 1),
 			thinkTokens: 30000 * (i + 1), liveTokens: 4000, liveThinking: 900,
 			tokenRate: 12.5 + float64(i), lastThinkAt: m.now,
 			lineRate: 2 + float64(i%3),
 		}
-		m.lanes[a] = l
-		m.laneOrd = append(m.laneOrd, a)
-		m.hues.slot(a)
+		m.lanes[key] = l
+		m.laneOrd = append(m.laneOrd, key)
+		m.hues.slot(key)
 		for k := range laneSamples {
 			l.lines = append(l.lines, 8+math.Sin(float64(k)/3)*6)
 		}
