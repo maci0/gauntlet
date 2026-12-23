@@ -462,6 +462,9 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 	next := nextLoopNo(r.Loops())
 	restoring := r.hasResumeWorkerSlots()
 	setupFailed := func(format string, args ...any) bool {
+		if ctx.Err() != nil {
+			return true // a cancel, not a failure
+		}
 		if restoring || r.cfg.JobsTarget != "" {
 			r.log(format, args...)
 			r.st.addCommitFail()
