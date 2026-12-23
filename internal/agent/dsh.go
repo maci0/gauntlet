@@ -201,7 +201,7 @@ const dshProbeMapMax = 256
 // probe concurrently while a test swaps the implementation: a plain var is a
 // data race on the func value even when every probe is serialized by
 // dshProbes (the swap does not take that lock).
-type dumpDshConfigFunc func(base []string) (string, error)
+type dumpDshConfigFunc func(ctx context.Context, base []string) (string, error)
 
 var dumpDshConfig atomic.Pointer[dumpDshConfigFunc]
 
@@ -210,8 +210,8 @@ func init() {
 	dumpDshConfig.Store(&f)
 }
 
-func defaultDumpDshConfig(base []string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), dshProbeTimeout)
+func defaultDumpDshConfig(ctx context.Context, base []string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, dshProbeTimeout)
 	defer cancel()
 	argv := append(slices.Clone(base), "--profile", "headless", "--dump-config")
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -256,9 +256,15 @@ func defaultDumpDshConfig(base []string) (string, error) {
 // now is the clock the retry window is measured on; nil means wall time. It is
 // the run's clock, so whether a replay re-probes depends on the run's own
 // timeline rather than on how long the previous attempt really took.
-func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
+//
+// A canceled ctx, nil for none, ends the probe and the wait for another
+// caller's, and that outcome is not kept: it says nothing about the launcher.
+func dshDefaultProvider(ctx context.Context, base []string, now func() time.Time) (string, error) {
 	if now == nil {
 		now = time.Now
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	key := strings.Join(base, "\x00")
 	for {
@@ -282,8 +288,12 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 		}
 		if done, flying := dshProbes.inflight[key]; flying {
 			dshProbes.Unlock()
-			<-done
-			continue
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
 		}
 		done := make(chan struct{})
 		dshProbes.inflight[key] = done
@@ -291,8 +301,7 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 
 		// A panicking probe must still retire its in-flight entry and wake
 		// its waiters, the way runProbeCtx in internal/runner/acp.go does:
-		// without this, a waiter parks forever on a channel nobody closes,
-		// and this wait has no context to cancel out of it. The panic
+		// without this, a waiter parks until its own context ends. The panic
 		// re-raises after cleanup so it is not swallowed; the woken waiter
 		// loops and becomes the next leader.
 		p = func() (probe dshProviderProbe) {
@@ -306,7 +315,7 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 				}
 			}()
 			probe.at = now()
-			probe.provider, probe.err = (*dumpDshConfig.Load())(base)
+			probe.provider, probe.err = (*dumpDshConfig.Load())(ctx, base)
 			return probe
 		}()
 
@@ -314,7 +323,9 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 		if len(dshProbes.byBase) >= dshProbeMapMax {
 			clear(dshProbes.byBase)
 		}
-		dshProbes.byBase[key] = p
+		if p.err == nil || ctx.Err() == nil {
+			dshProbes.byBase[key] = p
+		}
 		delete(dshProbes.inflight, key)
 		close(done)
 		dshProbes.Unlock()
@@ -326,7 +337,7 @@ func dshDefaultProvider(base []string, now func() time.Time) (string, error) {
 // probing with the given launcher binary. It is dshDefaultProvider over the
 // one-element argv {binary}, so the memo key is that argv.
 func DshDefaultProvider(binary string, now func() time.Time) (string, error) {
-	return dshDefaultProvider([]string{binary}, now)
+	return dshDefaultProvider(context.Background(), []string{binary}, now)
 }
 
 // dshPatchKey names one overlay file. Every spelling two distinct

@@ -66,7 +66,7 @@ plugins:
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := defaultDumpDshConfig([]string{script(t, tc.body)})
+			got, err := defaultDumpDshConfig(t.Context(), []string{script(t, tc.body)})
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("defaultDumpDshConfig = %q, %v; want error containing %q", got, err, tc.wantErr)
@@ -80,7 +80,7 @@ plugins:
 	}
 	// A missing launcher is an error naming the binary, not a silent
 	// empty provider a caller would launch with.
-	if got, err := defaultDumpDshConfig([]string{filepath.Join(t.TempDir(), "absent-dsh")}); err == nil || got != "" || !strings.Contains(err.Error(), "absent-dsh") {
+	if got, err := defaultDumpDshConfig(t.Context(), []string{filepath.Join(t.TempDir(), "absent-dsh")}); err == nil || got != "" || !strings.Contains(err.Error(), "absent-dsh") {
 		t.Fatalf("missing launcher = %q, %v; want an error naming it", got, err)
 	}
 }

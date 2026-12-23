@@ -342,18 +342,61 @@ func FuzzParseSpecs(f *testing.F) {
 	})
 }
 
-func TestSplitProvider(t *testing.T) {
-	p, n := splitProvider("openai/gpt-4")
-	if p != "openai" || n != "gpt-4" {
-		t.Fatalf("got provider %q name %q", p, n)
+// The provider ends at the first slash, as the ACP launch reads it: a model id
+// served through a router carries slashes of its own.
+func TestDshModelKeepsItsOwnSlashes(t *testing.T) {
+	isolateDshPatches(t)
+	argv, err := BuildCmd(Spec{Tool: "dsh", Model: "openrouter/anthropic/opus"}, "PROMPT", BuildOpts{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	p, n = splitProvider("gpt-4")
-	if p != "" || n != "gpt-4" {
-		t.Fatalf("no slash: got provider %q name %q", p, n)
+	patch, err := os.ReadFile(argv[slices.Index(argv, "--patch")+1])
+	if err != nil {
+		t.Fatal(err)
 	}
-	p, n = splitProvider("a/b/c")
-	if p != "a/b" || n != "c" {
-		t.Fatalf("last slash: got provider %q name %q", p, n)
+	if want := "provider: 'openrouter'\n    model: 'anthropic/opus'\n"; !strings.Contains(string(patch), want) {
+		t.Errorf("overlay = %q, want it to hold %q", patch, want)
+	}
+}
+
+// Ctrl-C ends a launch that waits for the config dump, its own or another
+// lane's, and the next launch probes again.
+func TestDshProbeEndsWithTheRun(t *testing.T) {
+	isolateDshPatches(t)
+	probeDshConfig(t, nil)
+	probing := make(chan struct{}, 2)
+	hung := dumpDshConfigFunc(func(ctx context.Context, _ []string) (string, error) {
+		probing <- struct{}{}
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	dumpDshConfig.Store(&hung)
+	launch := func(ctx context.Context) error {
+		_, err := BuildCmd(Spec{Tool: "dsh", Model: "chat"}, "PROMPT", BuildOpts{Context: ctx, Binary: "/opt/dsh"})
+		return err
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan error, 2)
+	for range 2 {
+		go func() { ended <- launch(ctx) }()
+	}
+	<-probing
+	cancel()
+	for range 2 {
+		select {
+		case err := <-ended:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled launch = %v, want context.Canceled", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a canceled launch still waits for the config dump")
+		}
+	}
+	found := dumpDshConfigFunc(func(context.Context, []string) (string, error) { return "prov-a", nil })
+	dumpDshConfig.Store(&found)
+	if err := launch(t.Context()); err != nil {
+		t.Fatalf("the launch after a canceled one = %v, want a fresh probe", err)
 	}
 }
 
@@ -3253,7 +3296,7 @@ func TestDshProbeIsPerLauncher(t *testing.T) {
 	})
 
 	for range 3 {
-		p, err := dshDefaultProvider([]string{"dsh"}, nil)
+		p, err := dshDefaultProvider(t.Context(), []string{"dsh"}, nil)
 		if err != nil || p != "prov-from-dsh" {
 			t.Fatalf("first launcher probed as %q, %v", p, err)
 		}
@@ -3262,7 +3305,7 @@ func TestDshProbeIsPerLauncher(t *testing.T) {
 		t.Errorf("one launcher was probed %d times, want 1", probed["dsh"])
 	}
 
-	if _, err := dshDefaultProvider([]string{"elsewhere-dsh"}, nil); err == nil {
+	if _, err := dshDefaultProvider(t.Context(), []string{"elsewhere-dsh"}, nil); err == nil {
 		t.Fatal("a second launcher's failure was answered from the first's memo")
 	}
 	if probed["elsewhere-dsh"] != 1 {
@@ -3270,7 +3313,7 @@ func TestDshProbeIsPerLauncher(t *testing.T) {
 	}
 
 	// The failing launcher must not have displaced the working one.
-	p, err := dshDefaultProvider([]string{"dsh"}, nil)
+	p, err := dshDefaultProvider(t.Context(), []string{"dsh"}, nil)
 	if err != nil || p != "prov-from-dsh" {
 		t.Fatalf("the memo lost the first launcher: %q, %v", p, err)
 	}
@@ -3296,7 +3339,7 @@ func TestDshProbeRunsBinOverride(t *testing.T) {
 	if cmd[0] != "/opt/dsh/bin/dsh" {
 		t.Fatalf("argv starts with %q, want the override", cmd[0])
 	}
-	if p, err := dshDefaultProvider([]string{"/opt/dsh/bin/dsh"}, nil); err != nil || p != "prov-a" {
+	if p, err := dshDefaultProvider(t.Context(), []string{"/opt/dsh/bin/dsh"}, nil); err != nil || p != "prov-a" {
 		t.Fatalf("the memo does not answer for the override: %q, %v", p, err)
 	}
 }
@@ -3304,7 +3347,7 @@ func TestDshProbeRunsBinOverride(t *testing.T) {
 func probeDshConfig(t *testing.T, dump func(base []string) (string, error)) {
 	t.Helper()
 	savedDump := dumpDshConfig.Load()
-	stub := dumpDshConfigFunc(dump)
+	stub := dumpDshConfigFunc(func(_ context.Context, base []string) (string, error) { return dump(base) })
 	dumpDshConfig.Store(&stub)
 	dshProbes.Lock()
 	dshProbes.byBase = map[string]dshProviderProbe{}
@@ -3336,14 +3379,14 @@ func TestDshProbeRetriesAfterAFailure(t *testing.T) {
 	now := start
 	clock := func() time.Time { return now }
 
-	if _, err := dshDefaultProvider([]string{"dsh"}, clock); err == nil {
+	if _, err := dshDefaultProvider(t.Context(), []string{"dsh"}, clock); err == nil {
 		t.Fatal("the first probe failed, so it must report the failure")
 	}
 	// A clock that does not move is a run that does not move: the failure
 	// stays the answer however many launches follow it.
 	for range 3 {
 		now = start.Add(dshProbeRetry / 2)
-		if p, err := dshDefaultProvider([]string{"dsh"}, clock); err == nil || p != "" {
+		if p, err := dshDefaultProvider(t.Context(), []string{"dsh"}, clock); err == nil || p != "" {
 			t.Fatalf("inside %s the failure is still the answer: %q, %v", dshProbeRetry, p, err)
 		}
 	}
@@ -3354,7 +3397,7 @@ func TestDshProbeRetriesAfterAFailure(t *testing.T) {
 	// Past the window the memo is a statement about a moment, so it is
 	// re-probed and the launcher resolves.
 	now = start.Add(2 * dshProbeRetry)
-	p, err := dshDefaultProvider([]string{"dsh"}, clock)
+	p, err := dshDefaultProvider(t.Context(), []string{"dsh"}, clock)
 	if err != nil || p != "prov-a" {
 		t.Fatalf("a stale failure was served instead of re-probed: %q, %v", p, err)
 	}
@@ -3380,7 +3423,7 @@ func TestDshProbeRetriesAfterTheClockStepsBack(t *testing.T) {
 	start := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	now := start
 	clock := func() time.Time { return now }
-	if _, err := dshDefaultProvider([]string{"dsh"}, clock); err == nil {
+	if _, err := dshDefaultProvider(t.Context(), []string{"dsh"}, clock); err == nil {
 		t.Fatal("the first probe failed, so it must report the failure")
 	}
 
@@ -3388,7 +3431,7 @@ func TestDshProbeRetriesAfterTheClockStepsBack(t *testing.T) {
 	// the memo was stamped with. The age is negative, which is not "inside the
 	// window" but "the window cannot be measured", so the probe is retaken.
 	now = start.Add(-time.Hour)
-	p, err := dshDefaultProvider([]string{"dsh"}, clock)
+	p, err := dshDefaultProvider(t.Context(), []string{"dsh"}, clock)
 	if err != nil || p != "prov-a" {
 		t.Fatalf("a failure kept across a backwards step was served instead of re-probed: %q, %v", p, err)
 	}
@@ -3409,10 +3452,10 @@ func TestDshMemoFollowsTheInjectedClock(t *testing.T) {
 	})
 	start := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	clock := func() time.Time { return start }
-	if _, err := dshDefaultProvider([]string{"dsh"}, clock); err == nil {
+	if _, err := dshDefaultProvider(t.Context(), []string{"dsh"}, clock); err == nil {
 		t.Fatal("the injected dump failed, so the probe must report it")
 	}
-	if _, err := dshDefaultProvider([]string{"dsh"}, clock); err == nil {
+	if _, err := dshDefaultProvider(t.Context(), []string{"dsh"}, clock); err == nil {
 		t.Fatal("the injected dump still fails, so the probe must report it")
 	}
 	if probed != 1 {
@@ -3728,7 +3771,7 @@ func TestDshProbeMapIsBounded(t *testing.T) {
 	// it, and one more probe has to fit inside the cap too.
 	for i := range dshProbeMapMax + 2 {
 		base := []string{"dsh-" + strconv.Itoa(i)}
-		if _, err := dshDefaultProvider(base, nil); err != nil {
+		if _, err := dshDefaultProvider(t.Context(), base, nil); err != nil {
 			t.Fatal(err)
 		}
 		dshProbes.Lock()
@@ -3743,7 +3786,7 @@ func TestDshProbeMapIsBounded(t *testing.T) {
 		t.Fatalf("probed %d times, want one probe per launcher", probed)
 	}
 	// What the drop threw away is rebuilt on the next ask, not lost.
-	if p, err := dshDefaultProvider([]string{"dsh-0"}, nil); err != nil || p != "prov" {
+	if p, err := dshDefaultProvider(t.Context(), []string{"dsh-0"}, nil); err != nil || p != "prov" {
 		t.Fatalf("a dropped launcher was not re-probed: %q, %v", p, err)
 	}
 	if probed != dshProbeMapMax+3 {

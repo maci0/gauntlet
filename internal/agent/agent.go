@@ -754,20 +754,20 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 		}
 		cmd = append(slices.Clone(base), "--profile", "headless")
 		if spec.Model != "" {
-			provider, model := splitProvider(spec.Model)
-			if provider == "" {
+			// A provider id holds no slash and a model id may
+			// (openrouter/anthropic/opus), so the first one splits them.
+			provider, model, explicit := strings.Cut(spec.Model, "/")
+			if !explicit {
+				model = provider
 				// One probe keeps the provider and its failure together:
 				// re-invoking to recover a dropped error is only safe while
 				// the memo holds, and pairs two outcomes with one condition.
-				p, perr := dshDefaultProvider(base, opts.Now)
+				var perr error
+				provider, perr = dshDefaultProvider(opts.Context, base, opts.Now)
 				if perr != nil {
 					return nil, fmt.Errorf("cannot determine the dsh provider for model %q: %w; "+
 						"use dsh:<provider>/<model>", spec.Model, perr)
 				}
-				provider = p
-			}
-			if provider == "" {
-				return nil, fmt.Errorf("cannot determine the dsh provider for model %q; use dsh:<provider>/<model>", spec.Model)
 			}
 			patch, err := dshModelPatch(provider, model, opts.Now)
 			if err != nil {
@@ -942,14 +942,6 @@ func validateModel(model string) error {
 		return fmt.Errorf("invalid model %q: letters, digits, . _ / : @ # ! + - only", model)
 	}
 	return nil
-}
-
-func splitProvider(model string) (provider, name string) {
-	provider, name, ok := strings.CutLast(model, "/")
-	if !ok {
-		return "", model
-	}
-	return provider, name
 }
 
 // ParseBin parses a TOOL=PATH override into (tool, absolute executable).
