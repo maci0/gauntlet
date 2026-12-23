@@ -676,8 +676,10 @@ depends on the mode, and each is a real privilege transition:
   (`internal/runner/commit.go:289-408`) tells one agent to run `git commit` and never
   to push, for at most five minutes (`commitTimeout`,
   `internal/runner/commit.go:23-25`). The runner then strips AI attribution
-  trailers from that commit (`StripAITrailers`, `internal/gitx/trailers.go:127-163`)
-  and pushes itself under `--push`. Neither the strip nor a clean tracked-file
+  lines from that commit (`StripAITrailers`, `internal/gitx/trailers.go:127-163`)
+  and pushes itself under `--push`. A co-author goes by a listed tool's address,
+  never by a name a person can have, so an unlisted tool's line stays
+  (`aiTrailerRe`, `internal/gitx/trailers.go:15-39`). Neither the strip nor a clean tracked-file
   status inspects what was committed, and neither stops the agent from invoking
   git. Under `--yolo` a rejected push is recovered at the commit step and after
   each `--jobs` landing (`pushAfterCommit`, `internal/runner/commit.go:145-183`). A
