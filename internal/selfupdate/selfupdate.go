@@ -45,11 +45,10 @@ import (
 // --update-repo is omitted.
 const DefaultRepo = "maci0/gauntlet"
 
-// assetAttempts is how many times a release asset request is made before the
-// update gives up, and assetRetryBase the first wait between them. Three covers
-// the ordinary cases (a dial that raced a wake, a connection cut before it
-// answered) without turning a real outage into a long stall: the client
-// timeout already bounds each attempt.
+// assetAttempts bounds the tries of one release asset request and
+// assetRetryBase is the first wait between them. Three covers a dial that
+// raced a wake or a connection cut before it answered; the client timeout
+// bounds each attempt.
 const (
 	assetAttempts  = 3
 	assetRetryBase = 1 * time.Second
@@ -75,9 +74,8 @@ func validGitHubIdent(s string, maxLen int) bool {
 func githubPart(s string) bool { return validGitHubIdent(s, 100) }
 
 // ParseRepo accepts a GitHub owner/repo path, the form --update-repo takes.
-// Empty means DefaultRepo. A URL, a path with extra segments, or a name
-// outside GitHub's charset is refused here so Check never concatenates it
-// into the API path.
+// Empty means DefaultRepo. Anything else is refused here, so Check never
+// puts it into the API path.
 func ParseRepo(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -148,15 +146,14 @@ func (r *Release) Version() string {
 	return strings.TrimPrefix(r.TagName, "v")
 }
 
-// assetName is the binary this platform needs from a release. It must match
-// the asset name the Makefile's dist target writes, or self-update finds
-// nothing.
+// assetName is the binary this platform needs from a release, under the name
+// the Makefile's dist target writes.
 func assetName(version string) string {
 	return fmt.Sprintf("gauntlet_%s_%s_%s", version, runtime.GOOS, runtime.GOARCH)
 }
 
-// client is an atomic so tests can swap the transport while a request is in
-// flight on another goroutine; a plain var races that read against the swap.
+// client is atomic so a test can swap the transport while a request is in
+// flight on another goroutine.
 var client atomic.Pointer[http.Client]
 
 func init() {
@@ -176,8 +173,7 @@ func init() {
 }
 
 // Check queries the latest release. Callers keep it off the run's startup
-// path (the auto-updater waits autoUpdateDelay before its first check), so a
-// version check never stands between the user and the first review.
+// path (the auto-updater waits autoUpdateDelay first).
 func Check(ctx context.Context, repo string) (*Release, error) {
 	repo, err := ParseRepo(repo)
 	if err != nil {
@@ -258,19 +254,14 @@ func (r *Release) NewerThan(current string) bool {
 }
 
 // Apply downloads, verifies, and installs the release over the running
-// executable. It returns the path that was replaced.
+// executable, and returns the path that was replaced.
 //
-// The new binary is written next to the current one (same filesystem, so the
-// rename is atomic) and only renamed after its checksum matches. A failed
-// verification leaves the running binary untouched. The binary being replaced
-// is kept beside it under PreviousSuffix, with its SHA-256 beside that. The
-// rollback in docs/CLI.md checks the copy against that digest before renaming
-// it back.
-//
-// Installing a release that is already on disk is a no-op rather than a second
-// install: the rollback copy is the only state an update changes besides the
-// binary, and reinstalling would overwrite it with the release just installed,
-// leaving nothing to roll back to.
+// The new binary is written beside the current one, so the rename is atomic,
+// and renamed only once its checksum matches. The replaced binary is kept
+// under PreviousSuffix with its SHA-256 beside it; the rollback in
+// docs/CLI.md checks one against the other before renaming it back. A
+// release that is already installed changes nothing: installing it again
+// would overwrite the rollback copy with itself.
 func Apply(ctx context.Context, rel *Release) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -283,11 +274,10 @@ func Apply(ctx context.Context, rel *Release) (string, error) {
 	return applyTo(ctx, rel, self)
 }
 
-// withInstallLock holds an exclusive flock on a sibling lock file for fn, so
-// two updaters (goroutines of one process, or two processes sharing one
-// install directory) cannot interleave the check-then-copy-then-rename
-// sequence in applyTo: without it, a second installer can copy the first's
-// freshly renamed binary into the rollback copy, leaving no way back.
+// withInstallLock holds an exclusive flock on a sibling lock file for fn.
+// Two updaters, in one process or two, could otherwise interleave applyTo's
+// check, copy, and rename, and the second would keep the first's new binary
+// as the rollback copy.
 func withInstallLock(self string, fn func() error) (err error) {
 	lockPath := self + ".update.lock"
 	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
@@ -302,8 +292,7 @@ func withInstallLock(self string, fn func() error) (err error) {
 	return fn()
 }
 
-// applyTo is Apply with an explicit target, so the install path can be tested
-// without replacing the test binary.
+// applyTo is Apply with an explicit target, for tests.
 func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 	want := assetName(rel.Version())
 	var assetURL, sumsURL string
@@ -332,14 +321,9 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 	}
 
 	dir := filepath.Dir(self)
-	// The download runs unlocked: the bytes are staged in a private temp
-	// file, so concurrent installers cannot corrupt each other's staging.
-	// Only the check against the installed binary, the rollback copy, and
-	// the two renames need the lock, because that read-modify-write is what
-	// two installers used to interleave into a rollback copy of the new
-	// binary. NewTempFile sweeps first: a kill, an OOM, or a power cut
-	// skips every defer, so without it each interrupted download leaves up
-	// to maxAssetBytes beside the binary.
+	// The download needs no lock: it is staged in a private temp file.
+	// NewTempFile first sweeps what killed downloads left behind, up to
+	// maxAssetBytes each.
 	tmp, err := gauntlethome.NewTempFile(dir, ".gauntlet-update-", nil)
 	if err != nil {
 		return "", fmt.Errorf("cannot write next to %s: %w", self, err)
@@ -380,13 +364,8 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 		if err := os.Rename(tmpName, self); err != nil {
 			return fmt.Errorf("cannot replace %s: %w", self, err)
 		}
-		// The install is not finished until the directory records the rename.
-		// The new binary's bytes are synced and the rollback copy's name is
-		// recorded before this point, so a power cut between the rename and the
-		// record leaves the replaced binary in place, under a name an update has
-		// already reported replacing. The binary itself is in place either way,
-		// so the message names it rather than reading as an update that did not
-		// happen.
+		// The binary is in place even when the directory cannot record the
+		// rename, so the message says so.
 		if err := safefile.SyncDir(dir); err != nil {
 			return fmt.Errorf("%s is installed, but the rename cannot be recorded: %w", self, err)
 		}
@@ -398,19 +377,13 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 	return self, nil
 }
 
-// PreviousSuffix names the copy of the binary an update replaced, beside it in
-// the same directory. Renaming the new binary over the old one is the point of
-// an update, and it is also the one step here that cannot be undone, so the
-// replaced binary is kept: a rollback verifies it against the digest in
-// PreviousDigestSuffix, then renames it back, without a build or a download.
+// PreviousSuffix names the copy of the binary an update replaced, beside it
+// in the same directory: a rollback needs neither a build nor a download.
 const PreviousSuffix = ".previous"
 
 // keepPrevious copies self to self+PreviousSuffix, atomically, before the
-// rename that would destroy it.
-//
-// A copy that cannot be written aborts the update rather than proceeding: an
-// install with no way back is a worse outcome than an install that did not
-// happen, and the copy is cheap next to the download that precedes it.
+// rename that would destroy it. A copy that cannot be written aborts the
+// update: no install is better than one with no way back.
 func keepPrevious(self string) error {
 	prev := self + PreviousSuffix
 	fi, err := os.Stat(self)
@@ -431,9 +404,7 @@ func keepPrevious(self string) error {
 	}); err != nil {
 		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
 	}
-	// The digest is what makes the copy verifiable at rollback time, so it
-	// is written through the same atomic path and recorded the same way;
-	// a copy whose digest could not be recorded is still kept, but the
+	// A copy whose digest could not be recorded is still kept, but the
 	// rollback refuses it, which is the safe direction.
 	if err := gauntlethome.WriteStreamAtomic(dir, "."+filepath.Base(self)+PreviousDigestSuffix+"-", self+PreviousDigestSuffix, 0o644, func(w io.Writer) error {
 		_, err := io.WriteString(w, digest+"\n")
@@ -444,13 +415,12 @@ func keepPrevious(self string) error {
 	return nil
 }
 
-// PreviousDigestSuffix names the SHA-256 keepPrevious records beside the
-// rollback copy: the hex digest of the previous binary's bytes, one line.
+// PreviousDigestSuffix names the file with the hex SHA-256 of the rollback
+// copy, one line.
 const PreviousDigestSuffix = ".previous.sha256"
 
-// validateAssetURL ensures the URL points to an authorized GitHub release
-// host over HTTPS (or loopback in tests), preventing cleartext transfers or
-// downloading assets from untrusted third-party hosts.
+// validateAssetURL admits an authorized GitHub release host over HTTPS, or
+// loopback in tests, so no asset comes in cleartext or from a third party.
 func validateAssetURL(raw string) error {
 	u, err := url.ParseRequestURI(raw)
 	if err != nil {
@@ -469,13 +439,10 @@ func validateAssetURL(raw string) error {
 	return fmt.Errorf("untrusted asset URL %s: require https", raw)
 }
 
-// foldHost is the comparison form of an asset host: DNS names are
-// case-insensitive identities, and a trailing root dot names the same
-// host ("github.com." is "github.com"), so both spellings must meet the
-// allowlist in the same form the dialer resolves. Folding is ASCII-only
-// case folding plus the one trailing dot: a non-ASCII host is refused by
-// the exact-match allowlist either way (callers present the punycode
-// form), and folding it could equate names the resolver keeps apart.
+// foldHost is the form an asset host is compared in: DNS names ignore case
+// and one trailing dot. The folding is ASCII-only because Unicode lower case
+// maps other runes into the allowlist: "gİthub.com" would become
+// "github.com".
 func foldHost(host string) string {
 	host = strings.TrimSuffix(host, ".")
 	b := []byte(host)
@@ -504,11 +471,9 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// getAsset opens url for reading, retrying a connection that fails for a
-// transient reason. The retry covers the request up to the response headers
-// only: a body already partly written into a caller's file is never resumed,
-// because re-reading a fresh body would append a second copy of the asset
-// rather than replace the first.
+// getAsset opens url for reading and retries a transient failure up to the
+// response headers only: a second body would be appended to what the caller
+// already wrote.
 func getAsset(ctx context.Context, url string) (*http.Response, error) {
 	if err := validateAssetURL(url); err != nil {
 		return nil, err
@@ -542,17 +507,15 @@ func getAssetOnce(ctx context.Context, url string) (*http.Response, error) {
 	return resp, nil
 }
 
-// transient reports whether err is a network failure worth trying again. A
-// refused status, a rejected URL, and a cancelled context are answers the
-// server or the operator already gave, so repeating the request cannot change
-// them. Only the transport-level failures that a second attempt can clear
-// qualify: a dial or handshake that timed out, or a connection cut before it
-// answered.
+// transient reports whether err is a network failure a second attempt can
+// clear: a dial or handshake that timed out, or a connection cut before it
+// answered. A refused status, a rejected URL, and a cancelled context are
+// answers already given.
 func transient(err error) bool {
 	// The dialer's own timeout matches context.DeadlineExceeded, as does the
 	// client timeout that bounds a whole attempt. Only the dial is retried:
-	// the other already waited minutes. A caller whose own deadline ended the
-	// dial stops at the wait before the next attempt.
+	// the other already waited minutes. A caller whose own deadline ended
+	// the dial stops at the wait before the next attempt.
 	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" && op.Timeout() {
 		return true
 	}
@@ -562,16 +525,16 @@ func transient(err error) bool {
 	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
 		return true
 	}
-	// A peer that goes away before answering reads as a bare io.EOF when the
-	// connection was closed cleanly and as ErrUnexpectedEOF when it was cut.
+	// A peer that goes away before answering reads as io.EOF when it closed
+	// the connection cleanly and as ErrUnexpectedEOF when it was cut.
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.EPIPE)
 }
 
 // assetBackoff is the wait before the next asset attempt: doubling from
-// assetRetryBase, with up to half of it random so several installs retrying
-// after the same outage do not come back together.
+// assetRetryBase, up to half of it random so installs retrying after one
+// outage spread out.
 func assetBackoff(attempt int) time.Duration {
 	half := (assetRetryBase << attempt) / 2
 	return half + rand.N(half+1)
@@ -612,16 +575,15 @@ func download(ctx context.Context, url string, limit int64, w io.Writer) (string
 	return sum, nil
 }
 
-// hashCopy copies src to dst and returns the hex SHA-256 and the length of
-// what it copied.
+// hashCopy copies src to dst and returns the hex SHA-256 and length of what
+// it copied.
 func hashCopy(dst io.Writer, src io.Reader) (string, int64, error) {
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(dst, h), src)
 	return hex.EncodeToString(h.Sum(nil)), n, err
 }
 
-// fileSum is the hex SHA-256 of the bytes already installed at path, so a
-// repeated install of the same release can be recognized and skipped.
+// fileSum is the hex SHA-256 of the file at path.
 func fileSum(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -635,11 +597,9 @@ func fileSum(path string) (string, error) {
 	return sum, nil
 }
 
-// checksumFor finds one file's expected hash in a `sha256sum` style listing
-// ("<hex>  <name>", with an optional binary-mode asterisk). Only entries
-// whose hash is 64 hex digits count: anything else is not a digest, and a
-// mangled or misattributed entry must read as "no entry" rather than as an
-// expectation the downloaded bytes can never meet.
+// checksumFor finds one file's expected hash in a `sha256sum` listing
+// ("<hex>  <name>", with an optional binary-mode asterisk). An entry whose
+// hash is not 64 hex digits reads as no entry.
 func checksumFor(listing, name string) (string, bool) {
 	for line := range strings.SplitSeq(listing, "\n") {
 		f := strings.Fields(line)
@@ -650,10 +610,8 @@ func checksumFor(listing, name string) (string, bool) {
 	return "", false
 }
 
-// isHexDigest reports whether s is a SHA-256 digest exactly as sha256sum
-// writes it: 64 hex digits, nothing else. The length check is on bytes before
-// any case folding: ToLower can grow a multibyte rune, so folding first could
-// turn a 64-byte non-digest into something of some other length entirely.
+// isHexDigest reports whether s is a SHA-256 digest as sha256sum writes it:
+// 64 hex digits, nothing else.
 func isHexDigest(s string) bool {
 	if len(s) != sha256.Size*2 {
 		return false

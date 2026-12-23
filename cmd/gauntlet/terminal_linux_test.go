@@ -310,6 +310,31 @@ func TestDashboardWithoutItsTerminalEndsWithTheRun(t *testing.T) {
 	}
 }
 
+// A run whose journal could not be opened left nothing to replay.
+func TestDashboardOffersNoReplayWithoutAJournal(t *testing.T) {
+	f := newHeldRun(t)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "runs"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	term := newTerminal(t, answersDark)
+	cmd := childCLI(t, home, append(f.argv(), "--tui")...)
+	term.start(t, cmd)
+	waitForPid(t, f.pid)
+	term.press(t, "s")
+	waitFor(t, "an answer to the key", func() bool { return strings.Contains(term.output(), "FINISHING") })
+	if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitWithin(t, cmd, "its last review was released"); code != exitOK {
+		t.Errorf("exit code %d, want %d", code, exitOK)
+	}
+	waitFor(t, "the warning", func() bool { return strings.Contains(term.output(), "this run leaves no history") })
+	if out := term.output(); strings.Contains(out, "Replay it with") {
+		t.Errorf("the run named a replay it did not record:\n%q", out[strings.LastIndex(out, "\x1b[?1049l"):])
+	}
+}
+
 func TestSignalsCloseTheLauncher(t *testing.T) {
 	defaultHangup(t)
 	repo, _ := gitRepo(t, "package main\n")
