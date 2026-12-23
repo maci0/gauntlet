@@ -308,6 +308,10 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	pr, over := r.boundedLaunch(ctx, &lease, withACP(ctx,
 		r.baseProcOpts(spec.Tool, argv, wt.Dir, timeout, r.outputSink(review, spec.Label(), loopNo, laneIdx)),
 		spec, conflictPrompt, false, ""))
+	if err := wt.Repair(); err != nil {
+		note("Cannot repair the conflict checkout: %v", err)
+		return false
+	}
 	switch {
 	case over != "":
 		note("OVER BUDGET: conflict step for %s with %s %s, so its resolution cannot be trusted", review, spec.Label(), over)

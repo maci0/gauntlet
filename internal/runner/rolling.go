@@ -475,7 +475,6 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 			return setupFailed("Cannot prepare isolated workers: %v", err)
 		}
 	}
-	defer r.cleanWorktreeRoot()
 	base, err := r.repo.Tip(ctx, r.jobsBase(ctx))
 	if err != nil {
 		return setupFailed("Cannot read %s: %v", r.jobsBase(ctx), err)

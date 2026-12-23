@@ -61,7 +61,9 @@ func treeChanges(ctx context.Context, repo *gitx.Repo, dir string) (gitx.Changes
 }
 
 // errWorkKept is a review whose work stays on a branch for a human to land.
-var errWorkKept = errors.New("the agent committed or moved HEAD itself")
+var errWorkKept = errors.New("not landed")
+
+var errMovedHead = errors.New("the agent committed or moved HEAD itself")
 
 // commitReview records what a review left in its own checkout as one commit on
 // the checkout's base, and returns the commit's subject. changed is false when
@@ -83,14 +85,15 @@ func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result
 		// Unreadable is a branch the agent renamed or deleted.
 		ownTip, _ = r.repo.Tip(ctx, "refs/heads/"+own)
 	}
+	keptName := gitx.LaneBranch(tag+"-kept", gitx.BranchSlug(res.Review))
 	keep := tip != base || ownTip != "" && ownTip != base
 	if keep {
-		if err := wt.StartBranch(ctx, gitx.LaneBranch(tag+"-kept", gitx.BranchSlug(res.Review)), tip); err != nil {
-			return "", false, fmt.Errorf("%w, up to %s, and that could not be moved to another branch: %w", errWorkKept, tip, err)
+		if err := wt.KeepOn(ctx, keptName); err != nil {
+			return "", false, fmt.Errorf("%w, up to %s, which is %w and could not be moved to another branch: %w",
+				errMovedHead, tip, errWorkKept, err)
 		}
 	} else if branch != own {
-		// On the same commit, the edits come along to wt's own branch.
-		if err := wt.StartBranch(ctx, own, base); err != nil {
+		if err := wt.KeepOn(ctx, own); err != nil {
 			return "", false, err
 		}
 	}
@@ -101,11 +104,18 @@ func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result
 	}
 	subject = commitSubject(res.Subject, changes)
 	changed, err = wt.CommitAll(ctx, subject)
-	if !keep {
+	switch {
+	case err != nil && changed:
+		if !keep {
+			err = errors.Join(err, wt.RenameBranch(ctx, keptName))
+		}
+		return "", false, fmt.Errorf("%w; what could be committed is %w but kept on branch %s, to land it once checked: %s",
+			err, errWorkKept, wt.Branch, r.landingHint(wt.Branch, subject))
+	case !keep:
 		return subject, changed, err
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("%w, which is kept on branch %s without its uncommitted edits: %w", errWorkKept, wt.Branch, err)
+	case err != nil:
+		return "", false, fmt.Errorf("%w, which is %w but kept on branch %s without its uncommitted edits: %w",
+			errMovedHead, errWorkKept, wt.Branch, err)
 	}
 	kept := wt.Branch
 	switch ownTip {
@@ -121,8 +131,8 @@ func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result
 	if err != nil {
 		r.logReview(loopNo, laneIdx, res.Review, "Cannot clean up the %s branch: %v", res.Review, err)
 	}
-	return "", false, fmt.Errorf("%w, so its work is not landed but kept on branch %s; to land it once checked: %s",
-		errWorkKept, kept, r.landingHint(wt.Branch, subject))
+	return "", false, fmt.Errorf("%w, so its work is %w but kept on branch %s; to land it once checked: %s",
+		errMovedHead, errWorkKept, kept, r.landingHint(wt.Branch, subject))
 }
 
 // worktreeHEAD reads the commit and the branch wt's HEAD is on, "" when it is

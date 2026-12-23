@@ -86,6 +86,11 @@ func classifyNotRepo(err error) error {
 type Repo struct {
 	Dir string
 
+	// ceiling is set for a scratch checkout: the directory above which git
+	// must not look for the repository of one that has lost its .git, since
+	// the first it would find is the user's.
+	ceiling string
+
 	// wtMu serializes worktree bookkeeping. Git validates every registered
 	// worktree while adding or removing one, so two of those running at once
 	// can trip over each other's half-deleted metadata:
@@ -278,6 +283,9 @@ func (r *Repo) subRepo(dir string) *Repo {
 		// or a merge-back SHAs differently from the run that replayed it.
 		sub.Now = r.Now
 		sub.shared = r.guardOf(dir)
+		if root := r.worktreeRootDir(); filepath.Dir(dir) == root {
+			sub.ceiling = root
+		}
 	}
 	return sub
 }

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -439,8 +440,11 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	// into a rate, and a review that never reports usage sends nothing.
 	opts.Usage = func(u agent.Usage) { usage.report(u.Reported(), max(u.Thinking, 0)) }
 	opts.Envelope = func(u agent.Usage) { providerReading(u.Reported()) }
-	opts.Env = traceEnv
+	opts.Env = append(opts.Env, traceEnv...)
 	pr := r.runBilledProc(reviewCtx, spec, withACP(reviewCtx, opts, spec, text, resume, acpResume))
+	if err := wt.Repair(); err != nil {
+		r.logReview(loopNo, laneIdx, review, "Cannot repair the worktree after %s: %v", review, err)
+	}
 	tokens, thinking := usage.settle()
 	res.Elapsed = max(r.now().Sub(start), 0)
 	lease.elapsed = res.Elapsed
@@ -909,7 +913,13 @@ func (r *Runner) outputSink(review, agentLabel string, loopNo, laneIdx int) func
 }
 
 func (r *Runner) baseProcOpts(tool string, argv []string, dir string, timeout time.Duration, sink func(normalize.Line)) procOpts {
+	var env []string
+	if dir != r.cfg.Dir {
+		// Without the .git of its own checkout an agent would find the user's.
+		env = []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(dir)}
+	}
 	return procOpts{
+		Env:  env,
 		Tool: tool, NoSandbox: r.cfg.NoSandbox, SandboxWrite: r.cfg.SandboxWrite,
 		Argv: argv, Dir: dir, Timeout: timeout,
 		Raw: r.cfg.Raw, MaxLinesPerSec: outputRateLimit,

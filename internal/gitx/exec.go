@@ -131,6 +131,9 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 	cmd := exec.CommandContext(ctx, g, args...)
 	if r != nil {
 		cmd.Dir = r.Dir
+		if r.ceiling != "" {
+			extraEnv = append(slices.Clone(extraEnv), "GIT_CEILING_DIRECTORIES="+r.ceiling)
+		}
 	}
 	cmd.Stdin = stdin
 	// core.sshCommand is executed for every ssh fetch, ls-remote, and push,
@@ -174,11 +177,21 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 		// prints. RedactUserinfo only covers the scheme://user:pass@ spelling,
 		// so both passes run, which is what every other child-output-to-error
 		// path in the tree already does through runx.FirstLine.
-		if msg := runx.RedactSecrets(runx.RedactUserinfo(strings.TrimSpace(errBuf.String()))); msg != "" {
+		if msg := runx.RedactSecrets(runx.RedactUserinfo(oneLine(errBuf.String()))); msg != "" {
 			return out.Bytes(), fmt.Errorf("%w: %s", err, msg)
 		}
 	}
 	return out.Bytes(), err
+}
+
+// oneLine joins the lines git explains itself on, for an error that is logged
+// as one line. A line that ends in a colon introduces the next.
+func oneLine(s string) string {
+	lines := strings.FieldsFunc(s, func(c rune) bool { return c == '\n' || c == '\r' })
+	for i, line := range lines {
+		lines[i] = strings.TrimSpace(line)
+	}
+	return strings.ReplaceAll(strings.Join(lines, "; "), ":; ", ": ")
 }
 
 // gitOutputMax bounds stdout and stderr of one git command. Listings and

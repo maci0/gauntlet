@@ -1759,6 +1759,9 @@ echo "RESULT: changed=1"`)
 			gitOut(t, repo, "log", "--oneline", "--all"))
 	}
 	assertMerged(t, got, "main-line")
+	if _, err := os.Lstat(filepath.Join(repo, ".gauntlet")); !os.IsNotExist(err) {
+		t.Errorf("the scratch directory of the merge is left behind: %v", err)
+	}
 }
 
 // Untracked files do not block --merge-into. The merge is a scratch checkout

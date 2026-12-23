@@ -481,11 +481,7 @@ func mergeNarration(out []byte, cause error) string {
 			return line
 		}
 	}
-	why, rest, _ := strings.Cut(cause.Error(), "\n")
-	if strings.HasSuffix(why, ":") { // the files in the way follow, one a line
-		path, _, _ := strings.Cut(rest, "\n")
-		why += " " + strings.TrimSpace(path)
-	}
+	why, _, _ := strings.Cut(cause.Error(), "; ")
 	return runx.FirstLine(why)
 }
 
