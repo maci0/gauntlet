@@ -2408,6 +2408,69 @@ func TestLoadCustomFileReloadIsIdempotent(t *testing.T) {
 	}
 }
 
+// The web server revalidates agents.json while a run it started looks agents
+// up. Every version of the file defines aaa, so no lookup may miss it.
+func TestLoadCustomFileSwapHasNoGap(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	path := filepath.Join(t.TempDir(), "agents.json")
+	load := func(version int) {
+		t.Helper()
+		var b strings.Builder
+		b.WriteString(`{"aaa":{"argv":["aaa","{prompt}"]}`)
+		for i := range 50 {
+			fmt.Fprintf(&b, `,"filler%d":{"argv":["v%d","{prompt}"]}`, i, version)
+		}
+		b.WriteString("}")
+		if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := LoadCustomFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load(0)
+	stop := make(chan struct{})
+	misses := make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case <-stop:
+				misses <- n
+				return
+			default:
+				if _, ok := CustomDef("aaa"); !ok {
+					n++
+				}
+			}
+		}
+	}()
+	for version := range 20 {
+		load(version + 1)
+	}
+	close(stop)
+	if n := <-misses; n != 0 {
+		t.Fatalf("%d lookups missed an agent every version of the file defines", n)
+	}
+}
+
+// agents.json may not redefine a shipped name, and the refusal must not claim
+// that two identical spellings differ by case.
+func TestLoadCustomFileRefusesAShippedName(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	path := filepath.Join(t.TempDir(), "agents.json")
+	if err := os.WriteFile(path, []byte(`{"pi":{"argv":["my-pi","{prompt}"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := LoadCustomFile(path)
+	if err == nil || strings.Contains(err.Error(), "case") || !strings.Contains(err.Error(), "--agent-cmd") {
+		t.Fatalf("err = %v, want a refusal naming --agent-cmd", err)
+	}
+	if !Shipped("pi") {
+		t.Fatal("the refused file replaced the shipped definition")
+	}
+}
+
 func TestReplaceCustom(t *testing.T) {
 	t.Cleanup(resetCustom(t))
 	old := Custom{Argv: []string{"oldtool", "-p", "{prompt}"}, Stream: []string{"--old"}}
