@@ -8,50 +8,32 @@ import (
 	"testing"
 )
 
-// TestSandboxMemosBounded pins the per-checkout memo bounds: many trees
-// in one long-lived process must not grow commonDirCache or
-// sandboxRootsCache without limit. Past the cap each drops whole.
-func TestSandboxMemosBounded(t *testing.T) {
-	commonDirCache.Lock()
-	commonDirCache.m = map[string]string{}
-	commonDirCache.Unlock()
-	sandboxRootsCache.Lock()
-	sandboxRootsCache.m = map[string][]string{}
-	sandboxRootsCache.Unlock()
+// Many trees in one long-lived process must not grow the memo past its bound.
+func TestCommonDirMemoIsBounded(t *testing.T) {
+	full := map[string]string{}
+	for i := range commonDirsMax {
+		full[fmt.Sprintf("/checkout-%d", i)] = "/tmp"
+	}
+	commonDirs.Lock()
+	old := commonDirs.m
+	commonDirs.m = full
+	commonDirs.Unlock()
 	t.Cleanup(func() {
-		commonDirCache.Lock()
-		commonDirCache.m = map[string]string{}
-		commonDirCache.Unlock()
-		sandboxRootsCache.Lock()
-		sandboxRootsCache.m = map[string][]string{}
-		sandboxRootsCache.Unlock()
+		commonDirs.Lock()
+		commonDirs.m = old
+		commonDirs.Unlock()
 	})
-	for i := range sandboxMemoMax + 10 {
-		commonDirCache.Lock()
-		key := fmt.Sprintf("/common-%d", i)
-		if _, dup := commonDirCache.m[key]; !dup && len(commonDirCache.m) >= sandboxMemoMax {
-			clear(commonDirCache.m)
-		}
-		commonDirCache.m[key] = "/tmp"
-		commonDirCache.Unlock()
-		sandboxRootsCache.Lock()
-		rkey := fmt.Sprintf("/roots-%d", i)
-		if _, dup := sandboxRootsCache.m[rkey]; !dup && len(sandboxRootsCache.m) >= sandboxMemoMax {
-			clear(sandboxRootsCache.m)
-		}
-		sandboxRootsCache.m[rkey] = []string{"/tmp"}
-		sandboxRootsCache.Unlock()
+	repo := testRepo(t)
+	common, err := commonDirFor(repo)
+	if err != nil {
+		t.Fatal(err)
 	}
-	commonDirCache.Lock()
-	n := len(commonDirCache.m)
-	commonDirCache.Unlock()
-	if n > sandboxMemoMax {
-		t.Fatalf("commonDirCache grew to %d, cap is %d", n, sandboxMemoMax)
+	commonDirs.Lock()
+	defer commonDirs.Unlock()
+	if n := len(commonDirs.m); n > commonDirsMax {
+		t.Fatalf("the memo grew to %d entries, bound is %d", n, commonDirsMax)
 	}
-	sandboxRootsCache.Lock()
-	n = len(sandboxRootsCache.m)
-	sandboxRootsCache.Unlock()
-	if n > sandboxMemoMax {
-		t.Fatalf("sandboxRootsCache grew to %d, cap is %d", n, sandboxMemoMax)
+	if commonDirs.m[repo] != common {
+		t.Fatalf("the memo holds %q for the last checkout, want %q", commonDirs.m[repo], common)
 	}
 }

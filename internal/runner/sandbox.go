@@ -45,127 +45,35 @@ func sandboxLaunchArgv(roots []string, path string, agentArgs []string) ([]strin
 // either, so only a live scheduler's child proceeds.
 func sandboxLaunchExpected() bool { return sandboxParentIsSelf() }
 
-// commonDirCache memoizes Repo.CommonDir per checkout directory:
-// sandboxRoots runs on every agent launch and otherwise forked
-// `git rev-parse --git-common-dir` for the same linked worktree on every
-// attempt. The common dir of a checkout does not move during a run.
-type boundedMemo[K comparable, V any] struct {
+// commonDirs memoizes the git common directory of each checkout: it does not
+// move during a run, and finding it forks git on every launch.
+var commonDirs struct {
 	sync.Mutex
-	m map[K]V
+	m map[string]string
 }
 
-func (c *boundedMemo[K, V]) get(key K) (V, bool) {
-	c.Lock()
-	defer c.Unlock()
-	v, ok := c.m[key]
-	return v, ok
-}
-
-func (c *boundedMemo[K, V]) put(key K, val V, limit int) {
-	c.Lock()
-	if _, dup := c.m[key]; !dup && len(c.m) >= limit {
-		clear(c.m)
-	}
-	c.m[key] = val
-	c.Unlock()
-}
-
-var commonDirCache = boundedMemo[string, string]{m: map[string]string{}}
-
-// sandboxMemoMax bounds commonDirCache and sandboxRootsCache: the web
-// server is one long-lived process addressing many trees, and each new
-// checkout or launch input would otherwise add an entry for its life.
-// Past the cap the memo drops whole, the acpProbes rule; losing an entry
-// only costs one re-derivation.
-const sandboxMemoMax = 256
+// commonDirsMax bounds commonDirs, which drops whole when full: the web server
+// is one process addressing many trees.
+const commonDirsMax = 256
 
 func commonDirFor(cwd string) (string, error) {
-	if v, ok := commonDirCache.get(cwd); ok {
-		return v, nil
+	commonDirs.Lock()
+	common, ok := commonDirs.m[cwd]
+	commonDirs.Unlock()
+	if ok {
+		return common, nil
 	}
 	common, err := (&gitx.Repo{Dir: cwd}).CommonDir(context.Background())
 	if err != nil {
 		return "", err
 	}
-	commonDirCache.put(cwd, common, sandboxMemoMax)
+	commonDirs.Lock()
+	defer commonDirs.Unlock()
+	if commonDirs.m == nil || len(commonDirs.m) >= commonDirsMax {
+		commonDirs.m = map[string]string{}
+	}
+	commonDirs.m[cwd] = common
 	return common, nil
-}
-
-// sandboxRootsCache memoizes sandboxRoots per launch inputs. The roots a
-// launch gets are a pure function of the checkout, the tool, the user's
-// --sandbox-write list after ExpandPath (sandboxRoots expands each entry,
-// so the key must name the expanded form, or a $VAR/~ spelling caches
-// under a string a later derivation expands differently), and the
-// environment (HOME, TMPDIR, the opencode XDG and config variables):
-// none of those moves during a run, yet every agent
-// launch re-derives them, MkdirAll'ing each agent-state dir, EvalSymlinks'ing
-// every root, and sorting the list, before confinedCommand re-marshals the
-// identical slice to JSON. Retries of one review and lanes of one run share
-// the answer; a changed input keys a fresh derivation. The re-exec'd child
-// re-derives its own policy from the argv it was handed, so the cache lives
-// only in the launching process, which is the only place it is read. The
-// cached slice is never handed out: lanes run concurrently, and a caller
-// that appended to or sorted its slice would rewrite every other lane's
-// roots, so hits and stores both return a clone.
-var sandboxRootsCache = boundedMemo[string, []string]{m: map[string][]string{}}
-
-var sandboxKeyEnvVars = [...]string{
-	"HOME", "TMPDIR", "XDG_DATA_HOME", "XDG_STATE_HOME",
-	"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR",
-}
-
-func sandboxRootsKey(o procOpts) string {
-	var b strings.Builder
-	b.Grow(len(o.Dir) + len(o.Tool) + 64)
-	b.WriteString(o.Dir)
-	b.WriteByte(0)
-	b.WriteString(o.Tool)
-	for _, k := range sandboxKeyEnvVars {
-		b.WriteByte(0)
-		b.WriteString(os.Getenv(k))
-	}
-	for _, w := range o.SandboxWrite {
-		// Key on the expanded form sandboxRoots derives from: ExpandPath
-		// resolves $VAR and ~/ against the current environment, so the
-		// raw spelling would cache one derivation under a key a changed
-		// variable resolves elsewhere — and the expansion can fail
-		// (unset variable), which sandboxRoots returns as its own
-		// error; the key must not hide that behind a hit. An entry that
-		// fails to expand keys on its raw spelling with the error
-		// marker: the store below is never reached for it (sandboxRoots
-		// refuses first), so the marker only keeps two distinct
-		// failures from sharing an entry they never store.
-		expanded, err := gauntlethome.ExpandPath(w)
-		b.WriteByte(0)
-		if err != nil {
-			b.WriteString(w)
-			b.WriteString("\x00expand-error")
-			continue
-		}
-		b.WriteString(expanded)
-	}
-	return b.String()
-}
-
-func sandboxRootsCached(o procOpts) ([]string, error) {
-	// o.Dir reaches the derivation through filepath.Abs, so key on that
-	// form: a relative and an absolute spelling of one checkout share one
-	// entry instead of deriving twice.
-	absDir, err := filepath.Abs(o.Dir)
-	if err != nil {
-		return nil, err
-	}
-	o.Dir = absDir
-	key := sandboxRootsKey(o)
-	if v, ok := sandboxRootsCache.get(key); ok {
-		return slices.Clone(v), nil
-	}
-	roots, err := sandboxRoots(o)
-	if err != nil {
-		return nil, err
-	}
-	sandboxRootsCache.put(key, slices.Clone(roots), sandboxMemoMax)
-	return roots, nil
 }
 
 // sandboxStateDirs is each tool's writable state under HOME. Package state,
@@ -249,7 +157,7 @@ func sandboxCommand(cmd *exec.Cmd, o procOpts) (*exec.Cmd, error) {
 	if cmd.Err != nil {
 		return nil, cmd.Err
 	}
-	roots, err := sandboxRootsCached(o)
+	roots, err := sandboxRoots(o)
 	if err != nil {
 		return nil, err
 	}
@@ -264,36 +172,15 @@ func sandboxCommand(cmd *exec.Cmd, o procOpts) (*exec.Cmd, error) {
 	return confinedCommand(cmd, roots, path)
 }
 
+// sandboxRoots lists the directories a launch may write, resolved and sorted.
+// It creates the agent's own state directories and refuses the launch over any
+// other root that is missing.
 func sandboxRoots(o procOpts) ([]string, error) {
 	cwd, err := filepath.Abs(o.Dir)
 	if err != nil {
 		return nil, err
 	}
-	// os.TempDir, not a hardcoded /tmp: it is the platform's own answer
-	// (TMPDIR when that is absolute, /tmp otherwise) rather than an
-	// assumption that one directory exists. The earlier literal also named
-	// the wrong place on macOS, where /tmp is a symlink to the shared
-	// /private/tmp while every process's own temporary directory is the
-	// per-user TMPDIR, so the grant was broader than the run needed. When
-	// the resolved directory is absent the grant is skipped rather than
-	// fatal: a root that is not there is not a write an agent can make, and
-	// refusing the launch over it would strand a run on a host configured
-	// without a system temp directory.
 	roots := []string{cwd}
-	// optional marks, per root, one that is dropped rather than fatal when it
-	// does not resolve. It is a parallel slice rather than a count of
-	// leading entries: the temp roots are optional even when the git metadata
-	// root sits between them, with every agent-state and --sandbox-write root
-	// after them, and a count would silently widen into those the moment a
-	// second optional root joined the list.
-	optional := []bool{false}
-	addRoot := func(path string, opt bool) {
-		roots = append(roots, path)
-		optional = append(optional, opt)
-	}
-	if tmp := os.TempDir(); tmp != "" && filepath.IsAbs(tmp) {
-		addRoot(tmp, true)
-	}
 	// A linked checkout's objects and refs live outside its writable worktree.
 	// Only conventional .git metadata is granted automatically, never an
 	// arbitrary directory named by a repository-controlled gitdir file.
@@ -303,75 +190,47 @@ func sandboxRoots(o procOpts) ([]string, error) {
 			return nil, fmt.Errorf("sandbox git metadata: %w", err)
 		}
 		if filepath.Base(common) == ".git" {
-			addRoot(common, false)
+			roots = append(roots, common)
 		}
-	}
-	// TMPDIR is named here as well as through os.TempDir() above, because on
-	// a platform whose own temp lookup ignores it this is still the one the
-	// operator set. When os.TempDir() did return the same absolute TMPDIR the
-	// two name the same root, and the sort and compact below collapse them.
-	// Classified optional for the same reason the platform root is: when the
-	// path is absent this grant is dropped rather than fatal, so one missing
-	// directory costs the run that grant instead of refusing the launch, which
-	// is what the second copy of it used to do.
-	if tmp := os.Getenv("TMPDIR"); filepath.IsAbs(tmp) {
-		addRoot(tmp, true)
-	}
-	addStateDir := func(root string) error {
-		if err := os.MkdirAll(root, 0700); err != nil {
-			return fmt.Errorf("sandbox state directory: %w", err)
-		}
-		addRoot(root, false)
-		return nil
 	}
 	// Agent-owned state is writable; the rest of HOME remains read-only. Custom
-	// agents and nonstandard state/cache locations use --sandbox-write.
+	// agents and nonstandard state/cache locations use --sandbox-write. Only an
+	// absolute base counts: a relative one would put the directory inside the
+	// reviewed tree.
+	var state []string
 	home, _ := os.UserHomeDir()
 	if filepath.IsAbs(home) {
 		for _, name := range sandboxStateDirs[o.Tool] {
-			if err := addStateDir(filepath.Join(home, name)); err != nil {
-				return nil, err
-			}
+			state = append(state, filepath.Join(home, name))
 		}
 	}
 	if o.Tool == "opencode" {
 		for _, key := range []string{"XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
 			if base := os.Getenv(key); filepath.IsAbs(base) {
-				if err := addStateDir(filepath.Join(base, "opencode")); err != nil {
-					return nil, err
-				}
+				state = append(state, filepath.Join(base, "opencode"))
 			}
 		}
+		// The config directory is prepared but not granted.
 		config := os.Getenv("OPENCODE_CONFIG_DIR")
 		if !filepath.IsAbs(config) {
-			// Only an absolute OPENCODE_CONFIG_DIR counts, as for the data,
-			// state, cache, and config bases: a relative value would make
-			// MkdirAll below create it inside the reviewed tree. Falling
-			// through to the XDG/HOME default keeps the directory prepared
-			// without writing into the tree under review.
-			config = ""
-		}
-		if config == "" {
-			// Only an absolute XDG_CONFIG_HOME counts, as for the data,
-			// state, and cache bases above: the XDG spec ignores a relative
-			// value, and honouring one here made MkdirAll below create
-			// <cwd>/relative/opencode inside the reviewed tree. Falling
-			// back to ~/.config keeps the directory prepared without
-			// writing into the tree under review.
 			base := os.Getenv("XDG_CONFIG_HOME")
-			if !filepath.IsAbs(base) && filepath.IsAbs(home) {
+			if !filepath.IsAbs(base) {
 				base = filepath.Join(home, ".config")
 			}
-			if filepath.IsAbs(base) {
-				config = filepath.Join(base, "opencode")
-			}
+			config = filepath.Join(base, "opencode")
 		}
-		if config != "" {
+		if filepath.IsAbs(config) {
 			if err := os.MkdirAll(config, 0700); err != nil {
 				return nil, fmt.Errorf("sandbox config directory: %w", err)
 			}
 		}
 	}
+	for _, dir := range state {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, fmt.Errorf("sandbox state directory: %w", err)
+		}
+	}
+	roots = append(roots, state...)
 	for _, raw := range o.SandboxWrite {
 		root, err := gauntlethome.ExpandPath(raw)
 		if err != nil {
@@ -380,21 +239,22 @@ func sandboxRoots(o procOpts) ([]string, error) {
 		if !filepath.IsAbs(root) {
 			root = filepath.Join(cwd, root)
 		}
-		addRoot(root, false)
+		roots = append(roots, root)
 	}
-	kept := roots[:0]
 	for i, root := range roots {
-		real, err := resolveWritableDir(root)
-		if err != nil {
-			if optional[i] {
-				continue
-			}
+		if roots[i], err = resolveWritableDir(root); err != nil {
 			return nil, err
 		}
-		kept = append(kept, real)
 	}
-	slices.Sort(kept)
-	return slices.Compact(kept), nil
+	// os.TempDir is TMPDIR when that is set. A temporary directory that is not
+	// there costs the launch its grant and nothing else.
+	if tmp := os.TempDir(); filepath.IsAbs(tmp) {
+		if real, err := resolveWritableDir(tmp); err == nil {
+			roots = append(roots, real)
+		}
+	}
+	slices.Sort(roots)
+	return slices.Compact(roots), nil
 }
 
 func resolveWritableDir(root string) (string, error) {
