@@ -22,8 +22,8 @@ import (
 
 // Module is one third-party module a binary links, as recorded in its build
 // info. Sum is the go.sum hash of the module zip, empty when the build
-// recorded none. License is the SPDX identifier of the module's grant, empty
-// when no license was resolved for it.
+// recorded none. License is the SPDX identifier of the module's grant, several
+// joined with licenseSep, empty when no license was resolved for it.
 type Module struct {
 	Path    string
 	Version string
@@ -63,8 +63,8 @@ type Component struct {
 }
 
 // LicenseChoice is the CycloneDX wrapper around one license entry. The
-// licenses field is a list because a component may be offered under more than
-// one grant, and a single-element list is how CycloneDX 1.5 spells one.
+// licenses field is a list because a component may carry more than one grant,
+// and a single-element list is how CycloneDX 1.5 spells one.
 type LicenseChoice struct {
 	License License `json:"license"`
 }
@@ -212,7 +212,9 @@ func New(name, modulePath, version string, mods []Module) *Document {
 			c.Properties = []Property{{Name: sumProperty, Value: m.Sum}}
 		}
 		if m.License != "" {
-			c.Licenses = []LicenseChoice{{License: License{ID: m.License}}}
+			for id := range strings.SplitSeq(m.License, licenseSep) {
+				c.Licenses = append(c.Licenses, LicenseChoice{License: License{ID: id}})
+			}
 		}
 		components = append(components, c)
 	}

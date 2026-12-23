@@ -81,7 +81,11 @@ const goListMaxBytes = 8 << 20
 // this can classify.
 const licenseFileMax = 1 << 20
 
-// ResolveLicenses returns mods with License set to the SPDX identifier of
+// licenseSep joins the identifiers of a module that carries several grants, the
+// way an SPDX expression does.
+const licenseSep = " AND "
+
+// ResolveLicenses returns mods with License set to the SPDX identifiers of
 // each module's grant, read from the LICENSE file in the module directory the
 // toolchain reports. A module whose grant is missing, or is not one of the
 // identifiers in spdxID, comes back with License empty: the inventory then
@@ -204,33 +208,37 @@ func readLicenseFile(dir string) string {
 	return ""
 }
 
-// spdxID names the license a grant text is, as the SPDX identifier a scanner
-// resolves it by. The markers are the clauses that identify the license
-// rather than a project name in the header: a module that rewords its
-// copyright line still resolves, and one whose text this table does not
-// recognize returns "", which the inventory records as no license rather than
-// as the nearest identifier it could think of.
+// spdxID names every license a grant text carries, as SPDX identifiers joined
+// with " AND ": a module that vendors code under other terms states them all
+// in one file, and which part a binary links is not known here. The markers
+// are the clauses that identify a license, not a name in the header, so a
+// reworded copyright line still resolves. A text with none of them returns "",
+// which the inventory records as no license, not as the nearest one.
 func spdxID(body string) string {
-	switch {
-	case strings.Contains(body, "Apache License") && strings.Contains(body, "Version 2.0"):
-		return "Apache-2.0"
-	case strings.Contains(body, "MIT License"),
-		strings.Contains(body, "Permission is hereby granted") && strings.Contains(body, "without restriction"):
-		return "MIT"
-	case strings.Contains(body, "Redistribution and use in source and binary forms"):
+	var ids []string
+	if strings.Contains(body, "Apache License") && strings.Contains(body, "Version 2.0") {
+		ids = append(ids, "Apache-2.0")
+	}
+	if strings.Contains(body, "Redistribution and use in source and binary forms") {
 		if nonEndorsement(body) {
-			return "BSD-3-Clause"
+			ids = append(ids, "BSD-3-Clause")
+		} else {
+			ids = append(ids, "BSD-2-Clause")
 		}
-		return "BSD-2-Clause"
-	case strings.Contains(body, "Permission to use, copy, modify, and/or distribute this software for any purpose"):
+	}
+	if strings.Contains(body, "Permission to use, copy, modify, and/or distribute this software for any purpose") {
 		// The ISC text is the 0BSD text plus the notice-retention clause.
 		if strings.Contains(body, "provided that the above copyright notice") {
-			return "ISC"
+			ids = append(ids, "ISC")
+		} else {
+			ids = append(ids, "0BSD")
 		}
-		return "0BSD"
-	default:
-		return ""
 	}
+	if strings.Contains(body, "MIT License") ||
+		strings.Contains(body, "Permission is hereby granted") && strings.Contains(body, "without restriction") {
+		ids = append(ids, "MIT")
+	}
+	return strings.Join(ids, licenseSep)
 }
 
 // nonEndorsement reports the third BSD condition, the one that separates

@@ -41,6 +41,8 @@ func TestSPDXIDNamesTheGrant(t *testing.T) {
 		{"0bsd", zeroBSD, "0BSD"},
 		{"unknown", "This software is provided as-is, and the author makes no promises about it.\n", ""},
 		{"empty", "", ""},
+		{"three grants in one file", bsd3 + "\nFiles: http/*\n\nApache License\nVersion 2.0, January 2004\n\nFiles: hash/*\n\n" + mit, "Apache-2.0 AND BSD-3-Clause AND MIT"},
+		{"isc beside bsd2", isc + bsd2, "BSD-2-Clause AND ISC"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := spdxID(tc.body); got != tc.want {
@@ -57,6 +59,7 @@ func TestDocumentOmitsAnUnresolvedLicense(t *testing.T) {
 	doc := New("gauntlet", "github.com/maci0/gauntlet", "1.2.3", []Module{
 		{Path: "github.com/rivo/uniseg", Version: "v0.4.7", License: "MIT"},
 		{Path: "github.com/only-owner/thing", Version: "v1.0.0"},
+		{Path: "github.com/klauspost/compress", Version: "v1.20.5", License: "BSD-3-Clause AND MIT"},
 	})
 	// New sorts by PURL, so look components up by name rather than index.
 	byName := make(map[string]Component)
@@ -68,6 +71,11 @@ func TestDocumentOmitsAnUnresolvedLicense(t *testing.T) {
 	}
 	if c := byName["thing"]; c.Licenses != nil {
 		t.Errorf("an unresolved license is %+v; the component must claim none", c.Licenses)
+	}
+	// CycloneDX takes one identifier per entry.
+	want := []LicenseChoice{{License: License{ID: "BSD-3-Clause"}}, {License: License{ID: "MIT"}}}
+	if c := byName["compress"]; !slices.Equal(c.Licenses, want) {
+		t.Errorf("a module with two grants lists %+v, want %+v", c.Licenses, want)
 	}
 }
 
