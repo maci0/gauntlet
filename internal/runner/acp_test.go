@@ -1585,9 +1585,9 @@ func TestACPProbesAcceptHelpOnStderr(t *testing.T) {
 	}
 }
 
-// A stopped review waited out the dsh provider probe, which has two minutes.
-// Where another test's answer for "dsh" is already kept, the ACP help probe
-// after it is the one stopped.
+// A stopped review waited out the dsh provider probe, which has two minutes. An
+// answer is kept for the life of the process, so the launch that gets one is
+// here too, after the stopped one.
 func TestStopEndsTheDshProviderProbe(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "started")
 	bin := fakeAgent(t, t.TempDir(), "dsh", ": > '"+started+"'\nexec sleep 30")
@@ -1612,6 +1612,19 @@ func TestStopEndsTheDshProviderProbe(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the probe outlived the review")
+	}
+
+	bin = fakeAgent(t, t.TempDir(), "dsh", `
+if [ "$3" = --dump-config ]; then
+  printf '%s\n' '- id: agent-default-model' '  provider: configured'
+else
+  echo 'Agent Client Protocol'
+fi
+`)
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	got := withACP(t.Context(), procOpts{Argv: []string{"dsh", "--profile", "headless", "P"}, Dir: t.TempDir()}, agent.Spec{Tool: "dsh", Model: "model"}, "P", false, "")
+	if got.ACPPrompt == nil || got.ACPModel != `["configured","model"]` {
+		t.Fatalf("dsh ACP did not reuse the headless provider: %+v", got)
 	}
 }
 
@@ -1842,20 +1855,10 @@ func TestWithACP(t *testing.T) {
 	if got.ACPPrompt != nil {
 		t.Fatal("selected Grok ACP without local-only support")
 	}
-	dsh := fakeAgent(t, t.TempDir(), "dsh", `
-if [ "$3" = --dump-config ]; then
-  printf '%s\n' '- id: agent-default-model' '  provider: configured'
-else
-  echo 'Agent Client Protocol'
-fi
-`)
+	dsh := fakeAgent(t, t.TempDir(), "dsh", `echo 'Agent Client Protocol'`)
 	t.Setenv("PATH", filepath.Dir(dsh)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	got = withACP(context.Background(), procOpts{Argv: []string{"dsh", "--profile", "headless", "P"}, Dir: t.TempDir()}, agent.Spec{Tool: "dsh", Model: "provider/model"}, "P", false, "")
 	if strings.Join(got.Argv, " ") != "dsh --profile acp" || got.ACPModel != `["provider","model"]` {
 		t.Errorf("dsh ACP options = %+v", got)
-	}
-	got = withACP(context.Background(), procOpts{Argv: []string{"dsh", "--profile", "headless", "P"}, Dir: t.TempDir()}, agent.Spec{Tool: "dsh", Model: "model"}, "P", false, "")
-	if got.ACPPrompt == nil || got.ACPModel != `["configured","model"]` {
-		t.Fatalf("dsh ACP did not reuse the headless provider: %+v", got)
 	}
 }
