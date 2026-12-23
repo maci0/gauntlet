@@ -105,7 +105,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A stacked run no longer publishes commits an agent made before an earlier run
   was killed. They are kept on a `gauntlet/` branch the log names.
 - The commit step no longer rewrites the last commit of a branch its agent
-  switched to, or a commit the remote already holds. A commit step that ends
+  switched to, or a commit the remote or the user made. A commit step that ends
   on another branch than it started on fails and names both.
 - Tokens spent by the suggest step, the commit before a `--jobs` run, and a
   finished directory stay in the budget across a reload and `gauntlet resume`.
