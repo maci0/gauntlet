@@ -19,102 +19,65 @@ import (
 // usageFound reports whether any counter was found.
 func usageFound(u Usage) bool { return u.Output > 0 || u.Total > 0 || u.Thinking > 0 }
 
-// TestLowerKeyMatchesToLower pins the optimized fold against the
-// strings.ToLower it replaced, on the shapes that fold differently:
-// already-lowercase (no allocation, same string), ASCII uppercase, and a
-// mixed uppercase-then-non-ASCII key, where an ASCII-only copy would
-// leave the non-ASCII byte unfolded ("AÄ" must become "aä", and the
-// Kelvin sign "AK" must become "ak"). A fold that disagrees changes
-// which keys and block types Parse recognizes.
-func TestLowerKeyMatchesToLower(t *testing.T) {
-	for _, in := range []string{"", "text", "TEXT", "Output_Tokens", "AÄ", "AK", "ÄA", "outputÄ", "İ", "K", "already-lower_123", "Text", "aB_cD", "ABC123", "_x", "\x00A", "caf\xc3\xa9", "K", "ı", "ΣΣ", "Ǆ", "ǅ", "ﬀ", "AﬀB", "\xffA", "A\xff", "\xc3A"} {
-		if got, want := lowerKey(in), strings.ToLower(in); got != want {
-			t.Errorf("lowerKey(%q) = %q, want %q (strings.ToLower)", in, got, want)
+// The decoded value decides what a record is, in any case and under Unicode
+// folding: the Kelvin sign and the dotted capital I lower to an ASCII letter,
+// and the long s folds to one. Missing a tool record would show file contents
+// as the model's words, and missing a reasoning one would mix the lanes.
+func TestRecordKindsMatchUnderUnicodeFolding(t *testing.T) {
+	status, text, thinking := Event{}, Event{Text: "x"}, Event{Thinking: "x"}
+	for _, c := range []struct {
+		record string
+		want   Event
+	}{
+		{`"role":"tool"`, status}, {`"role":"USER"`, status}, {`"role":"u\u017fer"`, status},
+		{`"role":"assistant"`, text}, {`"role":"t\u03a9ol"`, text},
+		{`"type":"User"`, status}, {`"type":"TOOL_USE"`, status}, {`"type":"tool_re\u017fult"`, status},
+		{`"type":"tool.updated"`, status}, {`"type":"\u017fE\u017fSION.UPDATED"`, status},
+		{`"type":"model.streaming"`, text}, {`"type":"tool"`, text}, {`"type":"\u0130ser"`, text},
+		{`"kind":"tool_"`, status}, {`"kind":"TOOL_\u212aALL"`, status}, {`"kind":"tool"`, text}, {`"kind":"_tool_"`, text},
+		{`"kind":"xThinkingy"`, thinking}, {`"type":"rea\u017foning"`, thinking}, {`"type":"TH\u0130N\u212aING"`, thinking},
+		{`"type":"think"`, text},
+		{`"kind":"TEXT_DELTA"`, Event{Text: "x", Fragment: true}}, {`"kind":"_delta"`, Event{Text: "x", Fragment: true}},
+		{`"kind":"text_delt\u00c4"`, text}, {`"kind":"delta"`, text},
+		{`"kind":"reasoning_delta"`, Event{Thinking: "x", FragmentThinking: true}},
+	} {
+		line := `{"text":"x",` + c.record + `}`
+		if ev, ok := Parse([]byte(line)); !ok || ev != c.want {
+			t.Errorf("Parse(%s) = %+v, %v; want %+v, true", line, ev, ok, c.want)
 		}
 	}
 }
 
-// extractObject classifies type/kind/role on lowerKey output:
-// containsThinkingWord for reasoning streams, the "_delta" suffix for
-// fragments, the "tool_" prefix for status records. A broken fold or
-// test would read a non-ASCII "_delta" kind wrong, file a "tool_..."
-// record as text, or misfile reasoning deltas as visible output.
-func TestFoldHelpersMatchUnicodeFold(t *testing.T) {
-	for _, c := range []struct {
-		in   string
-		want bool
-	}{
-		{"thinking", true}, {"THINKING", true}, {"xThinkingy", true},
-		{"reasoning_delta", true}, {"REASONING", true}, {"think", false}, {"", false},
-		// İ lowercases to i under strings.ToLower, so the shipped
-		// composition still counts these as thinking.
-		{"THİNKİNG", true}, {"thİnkİng", true}, {"reasonİng", true},
-	} {
-		if got := containsThinkingWord(lowerKey(c.in)); got != c.want {
-			t.Errorf("containsThinkingWord(lowerKey(%q)) = %v, want %v", c.in, got, c.want)
+// Two names in one slot would lose the first, and an entry nobody uses is a
+// name the reference does not know.
+func TestClassifyKeyFindsEveryName(t *testing.T) {
+	seen := 0
+	for _, k := range keyTable {
+		if k.name != "" {
+			seen++
+			if k.kind != referenceKeys[k.name] {
+				t.Errorf("key %q has kind %d, want %d", k.name, k.kind, referenceKeys[k.name])
+			}
 		}
 	}
-	for _, c := range []struct {
-		s, suffix string
-		want      bool
-	}{
-		{"text_delta", "_delta", true}, {"TEXT_DELTA", "_delta", true},
-		{"delta", "_delta", false}, {"", "_delta", false},
-		{"text_deltÄ", "_delta", false}, {"TEXT_ΔELTA", "_delta", false},
-	} {
-		if got := strings.HasSuffix(lowerKey(c.s), c.suffix); got != c.want {
-			t.Errorf("HasSuffix(lowerKey(%q), %q) = %v, want %v", c.s, c.suffix, got, c.want)
+	if seen != len(referenceKeys) {
+		t.Errorf("%d keys in the table, want %d", seen, len(referenceKeys))
+	}
+	classify := func(key string) keyKind {
+		s := jsonScanner{b: []byte(key)}
+		return s.classify(span{end: len(key)})
+	}
+	for name, kind := range referenceKeys {
+		title := strings.ToUpper(name[:1]) + name[1:]
+		for _, key := range []string{name, strings.ToUpper(name), title} {
+			if got := classify(key); got != kind {
+				t.Errorf("classify(%q) = %d, want %d", key, got, kind)
+			}
 		}
-	}
-	for _, c := range []struct {
-		s, prefix string
-		want      bool
-	}{
-		{"tool_call", "tool_", true}, {"TOOL_CALL", "tool_", true},
-		{"tool", "tool_", false}, {"", "tool_", false},
-		{"tool_K", "tool_", true}, {"tΩol_x", "tool_", false},
-	} {
-		if got := strings.HasPrefix(lowerKey(c.s), c.prefix); got != c.want {
-			t.Errorf("HasPrefix(lowerKey(%q), %q) = %v, want %v", c.s, c.prefix, got, c.want)
-		}
-	}
-}
-
-// TestLoweredStatusMatchesStdlibGate pins loweredStatus, the shipped
-// status gate extractObject runs on lowerKey-folded role/type/kind, to
-// the EqualFold/HasPrefix form it replaced. The test above pins the
-// reasoning/fragment classification on raw values; this gate itself was pinned
-// only through isStatusRecord, which the shipped gate calls only off
-// its ASCII arm. The non-ASCII shapes below (Kelvin sign, long s,
-// dotted I) are where plain == and EqualFold part, so a broken ASCII
-// arm would file tool/user traffic as assistant text, or drop a whole
-// record's usage, while every isStatusRecord pin still passed.
-func TestLoweredStatusMatchesStdlibGate(t *testing.T) {
-	ref := func(role, typ, kind string) bool {
-		lower := func(s string) string { return strings.ToLower(s) }
-		return strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") ||
-			strings.EqualFold(typ, "user") || strings.EqualFold(typ, "tool_use") ||
-			strings.EqualFold(typ, "tool_result") ||
-			strings.HasPrefix(lower(kind), "tool_") ||
-			strings.EqualFold(typ, "tool.updated") || strings.EqualFold(typ, "session.updated")
-	}
-	for _, c := range []struct{ role, typ, kind string }{
-		{"", "", ""},
-		{"tool", "", ""}, {"TOOL", "", ""}, {"user", "", ""}, {"USER", "", ""},
-		{"", "user", ""}, {"", "USER", ""}, {"", "tool_use", ""}, {"", "TOOL_USE", ""},
-		{"", "tool_result", ""}, {"", "TOOL_RESULT", ""},
-		{"", "tool.updated", ""}, {"", "TOOL.UPDATED", ""},
-		{"", "session.updated", ""}, {"", "SESSION.UPDATED", ""},
-		{"", "", "tool_call"}, {"", "", "TOOL_CALL"}, {"", "", "tool_input_delta"},
-		{"", "assistant", ""}, {"assistant", "assistant", "text_delta"},
-		{"", "tool.updated", "anything"}, {"user", "assistant", "text_delta"},
-		{"", "tool_ſse", ""}, {"", "TOOL_UK", ""}, {"", "ſession.updated", ""},
-		{"tΩol", "", ""}, {"", "tool_Kesult", ""}, {"", "İser", ""},
-		{"", "", "tool_Kall"}, {"", "", "TOOL_KALL"},
-	} {
-		role, typ, kind := lowerKey(c.role), lowerKey(c.typ), lowerKey(c.kind)
-		if got, want := loweredStatus(role, typ, kind), ref(role, typ, kind); got != want {
-			t.Errorf("loweredStatus(%q,%q,%q) = %v, want %v", role, typ, kind, got, want)
+		for _, near := range []string{name[1:], name + "s", strings.ReplaceAll(name, "_", "\x7f")} {
+			if got := classify(near); got != referenceKeys[near] {
+				t.Errorf("classify(%q) = %d, want %d", near, got, referenceKeys[near])
+			}
 		}
 	}
 }
@@ -421,48 +384,24 @@ func TestAbsurdCountersReportNothing(t *testing.T) {
 	}
 }
 
-func TestFloatCountersAreIntegersInRange(t *testing.T) {
-	// Parse's path: encoding/json yields float64.
-	// pow31 is 2^31 as a value, so converting it to int on a 32-bit target
-	// is a value conversion the compiler accepts (see plausibleMax).
-	var pow31 int64 = int64(1) << 31
-	for _, c := range []struct {
-		in   float64
-		want int
-		ok   bool
-	}{
-		{120, 120, true},
-		{1e6, 1_000_000, true},
-		// 1<<40 itself only fits where int reaches it; on a 32-bit target
-		// the cap is MaxInt and the figure is refused as out of range.
-		{float64(maxPlausible), func() int {
-			if maxInt64 >= maxPlausible {
-				return plausibleMax()
-			}
+func TestCountersAreIntegersInRange(t *testing.T) {
+	// The cap and 2^31 fit an int only where it is wider than 32 bits; elsewhere
+	// they are out of range and read as nothing.
+	wide := func(n int64) int {
+		if int64(int(n)) != n {
 			return 0
-		}(), maxInt64 >= maxPlausible},
-		// 2^31 fits int only where int is wider than 32 bits; where it is
-		// 32 bits the value is past MaxInt and refused, so want is 0 there.
-		{float64(pow31), func() int {
-			if maxInt64 >= pow31 {
-				return int(pow31)
-			}
-			return 0
-		}(), maxInt64 >= pow31},
-		{0, 0, false},
-		{-5, 0, false},
-		{1.5, 0, false},
-		{1.9, 0, false},
-		{math.NaN(), 0, false},
-		{math.Inf(1), 0, false},
-		{math.Inf(-1), 0, false},
-		{1e30, 0, false},
-		{1<<40 + 1, 0, false},
-		{1 << 62, 0, false},
+		}
+		return int(n)
+	}
+	for in, want := range map[string]int{
+		"1": 1, "120": 120, "1e6": 1_000_000, "1.20e2": 120, "2.0": 2,
+		"1099511627776": wide(1 << 40), "2147483648": wide(1 << 31), "2147483647": math.MaxInt32,
+		"10000000000000000000e-10": 1_000_000_000,
+		"0":                        0, "-0": 0, "-5": 0, "1.5": 0, "1.9": 0, "0.5": 0, "1e30": 0, "1e999": 0,
+		"1099511627777": 0, "4611686018427387904": 0, "99999999999999999999999999": 0,
 	} {
-		got, ok := asInt(c.in)
-		if ok != c.ok || got != c.want {
-			t.Errorf("asInt(%v) = %d, %v; want %d, %v", c.in, got, ok, c.want, c.ok)
+		if got := parseCounter([]byte(in)); got != want {
+			t.Errorf("parseCounter(%s) = %d, want %d", in, got, want)
 		}
 	}
 }
@@ -526,20 +465,19 @@ func TestDecoderAcceptsDepthAndRejectsTrailingBytes(t *testing.T) {
 	}
 }
 
-// A closer is not a JSON value. skipValue is what extractValue calls past
-// maxDepth, so a `}` where a value belongs has to fail, not walk until
-// EOF hoping a matching opener appears. encoding/json reports that closer
-// itself; skipValue's own nesting count refuses one that arrives as a token.
+// A closer is not a JSON value. skipValue reads what sits past maxDepth, so a
+// `}` where a value belongs has to fail, not walk until EOF hoping a matching
+// opener appears.
 func TestSkipValueRejectsACloser(t *testing.T) {
 	for _, in := range []string{"}", "]", "}{"} {
 		s := jsonScanner{b: []byte(in)}
-		if s.skipValue() {
-			t.Errorf("skipValue(%q) succeeded, want false", in)
+		if end := s.skipValue(0); end >= 0 {
+			t.Errorf("skipValue(%q) = %d, want -1", in, end)
 		}
 	}
 	s := jsonScanner{b: []byte(`{"a":1}`)}
-	if !s.skipValue() {
-		t.Fatal("skipValue of one object failed")
+	if end := s.skipValue(0); end != len(s.b) {
+		t.Fatalf("skipValue of one object = %d, want %d", end, len(s.b))
 	}
 }
 
@@ -601,6 +539,27 @@ func BenchmarkParse(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkParseStatusLargeText(b *testing.B) {
+	payload := bytes.Repeat([]byte(`line of tool output with \"escapes\" and content\n`), 200)
+	var line []byte
+	line = append(line, `{"type":"tool_result","content":"`...)
+	line = append(line, payload...)
+	line = append(line, `"}`...)
+	if ev, ok := Parse(line); !ok || ev.Text != "" || ev.Thinking != "" {
+		b.Fatalf("unexpected parse result: %+v, %v", ev, ok)
+	}
+	b.SetBytes(int64(len(line)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		ev, ok := Parse(line)
+		if !ok {
+			b.Fatal("parse failed")
+		}
+		parseSink = ev
 	}
 }
 
@@ -681,14 +640,13 @@ func FuzzParse(f *testing.F) {
 		if ev.Usage.Output < 0 || ev.Usage.Thinking < 0 || ev.Usage.Total < 0 {
 			t.Fatalf("negative counter: %q -> %+v", line, ev.Usage)
 		}
-		// The upper bound matters as much as the lower one. asInt refuses a
-		// counter past maxPlausible (1<<40, the same cap agent.maxMatch
+		// The upper bound matters as much as the lower one. parseCounter refuses
+		// a counter past maxPlausible (1<<40, the same cap agent.maxMatch
 		// enforces) so two accepted counters cannot overflow a run total when
 		// added, and 100*thinking cannot wrap a percentage negative. Nothing
 		// above the walk can add to the per-line counters, so a counter past
 		// the cap means the guard stopped applying somewhere.
-		if ev.Usage.Output > plausibleMax() || ev.Usage.Thinking > plausibleMax() ||
-			ev.Usage.Total > plausibleMax() {
+		if int64(max(ev.Usage.Output, ev.Usage.Thinking, ev.Usage.Total)) > maxPlausible {
 			t.Fatalf("counter past maxPlausible: %q -> %+v", line, ev.Usage)
 		}
 		if ev2, ok2 := Parse(line); ok2 != ok || ev2 != ev {
