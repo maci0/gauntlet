@@ -93,12 +93,14 @@ var inertValues = map[string]string{
 	"tag.gpgsign":               "false",
 }
 
-// landingValues maps each key that makes a merge or a commit leave out work and
-// still succeed to the value that has git do what its command line says. They
+// landingValues maps each key that has a merge or a commit do something other
+// than its command line says, and still succeed, to a value that does not. They
 // hold whoever set the key: what lands is read off the exit status.
 var landingValues = map[string]string{
 	// More arguments for every merge into the branch, --squash or -s ours too.
 	"branch.mergeoptions": "",
+	// What git takes out of a message; strip takes the lines that start with "#".
+	"commit.cleanup": "whitespace",
 	// The merge strategies, among them ours.
 	"pull.twohead": "recursive",
 }

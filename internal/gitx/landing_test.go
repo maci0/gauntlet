@@ -159,3 +159,44 @@ func TestConfigurationSettlesNoConflict(t *testing.T) {
 		})
 	}
 }
+
+// A message keeps the lines that start with "#", whatever git is told to clean
+// from the ones it edits.
+func TestMessagesKeepLinesWithAHash(t *testing.T) {
+	ctx := context.Background()
+	const want = "#12 land it\n\n# Why\nbecause"
+	r := landingRepo(t)
+	gitIn(t, r.Dir, "config", "commit.cleanup", "strip")
+	message := func(ref string) string {
+		t.Helper()
+		return gitOut(t, r.Dir, "log", "-1", "--format=%B", ref)
+	}
+	since := gitOut(t, r.Dir, "rev-parse", "main")
+	wt, err := r.AddWorktree(ctx, "a", "run-l1", since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "x\n", wt.Dir, "lane.txt")
+	if _, err := wt.CommitAll(ctx, want); err != nil {
+		t.Error(err)
+	}
+	if got := message(wt.Branch); got != want {
+		t.Errorf("CommitAll wrote %q", got)
+	}
+	gitIn(t, r.Dir, "branch", "into")
+	if mr := r.MergeInto(ctx, "into", "review", want); !mr.Merged {
+		t.Errorf("MergeInto = %+v", mr)
+	}
+	if got := message("into"); got != want {
+		t.Errorf("MergeInto wrote %q", got)
+	}
+	if mr := r.Merge(ctx, "review", want+"\nMade-with: Cursor"); !mr.Merged {
+		t.Errorf("Merge = %+v", mr)
+	}
+	if stripped, err := r.StripAITrailers(ctx, since); err != nil || !stripped {
+		t.Errorf("StripAITrailers = %v, %v", stripped, err)
+	}
+	if got := message("main"); got != want {
+		t.Errorf("Merge and StripAITrailers wrote %q", got)
+	}
+}
