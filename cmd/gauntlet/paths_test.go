@@ -361,3 +361,47 @@ func TestSplitInExpandsSets(t *testing.T) {
 		t.Fatalf("split = %v", got)
 	}
 }
+
+// Two directories of one checkout are one working tree: a failed review's
+// retry resets all of it, and a commit step commits all of it, so two agents
+// there undo each other's work.
+func TestDirsRefusesTwoDirectoriesOfOneCheckout(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	stubClaude(t)
+	repo, _ := gitRepo(t, "package main\n\nfunc main() {}\n")
+	other, _ := gitRepo(t, "package main\n\nfunc main() {}\n")
+	a, b := filepath.Join(repo, "a"), filepath.Join(repo, "b")
+	for _, dir := range []string{a, b} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	argv := func(first, second string, more ...string) []string {
+		return append([]string{"--dirs", first + "," + second, "--agents", "claude", "--reviews", "sec-review", "--once", "--no-sandbox"}, more...)
+	}
+	for name, args := range map[string][]string{
+		"siblings":       argv(a, b),
+		"nested":         argv(repo, a),
+		"dry run":        argv(a, b, "--dry-run"),
+		"parallel lanes": argv(a, b, "--jobs", "2"),
+	} {
+		t.Run("refused/"+name, func(t *testing.T) {
+			code, _, stderr := runUnattended(t, args)
+			if code != exitUsage || !strings.Contains(stderr, "one checkout") {
+				t.Fatalf("exit code %d, want %d and the shared checkout named:\n%s", code, exitUsage, stderr)
+			}
+		})
+	}
+	plain := []string{t.TempDir(), t.TempDir()}
+	for name, args := range map[string][]string{
+		"two checkouts":  argv(a, other, "--dry-run"),
+		"no checkout":    argv(plain[0], plain[1], "--dry-run"),
+		"nothing is run": {"--dirs", a + "," + b, "--list"},
+	} {
+		t.Run("accepted/"+name, func(t *testing.T) {
+			if code, _, stderr := runUnattended(t, args); code != exitOK {
+				t.Fatalf("exit code %d, want %d:\n%s", code, exitOK, stderr)
+			}
+		})
+	}
+}

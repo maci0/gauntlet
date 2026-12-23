@@ -274,21 +274,19 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 				Argv:    sanitizedJournaledArgs(cp.Argv),
 				Changed: true,
 			})
-			if err != nil {
-				return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
-			}
 		} else {
-			fmt.Fprintf(out, "Resuming run %s in %s: gauntlet %s\n", runID,
-				normalize.Sanitize(normalize.RedactHome(cp.Cwd)),
-				normalize.Sanitize(strings.Join(journaledArgs(cp.Argv), " ")))
+			fmt.Fprintf(out, "Resuming run %s in %s: %s\n", runID,
+				normalize.Sanitize(normalize.RedactHome(cp.Cwd)), commandLine(journaledArgs(cp.Argv)))
 		}
 		// Locks come off before the exec, as doReload's do: the
 		// successor takes them itself, and a real exec would drop
 		// them with the image either way. Another run starting in
 		// the gap loses to the successor's own Acquire, which
 		// refuses rather than sharing the tree.
-		releaseHeld()
-		err = reexec(exe, statePath, cp.Argv)
+		if err == nil {
+			releaseHeld()
+			err = reexec(exe, statePath, cp.Argv)
+		}
 	}
 	if err != nil {
 		// A failed reexec leaves this process running, so the held locks
@@ -334,7 +332,7 @@ func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 			w.Printf("%s  %s  %s\n", pal.Bold(it.RunID), startCell(it.Updated, time.Local), it.State)
 			w.Printf("  %s, %d unfinished in the current loop, %s done\n",
 				strings.Join(it.Dirs, ", "), it.Pending, humanize.Plural(it.Loops, "loop", "loops"))
-			w.Printf("  gauntlet %s\n", strings.Join(it.Argv, " "))
+			w.Printf("  %s\n", commandLine(it.Argv))
 		}
 		if len(items) > 0 {
 			w.Println("\nContinue one with: gauntlet resume <run-id>")

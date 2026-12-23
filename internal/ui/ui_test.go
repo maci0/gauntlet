@@ -989,7 +989,9 @@ func chartCellByCell(vals []float64, w, h int) string {
 	for cy := range h {
 		for cx := range w {
 			frac := clamp01(cols[cx] / peak)
-			level := frac * float64(dotH)
+			// The conversion rounds here: arm64 would fold the multiply into the
+			// subtraction below, and a level on a whole number would miss it.
+			level := float64(frac * float64(dotH))
 			lit := 4 - clampi(int(math.Ceil(float64(dotH-cy*4)-level)), 0, 4)
 			pattern := brailleSuffix[lit]
 			var step int

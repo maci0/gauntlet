@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -1454,5 +1455,42 @@ func TestFailExitPrintsNoTerminalControls(t *testing.T) {
 	}
 	if errs != "cannot read a\ncannot read bc\n" {
 		t.Errorf("stderr = %q, want the text without its control and format characters", errs)
+	}
+}
+
+// Every command that runs ends on the first signal it does not stage, so each
+// one publishes the error it then reports. help prints before any handler is
+// installed.
+func TestSchemaPublishesInterruptedForEveryCommand(t *testing.T) {
+	for _, c := range buildSchema().Commands {
+		if c.Name != "help" && !slices.Contains(c.Errors, "interrupted") {
+			t.Errorf("%s does not publish the interrupted error", c.Name)
+		}
+	}
+}
+
+// A directory name reaches these documents from outside. json escapes the C0
+// controls in it and leaves the rest raw, and a terminal acts on those: U+009B
+// begins an escape sequence. The parsed value stays what it was.
+func TestIndentedJSONHoldsNoRawControls(t *testing.T) {
+	const name = "a\u009b31m\x7f\u202eb\U000e0041\ufeff\n\u00e9 <&>"
+	var out bytes.Buffer
+	if err := writeIndentedJSON(&out, map[string]string{"dir": name}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range out.String() {
+		if r != '\n' && !unicode.IsPrint(r) {
+			t.Errorf("%U is raw in %q", r, out.String())
+		}
+	}
+	if !strings.Contains(out.String(), "\u00e9 <&>") {
+		t.Errorf("printable text was escaped: %q", out.String())
+	}
+	var back map[string]string
+	if err := json.Unmarshal(out.Bytes(), &back); err != nil {
+		t.Fatal(err)
+	}
+	if back["dir"] != name {
+		t.Errorf("parsed %q, want %q", back["dir"], name)
 	}
 }

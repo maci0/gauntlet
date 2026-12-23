@@ -253,7 +253,10 @@ func appendIndexLocked(s Summary) error {
 		return err
 	}
 	if !named {
-		return appendLinesLocked(line)
+		return appendRowsLocked(func(w io.Writer) error {
+			_, err := w.Write(line)
+			return err
+		})
 	}
 	needle := runIDNeedle(s.RunID)
 	return commitIndex(func(w io.Writer) error {
@@ -272,9 +275,9 @@ func appendIndexLocked(s Summary) error {
 	})
 }
 
-// appendLinesLocked writes marshalled, newline-terminated index lines in one
-// append and one sync. No line may name a run the index already holds.
-func appendLinesLocked(lines []byte) (err error) {
+// appendRowsLocked appends the marshalled, newline-terminated index rows write
+// produces and syncs once. No row may name a run the index already holds.
+func appendRowsLocked(write func(io.Writer) error) (err error) {
 	f, created, err := openIndexForAppend()
 	if err != nil {
 		return err
@@ -311,7 +314,7 @@ func appendLinesLocked(lines []byte) (err error) {
 			}
 		}
 	}
-	if _, err := f.Write(lines); err != nil {
+	if err := write(f); err != nil {
 		return errors.Join(err, f.Truncate(end))
 	}
 	if err := f.Sync(); err != nil {
@@ -658,10 +661,6 @@ func walkIndexBackward(visit func(Summary) bool) error {
 	return nil
 }
 
-// recoverBatch is about how many bytes of rows recoverIndexLocked appends at a
-// time, which is what it holds in memory.
-const recoverBatch = 1 << 20
-
 // recoverIndexLocked appends a row, oldest run first, for every journal the
 // index does not name, which is all of them when the index is gone. The rows
 // Close wrote stay as they are. folded holds the summaries the caller already
@@ -677,33 +676,40 @@ func recoverIndexLocked(folded map[string]Summary) error {
 	if err != nil {
 		return err
 	}
-	var lines []byte
-	for _, j := range slices.Backward(journals) {
-		if named[j.id] {
-			continue
-		}
-		s, ok := folded[j.id]
-		if !ok {
-			if s, err = summarizeFile(j.id, j.path()); err != nil {
+	at := len(journals)
+	next := func() []byte {
+		for at > 0 {
+			at--
+			j := journals[at]
+			if named[j.id] {
 				continue
 			}
+			s, ok := folded[j.id]
+			if !ok {
+				if s, err = summarizeFile(j.id, j.path()); err != nil {
+					continue
+				}
+			}
+			if line, err := marshalIndexLine(s); err == nil {
+				return line
+			}
 		}
-		line, err := marshalIndexLine(s)
-		if err != nil {
-			continue
-		}
-		if lines = append(lines, line...); len(lines) < recoverBatch {
-			continue
-		}
-		if err := appendLinesLocked(lines); err != nil {
-			return err
-		}
-		lines = lines[:0]
-	}
-	if len(lines) == 0 {
 		return nil
 	}
-	return appendLinesLocked(lines)
+	// With no row to add, the index is neither created nor synced.
+	line := next()
+	if line == nil {
+		return nil
+	}
+	return appendRowsLocked(func(w io.Writer) error {
+		bw := bufio.NewWriterSize(w, indexBufBytes)
+		for ; line != nil; line = next() {
+			if _, err := bw.Write(line); err != nil {
+				return err
+			}
+		}
+		return bw.Flush()
+	})
 }
 
 // indexedRuns is the set of runs the index names.

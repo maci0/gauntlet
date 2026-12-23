@@ -498,7 +498,7 @@ runs.
 | Flag | Default | Purpose |
 |---|---|---|
 | `-C, --dir DIR` | cwd | Directory to review. |
-| `--dirs LIST` | none | Review several directories in parallel. Comma-separated and repeatable; quote a glob (`--dirs '~/src/*'`), since one the shell expands arrives as separate words and is refused. Conflicts with `--dir`. Also accepted as `--target-dirs`, the name the Python tool used. |
+| `--dirs LIST` | none | Review several directories in parallel. Comma-separated and repeatable; quote a glob (`--dirs '~/src/*'`), since one the shell expands arrives as separate words and is refused. Two directories of one git checkout are refused, because their agents would share its working tree: pass the checkout with `--dir`, and `--paths` for the parts of it. Conflicts with `--dir`. Also accepted as `--target-dirs`, the name the Python tool used. |
 | `--preset NAME` | none | Start a fresh run from a [saved dashboard preset](#saved-dashboard-presets). |
 | `--retries N` | 2 | Reruns of a failed review on the same agent, waiting longer each time (5s, then doubling, jittered, capped at 2m). A value above 5 is clamped to 5 with a warning. Each retry starts from the same tree the first attempt saw. A run that exhausts them still falls back to another agent. Retries and fallback require a restorable starting tree; unavailable snapshots (including outside Git) or failed restoration stop them. Timeouts are never retried, and neither is a command that would not build: the same argv would fail the same way, so that goes straight to the fallback. Retries and fallback stop when a run budget is exhausted, including during backoff. |
 | `-j, --jobs N` | 1 | Parallel lanes **per directory**, capped at 64: a larger value is refused (each lane sizes a slice entry, a goroutine, and an agent process); >1 uses N persistent worktrees and merges back. A lane that has run its reviews of one loop starts its reviews of the next without waiting for the other lanes, so loops overlap; a review never runs twice at once, so a lane whose next review is still running in an earlier loop waits for it. With `--dirs`, the agents running at once are `jobs x directories`. Above 1, without `--jobs-target`, the run needs a repository with at least one commit and no uncommitted changes to tracked files, which it refuses to start without: commit or stash first. Untracked files are fine, and stay out of the review. |
@@ -592,7 +592,7 @@ so it is the version before the last one and no further back.
 |---|---|---|
 | `--limit N` | `20` | How many past runs to list in `gauntlet runs`. At least 1. |
 | `--offset N` | `0` | Skip this many newest runs before the page. The table and the JSON document list the same page. An offset past the end prints no rows: the table says the page is empty, and the JSON document carries an empty list with `truncated` false. That page still rebuilds a missing index, so `history` matches a page that listed rows. It does not apply with `--restore`. |
-| `--restore RUN-ID` | none | Put a pruned run back in the listing, by the id `gauntlet runs` names under "Pruned, still recoverable". The journal moves out of `pruned/` and its index row is written again, so `gauntlet show RUN-ID` replays it. A run that is not pruned (JSON kind `not_found`) exits 2; a run already back in the listing with nothing quarantined succeeds without moving anything, so a retry converges; only a run held in both the listing and the quarantine is `conflict` (exit 2). Given twice, it is a usage error too: the last value would otherwise win and the id the first named would be restored by nobody. |
+| `--restore RUN-ID` | none | Put a pruned run back in the listing, by the id `gauntlet runs` names under "Pruned, still recoverable". The journal moves out of `pruned/` and its index row is written again, so `gauntlet show RUN-ID` replays it. A run that is not pruned (JSON kind `not_found`) exits 2; a run already back in the listing with nothing quarantined succeeds without moving anything, so a retry converges; a run held in both the listing and the quarantine, or one that has a crash checkpoint, is `conflict` (exit 2). Given twice, it is a usage error too: the last value would otherwise win and the id the first named would be restored by nobody. |
 | `--fields LIST` | none | With JSON output, keep these fields of each run. Names are the keys of a `runs` record. An unknown name is a usage error (exit 2), and an empty value is refused. The flag does not apply to the error envelope or to `--restore`; that combination is a usage error. A field the row left out stays absent. |
 | `--json` | off | Alias of `--output json`. On `gauntlet runs`, print the listing as one JSON object on stdout, for a script or a dashboard: `home` and `journals` (the state paths, with the home directory shortened to `~`, so a script expands the leading `~` before handing either to a tool), `runs` (the index rows, each the same fields the journal wrote, with every count a number rather than a humanized column, and an `args` argument a credential was stripped from reading `[redacted]` where the key was, since an operator's `--agent-cmd` names one), `pruned` (the ids `--restore` takes, all of them rather than the five the table names), and `history` (the state tree behind the rows: `journals`, `rows`, `disagreed`, `pruned`, `truncated`, and `agents`, how many custom agent definitions `GAUNTLET_HOME/agents.json` holds, so a restored tree can be checked against the copy it came from, and `presets`, how many saved dashboard presets the tree holds for the same check; every count but `rows` is one `gauntlet doctor` prints (text and JSON alike)). The same object also carries `items` (the same records as `runs`, narrowed by `--fields` when that flag is set), `total`, `offset`, `limit`, and `truncated` for the page. `history.truncated` counts journals cut mid-line and is not the page flag. Nothing else is written to stdout, and the table's legend and column layout are left behind, so a pipe carries the document alone. An empty listing is `{"runs": [], ...}`, not a message. With `--restore` it prints `{"restored": "RUN-ID"}` and does not add the page fields. Errors are unchanged, including the exit codes, with one exception: an `agents.json` that cannot be parsed, or a `presets/` directory that cannot be read, is reported on stderr and exits 1 rather than counting as zero, so a corrupt or unreadable copy is not read as a tree that had none. |
 
@@ -647,8 +647,9 @@ resume`: it names the handoff file passed across the exec.)
 | Signal | Effect |
 |---|---|
 | `SIGQUIT` (`Ctrl-\`) | Finish gracefully: no new review starts, running reviews finish and complete the configured commit, push, publication, and merge steps, then the run exits normally. `s` on the dashboard does the same. |
-| `SIGINT` (`Ctrl-C`) | Staged during a review run. The first finishes gracefully, exactly like `SIGQUIT`: running reviews finish and complete the configured commit, push, publication, and merge steps. The second terminates the running reviews and exits 130. The third force-kills. A `Ctrl-C` after any finish request skips straight to terminating. Other commands (`pick`, `resume`, `update`, `doctor`, `runs`, `show`) stop on the first `Ctrl-C`. |
+| `SIGINT` (`Ctrl-C`) | Staged during a review run. The first finishes gracefully, exactly like `SIGQUIT`: running reviews finish and complete the configured commit, push, publication, and merge steps. The second terminates the running reviews and exits 130. The third force-kills. A `Ctrl-C` after any finish request skips straight to terminating. Other commands (`pick`, `resume`, `update`, `doctor`, `runs`, `show`) stop on the first `Ctrl-C` and exit 130. |
 | `SIGTERM` | Terminate the running reviews and exit 130. A second one force-kills. Not staged: a supervisor's `SIGTERM` means stop now. |
+| `SIGHUP` | The terminal closed. A review run kills its agents and exits 130 at once; `gauntlet resume` continues it. Ignored under `nohup`. |
 
 ## Exit codes
 
@@ -656,16 +657,18 @@ resume`: it names the handoff file passed across the exec.)
 |---|---|
 | 0 | the command did what it was asked: every review ran and passed, or the listing, replay, or report was printed |
 | 1 | a review failed, timed out, never launched, would not merge, or ended in a status this build does not recognize; a commit step failed; `doctor` found no agent to launch or an unusable state root; `update` failed; the run listing could not be read in full; output to stdout could not be written (including a closed pipe, and a help screen nobody received) |
-| 2 | usage error; a run id that names no run; a restore of a run held in both the listing and the quarantine |
+| 2 | usage error; a run id that names no run; a restore of a run held in both the listing and the quarantine, or of one that has a crash checkpoint |
 | 75 | another instance holds the lock for that directory |
 | 130 | interrupted |
 
 With JSON output, a failure appends `{"error":{"kind","message"}}` as the last
-line of stderr, after the human prose; text mode prints the prose alone.
+line of stderr, after the human prose; text mode prints the prose alone. An
+error with a next step to name carries it as `hint` beside the message.
 `usage`, `tty_required`, `confirmation_required`, `not_found` (a run id that
 names no journal, checkpoint, or pruned run), and `conflict` (a restore of a
-run held in both the listing and the quarantine) are exit 2; `failed` and
-`internal` are exit 1; `locked` is 75 and may be retried; `interrupted` is 130.
+run held in both the listing and the quarantine, or of one that has a crash
+checkpoint) are exit 2; `failed` and `internal` are exit 1; `locked` is 75 and
+may be retried; `interrupted` is 130.
 No code is both an error and a success.
 
 ## Defining an agent gauntlet does not ship

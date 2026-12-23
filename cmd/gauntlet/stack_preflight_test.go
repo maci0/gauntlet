@@ -7,12 +7,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/term"
 
@@ -251,5 +254,56 @@ func TestIsTerminalRejectsDevNullAndPipes(t *testing.T) {
 	defer w.Close()
 	if term.IsTerminal(int(r.Fd())) || term.IsTerminal(int(w.Fd())) {
 		t.Fatal("a pipe passed the terminal check")
+	}
+}
+
+// promptScreen is a prompt's output stream that closes asked once the
+// question is on it.
+type promptScreen struct {
+	question string
+	asked    chan struct{}
+	once     sync.Once
+}
+
+func (s *promptScreen) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), s.question) {
+		s.once.Do(func() { close(s.asked) })
+	}
+	return len(p), nil
+}
+
+// A prompt nobody answers must not outlive the run: SIGTERM and the second
+// Ctrl-C cancel the context, and the read of a terminal does not end with it.
+func TestStackPromptEndsWithTheRun(t *testing.T) {
+	repo := preflightRepo(t)
+	preflightGH(t)
+	if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in, typed := io.Pipe()
+	defer typed.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	screen := &promptScreen{question: "Continue?", asked: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		done <- stackPreflight(ctx, &dirRun{dir: repo}, &options{pushRemote: "origin", prBase: "main"},
+			dirHandoff{}, false, "test-run", nil, bufio.NewReader(in), true, screen)
+	}()
+	select {
+	case <-screen.asked:
+	case err := <-done:
+		t.Fatalf("the preflight ended without asking: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the preflight never asked")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the interrupted prompt returned %v, want %v", err, context.Canceled)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prompt still waits for an answer after the run was cancelled")
 	}
 }

@@ -69,6 +69,7 @@ func TestSaveAndLoadStateRoundTrip(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("the handoff file survived its own load")
 	}
+	t.Setenv(stateEnv, path)
 	ok, err = LoadState(&got)
 	if ok {
 		t.Fatal("the same handoff was served twice")
@@ -101,6 +102,24 @@ func TestLoadStateFollowsAMovedStateTree(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".local", "state", "gauntlet", "state", "run-1.json")); !os.IsNotExist(err) {
 		t.Fatal("the handoff file survived its own load")
+	}
+}
+
+// Every process this one starts inherits its environment, and the CLI is
+// itself something a reviewed project's tests may run: the name of a handoff
+// that is gone would fail each of those starts.
+func TestLoadStateDropsTheVariableItRead(t *testing.T) {
+	path, err := SaveState(t.TempDir(), "run-1", handoffBlob{Loops: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(stateEnv, path)
+	var got handoffBlob
+	if ok, err := LoadState(&got); err != nil || !ok {
+		t.Fatalf("LoadState = %v, %v", ok, err)
+	}
+	if v, set := os.LookupEnv(stateEnv); set {
+		t.Errorf("%s=%s would reach every child", stateEnv, v)
 	}
 }
 

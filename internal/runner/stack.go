@@ -609,7 +609,9 @@ func (p *stackProbe) taken(name string) bool {
 // this stack's layer. The layer is by construction a one-commit child of the
 // previous layer's tip, which descends from the pinned base commit; a stale
 // same-prefixed branch from an older stack hangs off some other parent and is
-// rejected by that ancestry check.
+// rejected by that ancestry check. A branch that never reached the remote must
+// also hold a commit the runner made: an agent can commit on its layer, or cut
+// a branch with such a name, and die with the run before anything checked it.
 func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex int, q queued, parent, parentTip string,
 	pass stackRecoverPass, layer int, probe *stackProbe) (next, nextTip string, handled bool, recoverErr error) {
 	review := q.review
@@ -662,6 +664,22 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 				}
 			}
 			continue
+		}
+		if !remoteFound {
+			ours, err := r.repo.CommittedHere(ctx, name)
+			switch {
+			case err != nil || ours:
+			case name == provisional:
+				err = r.setAsideAgentCommits(ctx, loopNo, scheduleIndex, review, name, probe)
+			default:
+				r.log("Not publishing %s as the layer of %s: its reflog shows no commit of an earlier run", name, review)
+			}
+			if err != nil {
+				return parent, parentTip, false, err
+			}
+			if !ours {
+				continue
+			}
 		}
 		actualParent, err := r.repo.ParentTip(ctx, "refs/heads/"+name)
 		if err != nil {
@@ -743,6 +761,21 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		r.recordTaken(res, q)
 	}
 	return branch, branchTip, true, nil
+}
+
+// setAsideAgentCommits moves the provisional branch, with commits its agent made
+// before an earlier run died, to a lane branch, as commitReview does.
+func (r *Runner) setAsideAgentCommits(ctx context.Context, loopNo, index int, review, provisional string, probe *stackProbe) error {
+	kept := gitx.LaneBranch(fmt.Sprintf("%s-%02d-earlier", r.laneTag(loopNo), index+1), gitx.BranchSlug(review))
+	if err := r.repo.RenameBranch(ctx, provisional, kept); err != nil {
+		return fmt.Errorf("set aside the commits an agent left on %s: %w", provisional, err)
+	}
+	delete(probe.local, provisional)
+	subject, _ := r.repo.CommitSubject(ctx, "refs/heads/"+kept) // unread, the hint takes a generic one
+	r.logReview(loopNo, noLane, review, "An earlier run stopped before it could check what the agent of %s committed, "+
+		"so that is not published but kept on branch %s; to land it once checked: %s",
+		review, kept, r.landingHint(kept, commitSubject(subject, gitx.Changes{})))
+	return nil
 }
 
 // stackFinalBranch picks the published name of a committed layer: the

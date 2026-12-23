@@ -57,7 +57,7 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	exited := make(chan int, 1)
-	go func() { exited <- runIndexer(ctx, tree, nil, dir) }()
+	go func() { exited <- runIndexer(ctx, io.Discard, tree, nil, dir) }()
 	// indexerWait is a package var runIndexer reads on its goroutine, so the
 	// restore must wait for that goroutine's result on every path, including
 	// a failure exit before the receive below: waitForPid's Fatalf and the

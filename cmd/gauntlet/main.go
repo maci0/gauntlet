@@ -47,9 +47,11 @@ func main() {
 	// Go's runtime exits with SIGPIPE (141) on a broken stdout/stderr pipe
 	// before any handler runs, so `gauntlet --help | head -n1` died 141 while
 	// `schema | head -n1` (one buffered write) and `runs --json | head -n1`
-	// (exit 1) disagreed. Ignoring it lets every write path report EPIPE the
+	// (exit 1) disagreed. Handling it lets every write path report EPIPE the
 	// same way its other write failures already do: exit 1, named on stderr.
-	signal.Ignore(syscall.SIGPIPE)
+	// Handled and not ignored: an ignored signal stays ignored in every agent
+	// this process starts, and in the shell pipelines the agent runs.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	os.Exit(run(os.Args[1:]))
 }
 
@@ -429,14 +431,17 @@ func run(argv []string) (code int) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	graceful := &gracefulStop{}
-	if stagesInterrupts(opts.command) {
+	switch c := opts.command; {
+	case stagesInterrupts(c):
 		watchSignals(ctx, stop, runCtl, graceful)
-	} else {
-		// No reviews run in this process (`pick` composes one and calls run
-		// again; `resume` re-execs into one): Ctrl-C or SIGTERM stops it.
+	case c == "pick" || c == "update" || c == "web":
+		// Ctrl-C or SIGTERM cancels what these are waiting on.
 		var stopSignals context.CancelFunc
 		ctx, stopSignals = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stopSignals()
+	default:
+		// The others read files and print, which no context stops.
+		defer exitOnInterrupt()()
 	}
 
 	switch opts.command {
@@ -527,6 +532,12 @@ func run(argv []string) (code int) {
 	if opts.semcode && !opts.list && !opts.dryRun && opts.showPrompt == "" && !resumed && agent.Resolve(semcodeIndexer) == "" {
 		return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s "+
 			"(named by --semcode; `gauntlet doctor` reports it)", semcodeIndexer))
+	}
+	// A resumed run passed this check when it began.
+	if !opts.list && opts.showPrompt == "" && !resumed {
+		if err := refuseSharedCheckout(dirs); err != nil {
+			return failExit("usage", err.Error())
+		}
 	}
 
 	runs := make([]*dirRun, 0, len(dirs))
@@ -748,7 +759,10 @@ func run(argv []string) (code int) {
 			return failExit("confirmation_required", "starting a preset without a terminal requires --yes")
 		}
 		fmt.Fprintf(stdout, "Preset directory: %s\n", normalize.Display(dirs[0]))
-		if !confirm(stdout, opts, len(runs[0].reviews)) {
+		if !confirm(ctx, stdout, opts, len(runs[0].reviews)) {
+			if ctx.Err() != nil {
+				return exitInterrupted
+			}
 			fmt.Fprintln(stdout, "Aborted.")
 			return exitOK
 		}
@@ -1009,6 +1023,12 @@ func run(argv []string) (code int) {
 		}
 		writeCheckpoints(progress, syncJournal, runs, runID, origin, startedAt, opts.seed, prior, argv, bus, runClock)
 	})
+	// The checkpoint on disk counts the processes before this one. Lane branches
+	// are named after that count, so a resume of this process, killed before
+	// its first result, would reuse the names it committed under.
+	if resumed {
+		onProgress()
+	}
 
 	// From here a graceful quit has runners to reach; one that arrived while
 	// they were being built applies now.
@@ -1637,8 +1657,8 @@ func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 	spec := agents[0]
 	fmt.Fprintf(out, "\n%s has uncommitted changes, and --jobs %d needs a clean tree.\n",
 		dir, opts.jobs)
-	if !confirmCommit(out, opts, spec) {
-		return false, true
+	if !confirmCommit(ctx, out, opts, spec) {
+		return false, ctx.Err() == nil
 	}
 	fmt.Fprintf(out, "Running the commit step with %s...\n", spec.Label())
 	err := runner.CommitNow(ctx, runner.CommitOpts{
@@ -1674,7 +1694,7 @@ func assumeFlag(opts *options) string {
 // tree nobody is watching unless the flags already said to. term.IsTerminal,
 // like confirm's: /dev/null is a character device, and prompting there would
 // only read EOF.
-func confirmCommit(out io.Writer, opts *options, spec agent.Spec) bool {
+func confirmCommit(ctx context.Context, out io.Writer, opts *options, spec agent.Spec) bool {
 	if flag := assumeFlag(opts); flag != "" {
 		fmt.Fprintf(out, "Committing with %s first (%s).\n", spec.Label(), flag)
 		return true
@@ -1682,12 +1702,7 @@ func confirmCommit(out io.Writer, opts *options, spec agent.Spec) bool {
 	if !stdinIsTerminal() {
 		return false
 	}
-	fmt.Fprintf(out, "Commit them with %s first? [y/N] ", spec.Label())
-	yes, ok := answeredYes(stdin, false)
-	if !ok {
-		fmt.Fprintln(out)
-	}
-	return yes
+	return ask(ctx, out, stdin, opts, fmt.Sprintf("Commit them with %s first? [y/N] ", spec.Label()), false)
 }
 
 // allReviews is the union of every directory's schedule, for the dashboard's

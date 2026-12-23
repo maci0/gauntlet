@@ -2837,7 +2837,7 @@ func commitAll(t *testing.T, dir, date string) time.Time {
 	git("add", "-A")
 	cmd := exec.Command("git", "commit", "-qm", "init")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git commit: %v: %s", err, out)

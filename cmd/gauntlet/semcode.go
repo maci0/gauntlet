@@ -85,7 +85,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 				return
 			}
 			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
-			code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
+			code := runIndexer(ictx, out, idx, []string{"-s", "."}, d.dir)
 			// The deadline is latched by the context that fired it, so reading it
 			// after the cancel below still answers DeadlineExceeded for a build
 			// that ran out of budget; a deadline that had not fired yet is not a
@@ -119,9 +119,8 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 }
 
 // stdoutLock and stderrLock are held for one whole DisplayWriter Write or
-// Flush, so lines from concurrent indexer runs never split: DisplayWriter
-// writes a clean line as two writes (text, then newline), which a lock per
-// destination write would not cover.
+// Flush, so what one indexer writes at a time is not split by the lines of the
+// others.
 var stdoutLock, stderrLock sync.Mutex
 
 type lockedStream struct {
@@ -141,23 +140,24 @@ func (s lockedStream) Flush() error {
 	return s.w.Flush()
 }
 
-// runIndexer runs a helper binary to completion. Its output is not parsed or
-// stored, only filtered on its way to the terminal: the indexer reports what it
-// walked, and the reviewed tree names the files, so an escape sequence or a
-// bidi override in a file name would otherwise reach the operator's terminal.
+// runIndexer runs a helper binary to completion, its stdout on out. The output
+// is not parsed, only filtered on its way to the terminal: the indexer reports
+// what it walked, and the reviewed tree names the files, so an escape sequence
+// or a bidi override in a file name would otherwise reach the operator's
+// terminal.
 //
 // The child gets its own process group and the deadline kill takes down the
 // whole group: semcode-index is an external binary that may have children of
 // its own, and killing only its pid would orphan them (see runProc for the
 // same rule applied to agents).
-func runIndexer(ctx context.Context, bin string, args []string, dir string) int {
+func runIndexer(ctx context.Context, out io.Writer, bin string, args []string, dir string) int {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = runx.AbsPATHEnv()
+	cmd.Env = runx.EnvIn(dir)
 	// One writer per stream: DisplayWriter is per-stream state, and the copy
 	// goroutines for stdout and stderr run concurrently. The stream locks
 	// serialize each handle across every concurrent run.
-	stdout := lockedStream{&stdoutLock, normalize.NewDisplayWriter(os.Stdout)}
+	stdout := lockedStream{&stdoutLock, normalize.NewDisplayWriter(out)}
 	stderr := lockedStream{&stderrLock, normalize.NewDisplayWriter(os.Stderr)}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	runx.Guard(cmd, indexerWait)

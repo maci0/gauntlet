@@ -213,8 +213,9 @@ func LoadState(v any) (ok bool, err error) {
 		readErr = cerr
 	}
 	// Read once, then drop it: a stale handoff must not resurrect old counters
-	// on the next manual start.
-	dropErr := DropState(path)
+	// on the next manual start. The variable goes with it, since every child
+	// inherits it and would fail to start on the file that is gone.
+	dropErr := errors.Join(DropState(path), os.Unsetenv(stateEnv))
 	if readErr != nil {
 		return false, fmt.Errorf("reload handoff %s: %w", path, readErr)
 	}

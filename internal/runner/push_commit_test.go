@@ -158,31 +158,6 @@ func TestPushRecoveryKeepsTheMessageOfTheUsersOwnCommit(t *testing.T) {
 	}
 }
 
-// A rebase drops a local commit whose change the upstream already holds, which
-// leaves HEAD on the upstream's own commit. That one is published and somebody
-// else's, so the recovery must neither amend it nor push an amended copy.
-func TestPushRecoveryLeavesTheUpstreamTipAlone(t *testing.T) {
-	origin, dir := pushFixture(t)
-	for tree, message := range map[string]string{
-		origin: "fix: the guard\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>",
-		dir:    "fix: the same guard",
-	} {
-		if err := os.WriteFile(filepath.Join(tree, "guard.go"), []byte("package guard\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		runGit(t, tree, "add", "-A")
-		runGit(t, tree, "commit", "-qm", message)
-	}
-	upstream := runGit(t, origin, "rev-parse", "HEAD")
-
-	if err := pushAfterCommit(t.Context(), gitx.Open(dir), true, nil); err != nil {
-		t.Errorf("recovery failed: %v", err)
-	}
-	if head := runGit(t, dir, "rev-parse", "HEAD"); head != upstream {
-		t.Errorf("the checkout is on %s, want the upstream tip %s", head, upstream)
-	}
-}
-
 // CommitNow pushes when it is told to, and the push it makes is the runner's,
 // not the agent's: the agent only commits. This pins that a commit step with
 // Push set publishes the commit, which is the path whose recovery the two
@@ -387,5 +362,28 @@ exit $status`, realGit, upstreamMergeMessage, merged, canceled))
 	}
 	if out := gitOut(t, dir, "branch", "--list", "gauntlet/*"); out != "" {
 		t.Fatalf("the landed merge left its branch behind:\n%s", out)
+	}
+}
+
+// A rebase drops a commit the remote already holds under another hash and leaves
+// HEAD on the remote's own tip. Amending that one forks a published commit.
+func TestPushAfterCommitLeavesTheUpstreamTipItsRebaseEndsOn(t *testing.T) {
+	origin, dir := pushFixture(t)
+	repo := gitx.Open(dir)
+	for tree, subject := range map[string]string{origin: "fix: landed first", dir: "fix: the same edit"} {
+		if err := os.WriteFile(filepath.Join(tree, "main.go"), []byte("package fixed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, tree, "commit", "-qam", subject, "-m", "Generated-by: Cursor")
+	}
+	landed := runGit(t, origin, "rev-parse", "main")
+
+	if err := pushAfterCommit(t.Context(), repo, true, nil); err != nil {
+		t.Fatalf("the remote holds the edit, and the push still failed: %v", err)
+	}
+	for _, tree := range []string{origin, dir} {
+		if got := runGit(t, tree, "rev-parse", "main"); got != landed {
+			t.Errorf("main in %s = %s, want the landed commit %s", tree, got, landed)
+		}
 	}
 }
