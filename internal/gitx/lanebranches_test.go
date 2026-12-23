@@ -68,13 +68,46 @@ func TestLaneBranchesNamesOnlyUnlandedLaneWork(t *testing.T) {
 	// sit only there, so a heads-only bundle loses them while the branch
 	// pointer reads as the pre-run tip.
 	gitIn(t, r.Dir, "update-ref", JobsTargetRef("main"), "HEAD")
+	gitIn(t, r.Dir, "update-ref", JobsTargetRef("release/1.2"), "HEAD")
 	got, err = r.LaneBranches(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || !slices.Contains(got, JobsTargetRef("main")) {
-		t.Fatalf("LaneBranches = %q, want the lane branch and the parked %s", got, JobsTargetRef("main"))
+	if len(got) != 3 || !slices.Contains(got, JobsTargetRef("main")) || !slices.Contains(got, JobsTargetRef("release/1.2")) {
+		t.Fatalf("LaneBranches = %q, want the lane branch and both parked landings", got)
 	}
+}
+
+// Git shortens the name of a branch that shares it with a tag to "heads/NAME",
+// which names no branch, and reads NAME itself as the tag.
+func TestATagWithABranchsNameHidesNoBranch(t *testing.T) {
+	ctx := context.Background()
+	r := landingRepo(t)
+	lane := LaneBranch("20260929T164112Z-3930d-l1-lane0-03", "security")
+	stacked := StackBranchPrefix + "01-a-review"
+	gitIn(t, r.Dir, "branch", "-m", "review", "change")
+	for _, branch := range []string{lane, stacked, "into"} {
+		gitIn(t, r.Dir, "branch", branch)
+	}
+	for _, branch := range []string{lane, stacked, "main", "change", "into"} {
+		gitIn(t, r.Dir, "tag", branch, "refs/heads/main~2")
+	}
+	if got, err := r.Branches(ctx); err != nil || !slices.Equal(got, []string{"change", "clash", "into", "main", "theirs"}) {
+		t.Errorf("Branches = %q, %v", got, err)
+	}
+	if got, err := r.LaneBranches(ctx); err != nil || !slices.Equal(got, []string{lane}) {
+		t.Errorf("LaneBranches = %q, %v, want %q", got, err, lane)
+	}
+	if got, err := r.LocalBranchesWithPrefix(ctx, StackBranchPrefix+"01"); err != nil || !slices.Equal(got, []string{stacked}) {
+		t.Errorf("LocalBranchesWithPrefix = %q, %v, want %q", got, err, stacked)
+	}
+	if n, err := r.DeleteMergedBranchesMatching(ctx, LaneBranchPrefix+"*"); err != nil || n != 1 {
+		t.Errorf("DeleteMergedBranchesMatching = %d, %v, want 1", n, err)
+	}
+	if mr := r.MergeInto(ctx, "into", "change", "land"); !mr.Merged {
+		t.Fatalf("MergeInto = %+v", mr)
+	}
+	wantFiles(t, r, "refs/heads/into", "ours.txt", "review.txt")
 }
 
 // A directory that is not a repository names no branches: there is no ref

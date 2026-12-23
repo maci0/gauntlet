@@ -402,8 +402,9 @@ Rules the runner enforces:
    refused branch into a scratch checkout of the tip, hands the marked files
    to one agent launch, and merges what comes back. It runs under the merge
    lock, so the tip is fixed for its duration; it commits nothing that still
-   carries conflict markers; and every failure path leaves exactly what a
-   plain conflict leaves. The marker scan covers every path the commit would
+   carries conflict markers, nor a conflicted file without markers (a binary
+   one, or one a side deleted) that the agent left as it was; and every failure
+   path leaves exactly what a plain conflict leaves. The marker scan covers every path the commit would
    contain, which `git add -A` makes the whole checkout, not only the files
    git reported as conflicted. The prompt names only the conflicted files and
    forbids git, like every other agent this tool launches. A conflict with

@@ -23,7 +23,6 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/maci0/gauntlet/internal/runx"
 	"github.com/maci0/gauntlet/internal/safefile"
 )
 
@@ -43,6 +42,9 @@ type Worktree struct {
 	base   string // the commit the checkout was cut from
 	repo   *Repo
 	sub    *Repo
+	// unmarked holds the files the last merge conflicted on without writing a
+	// marker, as it left them: binary ones, and ones a side deleted.
+	unmarked map[string]fs.FileInfo
 }
 
 // newWorktree builds the handle and the repository that drives the checkout.
@@ -81,11 +83,7 @@ const worktreeRoot = ".gauntlet/worktrees"
 
 // conflictMarker opens a conflict region. git writes seven characters and then
 // the branch name, so the marker alone is what a search looks for.
-const conflictMarker = "<<<<<<<"
-
-// conflictMarkerBytes is conflictMarker as bytes, built once so the marker
-// scan does not allocate it per file. bytes.Contains does not retain it.
-var conflictMarkerBytes = []byte(conflictMarker)
+var conflictMarker = []byte("<<<<<<<")
 
 // ExcludeOwnArtifacts adds what a run writes into the reviewed tree, the
 // per-review checkouts and the run lock, to .git/info/exclude, so neither ever
@@ -178,10 +176,7 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	if writeErr == nil {
 		writeErr = f.Sync()
 	}
-	cerr := f.Close()
-	if cerr != nil {
-		writeErr = errors.Join(writeErr, cerr)
-	}
+	writeErr = errors.Join(writeErr, f.Close())
 	if writeErr == nil && created {
 		writeErr = safefile.SyncDir(filepath.Dir(path))
 	}
@@ -478,8 +473,8 @@ func (r *Repo) abortWorktreeAdd(ctx context.Context, dir, branch string) error {
 		errs = append(errs, fmt.Errorf("cannot remove the partial checkout %s: %w", dir, err))
 	}
 	if branch != "" {
-		if _, err := r.run(cleanCtx, gitNormal, "branch", "-D", "--", branch); err != nil {
-			errs = append(errs, fmt.Errorf("cannot delete the branch %s left by the failed checkout: %w", branch, err))
+		if err := r.deleteBranch(cleanCtx, branch); err != nil {
+			errs = append(errs, fmt.Errorf("the failed checkout left a branch: %w", err))
 		}
 	}
 	return errors.Join(errs...)
@@ -761,11 +756,16 @@ func (w *Worktree) mergeIn(ctx context.Context, ref string, mode ...string) ([]s
 		// The merge failed for a reason no editing can fix (a bad ref, a
 		// checkout git refused). Report git's own words alongside the cause,
 		// so a caller matching on the failure type still sees the narration.
-		detail := strings.TrimSpace(string(out))
-		if detail == "" {
-			return nil, fmt.Errorf("git merge %s %s: %w", strings.Join(mode, " "), ref, err)
+		return nil, withDetail(fmt.Errorf("git merge %s %s: %w", strings.Join(mode, " "), ref, err), out)
+	}
+	w.unmarked = map[string]fs.FileInfo{}
+	buf := make([]byte, scanBuffer)
+	for _, p := range paths {
+		name := filepath.Join(w.Dir, p)
+		found, err := scanFileForMarker(name, buf)
+		if fi, statErr := os.Lstat(name); err == nil && !found && statErr == nil {
+			w.unmarked[p] = fi
 		}
-		return nil, fmt.Errorf("git merge %s %s: %w: %s", strings.Join(mode, " "), ref, err, runx.FirstLine(detail))
 	}
 	return paths, nil
 }
@@ -827,105 +827,56 @@ func (w *Worktree) CommitScope(ctx context.Context) ([]string, error) {
 	return slices.Concat(ch.Tracked, ch.Untracked), nil
 }
 
-// maxScanBytes bounds one file the marker scan reads whole. Everything larger
-// is not source the resolver edited, and reading a hostile checkout's largest
-// file into memory to search it for seven characters is a bad trade. Such a
-// file counts as unresolved: an unread answer is not a clean one.
+// maxScanBytes bounds one file the marker scan reads. Anything larger is not
+// source the resolver edited, and is refused: an unread answer is not a clean
+// one.
 const maxScanBytes = 8 << 20
 
-// scanFileForMarker streams one file through the marker scan, refusing
-// anything past maxScanBytes by size rather than by reading it first. The
-// previous whole-file read allocated up to 8 MiB per path to search for
-// seven bytes, and held it until the search finished; streaming keeps one
-// reused buffer per Unresolved call in front of every file, and a marker
-// early in a large clean file ends the read early.
+const scanBuffer = 32 << 10
+
+// scanFileForMarker streams one file through buf, looking for a marker, and
+// refuses one past maxScanBytes, whether it was so to begin with or grew.
 //
-// The paths come from `git diff --name-only --diff-filter=U`, so a
-// conflicted name is one the reviewed repository picked, and the agent that
-// was asked to resolve it can leave anything at that name. safefile.OpenRead,
-// not os.Open: a symlink planted there, or tracked in the checkout, would
-// otherwise be read out of the tree, up to the scan limit.
-func scanFileForMarker(name string, buf []byte) (found bool, err error) {
+// The reviewed repository picked the name, and the agent that was asked to
+// resolve the file can leave anything there. safefile.OpenRead, not os.Open:
+// a symlink would be read out of the tree.
+func scanFileForMarker(name string, buf []byte) (bool, error) {
 	f, fi, err := safefile.OpenRead(name)
 	if err != nil {
 		return false, err
 	}
-	// The close is part of the scan. A marker sits at the end of a file the
-	// kernel never delivered, and a close that reports that is the only signal
-	// of it: dropping the error reads the short bytes as the whole file, which
-	// is "no markers", and Unresolved then authorizes the commit.
-	defer func() {
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-	}()
+	defer f.Close()
 	if fi.Size() > maxScanBytes {
 		return false, fmt.Errorf("file is %d bytes, over the %d-byte scan limit", fi.Size(), maxScanBytes)
 	}
-	// Chunked reads with a look-behind tail: a marker straddling two
-	// chunks is found in the overlap, and the total counts toward the
-	// same limit. One byte past it, a file that grows between the stat
-	// above and this read is refused by what was read, not cut at the
-	// limit and scanned as if it ended there. A marker past the cut
-	// would otherwise read as resolved and authorize the commit.
-	//
-	// chunkSize stays a multiple of the marker length plus the short
-	// reads a regular file returns: bytes.Contains over tail+chunk
-	// finds a straddler wherever the boundary falls, so chunkSize only
-	// needs to exceed the marker for the tail logic to be complete.
-	const chunkSize = 32 << 10
-	var total int64
-	// overlap holds the last len(marker)-1 bytes of the input seen so
-	// far; prepending it to each chunk puts a straddling marker back
-	// together for one Contains over the joined window. It is rebuilt
-	// in place at the front of buf on every read, so the scan allocates
-	// nothing per file past the one buffer Unresolved passes down.
-	overlap := buf[:len(conflictMarkerBytes)-1]
-	// The buffer is reused across files: clear the overlap so a
-	// previous file's tail cannot complete a false marker against this
-	// file's head. Zeros never match the marker, so the first chunk's
-	// window search is the chunk's own search.
-	clear(overlap)
-	window := overlap
-	chunk := buf[len(overlap):][:min(chunkSize, len(buf)-len(overlap))]
+	// The head of buf holds the end of the read before, too short for a marker
+	// but maybe the start of one.
+	kept, total := 0, 0
 	for {
-		n, rerr := f.Read(chunk)
-		if n > 0 {
-			// chunk aliases buf[len(overlap):], so chunk[:n] already
-			// sits directly after window in the same array: the joined
-			// window is buf[:len(window)+n] with no copy. On the first
-			// read window is the cleared overlap (zeros, no marker),
-			// so the same search covers it without a special case.
-			joined := buf[:len(window)+n]
-			if bytes.Contains(joined, conflictMarkerBytes) {
-				return true, nil
-			}
-			total += int64(n)
-			if total > maxScanBytes {
-				return false, fmt.Errorf("file is over the %d-byte scan limit", maxScanBytes)
-			}
-			// Carry the joined tail (at most len(marker)-1 bytes) to
-			// the front for the next chunk. copy handles the overlap:
-			// source and destination share buf, source ahead of it.
-			copy(overlap, joined[len(joined)-(len(conflictMarkerBytes)-1):])
-			window = overlap
+		n, err := f.Read(buf[kept:])
+		seen := buf[:kept+n]
+		if bytes.Contains(seen, conflictMarker) {
+			return true, nil
 		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return false, nil
-			}
-			return false, rerr
+		if total += n; total > maxScanBytes {
+			return false, fmt.Errorf("file is over the %d-byte scan limit", maxScanBytes)
 		}
-		if n == 0 {
-			return false, io.ErrUnexpectedEOF
+		if errors.Is(err, io.EOF) {
+			return false, nil
 		}
+		if err != nil {
+			return false, err
+		}
+		kept = copy(buf, seen[max(0, len(seen)-len(conflictMarker)+1):])
 	}
 }
 
 // Unresolved lists which of the given paths still carry conflict markers. It
 // is the check on a resolution: an agent that stopped halfway leaves a file
 // that looks edited and still has `<<<<<<<` in it, and committing that would
-// put markers into the project's history.
+// put markers into the project's history. A conflicted file that never had
+// markers is listed while nobody has written it: committing that would drop
+// one side without a word.
 //
 // A path that is gone is resolved: deleting the file is a valid answer to a
 // delete/modify conflict. A path that cannot be read at all is evidence of
@@ -937,15 +888,20 @@ func (w *Worktree) Unresolved(ctx context.Context, paths []string) ([]string, er
 	if w == nil || w.Dir == "" {
 		return nil, errors.New("nil worktree")
 	}
-	// One reused buffer for the whole scan: 32 KiB plus the overlap,
-	// not one whole-file allocation per path. See scanFileForMarker.
-	buf := make([]byte, (32<<10)+len(conflictMarkerBytes))
+	buf := make([]byte, scanBuffer)
 	var left []string
 	for _, p := range paths {
 		if err := ctx.Err(); err != nil {
 			return left, fmt.Errorf("conflict-marker scan stopped early: %w", err)
 		}
-		found, err := scanFileForMarker(filepath.Join(w.Dir, filepath.FromSlash(p)), buf)
+		name := filepath.Join(w.Dir, p)
+		if was := w.unmarked[p]; was != nil {
+			if fi, err := os.Lstat(name); err == nil && os.SameFile(fi, was) && fi.ModTime().Equal(was.ModTime()) {
+				left = append(left, p)
+				continue
+			}
+		}
+		found, err := scanFileForMarker(name, buf)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -1083,35 +1039,25 @@ func (r *Repo) DeleteBranch(ctx context.Context, branch string) error {
 	}
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
-	// -D, not -d: a squashed branch is not "merged" as far as git is
-	// concerned, though its content is in the commit that just landed. This
-	// is only ever called after that commit succeeded, or for a branch that
-	// never left its base.
-	if _, err := r.run(ctx, gitNormal, "branch", "-D", "--", branch); err != nil {
-		// Git says "branch <name> not found" for a branch that is already
-		// gone, which is the state the first call produced. Confirm the ref
-		// really is absent before treating the failure as that state, so a
-		// delete git refused for another reason (checked out elsewhere,
-		// unreadable store) still reports: the branch survives the lookup.
-		if isBranchNotFound(err) {
-			if _, tipErr := r.Tip(ctx, "refs/heads/"+branch); tipErr != nil {
-				return nil
-			}
-		}
-		return fmt.Errorf("delete branch %s: %w", branch, err)
-	}
-	return nil
+	return r.deleteBranch(ctx, branch)
 }
 
-// isBranchNotFound reports whether err is git's "branch <name> not found"
-// from a branch delete: the one failure whose state (no such branch) is
-// exactly what a successful delete leaves behind.
-func isBranchNotFound(err error) bool {
+// deleteBranch is DeleteBranch for a caller that holds wtMu.
+func (r *Repo) deleteBranch(ctx context.Context, branch string) error {
+	// -D, not -d: a squashed branch is not "merged" as far as git is
+	// concerned, though its content is in the commit that just landed.
+	_, err := r.run(ctx, gitNormal, "branch", "-D", "--", branch)
 	if err == nil {
-		return false
+		return nil
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "branch") && strings.Contains(msg, "not found")
+	// Git says "branch <name> not found" of one that is gone. The ref has to
+	// be missing too, so a delete refused for another reason reports.
+	if strings.Contains(err.Error(), "not found") {
+		if _, tipErr := r.Tip(ctx, "refs/heads/"+branch); tipErr != nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("delete branch %s: %w", branch, err)
 }
 
 // DeleteMergedBranchesMatching deletes the branches matching pattern that
@@ -1168,15 +1114,14 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	return deleted, pruneErr
 }
 
-// listBranchesMatching is `branch --list` over the pattern, one name per
-// line with blanks dropped. See DeleteMergedBranchesMatching for why this is
-// not localRefNames.
+// listBranchesMatching is `branch --list` over the pattern. See
+// DeleteMergedBranchesMatching for why this is not localRefNames.
 func (r *Repo) listBranchesMatching(ctx context.Context, pattern string) ([]string, error) {
-	out, err := r.run(ctx, gitQuick, "branch", "--list", "--no-column", "--format=%(refname:short)", "--", pattern)
+	out, err := r.run(ctx, gitQuick, "branch", "--list", "--no-column", "--format=%(refname:lstrip=2)", "--", pattern)
 	if err != nil {
 		return nil, err
 	}
-	return refNames(out), nil
+	return slices.Collect(outLines(out)), nil
 }
 
 // PruneWorktrees clears bookkeeping for checkouts that no longer exist, which
@@ -1291,21 +1236,10 @@ func (r *Repo) CleanWorktreeRoot() error {
 
 // BranchSlug keeps a review name safe for a git ref.
 //
-// A git ref is UTF-8, not ASCII: check-ref-format forbids a fixed set of
-// ASCII metacharacters and nothing else, so a review name the reviewed
-// repository writes in Japanese, Korean, Arabic, Cyrillic, or Greek belongs
-// in the ref whole. Mapping every rune outside [a-zA-Z0-9_-] to a hyphen, as
-// this did, did not merely transliterate those names: it erased them. A
-// review stem "日本語-review" slugged to "review", and so did "тест-review"
-// and "مراجعة-review", so three unrelated reviews in one tree took the same
-// lane branch, the same worktree directory, and the same merge scratch
-// directory. The operator saw one review's work under another review's name.
-//
-// So the rule is now: keep a rune that is a letter or a digit in any script,
-// keep '-' and '_', and replace everything else with a hyphen. Letters and
-// digits are the two categories no reader can mistake for a ref separator,
-// and the ASCII set is a subset of them, so an ASCII name slugs exactly as
-// before and every existing branch and worktree directory is recoverable.
+// A git ref is UTF-8, not ASCII, so a letter or a digit in any script is kept,
+// with '-' and '_', and everything else becomes a hyphen. An ASCII-only rule
+// would give "日本語-review" and "тест-review" one lane branch, one worktree
+// directory and one merge scratch directory.
 //
 // NFC first, for the same reason a subject is composed before it is cut: a
 // macOS filesystem hands out the decomposed spelling of a name it created
@@ -1400,13 +1334,9 @@ const topicSlugMax = 40
 // always a valid ref fragment: letters and digits in any script, plus single
 // interior hyphens, carry none of the sequences check-ref-format refuses.
 //
-// Letters and digits rather than [a-z0-9], for the reason BranchSlug gives:
-// a repository whose history is in Japanese or Russian writes its subjects
-// that way, and a hardcoded ASCII class returned "" for every one of them, so
-// the layer shed no provisional name and the branch a reader opened stayed
-// the "wip" one the recovery pass is meant to rename away. ToLower is
-// Unicode's, not bytes.ToLower's, so it is the real lowercase of a Greek,
-// Cyrillic, or Turkish letter.
+// Letters and digits rather than [a-z0-9], for the reason BranchSlug gives: a
+// Japanese or Russian subject would yield no topic, and its layer would keep
+// the provisional "wip" name.
 //
 // The second NFC is what makes the lowercase reproducible. Lowercasing the
 // decomposed capital I a macOS history hands out ("I" plus a combining dot,
@@ -1422,13 +1352,8 @@ func TopicSlug(subject string) string {
 	for _, r := range norm.NFC.String(strings.ToLower(norm.NFC.String(subject))) {
 		switch {
 		case unicode.IsLetter(r), unicode.IsDigit(r):
-			// The budget is on the bytes of the ref fragment, so a rune is
-			// measured by what it costs rather than counted as one. Charging
-			// every rune one unit let a subject of two-byte Cyrillic overshoot
-			// topicSlugMax by the number of such runes, and the fragment is
-			// what lands in refs/heads. A rune that does not fit ends the
-			// topic, which is what the ASCII-only loop did for every rune past
-			// the budget.
+			// The budget is on the bytes of the ref fragment. A rune that
+			// does not fit ends the topic.
 			need := utf8.RuneLen(r)
 			if pending {
 				need++
@@ -1452,12 +1377,8 @@ func TopicSlug(subject string) string {
 
 // isConventionalType recognizes the "type" or "type(scope)!" head of a
 // conventional-commit subject, so TopicSlug drops it rather than spending the
-// topic's budget repeating what the branch prefix already says.
-//
-// The character test accepts a letter or digit in any script, for the reason
-// TopicSlug does. Restricted to ASCII it read a Japanese or Russian subject
-// as a subject with no conventional head, so the type stayed in the topic and
-// the branch carried "修正:" where the branch prefix already named the review.
+// topic's budget repeating what the branch prefix already says. The type may
+// be in any script, like the topic.
 func isConventionalType(head string) bool {
 	// conventionalTypeMax bounds what may be read as a type. A longer prefix is
 	// prose that happens to precede a colon, and dropping its first word would

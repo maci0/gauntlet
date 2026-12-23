@@ -978,6 +978,15 @@ func TestRunBoundedWhenGrandchildHoldsOutput(t *testing.T) {
 	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
 }
 
+// A checkout that failed before git cut its branch left none to report.
+func TestAddWorktreeNamesNoBranchItDidNotCut(t *testing.T) {
+	r := newRepo(t)
+	_, err := r.AddWorktree(context.Background(), "a-review", "t1", strings.Repeat("ab", 20))
+	if err == nil || strings.Contains(err.Error(), "left a branch") {
+		t.Fatalf("AddWorktree of an unknown commit = %v, want git's own reason alone", err)
+	}
+}
+
 // AddWorktree must converge when a rerun hits its own leftovers: a hot reload
 // continues the same run id while loop numbering restarts, so tags recur. A
 // branch still at base is provably empty and may be rebuilt; a branch holding

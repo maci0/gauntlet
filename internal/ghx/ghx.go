@@ -68,7 +68,11 @@ func ParseRemote(raw string) (repo, host string, err error) {
 		if parseErr != nil || u.Hostname() == "" {
 			return "", "", fmt.Errorf("unsupported Git remote URL %q", shown)
 		}
-		host, repo = u.Hostname(), strings.TrimPrefix(u.Path, "/")
+		host, repo = u.Hostname(), u.Path
+	}
+	// The name GitHub answers SSH under on port 443, which gh does not know.
+	if host == "ssh.github.com" {
+		host = "github.com"
 	}
 	// A trailing slash is a legal spelling of the same remote (it is what a
 	// browser address bar copies), and it reaches remote.<name>.url exactly
@@ -76,7 +80,7 @@ func ParseRemote(raw string) (repo, host string, err error) {
 	// Cut it before .git so both orders parse: left in place it makes an
 	// empty last path segment, the OWNER/REPO shape check counts two slashes,
 	// and a stacked run refuses a remote every other git command accepts.
-	repo = strings.TrimSuffix(strings.TrimSuffix(repo, "/"), ".git")
+	repo = strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(repo, "/"), "/"), ".git")
 	owner, name, ok := strings.Cut(repo, "/")
 	// Count==1 is not enough: `owner/` and `/repo` each have one slash and
 	// are not a GitHub repository. Both sides have to be a name.

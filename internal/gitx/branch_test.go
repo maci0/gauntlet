@@ -587,6 +587,13 @@ func TestPushURLReadsAndFetchBranch(t *testing.T) {
 	if _, found, err := r.RemoteBranchTip(ctx, "fork", "review/99-missing"); err != nil || found {
 		t.Fatalf("RemoteBranchTip(missing) found=%v err=%v, want false, nil", found, err)
 	}
+	// Git lists a branch named after another's whole ref with it, and first
+	// when that name sorts first.
+	gitIn(t, r.Dir, "commit", "-q", "--allow-empty", "-m", "later")
+	gitIn(t, r.Dir, "push", "-q", forkDir, baseTip+":refs/heads/zeta", "HEAD:refs/heads/refs/heads/zeta")
+	if got, found, err := r.RemoteBranchTip(ctx, "fork", "zeta"); err != nil || !found || got != baseTip {
+		t.Fatalf("RemoteBranchTip(zeta) = %q, %v, %v; want %q, true, nil", got, found, err, baseTip)
+	}
 	if _, _, err := r.RemoteBranchTip(ctx, "evil/x", "review/01-sec"); err == nil {
 		t.Fatal("RemoteBranchTip accepted a remote shaped like a path")
 	}

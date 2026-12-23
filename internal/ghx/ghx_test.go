@@ -30,6 +30,8 @@ func TestParseRemote(t *testing.T) {
 		{"https://github.com/owner/project/", "owner/project", "github.com"},
 		{"https://github.com/owner/project.git/", "owner/project", "github.com"},
 		{"git@github.com:owner/project/", "owner/project", "github.com"},
+		{"git@github.com:/owner/project.git", "owner/project", "github.com"},
+		{"ssh://git@ssh.github.com:443/owner/project.git", "owner/project", "github.com"},
 	} {
 		repo, host, err := ParseRemote(c.raw)
 		if err != nil || repo != c.repo || host != c.host {

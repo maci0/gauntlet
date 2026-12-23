@@ -4,7 +4,6 @@
 package gitx
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"regexp"
@@ -109,7 +108,7 @@ func (r *Repo) StripAITrailers(ctx context.Context, since string) (bool, error) 
 	if made, err := r.madeSince(ctx, head, since); err != nil || !made {
 		return false, err
 	}
-	if _, err := r.runIn(ctx, bytes.NewReader([]byte(cleaned)), gitNormal,
+	if _, err := r.runIn(ctx, strings.NewReader(cleaned), gitNormal,
 		"commit", "--amend", "--only", "--allow-empty", "--no-verify", "--quiet", "-F", "-"); err != nil {
 		return false, fmt.Errorf("git commit --amend: %w", err)
 	}
