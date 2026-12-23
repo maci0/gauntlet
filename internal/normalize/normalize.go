@@ -206,8 +206,12 @@ func (n *Normalizer) Flush() []Line {
 	defer n.mu.Unlock()
 	out := n.flushPending()
 	if n.suppressed > 0 {
+		lines := " lines"
+		if n.suppressed == 1 {
+			lines = " line"
+		}
 		out = append(out, Line{
-			Text: "… " + strconv.Itoa(n.suppressed) + " lines suppressed (rate limit)",
+			Text: "… " + strconv.Itoa(n.suppressed) + lines + " suppressed (rate limit)",
 			Kind: Plain,
 		})
 		n.suppressed = 0

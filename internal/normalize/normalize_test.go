@@ -163,7 +163,7 @@ func TestRateLimitWindowStartsAtFirstLine(t *testing.T) {
 			now = start.Add(time.Second)
 			out = append(out, n.Push("next window")...)
 			out = append(out, n.Flush()...)
-			want := "first|next window|… 1 lines suppressed (rate limit)"
+			want := "first|next window|… 1 line suppressed (rate limit)"
 			if got := strings.Join(texts(out), "|"); got != want {
 				t.Fatalf("got %q, want %q", got, want)
 			}
@@ -1128,6 +1128,8 @@ func TestRedactHome(t *testing.T) {
 		{"unrelated", "/srv/app.log", "/srv/app.log"},
 		{"empty", "", ""},
 		{"before punctuation", home + ": denied, PATH=" + home + ":/bin, '" + home + "'", "~: denied, PATH=~:/bin, '~'"},
+		{"end of a sentence", "cloned into " + home + ". See “" + home + "” or " + home + "...", "cloned into ~. See “~” or ~..."},
+		{"longer component", home + ".bak/x " + home + "-2 " + home + "é", home + ".bak/x " + home + "-2 " + home + "é"},
 		// A longer component is somebody else's bytes, but
 		// the rest of the line is still this operator's own paths and has to be
 		// rewritten. The partial-component branch used to emit one byte of home
