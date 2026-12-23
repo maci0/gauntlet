@@ -135,9 +135,9 @@ exec sleep 60`)
 	}
 }
 
-// A file staged beside a commit with a trailer stays out of that commit, which
-// the strip would amend with the index, and a step that ran to its end fails
-// over it.
+// A file staged beside a commit with a trailer stays staged and out of that
+// commit while the strip amends it, and a step that ran to its end fails over
+// the file.
 func TestCommitStripTakesNoStagedLeftover(t *testing.T) {
 	for _, tc := range []struct {
 		ending, last string
@@ -182,8 +182,8 @@ touch "$GAUNTLET_TEST_STAGED"
 				if got := launch(ctx, t, repo, bin, after); got != tc.failed {
 					t.Errorf("failed = %v, want %v", got, tc.failed)
 				}
-				if got := gitOut(t, repo, "show", "--format=%s", "--name-only", "HEAD"); got != "fix: the edit\n\nmain.go" {
-					t.Errorf("HEAD = %q, want the agent's commit of main.go alone", got)
+				if got := gitOut(t, repo, "show", "--format=%B", "--name-only", "HEAD"); strings.Join(strings.Fields(got), " ") != "fix: the edit main.go" {
+					t.Errorf("HEAD = %q, want the agent's commit of main.go alone, without its trailer", got)
 				}
 				if got := gitOut(t, repo, "diff", "--cached", "--name-only"); got != "more.go" {
 					t.Errorf("staged = %q, want more.go", got)

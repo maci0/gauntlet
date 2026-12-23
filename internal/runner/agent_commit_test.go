@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/maci0/gauntlet/internal/gitx"
 )
@@ -229,6 +230,58 @@ func TestStackedPRsPublishEditsLeftOffTheLayerBranch(t *testing.T) {
 			}
 			assertOneReviewCommit(t, remote, "main", layers[0])
 			checkUser()
+		})
+	}
+}
+
+// A failed attempt that switched to a branch of the user's is undone without
+// moving that branch, and the retry starts where the failed one did.
+func TestRetryLeavesTheUsersBranchTheAttemptSwitchedTo(t *testing.T) {
+	setRetryDelays(time.Millisecond, time.Millisecond)
+	t.Cleanup(func() { setRetryDelays(5*time.Second, 2*time.Minute) })
+	body := `
+if mkdir "$(dirname "$0")/failed" 2>/dev/null; then
+	git switch -q feature
+	echo half > a.txt
+	exit 1
+fi
+echo a > a.txt; echo b > b.txt
+echo 'RESULT: changed=2'`
+	for mode, retries := range map[string]int{"in place": 1, "lane": 1, "stack": 1, "stack without a retry": 0} {
+		t.Run(mode, func(t *testing.T) {
+			repo, remote := stackRepo(t)
+			checkUser := userBranches(t, repo)
+			cfg := stackConfig(t, repo, []string{"a-review"}, body)
+			cfg.Retries, cfg.StackedPRs = retries, strings.HasPrefix(mode, "stack")
+			if cfg.StackedPRs {
+				fakeGH(t)
+			} else {
+				cfg.PRBase, cfg.PushRemote, cfg.PRRepo, cfg.PRHost = "", "", "", ""
+			}
+			if mode == "lane" {
+				cfg.Jobs = 2
+			}
+
+			r := runQuiet(t, cfg)
+
+			checkUser()
+			if c := r.Stats().Counts(); c.OK != retries || c.Fail != 1-retries {
+				t.Errorf("counts = %+v, want the review to pass if it is retried", c)
+			}
+			if got := gitOut(t, repo, "rev-parse", "--abbrev-ref", "HEAD"); got != "main" {
+				t.Errorf("the launch checkout is on %s, want main", got)
+			}
+			switch {
+			case mode == "in place":
+				if got := gitOut(t, repo, "status", "--porcelain"); got != "?? a.txt\n?? b.txt" {
+					t.Errorf("status = %q, want the retry's two files", got)
+				}
+			case mode == "lane":
+				assertOneReviewCommit(t, repo, "origin/main", "main")
+			case retries > 0:
+				layers := gitOut(t, remote, "for-each-ref", "--format=%(refname)", "refs/heads/"+gitx.StackBranchPrefix)
+				assertOneReviewCommit(t, remote, "main", layers)
+			}
 		})
 	}
 }
