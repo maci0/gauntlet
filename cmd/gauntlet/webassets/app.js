@@ -272,7 +272,9 @@
   // the Latin block: "a" plus U+20D0 (or a Hebrew point, a kana voicing
   // mark) decomposed and searched as "a" in the picker but not here.
   function fold(value) {
-    var s = String(value).normalize("NFD").replace(/\p{Mn}/gu, "");
+    var s = String(value)
+      .normalize("NFD")
+      .replace(/\p{Mn}/gu, "");
     // One fold, spelled the way the Go SearchFold spells it on the
     // dashboard and in `gauntlet pick`: final sigma searches as sigma.
     // toLowerCase maps Σ->σ but leaves ς, so "ΟΣ" found the review and
@@ -2122,7 +2124,8 @@
 
   var liveRenderTimer = null;
   function scheduleLiveRender() {
-    liveRenderTimer ??= setTimeout(() => {
+    if (liveRenderTimer) return;
+    liveRenderTimer = setTimeout(() => {
       liveRenderTimer = null;
       renderLive();
     }, 120);
