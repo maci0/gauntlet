@@ -252,17 +252,6 @@ exit 1
 	}
 }
 
-// DIST and BINARY are `:=` but overridable on the command line, and the
-// release path used them unquoted everywhere: `mkdir -p $(DIST)` on a path
-// with a space became `mkdir -p /tmp/gt spaced`, which failed before
-// compiling anything, so a `make dist DIST=...` naming a path a user can
-// actually have never worked. Every recipe that names them quotes them, and
-// the globs keep their `*` outside the quotes, which is what a glob is.
-//
-// Read from a dry run of the recipes rather than from the source text: a
-// quoted and an unquoted spelling differ only in whether the shell would
-// re-split it, and the dry run is what the shell will run.
-//
 // quotedAt reports whether the byte at off in line sits inside a double- or
 // single-quoted span. It walks from the start of the line tracking the open
 // quote, which is enough for the recipes here: none of them escapes a quote or
@@ -285,6 +274,16 @@ func quotedAt(line string, off int) bool {
 	return quote != 0
 }
 
+// DIST and BINARY are `:=` but overridable on the command line, and the
+// release path used them unquoted everywhere: `mkdir -p $(DIST)` on a path
+// with a space became `mkdir -p /tmp/gt spaced`, which failed before
+// compiling anything, so a `make dist DIST=...` naming a path a user can
+// actually have never worked. Every recipe that names them quotes them, and
+// the globs keep their `*` outside the quotes, which is what a glob is.
+//
+// Read from a dry run of the recipes rather than from the source text: a
+// quoted and an unquoted spelling differ only in whether the shell would
+// re-split it, and the dry run is what the shell will run.
 func TestArtifactPathsAreQuoted(t *testing.T) {
 	root := moduleRoot(t)
 	const dist = "/tmp/gauntlet repro space"
@@ -463,9 +462,6 @@ func TestMakefileExportsBuildEnvironment(t *testing.T) {
 	}
 }
 
-// AGENTS.md is loaded into every agent session. The three shipped tag
-// sets must be named the way make and CI invoke them: a wrong command
-// here is re-run by something that trusts it.
 // TestMakefileLevelPinsBeatCommandLine pins the shipped instruction-set
 // level against the command line itself. GOFLAGS carries override, so a
 // command-line GOFLAGS cannot replace it; the level exports above carry
@@ -520,6 +516,9 @@ func TestMakefileLevelPinsBeatCommandLine(t *testing.T) {
 	}
 }
 
+// AGENTS.md is loaded into every agent session. The three shipped tag
+// sets must be named the way make and CI invoke them: a wrong command
+// here is re-run by something that trusts it.
 func TestAgentsMdDocumentsTheThreeTagSets(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "AGENTS.md"))
 	if err != nil {
@@ -2288,9 +2287,6 @@ func TestMakefileReproPreflight(t *testing.T) {
 	}
 }
 
-// An exported TMPDIR points at the tmpfs the test rules exist to avoid, and
-// `?=` would keep it: make treats an environment variable as already defined.
-// The assignments must be `:=`, which a command-line override still beats.
 // Side b is the hostile copy: ambient locale and zone, an unset
 // SOURCE_DATE_EPOCH (the Makefile exports a default of 0, so inheriting it
 // would pin both sides to one stamp), and every file's mtime reset, since
@@ -2310,6 +2306,9 @@ func TestMakefileReproVariesEpochAndMtimesOnTheHostileSide(t *testing.T) {
 	}
 }
 
+// An exported TMPDIR points at the tmpfs the test rules exist to avoid, and
+// `?=` would keep it: make treats an environment variable as already defined.
+// The assignments must be `:=`, which a command-line override still beats.
 func TestAmbientSettingsDoNotReachARecipe(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -3395,49 +3394,6 @@ func TestMakefileTestReportsSkippedTests(t *testing.T) {
 	}
 }
 
-// The bench line carries no flags that change which work is timed
-// or how it is measured. A `-fuzz`, `-benchtime`, profile or trace
-// flag turns the figure into a different workload than the shipped
-// mode the target promises; a pattern selecting nothing is already
-// refused by the target's own no-benchmark check (see
-// TestMakefileSpeedFiguresRunInShippedMode in speedmode_test.go).
-// Instrumentation (-race, -cover/-coverprofile) and compiler flags
-// (-gcflags, which can switch optimization off) likewise time a
-// different build than ships, so a bench command carrying any of
-// them, in any spelling go test accepts, must fail here rather
-// than pass as the shipped-mode figure. The same holds for a
-// -tags (a different program), an -exec wrapper (a different
-// runner), a -short (shortened work), and the CGO_ENABLED=1 or
-// GOEXPERIMENT= environment prefixes: none instruments, and each
-// moved the figure off the shipped build or workload while the
-// name scan read it clean.
-//
-// The scan reads logical lines and tokenizes flags the way
-// speedmode_test.go does, not physical lines by substring: a
-// continued recipe puts the flag that matters on the next line, a
-// `-test.bench` spelling carries no "-bench" substring at all, and
-// a bare `go test` names the same command without $(GO). Each of
-// those spellings read clean under the old substring scan while
-// timing instrumented or uncalibrated work as a shipped figure.
-// The Makefile's own refusal echoes name the flags it refuses on
-// the same logical line as a `go test` mention (see the echoed
-// bench help case in speedmode_test.go) and are not timed
-// commands, so they are skipped by that marker.
-//
-// Bool flags are judged enabled, as speedmode_test.go judges them:
-// `-race=false` beside `-bench=.` times the shipped build (the
-// "race explicitly off" case there), so the name-only scan here
-// refused it and failed an unchanged bench for a switch that is
-// off. A non-bool flag's =value is its argument, never a switch
-// (-cpuprofile=false names a file), so hasEnabledSpeedFlag's
-// always-on rule for those keeps them refused. Two spellings carry
-// their flags where speedFlags never looks: a bench line expanding
-// $(TESTFLAGS) inherits the default `-race` the variable holds
-// today (TESTFLAGS ?= -race -shuffle=on), and a `GOFLAGS=-race`
-// assignment prefixing the command sets flags through the
-// environment the exported override otherwise pins. Both read clean
-// under the name scan while timing instrumented work as shipped.
-//
 // benchLineGOFLAGSInstrumented reports whether one logical line sets
 // GOFLAGS=<value> with an instrumentation flag in the value: the
 // assignment prefix a recipe puts before the test command reaches the go
@@ -3644,6 +3600,48 @@ func benchLineBuildEnv(line string) bool {
 	return false
 }
 
+// The bench line carries no flags that change which work is timed
+// or how it is measured. A `-fuzz`, `-benchtime`, profile or trace
+// flag turns the figure into a different workload than the shipped
+// mode the target promises; a pattern selecting nothing is already
+// refused by the target's own no-benchmark check (see
+// TestMakefileSpeedFiguresRunInShippedMode in speedmode_test.go).
+// Instrumentation (-race, -cover/-coverprofile) and compiler flags
+// (-gcflags, which can switch optimization off) likewise time a
+// different build than ships, so a bench command carrying any of
+// them, in any spelling go test accepts, must fail here rather
+// than pass as the shipped-mode figure. The same holds for a
+// -tags (a different program), an -exec wrapper (a different
+// runner), a -short (shortened work), and the CGO_ENABLED=1 or
+// GOEXPERIMENT= environment prefixes: none instruments, and each
+// moved the figure off the shipped build or workload while the
+// name scan read it clean.
+//
+// The scan reads logical lines and tokenizes flags the way
+// speedmode_test.go does, not physical lines by substring: a
+// continued recipe puts the flag that matters on the next line, a
+// `-test.bench` spelling carries no "-bench" substring at all, and
+// a bare `go test` names the same command without $(GO). Each of
+// those spellings read clean under the old substring scan while
+// timing instrumented or uncalibrated work as a shipped figure.
+// The Makefile's own refusal echoes name the flags it refuses on
+// the same logical line as a `go test` mention (see the echoed
+// bench help case in speedmode_test.go) and are not timed
+// commands, so they are skipped by that marker.
+//
+// Bool flags are judged enabled, as speedmode_test.go judges them:
+// `-race=false` beside `-bench=.` times the shipped build (the
+// "race explicitly off" case there), so the name-only scan here
+// refused it and failed an unchanged bench for a switch that is
+// off. A non-bool flag's =value is its argument, never a switch
+// (-cpuprofile=false names a file), so hasEnabledSpeedFlag's
+// always-on rule for those keeps them refused. Two spellings carry
+// their flags where speedFlags never looks: a bench line expanding
+// $(TESTFLAGS) inherits the default `-race` the variable holds
+// today (TESTFLAGS ?= -race -shuffle=on), and a `GOFLAGS=-race`
+// assignment prefixing the command sets flags through the
+// environment the exported override otherwise pins. Both read clean
+// under the name scan while timing instrumented work as shipped.
 func TestMakefileBenchRunsOneSubBenchmarkAndNoFuzz(t *testing.T) {
 	text := makefileText(t)
 	// Census first, over the dry-run expansion the way

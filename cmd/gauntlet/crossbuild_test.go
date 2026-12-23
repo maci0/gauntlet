@@ -22,7 +22,6 @@ func TestWindowsCrossBuildResolvesLeafPackages(t *testing.T) {
 	for _, pkg := range []string{"./internal/runx/", "./internal/safefile/"} {
 		for _, verb := range []string{"build", "vet"} {
 			cmd := goCmd(t, root, verb, pkg)
-			cmd.Dir = root
 			cmd.Env = append(cmd.Env, "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("GOOS=windows go %s %s: %v\n%s", verb, pkg, err, out)
