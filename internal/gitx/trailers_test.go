@@ -200,11 +200,99 @@ func TestStripAITrailersSkipsUnmovedHEAD(t *testing.T) {
 	}
 }
 
+// attributionLines holds what the agent CLIs write into a commit message or a
+// pull request, by where each line was read.
+var attributionLines = []string{
+	// The CLI's own documentation, source, or binary.
+	"Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>",
+	"Claude-Session: https://claude.ai/code/session_01AbCdEf",
+	"🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+	"Co-authored-by: Codex <noreply@openai.com>",
+	"Generated with [Codex](https://openai.com/codex/).",
+	"Generated with Codex.",
+	"Co-authored-by: Qwen-Coder <qwen-coder@alibabacloud.com>",
+	"Generated with Qwen Code (3-shotted by Qwen-Coder)",
+	"Assisted-by: Crush:claude-sonnet-5",
+	"Co-Authored-By: Crush <crush@charm.land>",
+	"💘 Generated with Crush",
+	"Co-Authored-By: opencode <noreply@opencode.ai>",
+	"🤖 Generated with [opencode](https://opencode.ai)",
+	"Co-authored-by: aider (gpt-5) <aider@aider.chat>",
+	"Co-authored-by: aider (gpt-5) <noreply@aider.chat>",
+	"Amp-Thread-ID: https://ampcode.com/threads/T-286b278a-3886-486d-9fea-41b949f6de19",
+	"Co-authored-by: Droid",
+	"Co-authored-by: openhands <openhands@all-hands.dev>",
+	// Public commits and the tools' forums.
+	"Co-authored-by: Cursor <cursoragent@cursor.com>",
+	"Made-with: Cursor",
+	"Made with [Cursor](https://cursor.com)",
+	"Co-authored-by: Grok Build <cursoragent@cursor.com>",
+	"Made with Grok Build",
+	"Co-Authored-By: Grok 4.7 <noreply@x.ai>",
+	"Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
+	"Co-authored-by: Copilot <copilot@github.com>",
+	"Co-Authored-By: Gemini <noreply@google.com>",
+	"Co-Authored-By: Gemini <176961590+gemini-code-assist[bot]@users.noreply.github.com>",
+	"Co-Authored-By: Kimi Code <noreply@moonshot.cn>",
+	"Co-Authored-By: ZCode <noreply@zcode.ai>",
+	"Co-authored-by: Amp <amp@ampcode.com>",
+	"Co-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.github.com>",
+	"Co-Authored-By: Devin AI <158243242+devin-ai-integration[bot]@users.noreply.github.com>",
+	"Co-Authored-By: Oz <oz-agent@warp.dev>",
+	// Forms no one tool owns.
+	"  co-authored-by: cursoragent",
+	"Generated-by: Cursor",
+	"🤖 Generated with [Claude](https://claude.ai)",
+}
+
+// Each attribution line goes, and the lines around it stay.
+func TestStripAITrailersKnowsEveryAgent(t *testing.T) {
+	for _, line := range attributionLines {
+		msg := "fix: guard the nil map write\n\nThe map is nil before the first load.\n\n" + line + "\nSigned-off-by: Jane <jane@example.com>\n"
+		if got := stripAITrailers(msg); got != strings.Replace(msg, line+"\n", "", 1) {
+			t.Errorf("stripped %q to:\n%s", line, got)
+		}
+	}
+}
+
+// People share their names with tools, a body may be about one, and a line may
+// credit a tool that writes no prose.
+func TestStripAITrailersKeepsPeopleAndProse(t *testing.T) {
+	for _, line := range []string{
+		"Co-Authored-By: Human <human@example.com>",
+		"Co-authored-by: Claude <claude@example.com>",
+		"Co-authored-by: Claude",
+		"Co-authored-by: Devin Booker <devin@example.com>",
+		"Co-authored-by: Amp Fiddler <12345+amp@users.noreply.github.com>",
+		"Co-authored-by: Oz Bar Shalom <oz@example.com>",
+		"Co-authored-by: Kimi Raikkonen <kimi@example.com>",
+		"Co-authored-by: Jane Cursor <jane@precursor.example>",
+		"Co-authored-by: Jane <jane@example.com>, Claude <noreply@anthropic.com>",
+		"Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+		"Assisted-by: Jane Doe <jane@example.com>",
+		"Assisted-by: Jane: she found the race",
+		"Assisted-by: https://example.com/jane",
+		"Reviewed-by: Claude <claude@example.com>",
+		"Mail from cursoragent@cursor.com is no longer taken for a person's.",
+		"The fixtures were generated with Claude Code and fail on arm64.",
+		"Generated with Codex goldens, so a new model needs a new run.",
+		"Generated with protoc 34.1.",
+		"Made with care.",
+		"Drop the Co-authored-by: Codex <noreply@openai.com> line from the template",
+	} {
+		msg := "fix: guard the nil map write\n\n" + line + "\n"
+		if got := stripAITrailers(msg); got != msg {
+			t.Errorf("%q was stripped, leaving %q", line, got)
+		}
+	}
+}
+
 // FuzzStripAITrailers tests that stripping AI attribution lines from commit
 // messages is deterministic, idempotent, never panics on arbitrary input,
 // never turns a non-empty message empty, and never leaves an AI trailer or
-// a trailing blank line in a cleaned message. (A cleaned message does drop
-// those trailing blank lines, and CRLF is normalized to LF.)
+// a trailing blank line in a cleaned message, and always keeps a person beside
+// one. (A cleaned message does drop those trailing blank lines, and CRLF is
+// normalized to LF.)
 func FuzzStripAITrailers(f *testing.F) {
 	seeds := []string{
 		"fix: guard the nil map write\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>\nGenerated-by: Cursor\n",
@@ -223,8 +311,15 @@ func FuzzStripAITrailers(f *testing.F) {
 	for _, s := range seeds {
 		f.Add(s)
 	}
+	for _, line := range attributionLines {
+		f.Add("subject\n\n" + line + "\n")
+	}
 	f.Fuzz(func(t *testing.T, msg string) {
 		got := stripAITrailers(msg)
+		const person = "Co-authored-by: Claude <claude@example.com>"
+		if with := stripAITrailers(msg + "\n" + person); !strings.HasSuffix(strings.TrimSuffix(with, "\n"), person) {
+			t.Fatalf("stripAITrailers lost the person after %q: %q", msg, with)
+		}
 		if again := stripAITrailers(msg); again != got {
 			t.Fatalf("stripAITrailers(%q) is not deterministic: %q vs %q", msg, got, again)
 		}

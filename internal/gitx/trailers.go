@@ -7,78 +7,35 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
+	"sync"
 )
 
-// aiTrailer reports whether one commit message line is AI attribution.
-// Cursor injects these at git commit despite the commit prompt ban:
-// "Co-Authored-By: Cursor <cursoragent@cursor.com>", "Generated-by: Cursor",
-// "Made-with: Cursor". The Co-Authored-By key alone does not count: the
-// value must name Cursor, so a human co-author survives. Generated-by
-// and Made-with count by key alone.
-func aiTrailer(line string) bool {
-	t := strings.TrimSpace(line)
-	if t == "" {
-		return false
-	}
-	// Case-insensitive scans without a lowercased copy: a commit message is
-	// short, but ToLower allocated one copy per line per call.
-	if containsFold(t, "cursoragent") {
-		return true
-	}
-	key, value, ok := strings.Cut(t, ":")
-	if !ok {
-		return false
-	}
-	switch {
-	case equalFoldTrim(key, "co-authored-by"):
-		// A human co-author carries the same key: only a value naming
-		// Cursor is attribution this sweep may strip.
-		return containsFold(value, "cursor")
-	case equalFoldTrim(key, "generated-by"), equalFoldTrim(key, "made-with"):
-		return true
-	}
-	return false
-}
+// aiTrailerRe matches a whole line that credits an AI tool, in the words the
+// tools themselves write into a commit message or a pull request. A co-author
+// is known by address: people are called Claude, Devin, and Amp too, so a name
+// alone counts only when it is a product's and no address follows.
+var aiTrailerRe = sync.OnceValue(func() *regexp.Regexp {
+	const (
+		address = `noreply@(?:anthropic\.com|openai\.com|google\.com|moonshot\.(?:ai|cn)|opencode\.ai|x\.ai|z\.ai|zcode\.ai|aider\.chat)` +
+			`|cursoragent@cursor\.com|qwen-coder@alibabacloud\.com|crush@charm\.land|copilot@github\.com` +
+			`|amp@ampcode\.com|aider@aider\.chat|oz-agent@warp\.dev|openhands@all-hands\.dev` +
+			`|(?:\d+\+)?(?:copilot|(?:factory-droid|devin-ai-integration|gemini-code-assist)\[bot\])@users\.noreply\.github\.com`
+		product = `claude code|codex|cursor(?: ?agent)?|grok build|gemini cli|qwen code|kimi code|crush|opencode|zcode|github copilot|aider|droid`
+	)
+	return regexp.MustCompile(`(?i)^\s*(?:` +
+		`(?:co-authored|assisted)-by\s*:[^<]*<(?:` + address + `)>` +
+		`|assisted-by\s*:\s*[^\s:@<>]+:[^\s/@<>][^@<>]*` + // AGENT:MODEL, as the Linux kernel asks for
+		`|(?:generated-by|made-with|claude-session|amp-thread-id)\s*:.*` +
+		`|(?:(?:co-authored|assisted)-by\s*:|[^\pL\pN]*(?:generated|made)\s+(?:with|by)\s)\s*\[?(?:` + product + `)\]?(?:\s*\([^()]*\))*\.?` +
+		`|🤖\W*generated\s+(?:with|by)\s.*` +
+		`)\s*$`)
+})
 
-// containsFold reports whether s holds sub under ASCII case folding. The
-// trailers this matches are ASCII words; a non-ASCII rune simply never
-// matches those bytes. ToLower folded most such runes the same way, with
-// one exception: U+0130 lowers to "i" plus a combining dot, so a key
-// spelled "made-wİth" compared equal after ToLower and is kept verbatim
-// here, the safe direction for a sweep that must not strip a human line.
-func containsFold(s, sub string) bool {
-	if len(sub) > len(s) {
-		return false
-	}
-	// Cheap test first: only positions whose first byte folds to sub's
-	// first byte can start a match, so the inner fold runs only there.
-	first := foldByte(sub[0])
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if foldByte(s[i]) != first {
-			continue
-		}
-		j := 1
-		for j < len(sub) && foldByte(s[i+j]) == foldByte(sub[j]) {
-			j++
-		}
-		if j == len(sub) {
-			return true
-		}
-	}
-	return false
-}
-
-func equalFoldTrim(s, want string) bool {
-	return strings.EqualFold(strings.TrimSpace(s), want)
-}
-
-func foldByte(b byte) byte {
-	if 'A' <= b && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
-}
+// aiTrailer reports whether one commit message line is AI attribution, which
+// the CLIs add despite the commit prompt's ban.
+func aiTrailer(line string) bool { return aiTrailerRe().MatchString(line) }
 
 // stripAITrailers drops AI attribution lines, preserving everything else
 // including Signed-off-by. It returns the message unchanged when no AI

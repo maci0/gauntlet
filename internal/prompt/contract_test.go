@@ -127,11 +127,6 @@ func TestSetNameShadowsAProjectReviewStem(t *testing.T) {
 	}
 }
 
-// The README's review grid is the front page's only complete list of what
-// gauntlet ships, so a prompt added, renamed, or resummarized without it goes
-// out as a README that undersells or lies. Nothing generates the table at
-// build time; this rebuilds it and diffs, and the failure prints the block to
-// paste back between the markers.
 // readmeOnce reads README.md once for the tests below: both README tests
 // read the whole file, and the second read bought nothing.
 var readmeOnce = sync.OnceValues(func() ([]byte, error) {
@@ -147,6 +142,11 @@ func readmeBytes(t *testing.T) string {
 	return string(b)
 }
 
+// The README's review grid is the front page's only complete list of what
+// gauntlet ships, so a prompt added, renamed, or resummarized without it goes
+// out as a README that undersells or lies. Nothing generates the table at
+// build time; this rebuilds it and diffs, and the failure prints the block to
+// paste back between the markers.
 func TestReadmeGridMatchesBundled(t *testing.T) {
 	readme := readmeBytes(t)
 	const begin, end = "<!-- BEGIN REVIEWS", "<!-- END REVIEWS -->"

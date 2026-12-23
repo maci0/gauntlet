@@ -6,6 +6,8 @@ package prompt
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -43,12 +45,10 @@ func TestPromptNameLookupFoldsCase(t *testing.T) {
 	// Set names fold too: ALL and Quick are suggestions today, so they
 	// must be accepted inputs.
 	for _, list := range []string{"ALL", "Quick"} {
+		want, _ := set.Expand(strings.ToLower(list), "--reviews", false)
 		out, err := set.Expand(list, "--reviews", false)
-		if err != nil {
-			t.Fatalf("Expand(%q): %v", list, err)
-		}
-		if len(out) != len(set.Names()) && len(out) == 0 {
-			t.Fatalf("Expand(%q) = %v, want the set's members", list, out)
+		if err != nil || len(out) == 0 || !slices.Equal(out, want) {
+			t.Fatalf("Expand(%q) = %v, %v, want the set's members %v", list, out, err, want)
 		}
 	}
 }
