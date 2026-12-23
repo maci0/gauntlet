@@ -1643,7 +1643,8 @@
       lane.failed += runs;
     }
     live.counts[ev.status] = (live.counts[ev.status] || 0) + runs;
-    liveMarkReview(ev.review, ev.status, ev.agent).runs += runs;
+    var still = agentRunning(ev.review);
+    liveMarkReview(ev.review, still ? "running" : ev.status, still || ev.agent).runs += runs;
   }
 
   // The agent running name now, if one is. A split or weighted review is on
@@ -1883,11 +1884,14 @@
         }
         live.runs.delete(ev.lane || 0);
         endReviews(ev, 1);
-        if (agentRunning(ev.review)) {
-          liveMarkReview(ev.review, "running", agentRunning(ev.review));
-        }
         break;
       case "merge":
+      case "pull_request":
+        if (ev.agent && ev.status !== "ok") {
+          // The review had passed, but its work did not land.
+          endReviews({ ...ev, status: "ok" }, -1);
+          endReviews(ev, 1);
+        }
         if (ev.status === "conflict") {
           pushLiveFeed({
             lane: ev.lane,

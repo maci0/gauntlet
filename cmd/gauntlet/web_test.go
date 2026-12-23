@@ -1550,7 +1550,7 @@ func TestWebReviewStaysRunningUntilItsLastWorkerEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "endReviews(ev, 1);\n        if (agentRunning(ev.review)) {\n          liveMarkReview(ev.review, \"running\", agentRunning(ev.review));"
+	const want = "var still = agentRunning(ev.review);\n    liveMarkReview(ev.review, still ? \"running\" : ev.status, still || ev.agent).runs += runs;"
 	if !strings.Contains(string(js), want) {
 		t.Errorf("app.js lost %q", want)
 	}

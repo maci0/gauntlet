@@ -657,6 +657,19 @@ test("a stopped run counts neither what it cut nor what never started as finishe
   }
 });
 
+test("a review whose work did not land is not a pass", async () => {
+  for (const step of ["unmerged", "open late, unmerged"]) {
+    const page = new Page();
+    page.$("navLive").click();
+    await page.send(step);
+    assert.equal(page.text("liveState"), "Finished with failures (exit 1)", step);
+    assert.equal(page.text("liveTitle"), "2 of 2 reviews finished");
+    assert.equal(page.text("statFail"), "1");
+    assert.deepEqual(page.reviews(), ["Unmerged|doc-review|claude ×2"], step);
+    assert.equal(page.agents()[0], "claude|—|—|2|1|20|n/a");
+  }
+});
+
 test("a control that goes away hands its focus on", async () => {
   const page = new Page();
   await page.send("start");

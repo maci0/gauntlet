@@ -115,6 +115,17 @@ func TestWebPage(t *testing.T) {
 		webRun.finish(130, "", now)
 	})
 	step("open late, stopped", late)
+	step("unmerged", func() {
+		webRun.start([]string{"--once", "--jobs=2"}, runner.NewPauseGate(), now)
+		merge := onLane(runner.EvMerge, 1)
+		merge.Status, merge.Branch = runner.StatusConflict, "review/doc"
+		events(
+			runner.Event{Kind: runner.EvRunStart, Dir: "/repo", Total: 2, Agents: []string{"claude"}},
+			onLane(runner.EvReviewStart, 1), firstEnd, onLane(runner.EvReviewStart, 1), firstEnd, merge,
+		)()
+		webRun.finish(1, "", now)
+	})
+	step("open late, unmerged", late)
 
 	dir := t.TempDir()
 	script, err := json.Marshal(frames)

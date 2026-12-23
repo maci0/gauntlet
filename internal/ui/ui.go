@@ -1121,8 +1121,22 @@ func (m *model) apply(ev runner.Event) {
 		if agent := m.runningOn(ev.Review); agent != "" {
 			r.status, r.agentLbl = statusRunning, agent
 		}
-	case runner.EvMerge:
-		if ev.Status == runner.StatusConflict {
+	case runner.EvMerge, runner.EvPullRequest:
+		if ev.NotLanded() {
+			m.counts[string(runner.StatusOK)]--
+			m.counts[string(ev.Status)]++
+			if r := m.review(ev.Review); r.status == runner.StatusOK {
+				r.status = ev.Status // else it runs again, or a new loop has reset it
+			}
+			if l := m.lane(m.laneKey(ev)); l != nil {
+				if ev.Status == runner.StatusInterrupted {
+					l.done--
+				} else {
+					l.failed++
+				}
+			}
+		}
+		if ev.Kind == runner.EvMerge && ev.Status == runner.StatusConflict {
 			if entry := ev.Review + " (" + ev.Branch + ")"; !slices.Contains(m.conflicts, entry) {
 				m.conflicts = append(m.conflicts, entry)
 				if len(m.conflicts) > maxConflicts {
