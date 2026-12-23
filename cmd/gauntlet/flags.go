@@ -1603,12 +1603,12 @@ func flagToken(arg string) (name string, attached, ok bool) {
 }
 
 // gluedValue splits -j3 into the single-letter flag and the value stuck to it.
-// Booleans and registered long names (-jobs) do not split. Neither does a
-// lower-case name with an "=": that is a mistyped long flag for the parser to
-// report, where -C/tmp/a=b is a value.
+// Booleans do not split, so -json is -j with the value son. Neither does a
+// lower-case name with an "=": -json=1 is that long flag, or a mistyped one for
+// the parser to report, where -C/tmp/a=b is a value.
 func gluedValue(fs *flag.FlagSet, arg string) (short, value string, ok bool) {
 	name, attached, ok := flagToken(arg)
-	if !ok || arg[1] == '-' || len(name) < 2 || name[0] >= utf8.RuneSelf || fs.Lookup(name) != nil ||
+	if !ok || arg[1] == '-' || len(name) < 2 || name[0] >= utf8.RuneSelf ||
 		attached && name == strings.ToLower(name) || !takesNextArg(fs, name[:1], false) {
 		return "", "", false
 	}

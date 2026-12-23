@@ -243,12 +243,12 @@ func TestJSONRequestedNonASCIIFlag(t *testing.T) {
 	if jsonRequested([]string{"-éjson"}) {
 		t.Fatal("-éjson asked for JSON")
 	}
-	for _, argv := range [][]string{{"-ojson"}, {"-output", "json"}, {"--output", "json", "--json=false"}, {"-C/a=b", "--json"}} {
+	for _, argv := range [][]string{{"-ojson"}, {"-output=json"}, {"--output", "json", "--json=false"}, {"-C/a=b", "--json"}} {
 		if !jsonRequested(argv) {
 			t.Errorf("%q did not ask for JSON", argv)
 		}
 	}
-	for _, argv := range [][]string{{"--log", "--json"}, {"--", "--json"}, {"--json", "--json=false"}, {"-o", "json", "-o", "text"}} {
+	for _, argv := range [][]string{{"--log", "--json"}, {"--", "--json"}, {"--json", "--json=false"}, {"-o", "json", "-o", "text"}, {"-json"}} {
 		if jsonRequested(argv) {
 			t.Errorf("%q asked for JSON", argv)
 		}

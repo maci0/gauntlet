@@ -38,6 +38,25 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- `gauntlet runs` inspects the run history once when its index is whole.
+
+### Fixed
+
+- `--bin` and `--agent-cmd` keep commas inside a path or argv; a comma ends an entry only before another `NAME=`.
+- A shorthand with a glued value containing `=`, such as `-C/tmp/a=b`, is accepted.
+- `--help --log FILE` writes the file without color codes.
+- `gauntlet resume` no longer fails when a run ends while the list is read.
+- Runs started from a preset, `gauntlet pick`, or the web dashboard are recorded under their own command line.
+- A crash checkpoint is saved only after the journal holds the results it cites, and a progress report with no event can no longer hang the end of a run.
+- `gauntlet update` retries a download whose connection timed out.
+
+### Security
+
+- `gauntlet doctor` redacts credentials inside environment values.
+- Failure messages, replayed event kinds, and unlanded branch names are stripped of terminal control characters.
+
 ## 1.69.0
 
 ### Added
