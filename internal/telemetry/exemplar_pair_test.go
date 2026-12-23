@@ -6,11 +6,17 @@ package telemetry
 import (
 	"fmt"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -74,6 +80,11 @@ func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
 	say := func(sec, lane int, text string) runner.Event {
 		return runner.Event{Kind: runner.EvLog, Dir: "/r", Review: review, Lane: lane, Text: text, Time: t0.Add(time.Duration(sec) * time.Second)}
 	}
+	fail := func(sec, lane, attempt int, agent, spanID string) runner.Event {
+		ev := at(runner.EvLog, sec, lane, attempt, agent, spanID)
+		ev.Status, ev.Text = runner.StatusFail, "FAILED: sec-review, exit 1"
+		return ev
+	}
 	end := func(sec, lane, attempt int, agent, spanID string) runner.Event {
 		ev := at(runner.EvReviewEnd, sec, lane, attempt, agent, spanID)
 		ev.Status = runner.StatusOK
@@ -90,26 +101,31 @@ func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
 		{"on another agent", []runner.Event{
 			say(0, 0, "Running sec-review with claude (timeout 1h)"),
 			at(runner.EvReviewStart, 0, 0, 1, "claude", first), usage,
-			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			fail(4, 0, 1, "claude", first),
 			say(4, 0, "Retrying sec-review with another agent after claude failed"),
 			say(9, 0, "Running sec-review with codex (timeout 1h)"),
 			at(runner.EvReviewStart, 9, 0, 2, "codex", second),
 			end(12, 0, 2, "codex", second),
 		}, 1, map[string]string{first: "4 fail 40", second: "12 ok "}},
+		{"narrated while it runs", []runner.Event{
+			at(runner.EvReviewStart, 0, 0, 1, "claude", first),
+			say(1, 0, "Warning: no readable session transcript for claude, so its token counts and budgets rest on what it prints"),
+			end(9, 0, 1, "claude", first),
+		}, 1, map[string]string{first: "9 ok "}},
 		{"waiting for its next attempt", []runner.Event{
 			at(runner.EvReviewStart, 0, 0, 1, "claude", first),
-			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			fail(4, 0, 1, "claude", first),
 			end(9, 0, 1, "claude", first),
 		}, 0, map[string]string{first: "9 ok "}},
 		{"next attempt never launched", []runner.Event{
 			at(runner.EvReviewStart, 0, 0, 1, "claude", first),
-			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			fail(4, 0, 1, "claude", first),
 			end(9, 0, 2, "claude", second),
 		}, 0, map[string]string{first: "4 fail ", second: "9 ok "}},
 		{"beside a copy on another worker", []runner.Event{
 			at(runner.EvReviewStart, 0, 1, 1, "claude", first),
 			at(runner.EvReviewStart, 1, 2, 1, "claude", "cccccccccccccccc"),
-			say(4, 1, "FAILED: sec-review (claude) after 4s, exit 1"),
+			fail(4, 1, 1, "claude", first),
 			at(runner.EvReviewStart, 5, 1, 2, "claude", second),
 			end(6, 2, 1, "claude", "cccccccccccccccc"),
 			end(7, 1, 2, "claude", second),
@@ -157,6 +173,69 @@ func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
 				t.Error("a retried attempt failed the run")
 			}
 		})
+	}
+}
+
+// The runner narrates while an agent without a session transcript runs, so only
+// what it says about the attempt may end it.
+func TestInFlightFollowsTheRunnersAttempts(t *testing.T) {
+	repo, scripts := t.TempDir(), t.TempDir()
+	for _, args := range [][]string{{"init", "-q"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"}} {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git: %v: %s", err, out)
+		}
+	}
+	bin := filepath.Join(scripts, "agent")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ -e \"$0.ran\" ] || { : > \"$0.ran\"; exit 1; }\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scripts, "a-review.md"), []byte("Your goal is to test.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	set, _, err := prompt.Discover(t.Context(), scripts, scripts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs, err := agent.ParseAgentCmds([]string{"one=" + bin + " {prompt}", "two=" + bin + " {prompt}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.SetOverrides(defs)
+	t.Cleanup(func() { agent.SetOverrides(nil) })
+
+	bus := runner.NewBus()
+	events := bus.Subscribe(256)
+	r, err := runner.New(t.Context(), runner.Config{
+		Dir: repo, Set: set, Reviews: []string{"a-review"}, Agents: []agent.Spec{{Tool: "one"}, {Tool: "two"}},
+		Bin: map[string]string{"one": bin, "two": bin}, Timeout: time.Minute, Jobs: 1, MaxLoops: 1, RunID: "test",
+	}, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Run(t.Context())
+	bus.Close()
+
+	tel := &Telemetry{open: map[openKey]*openReview{}, tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{}}
+	var got []string
+	for ev := range events {
+		ch := make(chan runner.Event, 1)
+		ch <- ev
+		close(ch)
+		tel.Consume(ch)
+		if ev.Review != "" {
+			what, _, _ := strings.Cut(ev.Text, " ")
+			got = append(got, fmt.Sprint(ev.Kind, " ", what, " ", tel.inFlight))
+		}
+	}
+	want := []string{
+		"log Running 0", "review_start  1", "log Warning: 1", "log FAILED: 0", "log Retrying 0",
+		"log Running 0", "review_start  1", "log Warning: 1", "log Done: 1", "review_end  0",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("reviews in flight after each event:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

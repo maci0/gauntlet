@@ -422,6 +422,18 @@ func (r *Runner) logReview(loopNo, laneIdx int, review, format string, args ...a
 	r.bus.Publish(ev)
 }
 
+// logFailed narrates that an attempt that started has failed. A retried review
+// publishes no review_end for it, so the event itself says which attempt ended
+// and how.
+func (r *Runner) logFailed(res Result, loopNo, laneIdx, attempt int, format string, args ...any) {
+	r.bus.Publish(Event{
+		Kind: EvLog, Dir: r.cfg.Dir, Review: res.Review,
+		Agent: res.Agent.Label(), Loop: loopNo, Lane: laneIdx + 1, Attempt: attempt,
+		Status: StatusFail, ExitCode: new(res.ExitCode), SpanID: res.SpanID,
+		Text: fmt.Sprintf(format, args...),
+	})
+}
+
 // now is the runner's clock: the bus's injected Now, or wall time.
 func (r *Runner) now() time.Time { return r.bus.now() }
 
