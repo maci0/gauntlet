@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -131,5 +133,98 @@ func TestSignalEndsACommandThatOnlyPrints(t *testing.T) {
 				t.Errorf("the last stderr line is not the interrupted error: %q", last)
 			}
 		})
+	}
+}
+
+// heldRun is a repository and a stub claude for a run in a child process. The
+// first review ends at once. The second records its pid and runs until the
+// release file appears.
+type heldRun struct {
+	repo, promptDir, pid, release string
+}
+
+func newHeldRun(t *testing.T) heldRun {
+	t.Helper()
+	repo, _ := gitRepo(t, "package main\n\nfunc main() {}\n")
+	gate := t.TempDir()
+	f := heldRun{repo: repo, promptDir: t.TempDir(), pid: filepath.Join(gate, "pid"), release: filepath.Join(gate, "release")}
+	for _, name := range []string{"a-review", "b-review"} {
+		if err := os.WriteFile(filepath.Join(f.promptDir, name+".md"), []byte("Your goal is to test "+name+".\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := t.TempDir()
+	writeScript(t, filepath.Join(bin, "claude"), `#!/bin/sh
+if ! mkdir '`+gate+`/first' 2>/dev/null; then
+  echo $$ > '`+f.pid+`'
+  while [ ! -e '`+f.release+`' ] && [ -d '`+gate+`' ]; do sleep 0.05; done
+fi
+echo "RESULT: no-changes"
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return f
+}
+
+func (f heldRun) argv() []string {
+	return []string{"--dirs", f.repo, "--agents", "claude", "--prompt-dir", f.promptDir,
+		"--once", "--no-sandbox", "--quiet"}
+}
+
+// Every agent runs in a session of its own, so the SIGHUP a closed terminal
+// sends reaches the CLI alone. An agent left running after it would go on
+// editing the tree with nothing to supervise it. The checkpoint stays: a lost
+// terminal is a run `gauntlet resume` continues.
+func TestHangupStopsTheAgentsAndKeepsTheCheckpoint(t *testing.T) {
+	home := t.TempDir()
+	f := newHeldRun(t)
+	// A child inherits an ignored SIGHUP but not a handled one, so this gives
+	// it the default whatever the suite was started under.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	cmd := childCLI(t, home, f.argv()...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := waitForPid(t, f.pid)
+	checkpoints := filepath.Join(home, "state", "checkpoints", "*.json")
+	waitFor(t, "the first review's checkpoint", func() bool {
+		paths, _ := filepath.Glob(checkpoints)
+		return len(paths) == 1
+	})
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	exitWithin(t, cmd, "SIGHUP")
+	waitFor(t, "the agent ending with the process that launched it", func() bool { return !processAlive(pid) })
+	if paths, _ := filepath.Glob(checkpoints); len(paths) != 1 {
+		t.Errorf("the run cannot be resumed: checkpoints %v", paths)
+	}
+}
+
+// nohup starts a command with SIGHUP ignored so that it outlives its terminal.
+func TestHangupIsIgnoredUnderNohup(t *testing.T) {
+	home := t.TempDir()
+	f := newHeldRun(t)
+	cmd := childCLI(t, home, f.argv()...)
+	cmd.Args = append([]string{"sh", "-c", `trap '' HUP; exec "$@"`, "sh", cmd.Path}, cmd.Args[1:]...)
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Path = sh
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForPid(t, f.pid)
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitWithin(t, cmd, "its last agent was released"); code != exitOK {
+		t.Errorf("exit code %d, want %d", code, exitOK)
 	}
 }
