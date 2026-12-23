@@ -11,8 +11,10 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
+	"github.com/maci0/gauntlet/internal/ui"
 )
 
 // watchSignals maps process signals onto the two kinds of stop.
@@ -33,6 +35,9 @@ import (
 // not get it, so they are killed here, and the process ends at once: what is
 // left is the state `gauntlet resume` continues. A process started with SIGHUP
 // ignored, as nohup does, keeps ignoring it.
+//
+// The dashboard installs no handler of its own, so the same rules hold with
+// one on screen.
 func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, graceful *gracefulStop) {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGQUIT)
@@ -58,7 +63,10 @@ func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, g
 	}
 	go func() {
 		defer signal.Stop(ch)
-		watchInterrupts(ctx, ch, stop, out, graceful, runner.KillAgents, exitNow)
+		watchInterrupts(ctx, ch, stop, out, graceful, func() {
+			runner.KillAgents()
+			graceful.closeScreen()
+		}, exitNow)
 	}()
 }
 
@@ -150,6 +158,39 @@ type gracefulStop struct {
 	runs  []*dirRun
 	asked bool
 	out   io.Writer
+	dash  *ui.Dashboard   // nil without one
+	gone  <-chan struct{} // closed when the dashboard has left the screen
+}
+
+// show gives the request a dashboard to appear on, and closeScreen one to
+// close. gone is closed once it has given the terminal back.
+func (g *gracefulStop) show(dash *ui.Dashboard, gone <-chan struct{}) {
+	g.mu.Lock()
+	g.dash, g.gone = dash, gone
+	asked := g.asked
+	g.mu.Unlock()
+	if asked {
+		go dash.Finishing()
+	}
+}
+
+// screenWait bounds closeScreen: the terminal may be gone, or not reading.
+const screenWait = time.Second
+
+// closeScreen gives the terminal back before the process ends from outside
+// run. Without it the shell is left on the alternate screen in raw mode.
+func (g *gracefulStop) closeScreen() {
+	g.mu.Lock()
+	dash, gone := g.dash, g.gone
+	g.mu.Unlock()
+	if dash == nil {
+		return
+	}
+	go dash.Quit()
+	select {
+	case <-gone:
+	case <-time.After(screenWait):
+	}
 }
 
 // arm gives the request somewhere to land. A request that arrived before the
@@ -173,7 +214,11 @@ func (g *gracefulStop) request(out io.Writer) {
 	if g.out != nil {
 		out = g.out
 	}
+	dash := g.dash
 	g.mu.Unlock()
+	if first && dash != nil {
+		go dash.Finishing() // the s key asks from the loop that reads this
+	}
 	for _, d := range runs {
 		if d.r != nil {
 			d.r.RequestFinish()

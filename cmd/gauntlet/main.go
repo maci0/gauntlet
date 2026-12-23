@@ -435,9 +435,17 @@ func run(argv []string) (code int) {
 	case stagesInterrupts(c):
 		watchSignals(ctx, stop, runCtl, graceful)
 	case c == "pick" || c == "update" || c == "web":
-		// Ctrl-C or SIGTERM cancels what these are waiting on.
+		// Ctrl-C or SIGTERM cancels what these are waiting on. The launcher
+		// also has a screen to close first, whichever signal ends it.
+		sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+		if c == "pick" {
+			sigs = append(sigs, syscall.SIGQUIT)
+			if !signal.Ignored(syscall.SIGHUP) {
+				sigs = append(sigs, syscall.SIGHUP)
+			}
+		}
 		var stopSignals context.CancelFunc
-		ctx, stopSignals = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		ctx, stopSignals = signal.NotifyContext(ctx, sigs...)
 		defer stopSignals()
 	default:
 		// The others read files and print, which no context stops.
@@ -1071,9 +1079,13 @@ func run(argv []string) (code int) {
 				dash.Quit()
 			}
 		}()
+		gone := make(chan struct{})
+		graceful.show(dash, gone)
+		context.AfterFunc(ctx, dash.Quit)
 		if err := dash.Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "dashboard error: %v\n", err)
 		}
+		close(gone)
 		// The alt screen is gone and the runners may still be stopping. Say
 		// why the dashboard left before that wait, which is otherwise a blank
 		// terminal until the same command comes back.

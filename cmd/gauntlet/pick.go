@@ -84,7 +84,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		// so it reaches the picker branchless instead of failing it.
 		return failExit("failed", fmt.Sprintf("cannot read the repository state of %s: %v", dir, err))
 	}
-	argv, ok, err := ui.Pick(ui.PickConfig{
+	argv, ok, err := ui.Pick(ctx, ui.PickConfig{
 		Dir:         dir,
 		PromptDir:   opts.promptDir,
 		Groups:      pickGroups(set),

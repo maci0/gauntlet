@@ -36,8 +36,18 @@ type terminal struct {
 
 func ioctl(t *testing.T, f *os.File, req uintptr, arg unsafe.Pointer) {
 	t.Helper()
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), req, uintptr(arg)); errno != 0 {
-		t.Fatal(errno)
+	// Not through Fd, which makes the file blocking: closing it would then
+	// wait for the read in progress.
+	conn, err := f.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errno syscall.Errno
+	err = conn.Control(func(fd uintptr) {
+		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, req, uintptr(arg))
+	})
+	if err != nil || errno != 0 {
+		t.Fatal(err, errno)
 	}
 }
 
@@ -228,6 +238,75 @@ func TestKeysTypedBeforeTheLauncherOpensReachIt(t *testing.T) {
 			t.Errorf("exit code %d, want %d\n%s", code, exitOK, term.output())
 		}
 		term.restored(t)
+	}
+}
+
+// A signal from outside means the same with a dashboard on screen as without
+// one: the first SIGINT and SIGQUIT finish the review in flight, the others
+// stop it.
+func TestSignalsReachARunBehindTheDashboard(t *testing.T) {
+	defaultHangup(t)
+	for _, tc := range []struct {
+		name  string
+		sent  []syscall.Signal
+		wants int
+	}{
+		{"interrupt", []syscall.Signal{syscall.SIGINT}, exitOK},
+		{"quit", []syscall.Signal{syscall.SIGQUIT}, exitOK},
+		{"interrupt twice", []syscall.Signal{syscall.SIGINT, syscall.SIGINT}, exitInterrupted},
+		{"terminate", []syscall.Signal{syscall.SIGTERM}, exitInterrupted},
+		{"hangup", []syscall.Signal{syscall.SIGHUP}, exitInterrupted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHeldRun(t)
+			term := newTerminal(t, answersDark)
+			cmd := childCLI(t, t.TempDir(), append(f.argv(), "--tui")...)
+			term.start(t, cmd)
+			pid := waitForPid(t, f.pid)
+			for i, sig := range tc.sent {
+				if err := cmd.Process.Signal(sig); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 && (sig == syscall.SIGINT || sig == syscall.SIGQUIT) {
+					waitFor(t, "the dashboard to say that the run is finishing", func() bool {
+						return strings.Contains(term.output(), "FINISHING")
+					})
+				}
+			}
+			if tc.wants == exitOK {
+				if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code := exitWithin(t, cmd, tc.name); code != tc.wants {
+				t.Errorf("exit code %d, want %d", code, tc.wants)
+			}
+			waitFor(t, "the agent to end", func() bool { return !processAlive(pid) })
+			term.restored(t)
+			if out := term.output(); strings.Contains(out, "dashboard error") {
+				t.Errorf("a signal is not a dashboard error: %q", out)
+			}
+		})
+	}
+}
+
+func TestSignalsCloseTheLauncher(t *testing.T) {
+	defaultHangup(t)
+	repo, _ := gitRepo(t, "package main\n")
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			term := newTerminal(t, answersDark)
+			cmd := childCLI(t, t.TempDir(), "pick", "-C", repo)
+			term.start(t, cmd)
+			waitFor(t, "the launcher", func() bool { return strings.Contains(term.output(), "GAUNTLET") })
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			if code := exitWithin(t, cmd, sig.String()); code != exitInterrupted {
+				t.Errorf("exit code %d, want %d\n%q", code, exitInterrupted, term.output())
+			}
+			term.restored(t)
+		})
 	}
 }
 

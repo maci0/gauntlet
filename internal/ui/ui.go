@@ -97,9 +97,11 @@ type darkMsg struct{}
 
 // newScreen is the program either screen runs in. It draws at once in the
 // colors the environment suggests and asks the terminal which ones fit, so a
-// terminal that never answers holds nothing up.
+// terminal that never answers holds nothing up. The caller owns the signals:
+// Bubble Tea's own handler would close the screen on a SIGINT that asks a run
+// to finish.
 func newScreen(m tea.Model, opts ...tea.ProgramOption) *tea.Program {
-	opts = append(opts, tea.WithAltScreen(), tea.WithFPS(screenFPS))
+	opts = append(opts, tea.WithAltScreen(), tea.WithFPS(screenFPS), tea.WithoutSignalHandler())
 	term := os.Getenv("TERM")
 	lipgloss.SetHasDarkBackground(darkByEnv(os.Getenv("COLORFGBG")))
 	// A multiplexer may be attached to several terminals or none, and without
@@ -676,6 +678,10 @@ func (d *Dashboard) Finish() {
 	}
 }
 
+// Finishing shows that the run was asked to finish by something other than a
+// key, such as a signal.
+func (d *Dashboard) Finishing() { d.prog.Send(finishingMsg{}) }
+
 // Quit closes the dashboard without waiting for a keypress. A hot reload uses
 // it: the successor needs the terminal, and nobody is there to press q.
 func (d *Dashboard) Quit() { d.prog.Quit() }
@@ -697,6 +703,7 @@ func (d *Dashboard) Release() {
 type eventMsg runner.Event
 type tickMsg time.Time
 type doneMsg struct{}
+type finishingMsg struct{}
 
 // tick arms the next redraw and drops the one already armed. The m key calls
 // it too: a screen set moving again would otherwise sit out the rest of the
@@ -741,6 +748,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.done = true
 			return m, m.refreshControls()
 		}
+		return m, nil
+
+	case finishingMsg:
+		m.finishing = true
 		return m, nil
 
 	case eventMsg:

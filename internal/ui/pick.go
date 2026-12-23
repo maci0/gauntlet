@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -71,10 +72,11 @@ type PickReview struct {
 }
 
 // Pick runs the launcher. It returns the argv of the composed run, or ok=false
-// when the user left without launching anything.
-func Pick(cfg PickConfig) (argv []string, ok bool, err error) {
+// when the user left without launching anything. It closes with an error when
+// ctx ends.
+func Pick(ctx context.Context, cfg PickConfig) (argv []string, ok bool, err error) {
 	p := newPicker(cfg)
-	out, err := newScreen(p).Run()
+	out, err := newScreen(p, tea.WithContext(ctx)).Run()
 	if err != nil {
 		return nil, false, err
 	}
