@@ -28,18 +28,18 @@ Instructions:
 - Read the actual code path and its callers. Identify the triggering input, expected observable behavior, actual behavior, and the source establishing the expectation. Skip ambiguous intent.
 - Work on one bug at a time. Complete its red–green–refactor cycle before starting another.
 
-Red — before editing production code:
+Red, before editing production code:
 - Use the project's existing test conventions and runner. Add a focused regression test, or extend an existing test with the missing case, asserting the documented behavior rather than implementation details.
 - Exercise the real defective code path. Do not mock away the behavior being tested or copy the implementation into the expected value.
 - Run the focused test against the unchanged production implementation. Verify that it fails at the intended assertion for the predicted behavioral reason. A compilation error, missing dependency, unrelated baseline failure, or unavailable service is not a demonstrated red result.
 - If the test passes, investigate the hypothesis; do not manufacture a failure by changing production code or weakening the expectation. If a valid red result cannot be obtained, skip the fix and remove only your incomplete test edits.
 
-Green — after observing a valid red result:
+Green, after observing a valid red result:
 - Make the smallest production correction that satisfies the existing contract. Preserve public APIs and compatibility; do not implement new features.
 - Run the same focused test and confirm it passes without weakening, skipping, or deleting assertions.
 - Run the relevant existing suite and the project's verification commands. Compare with the baseline and address any new failures caused by your edits.
 
-Refactor — only after green:
+Refactor, only after green:
 - Simplify only the code touched by this fix when there is a concrete benefit. Refactoring is optional; do not introduce abstractions, dependency seams, or architectural changes for ceremony.
 - Rerun the focused test and relevant suite after refactoring.
 - Leave no new failing tests or incomplete fixes. If the cycle cannot be completed, undo only your own edits for that candidate by re-editing your hunks; preserve work present when you started.
