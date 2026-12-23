@@ -439,13 +439,13 @@ func (r *Repo) Push(ctx context.Context) error {
 // runs only while git still holds rebase state.
 func (r *Repo) abortRebase(ctx context.Context) error {
 	cleanCtx := context.WithoutCancel(ctx)
-	gitDir, err := r.gitDir(cleanCtx)
+	at, err := r.place()
 	if err != nil {
 		return fmt.Errorf("cannot abort the failed rebase: %w", err)
 	}
 	inRebase := false
 	for _, state := range []string{"rebase-merge", "rebase-apply"} {
-		if _, err := os.Stat(filepath.Join(gitDir, state)); err == nil {
+		if _, err := os.Stat(filepath.Join(at.gitDir, state)); err == nil {
 			inRebase = true
 			break
 		}

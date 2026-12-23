@@ -11,12 +11,8 @@ import (
 	"testing"
 )
 
-// Re-running over an oversize exclude must converge: the second call must
-// not append a second copy of entries the first call already wrote. The
-// capped read cannot see past maxExcludeBytes, so an oversize file's tail
-// is where the entries land; treating the unread tail as "missing" on
-// every run appended the pair again each time, growing the file without
-// bound.
+// Entries at the end of a file far longer than one read are found again, so a
+// second call appends nothing.
 func TestExcludeOwnArtifactsConvergesOnOversizeFile(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
@@ -24,7 +20,7 @@ func TestExcludeOwnArtifactsConvergesOnOversizeFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pad := strings.Repeat("# filler\n", maxExcludeBytes/8) // over the cap
+	pad := strings.Repeat("# filler\n", 1<<17)
 	if err := os.WriteFile(exclude, []byte(pad), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +36,7 @@ func TestExcludeOwnArtifactsConvergesOnOversizeFile(t *testing.T) {
 	}
 	for _, entry := range []string{"/" + worktreeRoot + "/", "/" + LockName} {
 		if n := strings.Count(string(body), "\n"+entry+"\n"); n != 1 {
-			t.Fatalf("%q written %d times, want 1 on re-run over an oversize exclude", entry, n)
+			t.Fatalf("%q written %d times, want 1 after a second call", entry, n)
 		}
 	}
 	appended := "\n# gauntlet's own scratch: per-review worktrees and the run lock\n/" + worktreeRoot + "/\n/" + LockName + "\n"

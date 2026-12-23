@@ -126,10 +126,7 @@ func TestRestoreReportsAPrunedSnapshotBeforeTouchingTheTree(t *testing.T) {
 	agentMain := readFile(t, main)
 	head := gitOut(t, r.Dir, "rev-parse", "HEAD")
 
-	gitDir, err := r.gitDir(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	gitDir := filepath.Join(r.Dir, ".git")
 	loose := filepath.Join(gitDir, "objects", snap.fullTree[:2], snap.fullTree[2:])
 	if err := os.Remove(loose); err != nil {
 		t.Skipf("the snapshot tree is not a loose object here: %v", err)
@@ -165,10 +162,7 @@ func readFile(t *testing.T, path string) string {
 func TestSnapshotCleansStaleIndices(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
-	gitDir, err := r.gitDir(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	gitDir := filepath.Join(r.Dir, ".git")
 	stale := filepath.Join(gitDir, "gauntlet-snap-old")
 	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
@@ -262,10 +256,7 @@ func TestLaunchTreeIgnoresScratch(t *testing.T) {
 func TestSnapshotReleasesItsIndexWhenTheRealOneIsRefused(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
-	gitDir, err := r.gitDir(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	gitDir := filepath.Join(r.Dir, ".git")
 	if err := os.Remove(filepath.Join(gitDir, "index")); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,501 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// What the reviewed repository's own git configuration may not decide. Any of
+// its keys that names a program would otherwise run that program here, with the
+// user's privileges, the first time git reached for it.
+
+package gitx
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// safeConfig overrides, in every git call, the settings that name a program
+// whatever scope they came from, and the ones that change output this package
+// parses.
+var safeConfig = []string{
+	"-c", "core.fsmonitor=",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.pager=cat",
+	"-c", "diff.external=",
+	"-c", "core.gitProxy=",
+	// An ext:: remote is a command line: fetching from one executes it. No
+	// operation here needs transport helpers, so a hostile repo config or
+	// remote URL shaped that way is refused instead of run.
+	"-c", "protocol.ext.allow=never",
+	"-c", "log.showSignature=false",
+	"-c", "status.showUntrackedFiles=normal",
+}
+
+// staticArgv is safeConfig followed by args, on a fresh slice so a caller
+// cannot append into safeConfig's own array.
+func staticArgv(args ...string) []string {
+	return append(slices.Clone(safeConfig), args...)
+}
+
+// setting is one config assignment. A subsection may hold any byte but a
+// newline, "=" included, so the two halves stay apart: git splits the argument
+// of -c at the first "=".
+type setting struct{ key, value string }
+
+// inertValues maps each key that names a program, its subsection left out, to
+// the value that keeps git from running one. The signing toggles are here
+// because a review's commits are written by this tool: a repository that asks
+// for them to be signed does not get to choose the key.
+//
+// A remote's pack programs are the exception: git reads the first value it
+// finds, so the blank changes nothing and only marks that verbFlags has to
+// pin the verb's own flag.
+var inertValues = map[string]string{
+	"commit.gpgsign":            "false",
+	"core.alternaterefscommand": "",
+	"core.askpass":              "",
+	"core.editor":               "",
+	"core.gitproxy":             "",
+	"credential.helper":         "",
+	"diff.command":              "",
+	"diff.textconv":             "",
+	"filter.clean":              "",
+	"filter.process":            "",
+	"filter.required":           "false",
+	"filter.smudge":             "",
+	"gc.recentobjectshook":      "",
+	"gpg.defaultkeycommand":     "",
+	"gpg.program":               "",
+	"interactive.difffilter":    "",
+	"merge.driver":              "",
+	"push.gpgsign":              "false",
+	"remote.receivepack":        "",
+	"remote.uploadpack":         "",
+	"sequence.editor":           "",
+	"tag.gpgsign":               "false",
+}
+
+// plainKey drops the subsection of a key as `git config --list` prints it, with
+// the section and the name already in lower case.
+func plainKey(key string) string {
+	section, _, _ := strings.Cut(key, ".")
+	return section + key[max(strings.LastIndexByte(key, '.'), len(section)):]
+}
+
+// inert returns the setting that disarms a repository's own key, if it names a
+// program.
+func inert(key string) (setting, bool) {
+	switch plain := plainKey(key); plain {
+	case "hook.command", "hook.event":
+		// core.hooksPath does not reach a hook that is configured rather than
+		// installed, and one with a blank command fails the commit.
+		return setting{key[:strings.LastIndexByte(key, '.')] + ".enabled", "false"}, true
+	default:
+		value, ok := inertValues[plain]
+		return setting{key, value}, ok
+	}
+}
+
+// configEntry is one entry of git's own config listing.
+type configEntry struct {
+	setting
+	repo   bool   // set by the reviewed repository, not by the operator
+	origin string // the file it was read from, "" for the command line
+}
+
+// overlay is what every git call in one repository carries besides safeConfig:
+// the programs the repository's configuration names, disarmed. It is never
+// changed once built, so handles on one repository share it.
+type overlay struct {
+	// err refuses every git call: the configuration could not be read, or it
+	// points git at another directory.
+	err error
+	// settings is empty only outside a repository.
+	settings []setting
+	// env carries the settings, or args does for a git before 2.31, which
+	// reads none from the environment.
+	env, args []string
+	// packs says the repository or a submodule named a pack program, and
+	// inSubmodule that a submodule names some program besides its filters.
+	packs, inSubmodule bool
+	// perWorktree says linked worktrees read a configuration file of their own.
+	perWorktree bool
+	watched     []watchedConfig
+}
+
+// watchedConfig is one file the overlay was derived from, and its identity
+// when it was.
+type watchedConfig struct {
+	path  string
+	stamp configStamp
+}
+
+func (o *overlay) watch(path string) {
+	if !slices.ContainsFunc(o.watched, func(w watchedConfig) bool { return w.path == path }) {
+		o.watched = append(o.watched, watchedConfig{path, stampConfig(path)})
+	}
+}
+
+// stale reports whether a file the overlay was derived from has changed. A
+// review runs with its permissions bypassed and can write .git/config itself,
+// so the next git call has to see a program planted after the first one.
+func (o *overlay) stale() bool {
+	return o.err != nil || slices.ContainsFunc(o.watched, func(w watchedConfig) bool {
+		return w.stamp != stampConfig(w.path)
+	})
+}
+
+// argv is the full git argument list. The overlay and safeConfig come first,
+// so a later -c in args still wins.
+func (o *overlay) argv(args []string) []string {
+	out := slices.Concat(o.args, safeConfig)
+	if len(args) == 0 {
+		return out
+	}
+	out = append(out, args[0])
+	return append(append(out, o.verbFlags(args[0])...), args[1:]...)
+}
+
+// verbFlags is what only a transport verb's own flags can say. When a pack
+// program was named, git's own is pinned: remote.<name>.uploadpack is what a
+// fetch forks for a file remote and asks an ssh remote to run, receivepack is
+// its push counterpart, and no setting outranks them. When a submodule names a
+// program, the verb stays out of the submodules, where git would read that
+// configuration rather than this one. An operator's own pack program is
+// untouched while neither is the case.
+func (o *overlay) verbFlags(verb string) (flags []string) {
+	pack := "--upload-pack=git-upload-pack"
+	switch verb {
+	case "ls-remote", "fetch", "pull":
+	case "push":
+		pack = "--receive-pack=git-receive-pack"
+	default:
+		return nil
+	}
+	if o.packs {
+		flags = append(flags, pack)
+	}
+	if o.inSubmodule && verb != "ls-remote" {
+		flags = append(flags, "--no-recurse-submodules")
+	}
+	return flags
+}
+
+// overlay returns the repository's overlay, rebuilt when a file it was derived
+// from has changed.
+func (r *Repo) overlay() *overlay {
+	if r == nil {
+		return &overlay{}
+	}
+	r.safeMu.Lock()
+	defer r.safeMu.Unlock()
+	if r.safe == nil || r.safe.stale() {
+		r.safe = r.buildOverlay()
+	}
+	return r.safe
+}
+
+// place is where git finds one checkout: its git directory, the one it shares
+// with the other worktrees of the repository, the root of its working tree,
+// and the way from there down to the handle's directory, "" or ending in a
+// slash. A bare repository has no top.
+type place struct{ gitDir, commonDir, prefix, top string }
+
+// place is resolved once per handle: a checkout does not move under one.
+func (r *Repo) place() (place, error) {
+	r.safeMu.Lock()
+	defer r.safeMu.Unlock()
+	if r.at.gitDir == "" {
+		at, err := r.findPlace()
+		if err != nil {
+			return place{}, err
+		}
+		r.at = at
+	}
+	return r.at, nil
+}
+
+func (r *Repo) findPlace() (place, error) {
+	out, err := r.execGit(context.Background(), nil, gitQuick, staticArgv(
+		"rev-parse", "--git-dir", "--git-common-dir", "--show-prefix", "--show-toplevel")...)
+	lines := strings.Split(string(out), "\n")
+	switch {
+	case len(lines) < 4:
+		return place{}, cmp.Or(err, errors.New("git rev-parse named no git directory"))
+	case len(lines) > 5:
+		return place{}, fmt.Errorf("the path of the repository at %q holds a newline", r.Dir)
+	}
+	for i, p := range lines[:2] {
+		if !filepath.IsAbs(p) {
+			lines[i] = filepath.Join(r.Dir, p)
+		}
+	}
+	at := place{gitDir: lines[0], commonDir: lines[1], prefix: lines[2]}
+	// Without a working tree git answers all but the last.
+	if err == nil {
+		at.top = lines[3]
+	}
+	return at, nil
+}
+
+// buildOverlay runs git with safeConfig alone: none of the commands it needs
+// runs a program the repository can name. safeMu is held.
+func (r *Repo) buildOverlay() *overlay {
+	o := &overlay{}
+	at, err := r.findPlace()
+	if err != nil {
+		if !IsNotRepository(classifyNotRepo(err)) {
+			o.err = err
+		}
+		// A repository created here later brings a configuration with it.
+		o.watch(filepath.Join(r.Dir, ".git"))
+		return o
+	}
+	r.at = at
+	if at.top != "" && !holds(at.top, at.gitDir) {
+		// A submodule's core.worktree names the directory it is checked out
+		// in. One that names another would have a commit pick up the files
+		// there, and a reset or a clean lose them.
+		o.err = fmt.Errorf("core.worktree of %s names %s, which is not its checkout", at.gitDir, at.top)
+		return o
+	}
+	// Watched whether or not they exist, and stamped before they are read.
+	o.watch(filepath.Join(at.gitDir, "config"))
+	o.watch(filepath.Join(at.gitDir, "config.worktree"))
+	o.err = o.read(r.Dir, cmp.Or(at.top, at.gitDir), 0)
+	return o
+}
+
+// holds reports whether the .git entry of top, a directory or a file that
+// names one, leads to gitDir.
+func holds(top, gitDir string) bool {
+	entry := filepath.Join(top, ".git")
+	found, err := os.Stat(entry)
+	if err == nil && found.Mode().IsRegular() {
+		var link []byte
+		if link, err = os.ReadFile(entry); err != nil {
+			return false
+		}
+		target := strings.TrimRight(strings.TrimPrefix(string(link), "gitdir: "), "\r\n")
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(top, target)
+		}
+		found, err = os.Stat(target)
+	}
+	want, wantErr := os.Stat(gitDir)
+	return err == nil && wantErr == nil && os.SameFile(found, want)
+}
+
+// maxNestedRepos bounds how deep submodules within submodules are followed.
+const maxNestedRepos = 16
+
+// emptyTrees is the id of the empty tree by object format. Git knows both
+// without an object on disk.
+var emptyTrees = map[string]string{
+	"sha1":   "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+	"sha256": "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+
+// read derives the overlay from the configuration git reads in dir, whose
+// relative origins are relative to top.
+func (o *overlay) read(dir, top string, nested int) error {
+	entries, byEnv, err := configEntries(dir)
+	if err != nil {
+		return fmt.Errorf("cannot read the git configuration of %s: %w", dir, err)
+	}
+	helper, format := false, "sha1"
+	for _, e := range entries {
+		if !e.repo {
+			continue
+		}
+		origin := e.origin
+		if !filepath.IsAbs(origin) {
+			origin = filepath.Join(top, origin)
+		}
+		o.watch(origin)
+		plain := plainKey(e.key)
+		switch plain {
+		case "include.path", "includeif.path":
+			// Watched here because a target that does not exist yet has no
+			// entries to be watched for.
+			target := e.value
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(origin), target)
+			}
+			o.watch(target)
+		case "extensions.objectformat":
+			format = e.value
+		case "extensions.worktreeconfig":
+			o.perWorktree = true
+		}
+		s, ok := inert(e.key)
+		pack := plain == "remote.uploadpack" || plain == "remote.receivepack"
+		if !ok {
+			continue
+		}
+		o.packs = o.packs || pack
+		if nested > 0 && !strings.HasPrefix(plain, "filter.") {
+			// Only a status runs in there, which reads the filters and can
+			// fetch a missing object.
+			o.inSubmodule = true
+			continue
+		}
+		helper = helper || plain == "credential.helper"
+		o.settings = append(o.settings, s)
+	}
+	if helper {
+		// Git reads the helpers as a list that an empty value resets, so the
+		// operator's own follow the reset or a push has nothing to ask.
+		o.settings = append(o.settings, setting{"credential.helper", ""})
+		for _, e := range entries {
+			if !e.repo && plainKey(e.key) == "credential.helper" {
+				o.settings = append(o.settings, e.setting)
+				if e.origin != "" {
+					o.watch(e.origin)
+				}
+			}
+		}
+	}
+	if nested < maxNestedRepos {
+		if err := o.readSubmodules(top, nested+1); err != nil {
+			return err
+		}
+	}
+	if nested > 0 {
+		return nil
+	}
+	// attr.tree=<empty tree> keeps a .gitattributes in the tree from choosing a
+	// filter or a merge driver. Git before 2.43 ignores the key, and no version
+	// applies it to .git/info/attributes, which is what the settings above are
+	// for.
+	o.settings = append(o.settings, setting{"attr.tree", emptyTrees[format]})
+	if o.packs {
+		// A partial clone runs the pack program to fetch a missing object
+		// from under any command, where no verb takes the flag.
+		o.env = append(o.env, "GIT_NO_LAZY_FETCH=1")
+	}
+	if byEnv {
+		o.env = append(o.env, configEnv(o.settings)...)
+		return nil
+	}
+	for _, s := range o.settings {
+		if strings.Contains(s.key, "=") {
+			return fmt.Errorf("git before 2.31 cannot override %s, which the repository sets", s.key)
+		}
+		o.args = append(o.args, "-c", s.key+"="+s.value)
+	}
+	return nil
+}
+
+// readSubmodules reads the configuration of every submodule checked out under
+// top: git status and git add run git inside each one, where the environment is
+// this overlay's and the filters are the submodule's own.
+func (o *overlay) readSubmodules(top string, nested int) error {
+	var links gitlinks
+	r := &Repo{Dir: top}
+	_, err := r.execGitEnv(context.Background(), nil, &links, nil, gitQuick, staticArgv("ls-files", "-s", "-z")...)
+	if err != nil {
+		return fmt.Errorf("cannot list the submodules of %s: %w", top, err)
+	}
+	for _, path := range links.paths {
+		dir := filepath.Join(top, path)
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+			continue
+		}
+		if err := o.read(dir, dir, nested); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// gitlinks picks the submodule paths out of `git ls-files -s -z` as it is
+// written, since the whole listing is as long as the tree.
+type gitlinks struct {
+	held  []byte
+	paths []string
+}
+
+func (g *gitlinks) Write(p []byte) (int, error) {
+	n := len(p)
+	for {
+		record, rest, ok := bytes.Cut(p, nulByte)
+		g.held = append(g.held, record...)
+		if !ok {
+			return n, nil
+		}
+		if bytes.HasPrefix(g.held, []byte("160000 ")) {
+			_, path, _ := bytes.Cut(g.held, []byte{'\t'})
+			g.paths = append(g.paths, string(path))
+		}
+		g.held, p = g.held[:0], rest
+	}
+}
+
+// configEntries is everything git reads as configuration in dir, included
+// files too, in the order it reads them. byEnv says this git takes settings
+// from the environment.
+func configEntries(dir string) (entries []configEntry, byEnv bool, err error) {
+	r := &Repo{Dir: dir}
+	ctx := context.Background()
+	probe := setting{"overlay.probe", "1"}
+	out, err := r.execGitEnv(ctx, nil, nil, configEnv([]setting{probe}), gitQuick,
+		staticArgv("config", "--list", "--show-scope", "--show-origin", "-z")...)
+	scoped := true
+	if exitsWith(err, 129) {
+		// Git before 2.26 does not name scopes, so only the repository's own
+		// entries are asked for.
+		scoped = false
+		out, err = r.execGit(ctx, nil, gitQuick,
+			staticArgv("config", "--local", "--includes", "--list", "--show-origin", "-z")...)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	entries = parseConfigList(string(out), scoped)
+	byEnv = slices.ContainsFunc(entries, func(e configEntry) bool {
+		return !e.repo && e.setting == probe
+	})
+	return entries, scoped && byEnv, nil
+}
+
+// parseConfigList reads a -z listing of `git config`: the scope when scoped,
+// the origin, and "key\nvalue", or the key alone for one set without a value.
+func parseConfigList(listing string, scoped bool) (entries []configEntry) {
+	fields := strings.Split(listing, "\x00")
+	for len(fields) > 2 {
+		e := configEntry{repo: true}
+		if scoped {
+			e.repo = fields[0] == "local" || fields[0] == "worktree"
+			fields = fields[1:]
+		}
+		if path, ok := strings.CutPrefix(fields[0], "file:"); ok {
+			e.origin = path
+		}
+		e.key, e.value, _ = strings.Cut(fields[1], "\n")
+		fields = fields[2:]
+		entries = append(entries, e)
+	}
+	return entries
+}
+
+// configEnv spells settings as the environment git reads them from, behind any
+// the operator exported the same way. They stay off the command line, which
+// every user of the machine can read: a credential helper can hold a token.
+func configEnv(settings []setting) []string {
+	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
+	n = max(n, 0)
+	env := make([]string, 0, 2*len(settings)+1)
+	for _, s := range settings {
+		i := strconv.Itoa(n)
+		env = append(env, "GIT_CONFIG_KEY_"+i+"="+s.key, "GIT_CONFIG_VALUE_"+i+"="+s.value)
+		n++
+	}
+	return append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(n))
+}

@@ -1476,14 +1476,34 @@ func AbsPATHEnv() []string {
 	return slices.Clone(absPATHEnvSnapshot())
 }
 
+// gitRepoEnv is what points git at a repository, an index, or an object store
+// other than the ones around its working directory. Git exports them to a hook
+// and to a `git rebase --exec` command.
+var gitRepoEnv = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_DIR",
+	"GIT_GRAFT_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE",
+	"GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_REPLACE_REF_BASE",
+	"GIT_SHALLOW_FILE", "GIT_WORK_TREE",
+}
+
+// DropGitRepoEnv removes gitRepoEnv from env, in place. A child sent to a
+// worktree with one of them still set would read and write the operator's
+// checkout instead.
+func DropGitRepoEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(kv string) bool {
+		key, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(gitRepoEnv, key)
+	})
+}
+
 // EnvIn is AbsPATHEnv for a child whose working directory is dir, with PWD
-// naming dir. os/exec updates PWD itself only when Cmd.Env is nil, so a child
+// naming dir and DropGitRepoEnv applied. os/exec updates PWD itself only when Cmd.Env is nil, so a child
 // handed an explicit environment inherits this process's PWD, and a runtime
 // that resolves its project from PWD before getcwd (opencode does) then works
 // in the operator's checkout instead of the worktree it was launched in. A dir
 // that cannot be made absolute drops PWD, which leaves the child on getcwd.
 func EnvIn(dir string) []string {
-	env := AbsPATHEnv()
+	env := DropGitRepoEnv(AbsPATHEnv())
 	if dir == "" {
 		return env
 	}

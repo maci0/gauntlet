@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/safefile"
@@ -179,10 +178,11 @@ func (r *Repo) LaunchTree(ctx context.Context) (string, error) {
 // dropScratch removes .gauntlet and .gauntlet.lock from the private index
 // before the tree is written.
 func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, error) {
-	gitDir, err := r.gitDir(ctx)
+	at, err := r.place()
 	if err != nil {
 		return "", err
 	}
+	gitDir := at.gitDir
 	// The reviewed repository picks gitDir: `.git` can be a symlink or a
 	// gitfile whose path lands elsewhere, and `.git/info` can be planted
 	// outright. Every write below lands in it, so it is proven to be a real
@@ -191,7 +191,7 @@ func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, erro
 	if !realDir(gitDir) {
 		return "", fmt.Errorf("git directory %s is not a real directory", gitDir)
 	}
-	sweepStaleSnapshots(gitDir, r.now())
+	r.sweepStaleSnapshots(gitDir)
 	tmp, err := os.CreateTemp(gitDir, "gauntlet-snap-")
 	if err != nil {
 		return "", fmt.Errorf("cannot create a snapshot index: %w", err)
@@ -262,64 +262,8 @@ func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, erro
 	return tree, nil
 }
 
-// gitDirMemo caches each checkout's git directory by its absolute Dir: a
-// snapshot pays one rev-parse per review (LaunchTree twice per stacked
-// review), and the answer cannot move while Dir stands — a replaced .git
-// still resolves through the same joined path, which snapshotTree's realDir
-// check re-proves on every call. Failures are not cached, so a checkout
-// whose gitdir appears mid-run is seen by the next call. The map holds one
-// entry per repository a process snapshots, keyed like sweepStaleDone.
-var (
-	gitDirMu   sync.Mutex
-	gitDirMemo map[string]string
-)
-
-// gitDirMemoMax bounds gitDirMemo and sweepStaleDone: a long-lived
-// process (the web server) addressing many trees would otherwise grow
-// both one entry per tree for its life. Past the cap the memo drops
-// whole, the acpProbes rule; losing a git-dir only costs one rev-parse.
-const gitDirMemoMax = 256
-
-func (r *Repo) gitDir(ctx context.Context) (string, error) {
-	key := r.Dir
-	if abs, err := filepath.Abs(key); err == nil {
-		key = abs
-	}
-	gitDirMu.Lock()
-	dir, ok := gitDirMemo[key]
-	gitDirMu.Unlock()
-	if ok {
-		return dir, nil
-	}
-	out, err := r.run(ctx, gitQuick, "rev-parse", "--git-dir")
-	if err != nil {
-		return "", err
-	}
-	dir = strings.TrimSpace(string(out))
-	if dir == "" {
-		return "", errors.New("git rev-parse --git-dir returned nothing")
-	}
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(r.Dir, dir)
-	}
-	gitDirMu.Lock()
-	putBoundedMap(&gitDirMemo, key, dir)
-	gitDirMu.Unlock()
-	return dir, nil
-}
-
-func putBoundedMap[V any](m *map[string]V, key string, val V) {
-	if *m == nil {
-		*m = map[string]V{}
-	}
-	if _, dup := (*m)[key]; !dup && len(*m) >= gitDirMemoMax {
-		clear(*m)
-	}
-	(*m)[key] = val
-}
-
 func (r *Repo) runIndex(ctx context.Context, index string, timeout time.Duration, args ...string) ([]byte, error) {
-	return r.execGitEnv(ctx, nil, []string{"GIT_INDEX_FILE=" + index}, timeout, r.argv(args)...)
+	return r.runEnv(ctx, nil, []string{"GIT_INDEX_FILE=" + index}, timeout, args...)
 }
 
 // staleSnapshotAge is how old a leftover snapshot index must be before the
@@ -329,18 +273,19 @@ func (r *Repo) runIndex(ctx context.Context, index string, timeout time.Duration
 // gauntlethome.StaleTempAge follows.
 const staleSnapshotAge = time.Hour
 
-// sweepStaleSnapshots removes leftover gauntlet-snap-* index files from gitDir
-// that were left behind by a killed or crashed process. now is the repo clock:
-// the sweep runs only where a snapshot is taken, which is the in-place path,
-// so a run under a pinned clock leaves the same git directory a live run does.
-func sweepStaleSnapshots(gitDir string, now time.Time) {
-	// The sweep is cheap insurance against a killed process, not work a
-	// snapshot needs: a full listing of the git directory on every
-	// per-review snapshot charged each review for the last crash's cleanup.
-	// A process-wide instant bounds it to once per process; a crash leaves
-	// no process behind, so the next process sweeps again. The clock is the
-	// repo's, so a run under a pinned clock still sweeps once per process.
-	if !sweepStaleSnapshotsOnce(gitDir, now) {
+// sweepStaleSnapshots removes the gauntlet-snap-* index files a killed process
+// left in gitDir. A handle takes a snapshot per review, so it lists the
+// directory once per staleSnapshotAge of the repo clock, which is what a run
+// under a pinned clock sweeps by too.
+func (r *Repo) sweepStaleSnapshots(gitDir string) {
+	now := r.now()
+	r.safeMu.Lock()
+	due := r.swept.IsZero() || !now.Before(r.swept.Add(staleSnapshotAge))
+	if due {
+		r.swept = now
+	}
+	r.safeMu.Unlock()
+	if !due {
 		return
 	}
 	entries, err := os.ReadDir(gitDir)
@@ -365,29 +310,4 @@ func sweepStaleSnapshots(gitDir string, now time.Time) {
 		}
 		_ = os.Remove(filepath.Join(gitDir, name))
 	}
-}
-
-// sweepStaleDone records, per git directory, the instant its stale
-// snapshot indexes were last swept, process-wide. Keyed by directory
-// so a second repository in the same process still gets its first
-// sweep; the map holds one entry per repository a process snapshots,
-// which for this CLI is a handful.
-var (
-	sweepStaleDoneMu sync.Mutex
-	sweepStaleDone   map[string]time.Time
-)
-
-// sweepStaleInterval spaces sweeps a process performs per repository:
-// often enough that a leftover never outlives a run by much, rare
-// enough that a snapshot does not pay a directory listing for it.
-const sweepStaleInterval = staleSnapshotAge
-
-func sweepStaleSnapshotsOnce(gitDir string, now time.Time) bool {
-	sweepStaleDoneMu.Lock()
-	defer sweepStaleDoneMu.Unlock()
-	if last, ok := sweepStaleDone[gitDir]; ok && now.Before(last.Add(sweepStaleInterval)) {
-		return false
-	}
-	putBoundedMap(&sweepStaleDone, gitDir, now)
-	return true
 }

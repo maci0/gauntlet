@@ -4,7 +4,6 @@
 package gitx
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -56,43 +55,46 @@ type Changes struct {
 	Untracked []string
 }
 
-// statusPorcelain runs `git status --porcelain` and hands every nonempty
-// entry to visit as (raw line, path), skipping entries this run owns. Both
-// readers of git status share it so their parse cannot drift apart.
+// statusPorcelain runs `git status` and hands visit the path of every entry,
+// relative to the root of the working tree, skipping entries this run owns.
+// Both readers of git status share it so their parse cannot drift apart. The
+// path of a rename is its destination.
 //
 // The caller's set is snapshotted before the scan: the run shares one map
 // across runners, and a concurrent add during the checker reads below would
 // be a fatal concurrent map access (the same hazard Sample clones against).
 // One snapshot makes the whole scan read one set.
 func (r *Repo) statusPorcelain(ctx context.Context, ownArtifacts map[string]bool,
-	visit func(line, path string)) error {
+	visit func(path string, untracked bool)) error {
 
 	ownArtifacts = maps.Clone(ownArtifacts)
-	out, err := r.run(ctx, gitQuick,
-		"-c", "core.quotePath=false",
-		"status", "--porcelain")
+	out, err := r.run(ctx, gitQuick, "status", "--porcelain", "-z")
 	if err != nil {
 		return err
 	}
+	var top string
+	if len(ownArtifacts) > 0 {
+		at, err := r.place()
+		if err != nil {
+			return err
+		}
+		top = at.top
+	}
 	checker := newOwnArtifactChecker(ownArtifacts)
-	// Lines are cut from the bytes in place: string(out) copied the whole
-	// listing only to split it back into the same lines, and Status runs
-	// at launch and around every review. Each line is one string copy made
-	// exactly where its path is handed (porcelainPath), which is the copy
-	// the visit signature already required.
-	for lineB := range bytes.SplitSeq(out, nlByte) {
-		line := strings.TrimRight(string(lineB), "\r")
-		if strings.TrimSpace(line) == "" {
+	entries := splitNUL(out)
+	for i := 0; i < len(entries); i++ {
+		if len(entries[i]) < 4 {
 			continue
 		}
-		p := porcelainPath(line)
-		if p == "" {
-			continue
+		// XY, a space, the path. The source of a rename or a copy is an entry
+		// of its own, behind the destination.
+		state, path := entries[i][:2], entries[i][3:]
+		if strings.ContainsAny(state, "RC") {
+			i++
 		}
-		if own, _ := checker.isOwn(filepath.Join(r.Dir, p)); own {
-			continue
+		if own, _ := checker.isOwn(filepath.Join(top, path)); !own {
+			visit(path, state == "??")
 		}
-		visit(line, p)
 	}
 	return nil
 }
@@ -152,8 +154,8 @@ func (c ownArtifactChecker) isOwn(p string) (bool, os.FileInfo) {
 // artifacts, split by whether git tracks them.
 func (r *Repo) Status(ctx context.Context, ownArtifacts map[string]bool) (Changes, error) {
 	var ch Changes
-	err := r.statusPorcelain(ctx, ownArtifacts, func(line, p string) {
-		if strings.HasPrefix(line, "??") {
+	err := r.statusPorcelain(ctx, ownArtifacts, func(p string, untracked bool) {
+		if untracked {
 			ch.Untracked = append(ch.Untracked, p)
 		} else {
 			ch.Tracked = append(ch.Tracked, p)
@@ -170,7 +172,7 @@ func (r *Repo) Status(ctx context.Context, ownArtifacts map[string]bool) (Change
 // like one is still seen as a real change).
 func (r *Repo) DirtyPaths(ctx context.Context, ownArtifacts map[string]bool) ([]string, error) {
 	var dirty []string
-	err := r.statusPorcelain(ctx, ownArtifacts, func(_, p string) {
+	err := r.statusPorcelain(ctx, ownArtifacts, func(p string, _ bool) {
 		dirty = append(dirty, p)
 	})
 	return dirty, err
@@ -221,97 +223,6 @@ func (r *Repo) CheckIgnore(ctx context.Context, paths []string) map[string]bool 
 		out[p] = true
 	}
 	return out
-}
-
-// arrow separates a rename's source from its destination in porcelain v1.
-const arrow = " -> "
-
-// porcelainPath extracts the worktree path from a `git status --porcelain`
-// line (XY <path>, or the destination of a `orig -> dest` rename).
-func porcelainPath(line string) string {
-	line = strings.TrimRight(line, "\r")
-	if len(line) <= 3 {
-		return ""
-	}
-	entry := line[3:]
-	// The arrow is a rename/copy marker carried by the index-side status (R or
-	// C); an untracked file may legitimately have it in its name.
-	if line[0] == 'R' || line[0] == 'C' {
-		if i := renameSep(entry); i >= 0 {
-			entry = entry[i+len(arrow):]
-		}
-	}
-	return unquoteC(entry)
-}
-
-// renameSep returns where the arrow separating a rename's source from its
-// destination begins, or -1. A file name may contain the arrow and the space
-// around it, so the first one is not always the separator: git renames
-// `a -> b.txt` to `c.txt` as "a -> b.txt" -> c.txt. A path holding a space is
-// always quoted, so a leading quote is what says the source ends there.
-func renameSep(entry string) int {
-	if !strings.HasPrefix(entry, `"`) {
-		return strings.Index(entry, arrow)
-	}
-	for i := 1; i < len(entry); i++ {
-		switch entry[i] {
-		case '\\':
-			i++ // an escaped byte cannot be the closing quote
-		case '"':
-			if !strings.HasPrefix(entry[i+1:], arrow) {
-				return -1
-			}
-			return i + 1
-		}
-	}
-	return -1
-}
-
-// unquoteC reverses git's C-style path quoting. The status call runs with
-// core.quotePath=false, so UTF-8 bytes arrive raw, but a path holding a
-// control character, a quote, or a backslash still arrives wrapped in double
-// quotes with C escapes inside. Without decoding, a name would surface as the
-// literal text `caf\303\251.md` instead of café.md and never match its real
-// path again. An unrecognized escape is kept verbatim rather than invented.
-func unquoteC(s string) string {
-	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
-		return s
-	}
-	body := s[1 : len(s)-1]
-	var b strings.Builder
-	b.Grow(len(body))
-	for i := 0; i < len(body); {
-		c := body[i]
-		if c != '\\' {
-			b.WriteByte(c)
-			i++
-			continue
-		}
-		if i+1 >= len(body) {
-			b.WriteByte(c)
-			break
-		}
-		i++
-		e := body[i]
-		if rep := cEscapeBytes[e]; rep != 0 {
-			b.WriteByte(rep)
-			i++
-		} else if e >= '0' && e <= '3' && i+2 < len(body) &&
-			body[i+1] >= '0' && body[i+1] <= '7' &&
-			body[i+2] >= '0' && body[i+2] <= '7' {
-			b.WriteByte((e-'0')<<6 | (body[i+1]-'0')<<3 | (body[i+2] - '0'))
-			i += 3
-		} else {
-			b.WriteByte('\\')
-			b.WriteByte(e)
-			i++
-		}
-	}
-	return b.String()
-}
-
-var cEscapeBytes = [256]byte{
-	'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v', '\\': '\\', '"': '"',
 }
 
 // TreeChanged compares two snapshot trees, restricted to paths when supplied.

@@ -16,7 +16,7 @@ import (
 )
 
 // A restored tree verified by listing rebuilds its derived index
-// (a listing; see homeForWrite in index.go). A tree under a
+// (see homeForWrite in index.go). A tree under a
 // linked ancestor (/var on macOS, a home directory that is itself a link)
 // still holds every journal, so the rebuild is allowed there; refusing it
 // made the listing report a disagreement it could not repair. The journal

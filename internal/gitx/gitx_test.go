@@ -20,149 +20,6 @@ import (
 	"unicode"
 )
 
-func TestPorcelainPath(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{" M main.go", "main.go"},
-		{"M  main.go", "main.go"},
-		{"?? untracked.go", "untracked.go"},
-		{"R  old.txt -> new.txt", "new.txt"},
-		{"C  orig.txt -> copy.txt", "copy.txt"},
-		// A rename's source may hold the arrow itself; git quotes it, and
-		// taking the first arrow then reports a path that names nothing.
-		{`R  "a -> b.txt" -> c.txt`, "c.txt"},
-		{`R  "plain space.txt" -> "renamed space.txt"`, "renamed space.txt"},
-		{`R  "a -> b" -> "c -> d"`, "c -> d"},
-		{`R  "quo\"te -> x" -> y.txt`, "y.txt"},
-		// An untracked file may legitimately contain the arrow in its name.
-		{"?? a -> b", "a -> b"},
-		// Porcelain quotes paths containing special characters.
-		{`?? "sp ace.go"`, "sp ace.go"},
-		// With core.quotePath off, non-ASCII arrives raw inside the quotes
-		// when something else forced quoting.
-		{`?? "café.md"`, "café.md"},
-		// Octal escapes are how git encodes non-ASCII bytes when quoting is
-		// on; decoding them is what keeps é from arriving as \303\251.
-		{`?? "caf\303\251.md"`, "café.md"},
-		// A literal backslash in a filename arrives doubled inside quotes.
-		{` M "naïve\\dir\\file"`, `naïve\dir\file`},
-		{`?? "quo\"te.go"`, `quo"te.go`},
-		{`?? "tab\there.md"`, "tab\there.md"},
-		// A lone trailing backslash inside quotes stays verbatim.
-		{`?? "trail\"`, `trail\`},
-		{`?? "weird\qescape"`, `weird\qescape`},
-		{"?? café.md", "café.md"},
-		{" M report.md\u00a0", "report.md\u00a0"},
-		{"?? file.go\r", "file.go"},
-		{" M file.go\r", "file.go"},
-		{"", ""},
-		{" M", ""},
-	}
-	for _, c := range cases {
-		if got := porcelainPath(c.in); got != c.want {
-			t.Errorf("porcelainPath(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-}
-
-// quoteGitPath encodes a path the way git quotes it inside porcelain output
-// when the path needs quoting: wrapped in double quotes, backslash and double
-// quote doubled, control bytes as three-digit octal, everything else raw.
-// It is the encoder half of the round-trip property FuzzPorcelainPath pins.
-func quoteGitPath(p string) string {
-	var b strings.Builder
-	b.Grow(len(p) + 2)
-	b.WriteByte('"')
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		switch {
-		case c == '\\' || c == '"':
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		case c == '\a':
-			b.WriteString(`\a`)
-		case c == '\b':
-			b.WriteString(`\b`)
-		case c == '\f':
-			b.WriteString(`\f`)
-		case c == '\n':
-			b.WriteString(`\n`)
-		case c == '\r':
-			b.WriteString(`\r`)
-		case c == '\t':
-			b.WriteString(`\t`)
-		case c == '\v':
-			b.WriteString(`\v`)
-		case c < 0x20 || c == 0x7f:
-			fmt.Fprintf(&b, "\\%03o", c)
-		default:
-			b.WriteByte(c)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// FuzzPorcelainPath drives the git status line parser with arbitrary hostile
-// repository output. The C-unquote is hand-rolled and its result decides
-// whether a run sees the tree as dirty (which blocks worktree isolation) and
-// which paths are reported, so it is pinned two ways per iteration: every raw
-// line must parse deterministically and never yield anything on a line too
-// short to carry a path, and decoding must invert exactly what git produces,
-// checked by re-encoding an arbitrary byte string into git's quoted form and
-// requiring unquoteC to restore it verbatim.
-func FuzzPorcelainPath(f *testing.F) {
-	seeds := []string{
-		" M main.go",
-		"M  main.go",
-		"?? untracked.go",
-		"R  old.txt -> new.txt",
-		"C  orig.txt -> copy.txt",
-		"?? a -> b",
-		`?? "sp ace.go"`,
-		`?? "caf\303\251.md"`,
-		` M "naïve\\dir\\file"`,
-		`?? "quo\"te.go"`,
-		`?? "tab\there.md"`,
-		`?? "trail\"`,
-		`?? "weird\qescape"`,
-		`?? "\000\037\177.md"`,
-		`R  "a\001b" -> `,
-		"",
-		" M",
-		"ab",
-	}
-	for _, s := range seeds {
-		f.Add(s, s)
-	}
-	f.Fuzz(func(t *testing.T, line, path string) {
-		got := porcelainPath(line)
-		if again := porcelainPath(line); again != got {
-			t.Fatalf("porcelainPath(%q) is not deterministic: %q vs %q", line, got, again)
-		}
-		if len(line) <= 3 && got != "" {
-			t.Fatalf("short line %q yielded a path %q", line, got)
-		}
-		if decoded := unquoteC(quoteGitPath(path)); decoded != path {
-			t.Fatalf("round trip lost %q: got %q", path, decoded)
-		}
-	})
-}
-
-func TestUnquoteCOctalRange(t *testing.T) {
-	// Octal escapes in C/git byte streams are 000..377. Escapes with first
-	// digit >= 4 would exceed 255 and silently truncate if decoded as bytes;
-	// they must be preserved verbatim.
-	for _, in := range []string{`"\400"`, `"\777"`, `"\500a"`} {
-		got := unquoteC(in)
-		if strings.Contains(got, "\x00") {
-			t.Fatalf("unquoteC(%q) produced NUL byte from out-of-range octal", in)
-		}
-		if got != in[1:len(in)-1] {
-			t.Fatalf("unquoteC(%q) = %q, want escape preserved verbatim %q", in, got, in[1:len(in)-1])
-		}
-	}
-}
-
 func TestBranchSlug(t *testing.T) {
 	cases := map[string]string{
 		"sec-review": "sec-review",
@@ -710,27 +567,69 @@ func TestDirtyPathsHonorsOwnArtifacts(t *testing.T) {
 	}
 }
 
-func TestDirtyPathsNonASCIIFilename(t *testing.T) {
+// A name can hold any byte but NUL and a slash, and the arrow git draws
+// between the two names of a rename.
+func TestDirtyPathsKeepsEveryByteOfAName(t *testing.T) {
 	r := newRepo(t)
-	ctx := context.Background()
-
-	name := "café-review-notes.md"
-	if err := os.WriteFile(filepath.Join(r.Dir, name),
-		[]byte("notes\n"), 0o644); err != nil {
-		t.Fatal(err)
+	put(t, "a file long enough for a rename to be recognized\n", r.Dir, "a -> b.txt")
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "add")
+	gitIn(t, r.Dir, "mv", "a -> b.txt", "c -> \"d\".txt")
+	want := []string{"c -> \"d\".txt"}
+	for _, name := range []string{
+		"e -> f", "caf\u00e9.md", "line\nbreak", "tab\there", "quo\"te", `back\slash`,
+		" leading", "trailing ", "return\r", "-dash", "nbsp\u00a0",
+	} {
+		put(t, "x\n", r.Dir, name)
+		want = append(want, name)
 	}
-	dirty, err := r.DirtyPaths(ctx, nil)
+	got, err := r.DirtyPaths(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dirty) != 1 || dirty[0] != name {
-		t.Fatalf("non-ASCII path must survive git status verbatim, got %q", dirty)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("DirtyPaths = %q, want %q", got, want)
+	}
+}
+
+func TestStatusReportsUntrackedFilesWhateverTheConfigSays(t *testing.T) {
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "status.showUntrackedFiles", "no")
+	put(t, "x\n", r.Dir, "new.go")
+	ch, err := r.Status(context.Background(), nil)
+	if err != nil || !slices.Equal(ch.Untracked, []string{"new.go"}) {
+		t.Fatalf("Status = %+v, %v; want new.go untracked", ch, err)
+	}
+}
+
+// A run started below the root of the working tree owns the files it writes
+// there, and git names every path from the root.
+func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(newRepo(t).Dir, "odd [ab]*?\\", "sub")
+	put(t, "x\n", dir, "report.log")
+	r := Open(dir)
+	if err := r.ExcludeOwnArtifacts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	put(t, "held\n", dir, LockName)
+	put(t, "x\n", dir, worktreeRoot, "lane", "file")
+	own := map[string]bool{RealPath(filepath.Join(dir, "report.log")): true}
+	if got, err := r.DirtyPaths(ctx, own); err != nil || len(got) > 0 {
+		t.Fatalf("DirtyPaths = %q, %v; want none", got, err)
+	}
+	put(t, "x\n", dir, "work.go")
+	if got, err := r.DirtyPaths(ctx, own); err != nil || !slices.Equal(got, []string{"odd [ab]*?\\/sub/work.go"}) {
+		t.Fatalf("DirtyPaths = %q, %v; want work.go alone", got, err)
 	}
 }
 
 // An entry that only looks present does not count as one: git reads one
-// pattern per line, so a commented-out entry and a longer pattern containing
-// one are not the entry. Reading the file for substrings took both for it and
+// pattern per line and knows no trailing comment, so a commented-out entry, a
+// longer pattern containing one, and one with a remark behind it are not the
+// entry. Reading the file for substrings took both for it and
 // wrote nothing, and no later run makes a different answer, so the scratch
 // directory stayed untracked in the reviewed tree for good.
 func TestExcludeOwnArtifactsAddsEntriesALookalikeDoesNotCover(t *testing.T) {
@@ -741,7 +640,7 @@ func TestExcludeOwnArtifactsAddsEntriesALookalikeDoesNotCover(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(exclude,
-		[]byte("# /.gauntlet/worktrees/\n/.gauntlet/worktrees-old/\n"), 0o644); err != nil {
+		[]byte("# /.gauntlet/worktrees/\n/.gauntlet/worktrees-old/\n/.gauntlet/worktrees/ # mine\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.ExcludeOwnArtifacts(ctx); err != nil {
@@ -751,13 +650,6 @@ func TestExcludeOwnArtifactsAddsEntriesALookalikeDoesNotCover(t *testing.T) {
 	body, err := os.ReadFile(exclude)
 	if err != nil {
 		t.Fatal(err)
-	}
-	present, _, err := excludedInTail(strings.NewReader(string(body)), wantedEntries())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !present["/"+worktreeRoot+"/"] {
-		t.Fatalf("the lookalike lines were taken for the entry:\n%s", body)
 	}
 	if n := strings.Count(string(body), "\n/"+worktreeRoot+"/\n"); n != 1 {
 		t.Fatalf("the entry was written %d times:\n%s", n, body)
