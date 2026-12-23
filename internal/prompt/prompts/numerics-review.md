@@ -20,7 +20,7 @@ Review the following:
 - NaN propagation unhandled: NaN in input reaching comparisons (always false), sorts (broken ordering), min/max, or persisted output
 - Accumulated error in long-running sums and running averages; catastrophic cancellation in subtractions of near-equal values
 - Float used as a map/set key or dedup identity
-- Special values (Infinity, -0, subnormals) reaching serialization, JSON (which cannot represent them), or downstream parsers
+- Special values (Infinity, -0, subnormals) reaching serialization, JSON (which cannot represent Infinity or NaN), or downstream parsers
 
 3. Integer overflow and truncation
 - Unchecked arithmetic on values that can plausibly exceed the type: counters, sizes, epoch math, ID generation, buffer offset math

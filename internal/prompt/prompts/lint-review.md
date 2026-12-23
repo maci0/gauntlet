@@ -19,7 +19,7 @@ Review the following:
 - No line-length cap at all, in a language whose ecosystem has a de-facto one. A missing cap is the finding. Do not tighten an existing cap, do not impose 100 (or any number) over the project's, and do not reformat the tree to satisfy a newly introduced cap; enable a cap only where the tree already passes it
 - Multi-line `if`/`else` without braces (the goto-fail class). A formatter or lint rule should require braces unless the statement fits on one line
 - Valuable rule groups disabled wholesale (bug-prone, correctness, security categories) while style-only rules run
-- Rule categories never enabled at all, not merely disabled: the analyzer's default set running alone while its suspicious, pedantic, performance, and restriction groups stay off. Enable every category the tree can pass, and prefer the analyzer's builtins over custom rules
+- Rule categories never enabled at all, not merely disabled: the analyzer's default set running alone while its suspicious, pedantic, and performance groups stay off. Enable every category the tree can pass, take rules one by one from a group its own documentation says not to enable whole (Clippy `restriction`), and prefer the analyzer's builtins over custom rules
 - Severity downgrades that turn real defects into ignorable noise (errors mapped to warnings nobody reads)
 - Config that contradicts the code's actual conventions, forcing suppressions to accumulate
 
