@@ -90,6 +90,9 @@ func fg(c lipgloss.TerminalColor) *styledEntry {
 // heatColor is the color the ramp gives an intensity.
 func heatColor(f float64) lipgloss.TerminalColor { return heatSteps[heatIndex(f)] }
 
+// get is the color the label draws in.
+func (h *hueMap) get(label string) lipgloss.AdaptiveColor { return hueColors[h.slot(label)] }
+
 func chartGlyphTable() *chartGlyphs { return &paletteNow().chart }
 
 func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still bool) (string, int, bool) {

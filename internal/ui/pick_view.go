@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
+	"github.com/maci0/gauntlet/internal/humanize"
 )
 
 // filterMissedMsg is what a filter that matched nothing says where the
