@@ -619,7 +619,9 @@ func TestStatusReportsUntrackedFilesWhateverTheConfigSays(t *testing.T) {
 // there, and git names every path from the root.
 func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
 	ctx := context.Background()
-	dir := filepath.Join(newRepo(t).Dir, "odd [ab]*?\\", "sub")
+	top := newRepo(t).Dir
+	gitIn(t, top, "config", "diff.relative", "true")
+	dir := filepath.Join(top, "odd [ab]*?\\", "sub")
 	// Git names an untracked directory instead of the files in it.
 	put(t, "x\n", dir, "tracked.go")
 	gitIn(t, dir, "add", "tracked.go")
@@ -644,10 +646,11 @@ func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
 		t.Fatalf("DirtyPaths = %q, %v; want work.go alone", got, err)
 	}
 	// What the review left elsewhere in the tree is its work too.
-	outside := filepath.Join(filepath.Dir(filepath.Dir(dir)), "outside.go")
+	outside := filepath.Join(top, "outside.go")
 	put(t, "x\ny\n", outside)
-	if st, ok := r.Sample(ctx, own); !ok || st.Ins != 3 {
-		t.Fatalf("Sample = %+v, %v; want 3 insertions", st, ok)
+	put(t, "package main\n\nfunc main() {}\n\n// more\n", top, "main.go")
+	if st, ok := r.Sample(ctx, own); !ok || st.Ins != 5 {
+		t.Fatalf("Sample = %+v, %v; want 5 insertions", st, ok)
 	}
 	if err := r.Restore(ctx, snap); err != nil {
 		t.Fatal(err)

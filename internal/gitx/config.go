@@ -35,6 +35,11 @@ var safeConfig = []string{
 	"-c", "protocol.ext.allow=never",
 	"-c", "log.showSignature=false",
 	"-c", "status.showUntrackedFiles=normal",
+	"-c", "diff.relative=false",
+	// Messages are written and read here as UTF-8. Git labels and converts
+	// them by these two, and the second follows the first when unset.
+	"-c", "i18n.commitEncoding=UTF-8",
+	"-c", "i18n.logOutputEncoding=UTF-8",
 }
 
 // staticArgv is safeConfig followed by args, on a fresh slice so a caller

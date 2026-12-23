@@ -190,9 +190,10 @@ func exitsWith(err error, code int) bool {
 // diff --cached --quiet exits 1 when something is staged and 0 when nothing
 // is; any other outcome means the answer was not read off healthy plumbing,
 // which is an error rather than an answer. Both callers commit on the
-// result, so they must agree on which reading means what.
+// result, so they must agree on which reading means what. A submodule set to
+// be ignored is still committed once it is staged.
 func (r *Repo) nothingStaged(ctx context.Context) (bool, error) {
-	_, err := r.run(ctx, gitNormal, "diff", "--cached", "--quiet")
+	_, err := r.run(ctx, gitNormal, "diff", "--cached", "--quiet", "--ignore-submodules=none")
 	switch {
 	case err == nil:
 		return true, nil
