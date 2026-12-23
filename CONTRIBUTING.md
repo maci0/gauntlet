@@ -23,23 +23,18 @@ tools still builds. `make doctor` names those too, with the targets that
 need them.
 
 It reports every missing tool at once, with what to install and which targets
-need it, and exits 0 when nothing is missing. It also probes the three
-directories a fresh clone writes before it compiles anything: the test
-scratch directory, the Go module cache (`GOMODCACHE`), and `GOPATH`, under
-which `go run` fetches the pinned analyzers. An unwritable module cache (a
-read-only home, a stale root-owned cache) otherwise passes `make doctor`
-and fails `make check` in `tidy` with permission errors naming neither path
-nor fix; `make doctor` and `make tidy` now name it and the
-`GOMODCACHE=/path/to/modcache` override, and the same probe on `GOPATH`
-names its override for the analyzer fetch. The override is the
-environment variable, not `go env -w`: the Makefile exports `GOENV=off`
-over every recipe, so a value in the go env file never reaches a probe
-and the retry as written must name the variable. The targets also preflight their
-own tools, so an older Go fails `make build`, `make vet`, and `make fmt`
-directly and `make check-scripts` names `uvx` and shellcheck itself. `tar`
-and `cmp` for `repro`, `install` for
-`make install`, and a checksum tool for `artifacts` are checked by
-`make doctor` alone.
+need it, and exits 0 when nothing is missing. It also probes that it can write
+the test scratch directory, the Go module cache (`GOMODCACHE`), `GOPATH`
+(where `go run` fetches the pinned analyzers), the build cache (`GOCACHE`),
+and the two directories wrangler writes its log and session to. For one that
+a read-only home or a stale root-owned cache leaves unwritable, it names the
+path and the override, such as `GOMODCACHE=/path/to/modcache`. Set the Go ones
+in the environment, not with `go env -w`: the Makefile exports `GOENV=off`
+over every recipe, so a value in the go env file never applies. The targets
+also preflight their own tools, so an older Go fails `make build`,
+`make vet`, and `make fmt` directly and `make check-scripts` names `uvx` and
+shellcheck itself. `tar` and `cmp` for `repro`, `install` for `make install`, and a
+checksum tool for `artifacts` are checked by `make doctor` alone.
 
 - Go. The minimum is the `go` line in [go.mod](go.mod); any newer toolchain
   builds, tests, and formats the tree. The Makefile sets `GOTOOLCHAIN=local`,
@@ -149,10 +144,9 @@ for the tools they `go run`, and `make tidy` runs `go mod tidy -diff` under
 `go mod tidy`. `gofmt` is the one in `$(go env GOROOT)`, not the first on
 `PATH`.
 
-`make bench` takes no `TESTFLAGS`: its default is empty and a command-line
-value is refused by name, since its line forwards none — a caller build
-flag would otherwise time the plain build under the caller's name. The
-run prints the shipped mode it timed (a `bench: plain+tags=...+cgo=0+...`
+`make bench` refuses `TESTFLAGS` on its command line: it forwards none, so a
+build flag set there would time the plain build under that flag's name. The run
+prints the shipped mode it timed (a `bench: plain+tags=...+cgo=0+...`
 line) before the figure lines, so a copied figure carries its build
 mode beside it.
 
@@ -229,10 +223,12 @@ CI also runs, and `make verify` leaves out:
   change that removes tested code.
 - `make artifacts` (which builds `make dist`), `make smoke`, and `make repro`.
   Run them when the change touches the release path.
-- govulncheck ([vulnscan.yml](.github/workflows/vulnscan.yml)) on a change to
-  `go.mod`, `go.sum`, or any Go source: the scan reports vulnerabilities
-  reachable from this code, so a call that reaches one is as much an input as
-  a manifest. Run `make vuln` before pushing either.
+- govulncheck ([vulnscan.yml](.github/workflows/vulnscan.yml), whose `paths`
+  list what triggers it) on a change to a module file, Go or assembly source,
+  an embedded prompt, rule, or web asset, the Makefile, `.go-version`, or a
+  workflow: the scan reports vulnerabilities reachable from this code, so a
+  call that reaches one is as much an input as a manifest. Run `make vuln`
+  before pushing one.
 
 The [pull request template](.github/pull_request_template.md) restates this as
 a checklist. `ci` and `vulnscan` also take `workflow_dispatch`, so a
@@ -263,8 +259,7 @@ DejaVu Sans Mono and MesloLGS Nerd Font Mono. macOS ships neither, and the
 fallback `monospace` has no braille or block elements, so Chromium substitutes
 glyphs at other advance widths and writes a valid picture that is not the
 checked-in one. The script preflights both families with `fc-match` and
-refuses when either resolves to a substitute, so that check no longer
-needs to be run by hand first. Regenerate the screenshots in
+refuses when either resolves to a substitute. Regenerate the screenshots in
 the same change whenever the dashboard or launcher changes shape.
 
 The file-signal suggester is scored against what agents picked in past runs,
@@ -394,9 +389,8 @@ Nothing in the Go tree reads it, so only the tests in
 markup invariants WCAG 2.2 AA needs, and `siteassets_test.go` the assets the
 deploy publishes. Its logos and dashboard
 screenshot are copies of the ones in `assets/`, because the site deploys
-`site/public` alone. `make shots` (via `./scripts/shots.sh`) rewrites the deployed copy of the
-dashboard beside the asset it renders, so regenerating the screenshots no
-longer leaves the site on the previous picture. `siteassets_test.go` in the
-same package holds the deploy to that: a deployed copy that differs from the
+`site/public` alone. `make shots` (via `./scripts/shots.sh`) rewrites the
+deployed copy of the dashboard beside the asset it renders, and
+`siteassets_test.go` holds the deploy to that: a deployed copy that differs from the
 asset it comes from fails, as does a page whose reserved screenshot size
 disagrees with the PNG and an asset with no cache block in `_headers`.

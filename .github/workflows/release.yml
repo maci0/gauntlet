@@ -137,7 +137,7 @@ jobs:
         run: |
           # Stamped like the ci.yml gate steps (see the extraction step):
           # `set +e` with a manual capture, because this body exits 1 by
-          # name on both refusals below and must still print elapsed.
+          # name on every refusal below and must still print elapsed.
           set +e
           started=$(date +%s)
           rc=0
