@@ -548,14 +548,15 @@ const (
 // print U+00A0 or U+3000 as readily. The name ends at the first space or
 // colon, so it can carry no protocol structure of its own, and holds only what
 // a review's stem may. A review whose own name holds one is in spaced, and is
-// read whole.
+// read whole. The line is composed first, as discovery composes the names: an
+// agent that decomposed a name it copied must still match (see fuzzy.NFC).
 func cutSuggestion(line string, spaced []string) (name, text string, ok bool) {
 	const label = "RELEVANT:"
 	line = strings.TrimSpace(line)
 	if len(line) < len(label) || !strings.EqualFold(line[:len(label)], label) {
 		return "", "", false
 	}
-	line = strings.TrimLeftFunc(line[len(label):], unicode.IsSpace)
+	line = strings.TrimLeftFunc(fuzzy.NFC(line[len(label):]), unicode.IsSpace)
 	name = line
 	if end := strings.IndexFunc(line, endsName); end >= 0 {
 		name = line[:end]
@@ -589,14 +590,10 @@ func ParseSuggestions(out string, available []string) (picked []Suggestion, unkn
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
-		token, text, ok := cutSuggestion(line, spaced)
+		name, text, ok := cutSuggestion(line, spaced)
 		if !ok {
 			continue
 		}
-		// The token is agent output and the pool is NFC-normalized at
-		// discovery; an agent that decomposed a name it copied must still
-		// match (see fuzzy.NFC).
-		name := fuzzy.NFC(token)
 		if !known[name] && known[name+"-review"] {
 			name += "-review"
 		}
