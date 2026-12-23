@@ -715,19 +715,9 @@ func (r *Repo) RemoteBranchTip(ctx context.Context, remote, branch string) (tip 
 	if err := r.ValidateBranchName(ctx, branch); err != nil {
 		return "", false, err
 	}
-	target, err := r.resolveReadTarget(ctx, remote, false)
-	if err != nil {
-		return "", false, err
-	}
-	out, runErr := r.run(ctx, gitPush, "ls-remote", "--heads", "--", target, "refs/heads/"+branch)
-	if runErr != nil {
-		return "", false, runErr
-	}
-	fields := strings.Fields(string(out))
-	if len(fields) == 0 {
-		return "", false, nil
-	}
-	return fields[0], true, nil
+	tips, err := r.remoteBranches(ctx, remote, false, branch)
+	tip, found = tips[branch]
+	return tip, found, err
 }
 
 // LocalBranchesWithPrefix lists local branches that are the prefix itself or
@@ -741,35 +731,36 @@ func (r *Repo) LocalBranchesWithPrefix(ctx context.Context, prefix string) ([]st
 
 // RemoteBranchesWithPrefix is LocalBranchesWithPrefix against the remote,
 // read via ls-remote so no local ref moves. It returns branch name to tip.
-//
-// The line is cut on the tab separating the object id from the ref rather
-// than split into fields. A refname may hold U+00A0 or any of the other
-// spaces strings.Fields splits on, and a branch named "release "
-// would then read as two fields, fail the arity check, and be
-// dropped from a recovery pass that could not see the layer it had published.
 func (r *Repo) RemoteBranchesWithPrefix(ctx context.Context, remote, prefix string) (map[string]string, error) {
-	return r.remoteBranchesWithPrefix(ctx, remote, prefix, false)
+	return r.remoteBranches(ctx, remote, false, prefix, prefix+"-*")
 }
 
 // RemotePushBranchesWithPrefix is RemoteBranchesWithPrefix against remote's
 // push URL, for fork workflows where fetch and push point at different
 // repositories.
 func (r *Repo) RemotePushBranchesWithPrefix(ctx context.Context, remote, prefix string) (map[string]string, error) {
-	return r.remoteBranchesWithPrefix(ctx, remote, prefix, true)
+	return r.remoteBranches(ctx, remote, true, prefix, prefix+"-*")
 }
 
-func (r *Repo) remoteBranchesWithPrefix(ctx context.Context, remote, prefix string, fromPush bool) (map[string]string, error) {
+// remoteBranches maps the remote's branches that match a pattern to their tips.
+// Git matches from the end of a ref, so "zeta" also brings a branch that is
+// itself named "refs/heads/zeta".
+func (r *Repo) remoteBranches(ctx context.Context, remote string, fromPush bool, patterns ...string) (map[string]string, error) {
 	target, err := r.resolveReadTarget(ctx, remote, fromPush)
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.run(ctx, gitPush, "ls-remote", "--heads", "--", target,
-		"refs/heads/"+prefix, "refs/heads/"+prefix+"-*")
+	args := []string{"ls-remote", "--heads", "--", target}
+	for _, pattern := range patterns {
+		args = append(args, "refs/heads/"+pattern)
+	}
+	out, err := r.run(ctx, gitPush, args...)
 	if err != nil {
 		return nil, err
 	}
 	tips := make(map[string]string)
 	eachLine(out, func(line []byte) {
+		// A tab, because a refname may hold any other space.
 		oid, ref, ok := strings.Cut(trimLineEnd(string(line)), "\t")
 		if !ok {
 			return
