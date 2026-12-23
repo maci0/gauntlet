@@ -15,6 +15,7 @@
 package selfupdate
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -23,19 +24,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/runx"
@@ -47,14 +46,13 @@ import (
 const DefaultRepo = "maci0/gauntlet"
 
 // assetAttempts is how many times a release asset request is made before the
-// update gives up, and the shape of the wait between them. Three covers the
-// ordinary cases (a dial that raced a wake, a body cut mid-transfer) without
-// turning a real outage into a long stall: the client timeout already bounds
-// each attempt.
+// update gives up, and assetRetryBase the first wait between them. Three covers
+// the ordinary cases (a dial that raced a wake, a connection cut before it
+// answered) without turning a real outage into a long stall: the client
+// timeout already bounds each attempt.
 const (
 	assetAttempts  = 3
 	assetRetryBase = 1 * time.Second
-	assetRetryMax  = 8 * time.Second
 )
 
 // validGitHubIdent reports whether s is a non-empty GitHub owner, repo, or
@@ -157,31 +155,24 @@ func assetName(version string) string {
 	return fmt.Sprintf("gauntlet_%s_%s_%s", version, runtime.GOOS, runtime.GOARCH)
 }
 
-var defaultClient = &http.Client{
-	Timeout: 5 * time.Minute,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		if err := validateAssetURL(req.URL.String()); err != nil {
-			return fmt.Errorf("redirect: %w", err)
-		}
-		setGitHubAuth(req)
-		return nil
-	},
-}
-
 // client is an atomic so tests can swap the transport while a request is in
 // flight on another goroutine; a plain var races that read against the swap.
 var client atomic.Pointer[http.Client]
 
-func init() { client.Store(defaultClient) }
-
-func httpClient() *http.Client {
-	if c := client.Load(); c != nil {
-		return c
-	}
-	return defaultClient
+func init() {
+	client.Store(&http.Client{
+		Timeout: 5 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if err := validateAssetURL(req.URL.String()); err != nil {
+				return fmt.Errorf("redirect: %w", err)
+			}
+			setGitHubAuth(req)
+			return nil
+		},
+	})
 }
 
 // Check queries the latest release. Callers keep it off the run's startup
@@ -199,7 +190,7 @@ func Check(ctx context.Context, repo string) (*Release, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	setGitHubAuth(req)
-	resp, err := httpClient().Do(req)
+	resp, err := client.Load().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
@@ -215,7 +206,6 @@ func Check(ctx context.Context, repo string) (*Release, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, responseError(resp, url)
 	}
-	defer drainBody(resp, 4<<20)
 	var rel Release
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
 		return nil, fmt.Errorf("decode %s: %w", url, err)
@@ -237,13 +227,12 @@ func checkViaRedirect(ctx context.Context, repo string) (*Release, error) {
 		return nil, err
 	}
 	setGitHubAuth(req)
-	c := *httpClient()
+	c := *client.Load()
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", latest, err)
 	}
-	drainBody(resp, 4<<10)
 	resp.Body.Close()
 	loc, err := resp.Location()
 	if err != nil || resp.StatusCode/100 != 3 {
@@ -361,7 +350,7 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 		os.Remove(tmpName) // no-op once the rename succeeded
 	}()
 
-	sum, err := download(ctx, assetURL, tmp)
+	sum, err := download(ctx, assetURL, maxAssetBytes, tmp)
 	if err != nil {
 		return "", err
 	}
@@ -435,8 +424,6 @@ func keepPrevious(self string) error {
 	defer in.Close()
 	dir := filepath.Dir(self)
 	var digest string
-	// Buffer the copy, as fileSum does: an unbuffered MultiWriter copy reads
-	// through the hash in small fragments; a 128 KiB buffer runs at page size.
 	if err := gauntlethome.WriteStreamAtomic(dir, ".gauntlet-update-", prev, fi.Mode().Perm(), func(w io.Writer) error {
 		var cerr error
 		digest, _, cerr = hashCopy(w, in)
@@ -569,19 +556,15 @@ func getAsset(ctx context.Context, url string) (*http.Response, error) {
 	if err := validateAssetURL(url); err != nil {
 		return nil, err
 	}
-	for attempt := range assetAttempts {
+	for attempt := 0; ; attempt++ {
 		resp, err := getAssetOnce(ctx, url)
-		if err == nil {
-			return resp, nil
-		}
-		if !transient(err) || attempt == assetAttempts-1 {
-			return nil, err
+		if err == nil || !transient(err) || attempt == assetAttempts-1 {
+			return resp, err
 		}
 		if !runx.SleepCtx(ctx, assetBackoff(attempt)) {
 			return nil, ctx.Err()
 		}
 	}
-	return nil, ctx.Err()
 }
 
 func getAssetOnce(ctx context.Context, url string) (*http.Response, error) {
@@ -590,7 +573,7 @@ func getAssetOnce(ctx context.Context, url string) (*http.Response, error) {
 		return nil, err
 	}
 	setGitHubAuth(req)
-	resp, err := httpClient().Do(req)
+	resp, err := client.Load().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
@@ -606,142 +589,38 @@ func getAssetOnce(ctx context.Context, url string) (*http.Response, error) {
 // refused status, a rejected URL, and a cancelled context are answers the
 // server or the operator already gave, so repeating the request cannot change
 // them. Only the transport-level failures that a second attempt can clear
-// qualify: a dial or read that timed out, a connection cut mid-handshake, a
-// body that ended early.
+// qualify: a dial or handshake that timed out, or a connection cut before it
+// answered.
 func transient(err error) bool {
-	if err == nil {
-		return false
+	// The dialer's own timeout matches context.DeadlineExceeded, as does the
+	// client timeout that bounds a whole attempt. Only the dial is retried:
+	// the other already waited minutes. A caller whose own deadline ended the
+	// dial stops at the wait before the next attempt.
+	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" && op.Timeout() {
+		return true
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	// client.Do wraps whatever the transport reported, so the classification
-	// is on the error inside: a redirect the URL check refused arrives here
-	// wrapped too, and repeating it would only repeat the refusal.
-	if ue, ok := errors.AsType[*url.Error](err); ok {
-		err = ue.Err
-	}
-	// A deadline the transport imposed on one attempt (a dial or header
-	// timeout) is transient, unlike a deadline the caller set on the context.
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return !errors.Is(err, context.DeadlineExceeded)
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return true
 	}
 	// A peer that goes away before answering reads as a bare io.EOF when the
-	// connection was closed cleanly and as ErrUnexpectedEOF when it was cut,
-	// and a body cut short mid-transfer is the same failure one layer in.
+	// connection was closed cleanly and as ErrUnexpectedEOF when it was cut.
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.EPIPE)
 }
 
-// jitterSeed decorrelates one process's retry waits from every other
-// process's. It is read once, at package load, from the wall clock: that is
-// the one place here consuming entropy is right, because the value decides
-// nothing about what the updater does. Every wait below is then a pure
-// function of this value and the attempt number, so one process's backoff
-// sequence can be reproduced once the value is known. A draw from the
-// package-wide math/rand generator could not be: that generator is seeded
-// from OS entropy when it loads, so nothing about the sequence it produced
-// survives the process. An atomic so a test can pin it while another
-// goroutine draws: a plain var would race that read against the pin.
-//
-// jitterSeedFor folds a UnixNano reading into a seed without the wrap a
-// pre-epoch (stepped-back or test-double) clock would take as uint64 near
-// MaxUint64: the sign is folded away as runner.SeedOrClock does, so the
-// mapping stays injective across the epoch instead of colliding with a
-// post-epoch seed near the top of the range. UnixNano is undefined
-// outside 1678-2262 and wraps onto an in-range instant's count, so a
-// clock there (a stepped wall clock, a test double) aliases that
-// instant's seed: mix seconds and nanoseconds instead, as
-// runner.SeedOrClock does for the same corner. The bound is the exact
-// MaxInt64-nanosecond edge.
-func splitmix64(x uint64) uint64 {
-	x = (x ^ x>>30) * 0xbf58476d1ce4e5b9
-	x = (x ^ x>>27) * 0x94d049bb133111eb
-	return x ^ x>>31
-}
-
-func jitterSeedFor(now time.Time) uint64 {
-	if now.IsZero() {
-		return 1
-	}
-	if sec := now.Unix(); sec < -9223372036 || sec > 9223372036 ||
-		(sec == 9223372036 && now.Nanosecond() > 854775807) {
-		if u := splitmix64(uint64(sec) ^ uint64(uint32(now.Nanosecond()))*0x9e3779b97f4a7c15); u != 0 {
-			return u
-		}
-		return 1
-	}
-	n := now.UnixNano()
-	if n < 0 {
-		return uint64(-(n + 1)) + 1<<63
-	}
-	if n == 0 {
-		return 1
-	}
-	return uint64(n)
-}
-
-var jitterSeed atomic.Uint64
-
-func init() { jitterSeed.Store(jitterSeedFor(time.Now())) }
-
-// assetJitter returns a value in [0, n) drawn from jitterSeed and attempt.
-// Words at or above the largest multiple of n are rejected rather than
-// wrapped, so the draw is uniform instead of biased toward the low residues,
-// and each rejection mixes a fresh counter so the loop terminates. n <= 1 is
-// 0. The bound is an int64 so a caller passing a duration's half in
-// nanoseconds never truncates it on a 32-bit platform, where an int stops
-// below the 8s cap's half and the draw would collapse to 0.
-func assetJitter(attempt int, n int64) int64 {
-	if n <= 1 {
-		return 0
-	}
-	ceil := (^uint64(0) / uint64(n)) * uint64(n)
-	// FNV-1a over the attempt number, then splitmix64 over the seed, the key,
-	// and the rejection counter. This is the construction runner/draw.go uses,
-	// kept separate because selfupdate sits below runner in the package graph
-	// and may not import it; a second copy of a hash is cheaper than an edge
-	// that would put the updater above the thing it updates.
-	keyHash := uint64(14695981039346656037)
-	// The attempt's decimal digits on the stack, negative sign included:
-	// hashing them in place folds the same bytes AppendInt would spell
-	// without the allocation a per-retry helper need not pay.
-	var digits [20]byte
-	nd := len(strconv.AppendInt(digits[:0], int64(attempt), 10))
-	for _, b := range digits[:nd] {
-		keyHash = (keyHash ^ uint64(b)) * 1099511628211
-	}
-	for i := uint64(0); ; i++ {
-		// splitmix64: the key alone is too structured for the low bits the
-		// modulo takes, and neighbouring attempts would land together.
-		if v := splitmix64((jitterSeed.Load() ^ keyHash) + i*0x9e3779b97f4a7c15); v < ceil {
-			return int64(v % uint64(n))
-		}
-	}
-}
-
 // assetBackoff is the wait before the next asset attempt: doubling from
-// assetRetryBase, capped, and jittered so several installs retrying after the
-// same outage do not come back together. The jitter is decorrelated per
-// process rather than drawn from the process-wide random generator, so two
-// installs still part company while one install's waits stay reproducible.
+// assetRetryBase, with up to half of it random so several installs retrying
+// after the same outage do not come back together.
 func assetBackoff(attempt int) time.Duration {
-	if attempt < 0 {
-		attempt = 0
-	}
-	d := assetRetryMax
-	if attempt < 63 {
-		if v := assetRetryBase << attempt; v > 0 && v < d {
-			d = v
-		}
-	}
-	return d/2 + time.Duration(assetJitter(attempt, int64(d/2)+1))
+	half := (assetRetryBase << attempt) / 2
+	return half + rand.N(half+1)
 }
 
 func responseError(resp *http.Response, url string) error {
-	defer drainBody(resp, 64<<10)
 	var ghErr struct {
 		Message string `json:"message"`
 	}
@@ -751,79 +630,37 @@ func responseError(resp *http.Response, url string) error {
 	return fmt.Errorf("github returned %s for %s", resp.Status, url)
 }
 
-func drainBody(resp *http.Response, limit int64) {
-	if resp != nil && resp.Body != nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, limit))
-	}
+// fetch returns the asset at url, refusing one over limit bytes.
+func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
+	var b bytes.Buffer
+	_, err := download(ctx, url, limit, &b)
+	return b.Bytes(), err
 }
 
-func readAssetBounded(ctx context.Context, url string, limit int64, read func(io.Reader) (int64, error)) error {
-	// limit+1 below is the oversize probe; a bound at the int64 ceiling
-	// would wrap it negative, read nothing, and report the empty body as
-	// the asset.
-	if limit < 0 || limit == math.MaxInt64 {
-		return fmt.Errorf("%s: invalid byte limit %d", url, limit)
-	}
+// download streams url into w, refusing an asset over limit bytes, and returns
+// the hex SHA-256 of what was written.
+func download(ctx context.Context, url string, limit int64, w io.Writer) (string, error) {
 	resp, err := getAsset(ctx, url)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
-	n, err := read(io.LimitReader(resp.Body, limit+1))
+	sum, n, err := hashCopy(w, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return err
+		return "", fmt.Errorf("downloading %s after %d bytes: %w", url, n, err)
 	}
 	if n > limit {
-		// No drain before refusing: the limit already proved the asset
-		// oversize; the deferred Close discards the remainder unread.
-		return fmt.Errorf("%s exceeds %d bytes", url, limit)
+		return "", fmt.Errorf("%s exceeds %d bytes", url, limit)
 	}
-	drainBody(resp, limit)
-	return nil
+	return sum, nil
 }
 
-func fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
-	var data []byte
-	err := readAssetBounded(ctx, url, limit, func(r io.Reader) (int64, error) {
-		var rerr error
-		data, rerr = io.ReadAll(r)
-		if rerr != nil {
-			return 0, fmt.Errorf("reading %s: %w", url, rerr)
-		}
-		return int64(len(data)), nil
-	})
-	return data, err
-}
-
-// hashCopy streams src through SHA-256 (and dst when non-nil) using a 128 KiB
-// buffer, returning the hex digest and byte count.
+// hashCopy copies src to dst and returns the hex SHA-256 and the length of
+// what it copied.
 func hashCopy(dst io.Writer, src io.Reader) (string, int64, error) {
 	h := sha256.New()
-	var target io.Writer = h
-	if dst != nil {
-		target = io.MultiWriter(dst, h)
-	}
-	n, err := io.CopyBuffer(target, src, make([]byte, 128<<10))
-	if err != nil {
-		return "", n, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
-}
-
-// download streams url into w and returns the hex SHA-256 of what was written.
-func download(ctx context.Context, url string, w io.Writer) (string, error) {
-	var sum string
-	err := readAssetBounded(ctx, url, maxAssetBytes, func(r io.Reader) (int64, error) {
-		// Buffered, as fileSum and keepPrevious are: 128 KiB runs at page size.
-		var n int64
-		var cerr error
-		sum, n, cerr = hashCopy(w, r)
-		if cerr != nil {
-			return n, fmt.Errorf("downloading %s after %d bytes: %w", url, n, cerr)
-		}
-		return n, nil
-	})
-	return sum, err
+	n, err := io.Copy(io.MultiWriter(dst, h), src)
+	return hex.EncodeToString(h.Sum(nil)), n, err
 }
 
 // fileSum is the hex SHA-256 of the bytes already installed at path, so a
@@ -834,11 +671,7 @@ func fileSum(path string) (string, error) {
 		return "", fmt.Errorf("cannot read %s: %w", path, err)
 	}
 	defer f.Close()
-	// Buffer the copy: io.Copy to a hash alone has no buffer and reads
-	// in 32 KiB fragments through the hash's Write; a buffered copy runs
-	// at the page size with one fewer pass. The installed binary this
-	// sums is tens of megabytes, read once per install.
-	sum, _, err := hashCopy(nil, f)
+	sum, _, err := hashCopy(io.Discard, f)
 	if err != nil {
 		return "", fmt.Errorf("cannot read %s: %w", path, err)
 	}
@@ -852,42 +685,12 @@ func fileSum(path string) (string, error) {
 // expectation the downloaded bytes can never meet.
 func checksumFor(listing, name string) (string, bool) {
 	for line := range strings.SplitSeq(listing, "\n") {
-		sum, file, ok := twoFields(line)
-		if !ok {
-			continue
-		}
-		if filepath.Base(strings.TrimPrefix(file, "*")) == name && isHexDigest(sum) {
-			return strings.ToLower(sum), true
+		f := strings.Fields(line)
+		if len(f) == 2 && filepath.Base(strings.TrimPrefix(f[1], "*")) == name && isHexDigest(f[0]) {
+			return strings.ToLower(f[0]), true
 		}
 	}
 	return "", false
-}
-
-// twoFields returns the line's two whitespace-separated fields, the shape
-// strings.Fields(line) == 2 without its per-line slice allocation. Fields
-// treats any run of unicode.IsSpace as a separator, so the scan keys on the
-// same predicate; a third field (or fewer than two) reads as no entry, as
-// Fields would report it.
-func twoFields(line string) (first, second string, ok bool) {
-	cut := func(s string) (field, rest string, ok bool) {
-		s = strings.TrimLeftFunc(s, unicode.IsSpace)
-		if s == "" {
-			return "", "", false
-		}
-		if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
-			return s[:i], s[i:], true
-		}
-		return s, "", true
-	}
-	first, rest, ok := cut(line)
-	if !ok {
-		return "", "", false
-	}
-	second, rest, ok = cut(rest)
-	if !ok || strings.TrimLeftFunc(rest, unicode.IsSpace) != "" {
-		return "", "", false
-	}
-	return first, second, true
 }
 
 // isHexDigest reports whether s is a SHA-256 digest exactly as sha256sum

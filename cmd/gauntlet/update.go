@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/selfupdate"
@@ -68,6 +69,8 @@ func cmdUpdate(ctx context.Context, out io.Writer, pal report.Palette, opts *opt
 		}
 		return failExit("failed", fmt.Sprintf("cannot check for updates: %v", err))
 	}
+	// The release names itself, and these lines go straight to a terminal.
+	tag, page := normalize.Sanitize(rel.TagName), normalize.Sanitize(rel.HTMLURL)
 	newer := rel.NewerThan(version)
 	switch {
 	case opts.wantsJSON():
@@ -75,17 +78,17 @@ func cmdUpdate(ctx context.Context, out io.Writer, pal report.Palette, opts *opt
 			return writeUpdateJSON(out, version, rel.TagName, false, rel.HTMLURL, "")
 		}
 	case !newer:
-		return writeStatus(out, "gauntlet %s is current (latest release: %s)\n", version, rel.TagName)
+		return writeStatus(out, "gauntlet %s is current (latest release: %s)\n", version, tag)
 	default:
-		if code := writeStatus(out, "New release: %s (running %s)\n", pal.Bold(rel.TagName), version); code != exitOK {
+		if code := writeStatus(out, "New release: %s (running %s)\n", pal.Bold(tag), version); code != exitOK {
 			return code
 		}
 		if opts.checkOnly {
-			return writeStatus(out, "%s\n", rel.HTMLURL)
+			return writeStatus(out, "%s\n", page)
 		}
 		// The download and checksum check take a while on a slow link; say so
 		// rather than sit silent.
-		if code := writeStatus(out, "Downloading and verifying %s...\n", rel.TagName); code != exitOK {
+		if code := writeStatus(out, "Downloading and verifying %s...\n", tag); code != exitOK {
 			return code
 		}
 	}
@@ -99,7 +102,7 @@ func cmdUpdate(ctx context.Context, out io.Writer, pal report.Palette, opts *opt
 	if opts.wantsJSON() {
 		return writeUpdateJSON(out, version, rel.TagName, true, rel.HTMLURL, path)
 	}
-	return writeStatus(out, "Installed %s to %s\n", rel.TagName, path)
+	return writeStatus(out, "Installed %s to %s\n", tag, path)
 }
 
 // writeUpdateJSON prints what an update found. changed is false when the
