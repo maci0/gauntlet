@@ -228,7 +228,7 @@ func (g *gracefulStop) asking() bool {
 }
 
 // stagesInterrupts reports whether command runs reviews in this process, and
-// so answers the first Ctrl-C with a graceful finish. `pick` calls run again
+// so answers the first Ctrl-C with a graceful finish. `pick` calls runArgs again
 // and `resume` re-execs, so the run they start stages its own.
 func stagesInterrupts(command string) bool {
 	switch command {

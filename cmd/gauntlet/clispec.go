@@ -193,8 +193,8 @@ var defaultExitMessages = map[string]string{
 }
 
 // writeExitEnvelope appends the structured error as the last line of stderr
-// when the caller asked for JSON and the process is failing. run defers it
-// before the NDJSON flush, so a flush failure is printed ahead of it.
+// when the caller asked for JSON and the process is failing. run writes it after
+// runArgs flushed the NDJSON feed, so a flush failure is printed ahead of it.
 func writeExitEnvelope(code int) {
 	exitMu.Lock()
 	snap := exitState
