@@ -92,8 +92,10 @@ func TestSquashUnderAConfiguredMergeCommit(t *testing.T) {
 // was committed next.
 func TestMergeLandsAnIgnoredSubmodule(t *testing.T) {
 	r := newRepo(t)
-	moved := gitOut(t, r.Dir, "rev-parse", "HEAD")
 	submoduleOf(t, r.Dir)
+	// A commit the submodule is not at: made in the same second, the first one
+	// of each repository has the same id.
+	moved := gitOut(t, r.Dir, "rev-parse", "HEAD")
 	gitIn(t, r.Dir, "config", "-f", ".gitmodules", "submodule.sub.ignore", "all")
 	gitIn(t, r.Dir, "commit", "-qam", "ignore sub")
 	gitIn(t, r.Dir, "switch", "-qc", "review")
@@ -133,7 +135,8 @@ func TestCommitMessagesAreUTF8(t *testing.T) {
 	if got := subject(wt.Dir); got != want {
 		t.Errorf("the commit reads %q, want %q", got, want)
 	}
-	gitIn(t, r.Dir, "-c", "i18n.commitEncoding=UTF-8", "commit", "-q", "--allow-empty", "-m", want+"\n\nMade-with: Cursor")
+	put(t, "y\n", r.Dir, "main.go")
+	gitIn(t, r.Dir, "-c", "i18n.commitEncoding=UTF-8", "commit", "-qa", "-m", want+"\n\nMade-with: Cursor")
 	if got, err := r.CommitSubject(ctx, "HEAD"); err != nil || got != want {
 		t.Errorf("CommitSubject = %q, %v, want %q", got, err, want)
 	}
