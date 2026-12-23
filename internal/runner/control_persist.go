@@ -38,10 +38,8 @@ const controlHistoryLimit = 64
 
 func controlText(s string) string {
 	// Display first: it strips the control bytes that separate an
-	// address, so "0@\x120" cleans to "0@0" -- and only the second
-	// pass, below Display, sees that joined text as the email it now
-	// is. RedactEmails before Display missed it, and the journaled
-	// row then redacted a second time on restore.
+	// address, so "0@\x120" cleans to "0@0", an email only the pass
+	// after Display sees.
 	s = normalize.RedactEmails(normalize.Display(normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s)))))
 	// The same join hides a credential name from RedactSecrets:
 	// "tok\x00en=..." reads "token=..." only once Display stripped the

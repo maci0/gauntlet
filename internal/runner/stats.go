@@ -354,16 +354,17 @@ const detailReclaim = MaxDetailResults / 2
 // once it is full. The caller holds s.mu.
 func (s *Stats) keepDetail(r Result) {
 	if s.resultsStart >= detailReclaim {
-		oldLen := len(s.results)
-		n := copy(s.results, s.results[s.resultsStart:])
-		clear(s.results[n:oldLen])
-		s.results = s.results[:n]
+		s.results = slices.Delete(s.results, 0, s.resultsStart)
 		s.resultsStart = 0
 	}
 	s.results = append(s.results, r)
-	if n := len(s.results) - s.resultsStart; n > MaxDetailResults {
-		drop := n - MaxDetailResults
-		clear(s.results[s.resultsStart : s.resultsStart+drop])
+	s.capDetail()
+}
+
+// capDetail drops the oldest rows past the cap. The caller holds s.mu.
+func (s *Stats) capDetail() {
+	if drop := len(s.detail()) - MaxDetailResults; drop > 0 {
+		clear(s.detail()[:drop])
 		s.resultsStart += drop
 		addSaturating(&s.detailDropped, drop)
 	}
@@ -403,36 +404,23 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	s.seeded = true
 	carried := 0
 	previous := maps.Clone(s.byReview)
-	kept := make([]Result, 0, min(len(results), MaxDetailResults))
-	// Oldest first, so the detail kept is the most recent work, the same end
-	// of the run the cap keeps when results arrive one at a time.
-	for i, r := range results {
+	for _, r := range results {
 		s.fold(r)
 		addBounded(&carried, r.Tokens)
-		// Clone only a row the cap can keep (see the trim below): cloning
-		// every carried row first allocates a FileNotes copy for each row
-		// the trim then discards unseen.
-		if i >= len(results)-MaxDetailResults {
-			kept = append(kept, cloneResult(r))
-		}
 	}
 	for name, review := range previous {
 		summary := s.byReview[name]
 		summary.last = review.last
 		s.byReview[name] = summary
 	}
-	// Rows the cap never held are dropped too, and counted here rather than
-	// at the trim: the count is what a short listing reports against.
-	if dropped := len(results) - len(kept); dropped > 0 {
-		addSaturating(&s.detailDropped, dropped)
+	// The carried rows are the older end of the run, so the cap cuts there.
+	older := max(len(results)-MaxDetailResults, 0)
+	addSaturating(&s.detailDropped, older)
+	s.results, s.resultsStart = slices.Concat(results[older:], s.detail()), 0
+	for i, r := range s.results[:len(results)-older] {
+		s.results[i] = cloneResult(r)
 	}
-	merged := append(kept, s.detail()...)
-	if n := len(merged) - MaxDetailResults; n > 0 {
-		merged = append([]Result(nil), merged[len(merged)-MaxDetailResults:]...)
-		addSaturating(&s.detailDropped, n)
-	}
-	s.results = merged
-	s.resultsStart = 0
+	s.capDetail()
 	// A handoff is a file an older or newer binary wrote, so its counters
 	// are untrusted like any other figure it carries: a negative would
 	// subtract from the live tally, and a sum past MaxInt would wrap to a
