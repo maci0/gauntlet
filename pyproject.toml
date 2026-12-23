@@ -137,6 +137,8 @@ notice-rgx = 'Copyright \(C\) \d{4} Marcel W\. Wysocki'
 # the subprocess is `make build` and the binary this script just built, run
 # argv-form.
 "scripts/suggest-calibrate.py" = ["PLR0914", "S404", "S603"]
+# Runs git, go, `make build` and the two binaries it built, argv-form.
+"scripts/bench.py" = ["S404", "S603"]
 
 [tool.ty.environment]
 python-version = "3.11"

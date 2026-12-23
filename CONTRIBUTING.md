@@ -244,7 +244,7 @@ so a manual run never cancels the push it repeats.
 
 `scripts/` is not part of the build; only its lint runs on a pull request.
 The screenshot entry point has the `make shots` target below; the suggester
-calibrator is run by hand.
+calibrator and the benchmark scripts are run by hand.
 
 The README screenshots (`assets/dashboard.png`, `assets/launcher.png`) are
 regenerated with:
@@ -277,6 +277,21 @@ uv run --isolated scripts/suggest-calibrate.py --detail
 Run it before and after touching `internal/evidence/suggest.go`, and read the
 numbers as movement between runs, not as a grade: the agent's pick is a
 reference, not ground truth.
+
+Two revisions are measured against each other, alternating every sample, on
+Linux with GNU time installed. Use an idle machine:
+
+```sh
+uv run --isolated scripts/bench.py micro v1.69.0 HEAD --out .scratch/bench
+uv run --isolated scripts/bench.py sweep v1.69.0 HEAD --out .scratch/bench
+uv run --isolated scripts/bench.py idle v1.69.0 HEAD --out .scratch/bench
+uv run --isolated scripts/bench-charts.py .scratch/bench --out .scratch/bench/index.html
+```
+
+`micro` runs every Go benchmark both revisions have. `sweep` times the built
+binary on inputs of 1, 10, 100 items and up. `idle` leaves each screen alone
+and counts wakeups and CPU time. The result files are Go benchmark text, so
+`benchstat -ignore commit` compares them too.
 
 ## Changelog
 
