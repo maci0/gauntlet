@@ -187,6 +187,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   with `=` in their name, configured hooks, `gpg.ssh.defaultKeyCommand`,
   `core.alternateRefsCommand`, and the filters and pack programs of
   submodules.
+- Submodules, worktree links, and configuration planted between two git calls
+  of a run are noticed and disarmed before git reads them.
 - A `core.worktree` that names another directory is refused.
 - `GIT_DIR`, `GIT_INDEX_FILE`, and related variables no longer redirect git,
   `gh`, or agents to another repository.
