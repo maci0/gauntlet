@@ -4,6 +4,7 @@
 package report
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -121,40 +122,56 @@ func BenchmarkHandleOutputCold(b *testing.B) {
 
 var benchSink string
 
-// BenchmarkWritePainted times one line of each kind into the reused buffer.
-func BenchmarkWritePainted(b *testing.B) {
-	const text = "an ordinary agent output line"
-	for _, c := range []struct {
-		name  string
-		color bool
-		kind  normalize.Kind
-		want  string
-	}{
-		{"plain-mono", false, normalize.Plain, text},
-		{"error-mono", false, normalize.Error, "!" + text},
-		{"plain", true, normalize.Plain, text},
-		{"add", true, normalize.DiffAdd, "\x1b[32m" + text + "\x1b[0m"},
-		{"del", true, normalize.DiffDel, "\x1b[31m" + text + "\x1b[0m"},
-		{"meta", true, normalize.DiffMeta, "\x1b[1m" + text + "\x1b[0m"},
-		{"thinking", true, normalize.Thinking, "\x1b[2;3m" + text + "\x1b[0m"},
-		{"error", true, normalize.Error, "\x1b[31m!" + text + "\x1b[0m"},
-	} {
-		b.Run(c.name, func(b *testing.B) {
-			r := &Reporter{Pal: Palette{On: c.color}}
-			if got := r.paint(c.kind, text); got != c.want {
-				b.Fatalf("paint(%v, %q) = %q, want %q", c.kind, text, got, c.want)
+// paintCase is one output line and the bytes it is painted as.
+type paintCase struct {
+	kind normalize.Kind
+	want []byte
+}
+
+const paintText = "an ordinary agent output line"
+
+// benchPaint times painting each case into the reporter's reused line buffer.
+// The bytes are compared on every pass, so a branch that stopped writing, or
+// gained a wrap, fails here instead of timing as a change in speed.
+func benchPaint(b *testing.B, color bool, cases ...paintCase) {
+	r := &Reporter{Pal: Palette{On: color}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		for _, c := range cases {
+			r.outBuf.Reset()
+			r.writePainted(c.kind, paintText)
+			if !bytes.Equal(r.outBuf.Bytes(), c.want) {
+				b.Fatalf("painted line = %q, want %q", r.outBuf.String(), c.want)
 			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
-				r.outBuf.Reset()
-				r.writePainted(c.kind, text)
-				if r.outBuf.Len() != len(c.want) {
-					b.Fatalf("the timed line is %q, want %q", r.outBuf.String(), c.want)
-				}
-			}
-		})
+		}
 	}
+}
+
+func BenchmarkPaintPlainNoColor(b *testing.B) {
+	benchPaint(b, false, paintCase{normalize.Plain, []byte(paintText)})
+}
+
+// BenchmarkPaintPaintedColorOn times one colored line, which the no-color
+// figure above never reaches.
+func BenchmarkPaintPaintedColorOn(b *testing.B) {
+	benchPaint(b, true, paintCase{normalize.DiffAdd, []byte("\x1b[32m" + paintText + "\x1b[0m")})
+}
+
+// BenchmarkPaintBranchesColorOn times the other colored kinds, one line each
+// per iteration.
+func BenchmarkPaintBranchesColorOn(b *testing.B) {
+	benchPaint(b, true,
+		paintCase{normalize.DiffDel, []byte("\x1b[31m" + paintText + "\x1b[0m")},
+		paintCase{normalize.DiffMeta, []byte("\x1b[1m" + paintText + "\x1b[0m")},
+		paintCase{normalize.Thinking, []byte("\x1b[2;3m" + paintText + "\x1b[0m")},
+		paintCase{normalize.Error, []byte("\x1b[31m!" + paintText + "\x1b[0m")})
+}
+
+// BenchmarkPaintErrorNoColor times the one kind that changes with color off:
+// an error gains its "!".
+func BenchmarkPaintErrorNoColor(b *testing.B) {
+	benchPaint(b, false, paintCase{normalize.Error, []byte("!" + paintText)})
 }
 
 // BenchmarkTimestamped times Logf's line builder on the input Logf
