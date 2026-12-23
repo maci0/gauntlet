@@ -164,24 +164,17 @@ func groupByID(all []namedJournal) map[string][]namedJournal {
 	return byID
 }
 
-// copiesByID groups every journal file under root by run id, in walk order
-// (top of root, then shards in ReadDir order). Callers with many ids to look
-// up walk once here rather than re-walking the tree per id: a prune that
-// evicts past the window paid a full tree read per run. A partial walk
-// returns the batch it read beside the error: acting on it as though it were
-// the whole tree drops copies the walk never reached (a prune unlinks them
-// as strays, a restore leaves one behind), so callers must refuse on error.
-func copiesByID(root string) (map[string][]namedJournal, error) {
-	all, err := walkJournals(root)
-	return groupByID(all), err
-}
-
+// quarantineCopies returns every copy of runID under pruned/, the one filed
+// where its id says first. A partial walk is refused: a restore over one
+// would leave a copy behind.
 func quarantineCopies(runID string) ([]namedJournal, error) {
-	byID, err := copiesByID(prunedDir())
+	all, err := walkJournals(prunedDir())
 	if err != nil {
 		return nil, err
 	}
-	return byID[runID], nil
+	copies := slices.DeleteFunc(all, func(j namedJournal) bool { return j.id != runID })
+	slices.SortFunc(copies, compareJournals)
+	return copies, nil
 }
 
 // trimQuarantine deletes the quarantines a keep no longer covers, oldest
@@ -204,7 +197,7 @@ func trimQuarantine(keep int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	held := sortNewestFirst(all)
+	held := sortRuns(slices.Clone(all))
 	if len(held) <= keep {
 		return 0, nil
 	}
@@ -277,14 +270,7 @@ func Pruned(runID string) bool {
 // it there past every keep, which is the unbounded history Prune exists to
 // stop, and would tell a user after a prune that a run they can still restore
 // is not quarantined.
-func listQuarantined() ([]namedJournal, error) {
-	// An id is held once however many files carry it, the rule allJournals
-	// applies to runs/ and for the same reason: the keep window trims by
-	// position, so a second copy spends a slot and can push a real
-	// quarantined run out, and a user is told about a run they can restore
-	// once. allJournalsIn walks pruned/ and its shards and applies both rules.
-	return allJournalsIn(prunedDir())
-}
+func listQuarantined() ([]namedJournal, error) { return newestFirstN(prunedDir(), 0) }
 
 // The two ways a restore has nothing to move. ErrNotPruned is an argument
 // the caller got wrong: a restore that silently did nothing is how a lost
@@ -335,14 +321,7 @@ func Restore(runID string) error {
 		if len(copies) == 0 {
 			return fmt.Errorf("%w: %s under %s", ErrNotPruned, runID, prunedDir())
 		}
-		src := copies[0].path
-		for _, c := range copies {
-			if c.path == quarantinePath(runID) {
-				src = c.path
-				break
-			}
-		}
-		dst := filepath.Join(runsDir(), shardFromRunID(runID), runID+".jsonl")
+		src, dst := copies[0].path, filepath.Join(runsDir(), shardFromRunID(runID), runID+".jsonl")
 		if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
 			return err
 		}
@@ -355,10 +334,7 @@ func Restore(runID string) error {
 		}
 		left := map[string]bool{filepath.Dir(src): true}
 		var errs []error
-		for _, c := range copies {
-			if c.path == src {
-				continue
-			}
+		for _, c := range copies[1:] {
 			if err := os.Remove(c.path); err == nil {
 				left[filepath.Dir(c.path)] = true
 			} else if !errors.Is(err, fs.ErrNotExist) {

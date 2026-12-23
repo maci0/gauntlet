@@ -10,7 +10,6 @@
 //	  index.jsonl                      one summary line per finished run
 //	  pruned/2026-08-25/<run-id>.jsonl journals Prune moved out of the listing
 //	  .index.lock                      serializes index rebuilds and Close
-//	  index.gen                        index rewrite generation, rebuilt with the index
 //	  state/<run-id>.json              hot-reload handoff, deleted after pickup
 //	  state/checkpoints/<run-id>.json  crash checkpoints, one per run in progress
 //
@@ -20,13 +19,11 @@
 //
 // Date sharding keeps any single directory listing small, and the flat index
 // makes "what did I run last week" a tail, not a tree walk. The journals are
-// the source of truth: a missing or empty index is rebuilt from them, and a
-// stale one has every unindexed journal in the listing window appended, so a
+// the source of truth: a listing that meets a journal the index does not name
+// appends a row for every such journal, so a missing index is rebuilt and a
 // crash that flushed the event stream but never wrote the summary row still
-// lists, including one that sits behind a later Close, and two such crashes
-// in a row do not hide the older one. Nothing here is load-bearing for a run
-// in progress: a journal that cannot be written degrades to a warning, never
-// a failed run.
+// lists. Nothing here is load-bearing for a run in progress: a journal that
+// cannot be written degrades to a warning, never a failed run.
 //
 // Nothing here removes a run, so the tree would otherwise grow one file per run
 // for the life of the install. Prune is that bound, and it is what --keep-runs
@@ -108,31 +105,9 @@ func runIDFor(now time.Time, pid int) string {
 // runIDStampLen is the length of the stamp field runIDFor writes.
 const runIDStampLen = 16
 
-// runIDOrder compares two run ids oldest first, which is the order the listing,
-// the prune window, and the quarantine window all read them in.
-//
-// A generated id is a fixed-width UTC stamp, a dash, and the pid in hex. The
-// stamp orders across seconds on its own, because it is the same width every
-// time and digits compare as digits. The pid does not: %x drops leading zeros,
-// so "1f4" (500) is a prefix of "1f400" (128000) and sorts below it as text,
-// and an order read off the text files the newer of two same-second runs as
-// the older one. Which pid is later is a number, so the tail is compared as
-// one.
-//
-// An id that is not in the generated form (a hand-named journal, a fixture) is
-// not reordered against a generated one, because the two have no common shape
-// to order by and the text compare the directory walk was already giving them
-// is as good an answer as any.
-func runIDOrder(a, b string) int {
-	return keyOf(a).compare(keyOf(b))
-}
-
 // runIDKey is one run id's ordering key, computed once per id instead of
-// once per comparison. A listing sort compares each id O(log n) times, and
-// splitRunID revalidated the stamp on every one of those: at 1k journals
-// that is ~10k validations the key needs only 1k of. A zero stamp orders as
-// plain text, exactly as runIDOrder did before the key existed; every valid
-// generated stamp has month >= 1 so its packed uint64 is always non-zero.
+// once per comparison. A zero stamp orders as plain text; every generated
+// stamp has a month, so its packed form is never zero.
 type runIDKey struct {
 	id    string
 	stamp uint64 // packed YYYYMMDDHHMMSS when generated; 0 for plain text
@@ -162,6 +137,22 @@ func parseJournalID(id string) (runIDKey, bool) {
 	return runIDKey{id: id}, true
 }
 
+// compare orders two run ids oldest first, which is the order the listing, the
+// prune window, and the quarantine window all read them in. Two different ids
+// never compare equal.
+//
+// A generated id is a fixed-width UTC stamp, a dash, and the pid in hex. The
+// stamp orders across seconds on its own, because it is the same width every
+// time and digits compare as digits. The pid does not: %x drops leading zeros,
+// so "1f4" (500) is a prefix of "1f400" (128000) and sorts below it as text,
+// and an order read off the text files the newer of two same-second runs as
+// the older one. Which pid is later is a number, so the tail is compared as
+// one.
+//
+// An id that is not in the generated form (a hand-named journal, a fixture) is
+// not reordered against a generated one, because the two have no common shape
+// to order by and the text compare the directory walk was already giving them
+// is as good an answer as any.
 func (k runIDKey) compare(o runIDKey) int {
 	if k.stamp == 0 || o.stamp == 0 {
 		return strings.Compare(k.id, o.id)
@@ -169,7 +160,8 @@ func (k runIDKey) compare(o runIDKey) int {
 	if c := cmp.Compare(k.stamp, o.stamp); c != 0 {
 		return c
 	}
-	return compareHexTail(k.id[runIDStampLen+1:], o.id[runIDStampLen+1:])
+	// "-1" and "-0001" spell one pid and name two journals.
+	return cmp.Or(compareHexTail(k.id[runIDStampLen+1:], o.id[runIDStampLen+1:]), strings.Compare(k.id, o.id))
 }
 
 // compareHexTail compares two id tails as the hex numbers they spell.
@@ -195,24 +187,8 @@ func compareHexTail(a, b string) int {
 	if c := cmp.Compare(len(a), len(b)); c != 0 {
 		return c
 	}
-	// Same width, same case-folded digits would tie only when the
-	// spellings differ by case or leading zeros, which the trim above
-	// already removed except for case: fold before comparing.
-	// Hex digits fold ASCII-only (0-9a-fA-F), so compare lowered bytes
-	// in place: strings.ToLower allocated both tails per comparison.
-	for i := 0; i < len(a); i++ {
-		ca, cb := a[i], b[i]
-		if 'A' <= ca && ca <= 'F' {
-			ca += 'a' - 'A'
-		}
-		if 'A' <= cb && cb <= 'F' {
-			cb += 'a' - 'A'
-		}
-		if c := cmp.Compare(ca, cb); c != 0 {
-			return c
-		}
-	}
-	return 0
+	// ToLower copies only a tail that holds a capital.
+	return strings.Compare(strings.ToLower(a), strings.ToLower(b))
 }
 
 // isHexTail reports whether every byte of s is a hex digit.
@@ -274,25 +250,6 @@ func daysInMonth(year, month int) int {
 	return dim
 }
 
-// splitRunID returns the instant a generated id carries and the pid after it.
-// false says the id is not in the generated form, so it orders as text.
-//
-// The stamp is validated by hand rather than by time.Parse and a round-trip
-// Format, the check this replaced: runIDOrder runs per comparison in every
-// listing sort, and a parse per comparison spends a microsecond-scale call
-// where two string compares would do. The hand check accepts exactly the
-// stamps Parse and the round-trip accepted: fixed-width digits in every
-// field, in-range month, day, hour, minute and second, and a day that exists
-// in its month, leap February included. A stamp Parse accepted but the
-// round-trip rejected cannot exist under this layout, whose fields are all
-// zero-padded: every accepted stamp formats back to itself.
-func splitRunID(id string) (stamp, tail string, ok bool) {
-	if _, ok := parseRunIDStamp(id); !ok {
-		return "", "", false
-	}
-	return id[:runIDStampLen], id[runIDStampLen+1:], true
-}
-
 // Summary is the one-line record of a finished run, appended to index.jsonl.
 type Summary struct {
 	RunID   string    `json:"run_id"`
@@ -347,6 +304,20 @@ type Summary struct {
 	// it, and a row rebuilt from a run that died before Close has none. A
 	// plain int would serialize that absence as a passing exit.
 	ExitCode *int `json:"exit_code,omitempty"`
+
+	// journalSize is how long the journal was when this row was reconstructed
+	// from it, nil for a row Close wrote. The index stores it as journal_size.
+	journalSize *int64
+}
+
+// outgrown reports whether the journal at path has been written to since s was
+// reconstructed from it, so s counts only part of the run.
+func (s Summary) outgrown(path string) bool {
+	if s.journalSize == nil {
+		return false
+	}
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Size() != *s.journalSize
 }
 
 // sanitizedElapsed drops a non-finite elapsed before a Summary is written:
@@ -412,30 +383,27 @@ func (s Summary) TimeoutsCounted() (int, bool) {
 	return s.Timeouts, true
 }
 
-// decodeSummary reads one index line and marks a row that predates the
-// timeouts field. json omits a false bool, so a row this build wrote cannot
-// be told from one that never had the field by the value alone: the key's
-// absence at the top level is what says the row folded deadlines into
-// failed. The presence check is one top-level scan of the same decode
-// rather than a second decode into a key map, because a listing decodes
-// every row this reads. It still never matches the word inside a value:
-// the scan advances by whole strings, nested objects, and arrays, and
-// only a key at depth one counts. A line that does not decode is skipped,
-// the same way both callers skipped it before.
+// decodeSummary reads one index line. A line that does not decode is skipped,
+// and so is one with no run id: the writers refuse such a row, and nothing
+// could list or match it.
+//
+// A row without a top-level timeouts field predates it and counted deadlines
+// inside failed. The value alone cannot say so, since a row this build wrote
+// carries a zero, so the field is decoded where its absence shows.
 func decodeSummary(line []byte) (Summary, bool) {
-	var s Summary
-	if err := json.Unmarshal(line, &s); err != nil {
+	var row struct {
+		Summary
+		Timeouts    *int   `json:"timeouts"`
+		JournalSize *int64 `json:"journal_size"`
+	}
+	if json.Unmarshal(line, &row) != nil || row.RunID == "" {
 		return Summary{}, false
 	}
-	// run_id is the primary key: a row naming no run violates it, so the
-	// read boundary refuses it as the writers do (appendIndexLocked,
-	// writeIndex). Admitting it let Recent list a run with no identity
-	// and Inspect count a phantom row; refusing here keeps every caller
-	// (scanIndex, readIndexWindow, parseTail) on the same constraint.
-	if s.RunID == "" {
-		return Summary{}, false
-	}
-	if !hasTopLevelKey(line, "timeouts") {
+	s := row.Summary
+	s.journalSize = row.JournalSize
+	if row.Timeouts != nil {
+		s.Timeouts = *row.Timeouts
+	} else {
 		s.Folded = true
 	}
 	s.clampCounts()
@@ -502,116 +470,6 @@ func satAddPos(total, n int) int {
 func satInc(p *int) {
 	if *p < math.MaxInt {
 		*p++
-	}
-}
-
-// hasTopLevelKey reports whether a JSON object line carries key at its top
-// level. The line already decoded as a Summary, so the scan may trust its
-// shape; a malformed tail simply reports absent, which reads as folded.
-// Skipping a value is its own walk, so a nested string never answers for
-// the key and an escaped quote never ends a string early.
-func hasTopLevelKey(line []byte, key string) bool {
-	i := skipJSONSpace(line, 0)
-	if i >= len(line) || line[i] != '{' {
-		return false
-	}
-	i++
-	for {
-		i = skipJSONSpace(line, i)
-		if i >= len(line) || line[i] == '}' {
-			return false
-		}
-		if line[i] != '"' {
-			return false
-		}
-		name, next := scanJSONBytes(line, i)
-		i = skipJSONSpace(line, next)
-		if i >= len(line) || line[i] != ':' {
-			return false
-		}
-		i = skipJSONSpace(line, i+1)
-		// string(name) == key compares without copying: the compiler
-		// elides the conversion for a comparison against a string, where
-		// bytes.Equal's []byte(key) allocation is what the scan paid per
-		// key skipped.
-		if string(name) == key {
-			return true
-		}
-		i = skipJSONSpace(line, skipJSONValue(line, i))
-		if i < len(line) && line[i] == ',' {
-			i++
-			continue
-		}
-		return false
-	}
-}
-
-func skipJSONSpace(line []byte, i int) int {
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\n' || line[i] == '\r') {
-		i++
-	}
-	return i
-}
-
-// scanJSONBytes returns the raw string bytes starting at line[i] (a quote)
-// and the index just past its closing quote. An escape keeps the next byte
-// quoted; the \uXXXX form of a key this scan looks for is not a key any
-// writer here emits (json.Marshal writes "timeouts" plainly), and a
-// malformed escape is left to the decode that already accepted the line.
-// The bytes alias line: a caller comparing only, not keeping, pays no copy
-// per string skipped (skipJSONValue discards every value's strings).
-func scanJSONBytes(line []byte, i int) ([]byte, int) {
-	start := i + 1
-	j := start
-	for j < len(line) {
-		switch line[j] {
-		case '\\':
-			j += 2
-		case '"':
-			return line[start:j], j + 1
-		default:
-			j++
-		}
-	}
-	return line[start:], len(line)
-}
-
-func skipJSONValue(line []byte, i int) int {
-	switch {
-	case i >= len(line):
-		return i
-	case line[i] == '"':
-		_, next := scanJSONBytes(line, i)
-		return next
-	case line[i] == '{' || line[i] == '[':
-		open := line[i]
-		closeByte := byte(']')
-		if open == '{' {
-			closeByte = '}'
-		}
-		depth := 0
-		for i < len(line) {
-			switch line[i] {
-			case '"':
-				_, next := scanJSONBytes(line, i)
-				i = next
-				continue
-			case open:
-				depth++
-			case closeByte:
-				depth--
-				if depth == 0 {
-					return i + 1
-				}
-			}
-			i++
-		}
-		return i
-	default:
-		for i < len(line) && line[i] != ',' && line[i] != '}' && line[i] != ']' {
-			i++
-		}
-		return i
 	}
 }
 

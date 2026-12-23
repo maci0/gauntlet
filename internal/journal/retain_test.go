@@ -130,10 +130,10 @@ func TestPruneRewriteDropsIdlessRows(t *testing.T) {
 }
 
 // A row naming a run whose journal is gone is an orphan: no listing can
-// show it (summariesFor emits rows only for wanted journals), and Inspect
+// show it, and Inspect
 // counts it as a disagreement forever. The prune rewrite retires it —
 // including on a within-bound prune that moves no journal — because nothing
-// else drops it: recoverIndexFrom appends reconstructed rows at the tail,
+// else drops it: a listing appends the rows the index lacks,
 // and a journal deleted by hand leaves its row behind with no other owner.
 func TestPruneDropsRowsNamingNoJournal(t *testing.T) {
 	home := t.TempDir()

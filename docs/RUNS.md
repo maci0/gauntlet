@@ -448,7 +448,6 @@ release is moved there by the first command that reads it; see
   index.jsonl                                    one summary line per run
   pruned/2026-08-25/                             journals the keep bound moved out
   .index.lock                                    serializes index rebuilds and Close
-  index.gen                                      index rewrite generation; rebuilt with the index
   state/                                         hot-reload handoff files
   state/checkpoints/                             crash checkpoints, one per run in progress
   agents.json                                    custom agent definitions, not written by the CLI
@@ -525,15 +524,14 @@ review that never launched, which is told apart by its missing
 `prompt_sha256`.
 
 The journals under `runs/` are the durable copy. `index.jsonl` is derived
-from them, except for the fields only Close records below:
-`gauntlet runs` and the file-signal suggester rebuild it when the file is
-missing or empty, and append every newer unindexed journal when it is stale,
-which is how a process that flushed events then died before writing the
-summary row still lists. Several such runs in a row are all appended, oldest
-first. A crash that is not at the tail, because a later run Closed, is still
-listed: the n newest journals are the listing, and a hole in that window is
-filled from the event stream without rewriting Close rows. `gauntlet show
-<run-id>` reads the journal file directly and does not need the index. A
+from them, except for the fields only Close records below. When `gauntlet
+runs` or the file-signal suggester lists a journal the index does not name, it
+appends a row for every such journal in the tree, oldest first, and leaves the
+rows Close wrote alone. A missing index is rebuilt that way, and a process that
+flushed events then died before writing the summary row still lists. The row of
+a run that was still going carries `journal_size`, and is recounted from the
+journal by every listing after the journal has grown. `gauntlet show <run-id>`
+reads the journal file directly and does not need the index. A
 reconstructed summary has no `args`, `exit_code`, or `elapsed_s`; only a
 clean close records those. A zero exit is therefore never invented for a run
 that died before closing, which is what `exit_code` being a pointer buys: a
@@ -599,7 +597,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `index.jsonl` | listing cache carrying `args`, `exit_code`, and `elapsed_s` only Close records | rebuilt from `runs/`; those three fields are absent in the rebuild, so back the file up beside the journals |
 | `pruned/YYYY-MM-DD/<id>.jsonl` | runs the retention bound moved out of the listing | kept until `--keep-runs` newer runs replace them; `gauntlet runs --restore <id>` moves one back |
 | `.index.lock` | serializes index rebuilds and Close | ephemeral |
-| `index.gen` | index rewrite generation the in-process id cache checks | ephemeral; a missing counter reads as generation 0 |
+| `index.gen` | written by releases up to 1.69.0, no longer read | safe to delete |
 | `agents.json` | custom agent definitions | not written by gauntlet; copy it yourself if you need it after a disk loss |
 | `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals — a restore without it starts fresh runs only by rebuilding each preset by hand; `history.presets` counts them |
 | `state/<id>.json` | hot-reload handoff | ephemeral, deleted and the deletion synced after pickup, so a power cut cannot bring a handoff back and resume a run that already finished; a lost one aborts the successor (see [Updating and hot reload](#updating-and-hot-reload)) |
@@ -983,9 +981,9 @@ Compare `history` with the source tree:
 | `agents` | same number of custom definitions; losing `agents.json` need not affect journal counts |
 | `presets` | same number of saved dashboard presets; losing `presets/` need not affect journal counts |
 
-An existing index can retain older crash holes even when a listing reconstructs
-those rows for display. Use a fresh restore directory to check the rebuilt
-index rather than expecting every listing to repair the persisted cache.
+A listing repairs the index only when a run it shows has no row. Use a fresh
+restore directory to check the rebuilt index rather than expecting every
+listing to repair the persisted cache.
 
 An unreadable tree exits nonzero rather than printing zero counts. Doctor shows
 these counts in text and in its `history` object except `rows`, and names an

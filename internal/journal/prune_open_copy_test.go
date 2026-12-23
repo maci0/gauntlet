@@ -14,7 +14,7 @@ import (
 )
 
 // A second copy of a stale run, opened by a still-running writer in
-// another shard, must not be unlinked by Prune. allJournals dedupes by id
+// another shard, must not be unlinked by Prune. the listing dedupes by id
 // and picks the preferred copy; pruneLocked checks only that copy for
 // idleness and unlinks every stray copy unchecked, so the run stays whole
 // while any copy of it is still open.

@@ -63,25 +63,12 @@ func eventsFile(path string, gate func([]byte) bool, visit func([]byte)) error {
 		return err
 	}
 	defer f.Close()
-	// One oversized line must not refuse the whole run: a journal written
-	// before the writer held journalLineMax, or by hand, can carry one,
-	// and Scanner's token-too-long would end the replay there — and, in
-	// History, tally the first half twice via the by-id fallback. Whole
-	// lines are scanned in bounded chunks instead (scanJournalLines).
-	return scanJournalLines(f, func(line []byte) bool {
+	return scanLines(f, journalLineMax, func(line []byte) bool {
 		if gate == nil || gate(line) {
 			visit(line)
 		}
 		return true
 	})
-}
-
-// scanJournalLines walks a journal one line at a time, handing each line
-// within journalLineMax (newline cut) to visit; visit returning false stops
-// the walk. A line past the bound is discarded up to its newline and never
-// handed over.
-func scanJournalLines(f io.Reader, visit func([]byte) bool) error {
-	return scanBoundedLines(f, journalLineMax, false, visit)
 }
 
 // ErrNoJournal marks a lookup miss: the run id is not in the tree. Callers
@@ -208,26 +195,12 @@ func locateRun(runID string) (string, bool, error) {
 // else (a custom name, a truncated stamp, an invalid calendar date or leap day)
 // returns "" so locateRun scans.
 //
-// The shard is stamped out of the digits splitRunID already validated, so a
-// listing pays one hand check per journal here instead of a time.Parse and a
-// Format per journal.
+// parseRunIDStamp has validated the digits, so no date is parsed here.
 func shardFromRunID(id string) string {
-	stamp, _, ok := splitRunID(id)
-	if !ok {
+	if _, ok := parseRunIDStamp(id); !ok {
 		return ""
 	}
-	return shardFromStamp(stamp)
-}
-
-// shardFromStamp stamps YYYY-MM-DD out of a validated run id stamp
-// (YYYYMMDDTHHMMSSZ), or "" for the zero key's empty stamp: a caller that
-// already holds the key (sortNewestFirst, newestFirstN, newestJournal)
-// reuses its validation instead of paying splitRunID again per tie.
-func shardFromStamp(stamp string) string {
-	if stamp == "" {
-		return ""
-	}
-	return stamp[0:4] + "-" + stamp[4:6] + "-" + stamp[6:8]
+	return id[0:4] + "-" + id[4:6] + "-" + id[6:8]
 }
 
 // ReviewHistory is what past runs did with one review in one directory.

@@ -75,3 +75,20 @@ func exhaustDescriptors(t *testing.T) {
 		t.Cleanup(func() { f.Close() })
 	}
 }
+
+// runIDOrder compares two run ids the way every listing does.
+func runIDOrder(a, b string) int { return keyOf(a).compare(keyOf(b)) }
+
+// parseTail collects up to n summaries from an index image, newest first, and
+// says whether it stopped with n in hand. dropFirst says the image may start
+// inside a line.
+func parseTail(data []byte, dropFirst bool, n int) (out []Summary, enough bool) {
+	if n <= 0 {
+		return nil, false
+	}
+	enough = walkTailLines(data, dropFirst, func(s Summary) bool {
+		out = append(out, s)
+		return len(out) < n
+	})
+	return out, enough
+}

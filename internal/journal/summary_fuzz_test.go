@@ -15,10 +15,9 @@ import (
 // Recent and the listing run over rows a killed process or a newer build
 // wrote. FuzzParseTail covers the tail contract and FuzzSummarizeTotals the
 // rebuild; neither pins the two things decodeSummary alone decides: whether
-// a row predates the timeouts field (Folded, read off the hand-rolled
-// top-level key scan, not off the decoded value) and whether clampCounts
+// a row predates the timeouts field (Folded) and whether clampCounts
 // leaves every count inside the bounds the display trusts. The oracle for
-// Folded is an independent top-level decode into a key map: the scan must
+// Folded is an independent top-level decode into a key map: the answer must
 // agree with what the object actually carries, nested "timeouts" keys and
 // escaped quotes in values included, or a modern row reads as folded and
 // its deadline count vanishes from the listing.
@@ -55,16 +54,23 @@ func FuzzDecodeSummary(f *testing.F) {
 		if !ok {
 			return
 		}
-		// Independent oracle for the hand-rolled key scan: decode the
-		// object into a key map and ask it directly. hasTopLevelKey must
-		// find exactly the top-level keys, never a nested one, never one
-		// inside a string value, and never through an escaped quote.
+		// Independent oracle for Folded: decode the object into a key map and
+		// ask it directly, so a nested key or one spelled inside a string
+		// never counts. encoding/json matches keys in any case, which the map
+		// does not, and a null is no count, so neither is compared.
 		var keys map[string]json.RawMessage
-		if err := json.Unmarshal(data, &keys); err == nil && keys != nil {
-			_, topLevel := keys["timeouts"]
-			if s.Folded == topLevel {
-				t.Fatalf("Folded=%v for %q, top-level timeouts present=%v", s.Folded, data, topLevel)
+		if err := json.Unmarshal(data, &keys); err != nil {
+			t.Fatal(err)
+		}
+		_, topLevel := keys["timeouts"]
+		decided := !probe.Folded
+		for k, v := range keys {
+			if strings.EqualFold(k, "timeouts") && (k != "timeouts" || string(v) == "null") {
+				decided = false
 			}
+		}
+		if decided && s.Folded == topLevel {
+			t.Fatalf("Folded=%v for %q, top-level timeouts present=%v", s.Folded, data, topLevel)
 		}
 		// clampCounts bounds: no negative survives, thinking never
 		// exceeds tokens, and Reviews is exactly the saturating sum of
@@ -107,7 +113,7 @@ func FuzzDecodeSummary(f *testing.F) {
 			!reflect.DeepEqual(s.Dirs, probe.Dirs) || !reflect.DeepEqual(s.Agents, probe.Agents) {
 			t.Fatalf("fields drifted for %q: %+v vs %+v", data, s, probe)
 		}
-		row, err := json.Marshal(sanitizedElapsed(s))
+		row, err := marshalIndexLine(s)
 		if err != nil {
 			t.Fatalf("clamped summary does not marshal: %v", err)
 		}
