@@ -6,6 +6,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,27 @@ func TestResolveDirs(t *testing.T) {
 		}
 	})
 
+	// A shell passes a pattern that matches nothing on as it was typed, so a
+	// directory whose own name holds the characters arrives here as one.
+	t.Run("a name that looks like a glob", func(t *testing.T) {
+		odd := t.TempDir()
+		for _, name := range []string{"[slug]", "[x", "s"} {
+			dir := filepath.Join(odd, name)
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{dir}
+			for _, opts := range []*options{{dir: dir}, {dirs: []string{dir}}} {
+				if got, err := resolveDirs(opts); err != nil || !slices.Equal(got, want) {
+					t.Errorf("resolveDirs(%q) = %q, %v, want %q", dir, got, err, want)
+				}
+			}
+		}
+		// With a match, the pattern still decides.
+		if got, err := resolveDirs(&options{dir: filepath.Join(odd, "[slug]")}); err != nil || !slices.Equal(got, []string{filepath.Join(odd, "s")}) {
+			t.Errorf("resolveDirs([slug]) beside s = %q, %v, want s", got, err)
+		}
+	})
 	t.Run("glob matching no directory is an error", func(t *testing.T) {
 		_, err := resolveDirs(&options{dirs: []string{filepath.Join(base, "zzz/*")}})
 		if err == nil || !strings.Contains(err.Error(), "--dirs") {
