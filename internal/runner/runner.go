@@ -274,10 +274,11 @@ type Runner struct {
 	// Only the stack loop writes it, on the goroutine that owns the run.
 	holdStackCheckout bool
 
-	mu sync.Mutex // guards sessionStarted, stackHead, stackPublished
+	// mu guards cfg.JobsTarget, the stack head fields above, and the maps below
+	// it up to acpSessions.
+	mu sync.Mutex
 	// splits holds each split pass's cut per loop, so every copy reads the
 	// same one, and laneScope is the scope a lane's current copy runs under.
-	// Both guarded by mu.
 	splits         map[splitKey]*splitCut
 	laneScope      map[int][]string
 	seed           uint64 // effective seed: cfg.Seed, or clock-derived when zero
@@ -322,8 +323,8 @@ type Runner struct {
 	resumeStackSkips      []int
 	resumeWorkers         *workersHandoff
 
-	// soft is set when the run should end at the next quiescent point: a hot
-	// reload waiting for in-flight reviews, or a runtime budget that expired.
+	// soft ends the run once the reviews in flight are done and leaves the rest
+	// of the queue to a successor: a hot reload is waiting to exec.
 	soft atomic.Bool
 	// finish is the graceful quit: like soft, no new review starts, but what
 	// is in flight is drained and its work is committed, published, or merged
