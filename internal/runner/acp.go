@@ -196,13 +196,10 @@ var errArchivedKimi = errors.New("kimi-cli 1.52.0 no longer runs prompts; instal
 // would pass or fail a launch on a program that is no longer there.
 // Lanes probe concurrently, so one in-flight answer is shared
 // (singleflight) rather than exec'd once per lane.
-// TestACPProbesRunOncePerKey counts execs so a memoization regression fails
-// as a test, not as slower launches a benchmark without a budget would
-// pass. A probe a cancelled context cut short stores nothing: cancellation
-// is this caller's state,
-// not the binary's, and caching its false would misreport every later
-// launch. The cache is process-lifetime; runProbeCtx bounds each memo at
-// acpProbeMemoMax and drops it whole past the cap.
+// A probe a cancelled context cut short stores nothing: cancellation is this
+// caller's state, not the binary's, and caching its false would misreport
+// every later launch. runProbeCtx bounds each memo at acpProbeMemoMax and
+// drops it whole past the cap.
 type acpProbeKey struct {
 	binary string
 	// stamp is the resolved file's size and modification time, taken at
@@ -244,7 +241,7 @@ func probeStamp(size int64, mtime time.Time) string {
 // actually run, and a PATH change between probes keys anew. The resolved
 // file is fingerprinted by size and modification time, so the same path
 // naming a replaced binary keys anew as well; an unstattable binary keeps
-// an empty stamp and keys on its path alone, as before.
+// an empty stamp and keys on its path alone.
 func probeKey(binary, dir string, argv ...string) acpProbeKey {
 	resolved := binary
 	if !filepath.IsAbs(binary) && !strings.ContainsRune(binary, filepath.Separator) {
@@ -409,10 +406,8 @@ func acpFlag(parent context.Context, binary, dir string) string {
 		if !ok {
 			return "", settled
 		}
-		// One pass: --acp wins wherever it appears, so an earlier
-		// --experimental-acp is only remembered, never returned ahead of a
-		// later --acp; the second scan this replaces re-tokenized the whole
-		// help text to learn whether the first flag was absent.
+		// --acp wins wherever it appears, so an earlier --experimental-acp is
+		// only remembered.
 		experimental := false
 		for field := range strings.FieldsSeq(help) {
 			switch strings.TrimRight(field, ",") {
@@ -429,11 +424,16 @@ func acpFlag(parent context.Context, binary, dir string) string {
 	})
 }
 
+// acpMessageMax bounds one ACP message. A message past it ends the session, and
+// an agent echoes whole files and images its tools read, so it is far above
+// what one needs to say.
+const acpMessageMax = 64 << 20
+
 // acpSession exchanges newline-delimited JSON-RPC with one agent process.
 // The caller owns the process, its deadline, and both streams.
 func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), billing *billingReport, admitCost func() error, rejectKimiCode bool) error {
 	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 4096), 4<<20)
+	scanner.Buffer(make([]byte, 4096), acpMessageMax)
 	encoder := json.NewEncoder(out)
 	request := func(id int, method string, params any) error {
 		return encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
@@ -442,11 +442,8 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 		return err
 	}
 	stage := 1
-	// stageKey is strconv.Itoa(stage), kept beside it: the per-message id
-	// check below builds it once per streamed line, and a session/prompt
-	// turn streams many (text chunks, tool calls), so fmt.Sprint here was
-	// an allocation per streamed event on the hot path. Every stage
-	// assignment updates both (see setStage).
+	// stageKey is strconv.Itoa(stage), kept beside it so the id check below
+	// does not allocate for every streamed message. setStage updates both.
 	stageKey := "1"
 	setStage := func(n int) {
 		stage = n

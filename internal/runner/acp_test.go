@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,22 @@ func TestACPSession(t *testing.T) {
 	}
 	if err := acpExchange(strings.NewReader(`{"id":1,"result":{"protocolVersion":2}}`), &out, "/work", "review", "", "", "", "", false, false, nil, nil, nil, nil); err == nil {
 		t.Fatal("accepted unsupported version")
+	}
+}
+
+// An agent echoes what its tools read, a large file or an image included. One
+// such message must not end the session.
+func TestACPSessionReadsALargeToolUpdate(t *testing.T) {
+	input := strings.Join([]string{
+		`{"id":1,"result":{"protocolVersion":1}}`,
+		`{"id":2,"result":{"sessionId":"s"}}`,
+		`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","rawOutput":"` + strings.Repeat("x", 5<<20) + `"}}}`,
+		`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}`,
+		`{"id":5,"result":{"stopReason":"end_turn"}}`,
+	}, "\n")
+	var text strings.Builder
+	if err := acpExchange(strings.NewReader(input), io.Discard, "/work", "review", "", "", "", "", true, false, func(s string) { text.WriteString(s) }, nil, nil, nil); err != nil || text.String() != "done" {
+		t.Fatalf("text %q, error %v", text.String(), err)
 	}
 }
 

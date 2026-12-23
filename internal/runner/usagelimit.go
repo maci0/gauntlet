@@ -5,7 +5,7 @@
 // five-hour one, for Claude) is not something the runner can observe: the
 // figure lives in the provider's API response headers, and none of the agent
 // CLIs expose it to a headless launch. So the operator supplies the probe and
-// the runner supplies the timing -- it asks between reviews, never mid-review.
+// the runner supplies the timing: it asks between reviews, never mid-review.
 
 package runner
 

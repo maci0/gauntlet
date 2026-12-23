@@ -447,7 +447,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	res.Branch = branch
 	body := r.stackBody(ctx, review, title, wt.Dir, parentTip, "HEAD", parent, layer, res.FileNotes)
 	// The layer's own commit range is the exact measurement, so it replaces
-	// whatever the shared-tree sample estimated -- but only when git
+	// whatever the shared-tree sample estimated, but only when git
 	// answered. An unreadable range leaves the estimate standing rather
 	// than reporting the change as zero lines.
 	if body.HaveLines {

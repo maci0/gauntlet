@@ -216,7 +216,7 @@ type procOpts struct {
 // The child runs in its own session (which is also its own process group, so
 // a timeout can kill the whole tree, not just the launcher). The session is
 // the part that matters: a new session has no controlling terminal, so the
-// agent cannot open /dev/tty at all. Closing its stdin is not enough --
+// agent cannot open /dev/tty at all. Closing its stdin is not enough:
 // nothing stops a CLI from opening /dev/tty itself and putting the shared
 // terminal into raw mode, at which point Ctrl+C stops generating SIGINT for
 // anyone and the operator cannot stop the run. The kernel's own guard against
@@ -268,12 +268,12 @@ func runProc(ctx context.Context, o procOpts) procResult {
 			// The budget spent on the first attempt is spent: the
 			// fallback must not start, or it would pass its verdict
 			// (a fallback success) after the launch timeout already
-			// elapsed -- a pass on a timed-out launch. Refuse it
+			// elapsed: a pass on a timed-out launch. Refuse it
 			// here rather than in runProcOnce, where a zero Timeout
 			// means "no bound" and would run the fallback for free.
 			// The ACP result itself stands (not TimedOut): its own
-			// clock never fired its timer -- it ended on its own
-			// answer before the budget charged here was computed --
+			// clock never fired its timer (it ended on its own
+			// answer before the budget charged here was computed),
 			// and callers read its StreamErr/ExitCode as the launch's
 			// verdict. Stamping TimedOut would reclassify a fast ACP
 			// refusal on a slow host as a timeout; returning the
