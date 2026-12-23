@@ -660,10 +660,12 @@ depends on the mode, and each is a real privilege transition:
   - *Scratch checkouts* are refused when `.gauntlet` or `.gauntlet/worktrees` is
     a symlink or not a directory inside the repository (`ensureWorktreeRoot`,
     `internal/gitx/worktree.go:317-344`), and a removal must resolve strictly inside
-    that root (`removeWorktreeDir`, `internal/gitx/worktree.go:480-494`). A failed
-    prune or an empty root that cannot be removed is reported, not read as a
-    finished sweep (`PruneWorktrees`, `internal/gitx/worktree.go:1400-1400`;
-    `CleanWorktreeRoot`, `internal/gitx/worktree.go:1464-1489`). The startup sweep
+    that root (`removeWorktreeDir`, `internal/gitx/worktree.go:480-494`). Git's
+    records of them are deleted here too, never by `git worktree prune`,
+    `git worktree remove`, or a `gc`, which delete whatever a link among the
+    records leads to (`forgetGone`, `internal/gitx/worktree.go:496-528`). An empty
+    root that cannot be removed is reported, not read as a finished sweep
+    (`CleanWorktreeRoot`, `internal/gitx/worktree.go:1464-1489`). The startup sweep
     deletes every entry under the root, so it makes the same proof first, skips
     anything that is not a real directory, and runs only while the run lock is
     held, so no other run in the clone has a checkout there
@@ -919,6 +921,7 @@ is a warning: the run's own report is already written.
 | A submodule's configuration executing code | each checked-out or absorbed submodule's configuration is read like the repository's; its filters are disarmed by name, any other program there keeps git out of submodules, and checkout, switch, reset, and fetch never recurse | `overlay.read`, `internal/gitx/config.go:426-528`; `safeConfig`, `config.go:30-54` |
 | A `core.worktree` pointing git at another checkout | every git call is refused unless the named directory's `.git` leads back | `holds`, `internal/gitx/config.go:390-396` |
 | An agent pointing the runner at another repository by removing or replacing its isolated checkout's `.git`, or the checkout itself | git and the agent never look above the checkout, and once the agent has ended its `.git` file is put back as git wrote it. A checkout that has become a link is dropped, and nothing is committed or cleaned through it | `Worktree.Repair`, `internal/gitx/worktree.go:75-114`; `baseProcOpts`, `internal/runner/attempt.go:926-939` |
+| Git deleting what a link planted in `.git/worktrees` leads to | only records of the run's own checkouts are deleted, by a walk that follows no link, and automatic `gc` is off in every git call of the run | `forgetGone`, `internal/gitx/worktree.go:496-528`; `safeConfig`, `internal/gitx/config.go:30-54` |
 | An inherited `GIT_DIR` or peer pointing a review at the repository that started the run | the names git reads a repository from are dropped from the environment of git, agents, and probes | `DropGitRepoEnv`, `internal/runx/runx.go:833-841`; `EnvIn`, `runx.go:843-860`; `gitEnv`, `internal/gitx/exec.go:221-232` |
 | An operator's credential helper readable in the process table | the overlay, the helper included, travels in `GIT_CONFIG_COUNT` and its pairs, never in argv | `configEnv`, `internal/gitx/config.go:769-782` |
 | Two agents in one reviewed tree, on either platform | an exclusive `flock` per checkout, on a file at its root (`LockPath`), behind a registry of the locks this process holds, keyed by real path: a second `flock` from one process conflicts on Linux and silently converts on macOS. `--dirs` refuses two directories of one git checkout. | `LockPath`, `internal/runner/lock.go:34-39`; `Acquire`, `internal/runner/lock.go:79-138`; `heldLocks`, `lock.go:48-59`; `Lock.Release`, `lock.go:222-243`; `refuseSharedCheckout`, `cmd/gauntlet/paths.go:103-124` |
