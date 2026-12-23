@@ -574,11 +574,19 @@ func TestDirtyPathsHonorsOwnArtifacts(t *testing.T) {
 // between the two names of a rename.
 func TestDirtyPathsKeepsEveryByteOfAName(t *testing.T) {
 	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "status.renames", "copies")
 	put(t, "a file long enough for a rename to be recognized\n", r.Dir, "a -> b.txt")
+	put(t, "a source is only looked for among the files that changed\n", r.Dir, "source")
 	gitIn(t, r.Dir, "add", "-A")
 	gitIn(t, r.Dir, "commit", "-qm", "add")
 	gitIn(t, r.Dir, "mv", "a -> b.txt", "c -> \"d\".txt")
-	want := []string{"c -> \"d\".txt"}
+	put(t, "a source is only looked for among the files that changed\n", r.Dir, "copy")
+	put(t, "a source is only looked for among the files that changed\nmore\n", r.Dir, "source")
+	gitIn(t, r.Dir, "add", "-A")
+	if got := gitOut(t, r.Dir, "status", "--porcelain"); !strings.Contains(got, "C  source -> copy") {
+		t.Fatalf("git reports no copy to parse: %q", got)
+	}
+	want := []string{"c -> \"d\".txt", "copy", "source"}
 	for _, name := range []string{
 		"e -> f", "caf\u00e9.md", "line\nbreak", "tab\there", "quo\"te", `back\slash`,
 		" leading", "trailing ", "return\r", "-dash", "nbsp\u00a0",

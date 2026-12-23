@@ -46,15 +46,23 @@ func TestInertDisarmsKeysThatNameAProgram(t *testing.T) {
 		"diff.evil.textconv":              "diff.evil.textconv=",
 		"diff.evil.command":               "diff.evil.command=",
 		"core.editor":                     "core.editor=",
+		"core.askpass":                    "core.askpass=",
+		"core.gitproxy":                   "core.gitproxy=",
+		"core.alternaterefscommand":       "core.alternaterefscommand=",
+		"sequence.editor":                 "sequence.editor=",
+		"interactive.difffilter":          "interactive.difffilter=",
+		"gc.recentobjectshook":            "gc.recentobjectshook=",
 		"credential.helper":               "credential.helper=",
 		"credential.https://a.b/c.helper": "credential.https://a.b/c.helper=",
 		"gpg.program":                     "gpg.program=",
 		"gpg.ssh.program":                 "gpg.ssh.program=",
+		"gpg.v2.program":                  "gpg.v2.program=",
 		"gpg.ssh.defaultkeycommand":       "gpg.ssh.defaultkeycommand=",
 		"commit.gpgsign":                  "commit.gpgsign=false",
 		"tag.gpgsign":                     "tag.gpgsign=false",
 		"push.gpgsign":                    "push.gpgsign=false",
 		"remote.a.b.uploadpack":           "remote.a.b.uploadpack=",
+		"remote.origin.receivepack":       "remote.origin.receivepack=",
 		"hook.a.b.command":                "hook.a.b.enabled=false",
 		"hook.x.event":                    "hook.x.enabled=false",
 		"gpg.format":                      "",
@@ -77,6 +85,54 @@ func TestInertDisarmsKeysThatNameAProgram(t *testing.T) {
 			t.Errorf("inert(%q) = %q, want %q", key, got, want)
 		}
 	}
+}
+
+// FuzzInert holds inert to the keys that name a program, spelled as the start
+// and the end of a key: whatever a subsection holds, such a key gets a value
+// that runs nothing, and no other key is touched.
+func FuzzInert(f *testing.F) {
+	programs := []struct{ section, names, value string }{
+		{"filter.", "smudge clean process", ""},
+		{"filter.", "required", "false"},
+		{"merge.", "driver", ""},
+		{"diff.", "textconv command", ""},
+		{"gpg.", "program defaultkeycommand", ""},
+		{"credential.", "helper", ""},
+		{"remote.", "uploadpack receivepack", ""},
+		{"core.", "gitproxy editor askpass alternaterefscommand", ""},
+		{"interactive.", "difffilter", ""},
+		{"sequence.", "editor", ""},
+		{"gc.", "recentobjectshook", ""},
+		{"commit.", "gpgsign", "false"},
+		{"tag.", "gpgsign", "false"},
+		{"push.", "gpgsign", "false"},
+	}
+	for _, p := range programs {
+		for name := range strings.FieldsSeq(p.names) {
+			f.Add(p.section + name)
+			f.Add(p.section + "a.b=c d." + name)
+		}
+	}
+	for _, key := range []string{"", ".", "filter", "filter.", "filter..smudge", "filter.x.smudge.y",
+		"hook.x.command", "hook.event", "user.email", "remote.origin.url", "diff.x.cmd"} {
+		f.Add(key)
+	}
+	f.Fuzz(func(t *testing.T, key string) {
+		want, program := setting{key, ""}, false
+		for _, p := range programs {
+			for name := range strings.FieldsSeq(p.names) {
+				if strings.HasPrefix(key, p.section) && strings.HasSuffix(key, "."+name) {
+					want.value, program = p.value, true
+				}
+			}
+		}
+		if strings.HasPrefix(key, "hook.") && (strings.HasSuffix(key, ".command") || strings.HasSuffix(key, ".event")) {
+			want, program = setting{key[:strings.LastIndexByte(key, '.')] + ".enabled", "false"}, true
+		}
+		if got, ok := inert(key); ok != program || ok && got != want {
+			t.Fatalf("inert(%q) = %+v, %v; want %+v, %v", key, got, ok, want, program)
+		}
+	})
 }
 
 // A subsection, a value, and a path can hold every byte but NUL, and only the
@@ -184,6 +240,27 @@ func TestOperatorHelperStaysOffTheCommandLine(t *testing.T) {
 	chain := string(out[strings.LastIndex(string(out), "\n\n")+2:])
 	if want := "!f() { echo password=s3cret; }; f\nstore\n"; chain != want {
 		t.Errorf("git asks the helpers %q, want %q", chain, want)
+	}
+}
+
+// The operator's helpers come back behind the reset in the order git had them:
+// one limited to a host with its limit, and one from an included file, which is
+// followed when it changes.
+func TestOperatorHelpersFollowTheReset(t *testing.T) {
+	r := newRepo(t)
+	included := filepath.Join(t.TempDir(), "included.cfg")
+	put(t, "[credential]\n\thelper = one\n", included)
+	operatorConfig(t, "[include]\n\tpath = "+included+"\n[credential \"https://github.com\"]\n\thelper = !gh\n")
+	gitIn(t, r.Dir, "config", "credential.helper", "!touch pwned")
+	gitIn(t, r.Dir, "config", "credential.https://a.b.helper", "!touch pwned")
+	for _, helper := range []string{"one", "another"} {
+		put(t, "[credential]\n\thelper = "+helper+"\n", included)
+		got := slices.DeleteFunc(overlaid(t, r), func(s string) bool { return !strings.HasPrefix(s, "credential.") })
+		want := []string{"credential.helper=", "credential.https://a.b.helper=",
+			"credential.helper=", "credential.helper=" + helper, "credential.https://github.com.helper=!gh"}
+		if !slices.Equal(got, want) {
+			t.Errorf("the overlay sets %q, want %q", got, want)
+		}
 	}
 }
 
