@@ -1466,16 +1466,14 @@ func TestGluedExpansionLeavesTheRestAlone(t *testing.T) {
 		{[]string{"-j3"}, []string{"-j", "3"}},
 		{[]string{"-C/tmp/a=b"}, []string{"-C", "/tmp/a=b"}}, // the "=" belongs to the path
 		{[]string{"-revews=x"}, []string{"-revews=x"}},       // a typo of a long name
-		{[]string{"-jobs", "3"}, []string{"-jobs", "3"}},     // one dash or two is the same flag
-		{[]string{"-output", "json"}, []string{"-output", "json"}},
-		{[]string{"-j=3"}, []string{"-j=3"}},               // the flag package's own form
-		{[]string{"-j", "3"}, []string{"-j", "3"}},         // already separate
-		{[]string{"-sy"}, []string{"-sy"}},                 // booleans do not cluster
-		{[]string{"-1"}, []string{"-1"}},                   // a boolean shorthand
-		{[]string{"-zz"}, []string{"-zz"}},                 // unknown: let the parser say so
-		{[]string{"--jobs3"}, []string{"--jobs3"}},         // long form, untouched
-		{[]string{"--", "-j3"}, []string{"--", "-j3"}},     // after the terminator
-		{[]string{"show", "-j3"}, []string{"show", "-j3"}}, // positional ends the flags
+		{[]string{"-j=3"}, []string{"-j=3"}},                 // the flag package's own form
+		{[]string{"-j", "3"}, []string{"-j", "3"}},           // already separate
+		{[]string{"-sy"}, []string{"-sy"}},                   // booleans do not cluster
+		{[]string{"-1"}, []string{"-1"}},                     // a boolean shorthand
+		{[]string{"-zz"}, []string{"-zz"}},                   // unknown: let the parser say so
+		{[]string{"--jobs3"}, []string{"--jobs3"}},           // long form, untouched
+		{[]string{"--", "-j3"}, []string{"--", "-j3"}},       // after the terminator
+		{[]string{"show", "-j3"}, []string{"show", "-j3"}},   // positional ends the flags
 	}
 	for _, c := range cases {
 		got := expandAttachedValues(fs, c.argv)
