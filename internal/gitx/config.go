@@ -105,6 +105,8 @@ var landingValues = map[string]string{
 	"core.ignorestat": "false",
 	// The merge strategies, among them ours.
 	"pull.twohead": "recursive",
+	// Stages a recorded resolution, which leaves a conflict no unmerged path.
+	"rerere.autoupdate": "false",
 }
 
 // plainKey drops the subsection of a key as `git config --list` prints it, with

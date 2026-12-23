@@ -5,6 +5,7 @@ package gitx
 
 import (
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -142,9 +143,16 @@ func TestConfigurationSettlesNoConflict(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
 		{"branch.main.mergeOptions", "-X ours"},
 		{"branch.main.mergeOptions", "-X theirs"},
+		{"rerere.autoUpdate", "true"},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			r := landingRepo(t)
+			gitIn(t, r.Dir, "config", "rerere.enabled", "true")
+			_ = exec.Command("git", "-C", r.Dir, "merge", "-q", "--squash", "clash").Run()
+			put(t, "package resolved\n", r.Dir, "main.go")
+			gitIn(t, r.Dir, "rerere") // records the resolution
+			gitIn(t, r.Dir, "reset", "-q", "--hard")
+
 			gitIn(t, r.Dir, "config", tc.key, tc.value)
 			main := gitOut(t, r.Dir, "rev-parse", "main")
 			if mr := r.Merge(ctx, "clash", "land"); mr.Merged || !mr.Conflict {
