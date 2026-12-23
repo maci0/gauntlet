@@ -69,36 +69,50 @@ func TestRepairedCheckoutCommitsAndCleans(t *testing.T) {
 	}
 }
 
-// A checkout replaced by a link to another repository is dropped, and that
-// repository keeps its .git, its modes and its files.
+// A link to another repository in place of the checkout, or of what git keeps
+// for it, is dropped, and that repository keeps its .git, its modes, its files
+// and the rebase it is in.
 func TestRepairLeavesALinkedRepositoryAlone(t *testing.T) {
-	r, other := newRepo(t), newRepo(t)
-	shIn(t, other.Dir, "chmod 755 .; echo mine > user.txt")
-	head := gitOut(t, r.Dir, "rev-parse", "HEAD")
-	w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", head)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(w.Dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(other.Dir, w.Dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Repair(); err == nil {
-		t.Error("Repair accepted a link in place of the checkout")
-	}
-	if changed, err := w.CommitAll(t.Context(), "fix: edit"); err == nil || changed {
-		t.Errorf("CommitAll = %v, %v, want a refusal", changed, err)
-	}
-	if err := w.Advance(t.Context(), head); err != nil {
-		t.Errorf("the next review cannot start: %v", err)
-	}
-	if got := gitOut(t, other.Dir, "status", "--porcelain", "--branch"); got != "## main\n?? user.txt" {
-		t.Errorf("the other repository is %q", got)
-	}
-	if fi, err := os.Stat(other.Dir); err != nil || fi.Mode().Perm() != 0o755 {
-		t.Errorf("the other repository's directory is %v, %v", fi.Mode(), err)
+	for name, places := range map[string]func(w *Worktree, other string) (at, to string){
+		"the checkout":      func(w *Worktree, other string) (string, string) { return w.Dir, other },
+		"its git directory": func(w *Worktree, other string) (string, string) { return w.gitDir, filepath.Join(other, ".git") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, other := newRepo(t), newRepo(t)
+			shIn(t, other.Dir, "chmod 755 .; echo mine > user.txt; mkdir .git/rebase-merge; : > .git/HEAD.lock")
+			head := gitOut(t, r.Dir, "rev-parse", "HEAD")
+			w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, to := places(w, other.Dir)
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(to, at); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Repair(); err == nil {
+				t.Error("Repair accepted a link")
+			}
+			if changed, err := w.CommitAll(t.Context(), "fix: edit"); err == nil || changed {
+				t.Errorf("CommitAll = %v, %v, want a refusal", changed, err)
+			}
+			if err := w.Advance(t.Context(), head); err != nil {
+				t.Errorf("the next review cannot start: %v", err)
+			}
+			if got := gitOut(t, other.Dir, "status", "--porcelain", "--branch"); got != "## main\n?? user.txt" {
+				t.Errorf("the other repository is %q", got)
+			}
+			for _, kept := range []string{"rebase-merge", "HEAD.lock"} {
+				if _, err := os.Lstat(filepath.Join(other.Dir, ".git", kept)); err != nil {
+					t.Errorf("the other repository lost its %s: %v", kept, err)
+				}
+			}
+			if fi, err := os.Stat(other.Dir); err != nil || fi.Mode().Perm() != 0o755 {
+				t.Errorf("the other repository's directory is %v, %v", fi.Mode(), err)
+			}
+		})
 	}
 }
 

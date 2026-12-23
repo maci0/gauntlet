@@ -79,8 +79,10 @@ func (w *Worktree) Repair() error {
 	}
 	// What a link here names may be the user's own repository, and everything
 	// after this would work on that one.
-	if fi, err := os.Lstat(w.Dir); err == nil && !fi.IsDir() {
-		return errors.Join(fmt.Errorf("the agent replaced the checkout %s", w.Dir), os.Remove(w.Dir))
+	for _, dir := range []string{w.Dir, w.gitDir} {
+		if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
+			return errors.Join(fmt.Errorf("the agent replaced the directory %s", dir), os.Remove(dir))
+		}
 	}
 	if gitDirOf(w.Dir) != w.gitDir {
 		if err := tightenCheckout(w.Dir); err != nil {
