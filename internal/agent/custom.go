@@ -1009,14 +1009,13 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 		return dst
 	}
 
-	// Flags go before the prompt, which agents expect to come last.
+	// Flags go before the prompt, which agents expect to come last, and before
+	// the option that takes it: in "-p {prompt}" a flag between the two is read
+	// as the prompt itself.
 	head := def.Argv
-	promptAt := len(head)
-	for i, a := range head {
-		if strings.Contains(a, promptPlaceholder) {
-			promptAt = i
-			break
-		}
+	promptAt := slices.IndexFunc(head, func(a string) bool { return strings.Contains(a, promptPlaceholder) })
+	if promptAt > 1 && strings.HasPrefix(head[promptAt-1], "-") {
+		promptAt--
 	}
 	argv := make([]string, 0, len(head)+len(def.Stream)+len(def.Continue)+len(def.Model)+len(def.Effort))
 	argv = expandInto(argv, head[:promptAt])
@@ -1032,8 +1031,7 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 	if spec.Effort != "" && len(def.Effort) > 0 {
 		argv = expandInto(argv, def.Effort)
 	}
-	argv = expandInto(argv, head[promptAt:])
-	return argv
+	return expandInto(argv, head[promptAt:])
 }
 
 // Shipped reports whether name's definition is the one this binary ships,

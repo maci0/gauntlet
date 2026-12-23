@@ -1719,9 +1719,40 @@ func TestCustomAgentInvocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "myagent run --flag --json --resume --model big PROMPT"
+	want := "myagent run --json --resume --model big --flag PROMPT"
 	if strings.Join(argv, " ") != want {
 		t.Fatalf("argv:\n got %v\nwant %s", argv, want)
+	}
+}
+
+// An option that takes the prompt as its value reads the next argument, so a
+// flag spliced between the two becomes the prompt and the review is lost.
+// copilot's -p and feynman's --prompt are such options.
+func TestCustomAgentFlagsStayOffThePromptOption(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	if err := Register("dashdash", Custom{
+		Argv:   []string{"dashdash", "run", "--", "{prompt}"},
+		Model:  []string{"--model", "{model}"},
+		Stream: []string{"--json"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		spec Spec
+		want []string
+	}{
+		{Spec{Tool: "copilot", Model: "m", Effort: "high"},
+			[]string{"copilot", "--allow-all", "--continue", "--model", "m", "--reasoning-effort", "high", "-p", "PROMPT"}},
+		{Spec{Tool: "feynman", Model: "m"}, []string{"feynman", "--model", "m", "--prompt", "PROMPT"}},
+		{Spec{Tool: "dashdash", Model: "m"}, []string{"dashdash", "run", "--json", "--model", "m", "--", "PROMPT"}},
+	} {
+		argv, err := BuildCmd(c.spec, "PROMPT", BuildOpts{Stream: true, Continue: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(argv, c.want) {
+			t.Errorf("BuildCmd(%+v):\n got %q\nwant %q", c.spec, argv, c.want)
+		}
 	}
 }
 
@@ -1796,7 +1827,7 @@ func TestCustomAgentEffort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "witheffort -p --model m1 --reasoning high PROMPT"; strings.Join(argv, " ") != want {
+	if want := "witheffort --model m1 --reasoning high -p PROMPT"; strings.Join(argv, " ") != want {
 		t.Fatalf("argv:\n got %v\nwant %s", argv, want)
 	}
 
@@ -2132,9 +2163,9 @@ func TestPiFamilyStreamAndTranscripts(t *testing.T) {
 		// passes on a typo. Each of the three is a pi fork, so the machine
 		// readable mode is the one read off pi's --help.
 		want := map[string][]string{
-			"pi":          {"pi", "-p", "--mode", "json", "PROMPT"},
-			"prime-agent": {"prime-agent", "-p", "--mode", "json", "PROMPT"},
-			"omp":         {"omp", "-p", "--mode", "json", "PROMPT"},
+			"pi":          {"pi", "--mode", "json", "-p", "PROMPT"},
+			"prime-agent": {"prime-agent", "--mode", "json", "-p", "PROMPT"},
+			"omp":         {"omp", "--mode", "json", "-p", "PROMPT"},
 		}[name]
 		if !slices.Equal(streamed, want) {
 			t.Errorf("%s: streamed argv\n got %v\nwant %v", name, streamed, want)
