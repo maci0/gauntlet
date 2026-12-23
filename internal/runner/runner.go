@@ -54,10 +54,7 @@ type Config struct {
 	// an agent that stalls can spend a full timeout's worth of tokens in
 	// seconds. Zero means unlimited.
 	//
-	// It counts the tokens the reviews report. The commit and conflict steps
-	// launch agents too and are not counted, so the ceiling is on the review
-	// schedule, which is where the multiplier (--jobs, --max-loops, a repeated
-	// review) lives.
+	// Reviews, retries, and the commit and conflict launches all count.
 	//
 	// The ceiling is one for the whole run. A process running several
 	// directories builds one Runner per directory, each with its own Stats, so
