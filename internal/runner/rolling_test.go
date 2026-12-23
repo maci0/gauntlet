@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -130,6 +131,46 @@ echo "RESULT: no-changes"`)
 	}
 	if r.Loops() != 1 || !slices.Equal(ends, []int{1}) {
 		t.Errorf("Loops = %d, loop_end %v, want only loop 1", r.Loops(), ends)
+	}
+}
+
+// A canceled run did not finish the loop it was in, in lanes as in place.
+func TestCanceledLoopIsNotCounted(t *testing.T) {
+	for _, jobs := range []int{1, 2} {
+		t.Run(strconv.Itoa(jobs), func(t *testing.T) {
+			names := []string{"a-review", "b-review"}
+			set, _ := promptSet(t, names...)
+			bin := fakeAgent(t, t.TempDir(), "claude", `echo ready; sleep 30`)
+			cfg := baseConfig(t, testRepo(t), set, names[:jobs], bin)
+			cfg.Jobs = jobs
+
+			bus := NewBus()
+			r, err := New(t.Context(), cfg, bus)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch := bus.Subscribe(256)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go func() { defer bus.Close(); r.Run(ctx) }()
+			started, ends := 0, 0
+			for ev := range ch {
+				switch ev.Kind {
+				case EvReviewStart:
+					if started++; started == jobs {
+						cancel()
+					}
+				case EvLoopEnd:
+					ends++
+				}
+			}
+			if c := r.Stats().Counts(); c.Interrupted != jobs || c.Total() != jobs {
+				t.Fatalf("counts %+v, want %d interrupted", c, jobs)
+			}
+			if r.Loops() != 0 || ends != 0 {
+				t.Errorf("Loops = %d with %d loop_end, want none", r.Loops(), ends)
+			}
+		})
 	}
 }
 
