@@ -343,7 +343,9 @@ journal records, pushed over OTLP only:
   `gauntlet.attempt`, `gauntlet.loop`, and `gauntlet.status`. Status is ERROR
   when the review status fails the run (fail, timeout, conflict). The agent's
   `TRACEPARENT` names this span, so an OTel-capable agent nests its own spans
-  under it.
+  under it. A retried attempt ends as `fail` when the runner reports it, before
+  the wait for the next one, and only the last attempt counts in
+  `gauntlet.reviews` and `gauntlet.review.duration`.
 - Span attributes and the resource carry `gauntlet.run_id`, the journal run
   id: the pivot from a trace or metric point back to `gauntlet show <id>`.
   The scrape names it `gauntlet_run_id` on `target_info`. Failed downstream

@@ -760,6 +760,26 @@ func TestParseSuggestionsTakesEveryStem(t *testing.T) {
 	}
 }
 
+// A review file's name can hold a space or a colon. The catalog offered such a
+// review, and the answer that picked it was read as another, unknown name.
+func TestParseSuggestionsTakesANameWithSpaces(t *testing.T) {
+	pool := []string{"api-review", "api design-review", "api design-review v2-review", "db: writes-review"}
+	picked, unknown, _ := ParseSuggestions(strings.Join([]string{
+		"RELEVANT: api design-review: weight=2: public API",
+		"RELEVANT: api design-review v2-review",
+		"RELEVANT: db: writes-review: weight=3: migrations",
+		"RELEVANT: api-review: small",
+		"RELEVANT: api design-reviewed: no such name",
+	}, "\n"), pool)
+	want := []Suggestion{{pool[1], "public API", 2}, {pool[2], "", 1}, {pool[3], "migrations", 3}, {pool[0], "small", 1}}
+	if !slices.Equal(picked, want) {
+		t.Errorf("picked %+v, want %+v", picked, want)
+	}
+	if len(unknown) != 0 {
+		t.Errorf("unknown = %q", unknown)
+	}
+}
+
 func TestParseSuggestionsRequiresCompleteName(t *testing.T) {
 	for _, suffix := range []string{".json", "/other", ",doc-review", "`", "\"", "\x00", "\u200b"} {
 		t.Run(fmt.Sprintf("%q", suffix), func(t *testing.T) {
@@ -842,7 +862,7 @@ func FuzzParseSuggestions(f *testing.F) {
 		space + `*:?((?s).*)$`)
 	f.Fuzz(func(t *testing.T, out string) {
 		for line := range strings.SplitSeq(out, "\n") {
-			name, text, ok := cutSuggestion(line)
+			name, text, ok := cutSuggestion(line, nil)
 			want := reference.FindStringSubmatch(line)
 			if ok != (want != nil && printableStem(want[1])) {
 				t.Fatalf("cutSuggestion(%q) ok = %v, reference %q", line, ok, want)

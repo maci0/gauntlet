@@ -547,8 +547,9 @@ const (
 // any case, and every Unicode space separates like ASCII ones, since models
 // print U+00A0 or U+3000 as readily. The name ends at the first space or
 // colon, so it can carry no protocol structure of its own, and holds only what
-// a review's stem may.
-func cutSuggestion(line string) (name, text string, ok bool) {
+// a review's stem may. A review whose own name holds one is in spaced, and is
+// read whole.
+func cutSuggestion(line string, spaced []string) (name, text string, ok bool) {
 	const label = "RELEVANT:"
 	line = strings.TrimSpace(line)
 	if len(line) < len(label) || !strings.EqualFold(line[:len(label)], label) {
@@ -556,12 +557,20 @@ func cutSuggestion(line string) (name, text string, ok bool) {
 	}
 	line = strings.TrimLeftFunc(line[len(label):], unicode.IsSpace)
 	name = line
-	if end := strings.IndexFunc(line, func(r rune) bool { return r == ':' || unicode.IsSpace(r) }); end >= 0 {
+	if end := strings.IndexFunc(line, endsName); end >= 0 {
 		name = line[:end]
+	}
+	for _, s := range spaced {
+		rest, ok := strings.CutPrefix(line, s)
+		if ok && len(s) > len(name) && (rest == "" || strings.IndexFunc(rest, endsName) == 0) {
+			name = s
+		}
 	}
 	text = strings.TrimLeftFunc(line[len(name):], unicode.IsSpace)
 	return name, strings.TrimPrefix(text, ":"), name != "" && printableStem(name)
 }
+
+func endsName(r rune) bool { return r == ':' || unicode.IsSpace(r) }
 
 // ParseSuggestions extracts RELEVANT: lines from an agent's output. Names not
 // in available are returned separately so the caller can report them instead
@@ -570,12 +579,17 @@ func cutSuggestion(line string) (name, text string, ok bool) {
 // discovered review at most once, so the catalog bounds them.
 func ParseSuggestions(out string, available []string) (picked []Suggestion, unknown []string, dropped int) {
 	known := make(map[string]bool, len(available))
+	var spaced []string
 	for _, a := range available {
-		known[fuzzy.NFC(a)] = true
+		a = fuzzy.NFC(a)
+		known[a] = true
+		if strings.ContainsFunc(a, endsName) {
+			spaced = append(spaced, a)
+		}
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
-		token, text, ok := cutSuggestion(line)
+		token, text, ok := cutSuggestion(line, spaced)
 		if !ok {
 			continue
 		}

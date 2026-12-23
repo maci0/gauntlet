@@ -4,6 +4,9 @@
 package telemetry
 
 import (
+	"fmt"
+	"maps"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +58,105 @@ func TestRetryEndClosesItsOwnSpan(t *testing.T) {
 	}
 	if tel.inFlight != 0 {
 		t.Fatalf("inFlight = %d, want 0", tel.inFlight)
+	}
+}
+
+// An attempt that failed and was retried publishes no end. It stops running all
+// the same, and its span is in the trace: the agent was handed its id as the
+// parent of its own spans.
+func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
+	const review, first, second = "sec-review", "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+	t0 := time.Unix(1_700_000_000, 0)
+	at := func(kind runner.Kind, sec, lane, attempt int, agent, spanID string) runner.Event {
+		return runner.Event{Kind: kind, Dir: "/r", Review: review, Agent: agent, Loop: 1, Lane: lane,
+			Attempt: attempt, SpanID: spanID, Time: t0.Add(time.Duration(sec) * time.Second)}
+	}
+	say := func(sec, lane int, text string) runner.Event {
+		return runner.Event{Kind: runner.EvLog, Dir: "/r", Review: review, Lane: lane, Text: text, Time: t0.Add(time.Duration(sec) * time.Second)}
+	}
+	end := func(sec, lane, attempt int, agent, spanID string) runner.Event {
+		ev := at(runner.EvReviewEnd, sec, lane, attempt, agent, spanID)
+		ev.Status = runner.StatusOK
+		return ev
+	}
+	usage := at(runner.EvUsage, 3, 0, 1, "claude", first)
+	usage.Tokens = 40
+	for _, tt := range []struct {
+		name    string
+		events  []runner.Event
+		running int64 // before the last event
+		spans   map[string]string
+	}{
+		{"on another agent", []runner.Event{
+			say(0, 0, "Running sec-review with claude (timeout 1h)"),
+			at(runner.EvReviewStart, 0, 0, 1, "claude", first), usage,
+			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			say(4, 0, "Retrying sec-review with another agent after claude failed"),
+			say(9, 0, "Running sec-review with codex (timeout 1h)"),
+			at(runner.EvReviewStart, 9, 0, 2, "codex", second),
+			end(12, 0, 2, "codex", second),
+		}, 1, map[string]string{first: "4 fail 40", second: "12 ok "}},
+		{"waiting for its next attempt", []runner.Event{
+			at(runner.EvReviewStart, 0, 0, 1, "claude", first),
+			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			end(9, 0, 1, "claude", first),
+		}, 0, map[string]string{first: "9 ok "}},
+		{"next attempt never launched", []runner.Event{
+			at(runner.EvReviewStart, 0, 0, 1, "claude", first),
+			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			end(9, 0, 2, "claude", second),
+		}, 0, map[string]string{first: "4 fail ", second: "9 ok "}},
+		{"beside a copy on another worker", []runner.Event{
+			at(runner.EvReviewStart, 0, 1, 1, "claude", first),
+			at(runner.EvReviewStart, 1, 2, 1, "claude", "cccccccccccccccc"),
+			say(4, 1, "FAILED: sec-review (claude) after 4s, exit 1"),
+			at(runner.EvReviewStart, 5, 1, 2, "claude", second),
+			end(6, 2, 1, "claude", "cccccccccccccccc"),
+			end(7, 1, 2, "claude", second),
+		}, 1, map[string]string{first: "4 fail ", "cccccccccccccccc": "6 ok ", second: "7 ok "}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tel := &Telemetry{tracesURL: "http://127.0.0.1:4318/v1/traces", open: map[openKey]*openReview{},
+				tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{}}
+			feed := func(events ...runner.Event) {
+				ch := make(chan runner.Event, len(events))
+				for _, ev := range events {
+					ch <- ev
+				}
+				close(ch)
+				tel.Consume(ch)
+			}
+			last := len(tt.events) - 1
+			feed(tt.events[:last]...)
+			if tel.inFlight != tt.running {
+				t.Errorf("in flight = %d, want %d", tel.inFlight, tt.running)
+			}
+			feed(tt.events[last])
+			if tel.inFlight != 0 || len(tel.open) != 0 {
+				t.Errorf("after the review ended: in flight = %d, %d open", tel.inFlight, len(tel.open))
+			}
+			got := map[string]string{}
+			for _, s := range tel.spans {
+				nanos, err := strconv.ParseInt(s.End, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				attrs := map[string]string{}
+				for _, a := range s.Attributes {
+					attrs[a.Key] = a.Value.StringValue + a.Value.IntValue
+				}
+				got[s.SpanID] = fmt.Sprintf("%d %s %s", (nanos-t0.UnixNano())/1e9, attrs["gauntlet.status"], attrs["gen_ai.usage.output_tokens"])
+				if failed := attrs["gauntlet.status"] == "fail"; failed != (s.Status != nil && strings.HasPrefix(s.Status.Message, "FAILED:")) {
+					t.Errorf("span %s has status %+v", s.SpanID, s.Status)
+				}
+			}
+			if !maps.Equal(got, tt.spans) || len(tel.spans) != len(tt.spans) {
+				t.Errorf("spans (end, status, tokens) = %v, want %v", got, tt.spans)
+			}
+			if tel.runFailed() {
+				t.Error("a retried attempt failed the run")
+			}
+		})
 	}
 }
 
