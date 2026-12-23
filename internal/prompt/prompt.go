@@ -7,10 +7,12 @@
 package prompt
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"slices"
@@ -134,16 +136,37 @@ func (r Review) metadata() metadata {
 			return v.(metadata) // invariant: only this method stores here
 		}
 	}
-	body, err := r.Body()
-	if err != nil {
-		return metadata{desc: unreadablePrompt, summary: unreadablePrompt}
+	var m metadata
+	if r.Origin == Bundled {
+		m.summary, m.desc = summaryAndDescFromBody(bundledHead(r.Name))
 	}
-	m := metadata{signals: signalsFromBody(body)}
-	m.summary, m.desc = summaryAndDescFromBody(body)
+	if m.summary == "" || m.desc == "" {
+		body, err := r.Body()
+		if err != nil {
+			return metadata{desc: unreadablePrompt, summary: unreadablePrompt}
+		}
+		m.signals = signalsFromBody(body)
+		m.summary, m.desc = summaryAndDescFromBody(body)
+	}
 	if r.Origin == Bundled {
 		bundledMetadataCache.Store(r.Name, m)
 	}
 	return m
+}
+
+// bundledHead returns the whole lines in the first 2 KB of a bundled prompt,
+// where each declares its summary and goal and none declares signals. A
+// listing reads those of every prompt, and copying them whole was a tenth of
+// its time.
+func bundledHead(name string) string {
+	f, err := bundled.Open("prompts/" + name + ".md")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var buf [2 << 10]byte
+	n, _ := io.ReadFull(f, buf[:])
+	return string(buf[:bytes.LastIndexByte(buf[:n], '\n')+1])
 }
 
 // Desc is the prompt's first "Your goal" line, stripped to its predicate. It

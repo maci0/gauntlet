@@ -535,6 +535,38 @@ func TestDescAndSummaryNameAnUnreadablePrompt(t *testing.T) {
 	}
 }
 
+// Bundled metadata is read from the head of the file. What it finds there must
+// be what the whole prompt declares, signals included: a prompt that declares
+// any needs its whole text read.
+func TestBundledMetadataMatchesTheWholePrompt(t *testing.T) {
+	for _, name := range BundledNames() {
+		r := Review{Name: name, Origin: Bundled}
+		body, err := r.Body()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSummary, wantDesc := summaryAndDescFromBody(body)
+		wantSignals := signalsFromBody(body)
+		if desc, summary, signals := r.Metadata(); desc != wantDesc || summary != wantSummary || !slices.Equal(signals, wantSignals) {
+			t.Errorf("%s: Metadata() = (%q, %q, %q), the whole prompt declares (%q, %q, %q)",
+				name, desc, summary, signals, wantDesc, wantSummary, wantSignals)
+		}
+	}
+}
+
+// A prompt on disk is checked to its end, however early it declares its text:
+// what no agent could be sent must not look like a usable review in a listing.
+func TestDiskPromptMetadataChecksTheWholeFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "late-review.md")
+	write(t, path, "Summary: fine so far\n\nYour goal is to look usable.\n"+strings.Repeat("- Read on.\n", 1000)+"\x00\n")
+	for _, origin := range []Origin{Project, Dir} {
+		desc, summary, signals := Review{Name: "late-review", Path: path, Origin: origin}.Metadata()
+		if desc != unreadablePrompt || summary != unreadablePrompt || signals != nil {
+			t.Errorf("origin %v: Metadata() = (%q, %q, %q), want the unreadable text", origin, desc, summary, signals)
+		}
+	}
+}
+
 // Metadata derives the same triple the three accessors derive, from one
 // body: a caller asking for summary and desc together must not read a
 // project prompt twice to get both, and must not see a different answer
