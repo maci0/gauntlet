@@ -79,7 +79,7 @@ Review the following:
 - PDB minAvailable set equal to replica count: blocks all voluntary disruptions including node drains and cluster upgrades, preventing maintenance
 - All replicas scheduled on the same node (no podAntiAffinity or topologySpreadConstraints): a single node failure or drain takes out the entire service even with multiple replicas
 - Deployment strategy maxUnavailable > 0 with low replica count: a failed deployment can leave fewer pods running than the minimum for availability; test the math against your replica count
-- maxSurge: 0 and maxUnavailable: 0 simultaneously: deployment deadlocks; no new pods can be created and no old pods can be removed
+- maxSurge: 0 and maxUnavailable: 0 simultaneously: the API server rejects the Deployment, so the apply fails and the old revision keeps running
 - Application fails readiness probe permanently on dependency restart instead of retrying: a brief database or cache restart causes permanent pod removal from the Service endpoint list
 - Dependencies polled in init containers with sleep loops: couples pod lifecycle to external dependencies; cascading restart storms during outages; blocked rollouts; no exponential backoff; hides the failure from the readiness probe
 - Init containers blocking on a dependency that should be handled by readiness probe: the pod stays in Init state during outages rather than entering Running with a failing readiness probe, which is the correct signal
@@ -87,13 +87,13 @@ Review the following:
 9. Networking
 - No NetworkPolicy in the namespace: a compromised pod can reach every other pod in the cluster; lateral movement is unrestricted
 - NetworkPolicy with no default deny-all: allow-rules without a baseline deny allow new pods to communicate freely until explicitly restricted
-- Application binding to ports below 1024 without NET_BIND_SERVICE capability: requires an elevated capability; use ports >= 1024 and let the Ingress or Service handle external port mapping
+- Application binding to ports below 1024 without NET_BIND_SERVICE capability: fails where the runtime does not lower net.ipv4.ip_unprivileged_port_start (containerd before 2.0); use ports >= 1024 and let the Ingress or Service handle external port mapping
 - Services using hostNetwork or hostPort: exposes the pod on the node's IP, bypasses network policies, and creates port conflicts when multiple pods schedule on the same node
 - Hardcoded IP addresses instead of service DNS names: breaks when pods reschedule or when services are renamed
 
 10. Kubernetes object hygiene
 - Missing standard Kubernetes recommended labels (app.kubernetes.io/name, version, component, part-of, managed-by): NetworkPolicies, PodDisruptionBudgets, ServiceMonitors, and HPAs that select by label silently fail to match; the platform cannot filter or aggregate resources by application, team, or cost center
-- Multiple processes in one container (app + nginx + log shipper): Kubernetes cannot independently restart, scale, or monitor individual processes; look for `supervisor`, `s6-overlay`, `runit`, or `tini` in the Dockerfile, multiple `EXPOSE` directives, or a CMD that starts a process manager; sidecar containers in the pod spec are the correct pattern and are not a finding
+- Multiple processes in one container (app + nginx + log shipper): Kubernetes cannot independently restart, scale, or monitor individual processes; look for `supervisor`, `s6-overlay`, or `runit` in the Dockerfile, multiple `EXPOSE` directives, or a CMD that starts a process manager; sidecar containers in the pod spec are the correct pattern and are not a finding
 - Dedicated ServiceAccount absent (using `default`): workloads share token credentials; a compromised pod can impersonate any other workload using the default ServiceAccount
 - ServiceAccount with cluster-wide RBAC when namespace-scoped suffices: over-permissioned tokens expand blast radius of a pod compromise
 - No HPA on variable-traffic services: traffic spikes overload a fixed replica count; note that stable-load services with fixed replicas and a PDB are correct and do not need an HPA
