@@ -26,6 +26,7 @@ type laneItem struct {
 // openLoop is a loop some lane has started and not every lane has finished.
 type openLoop struct {
 	left         int          // reviews without a recorded result
+	ran          bool         // a review of it has a result
 	width        int          // next unused lane position
 	started      map[int]bool // split groups with a dispatched part
 	start        time.Time
@@ -341,6 +342,7 @@ func (r *Runner) settle(q laneItem, res Result) {
 	r.st.Add(res)
 	if ol := ro.open[q.loop]; ol != nil {
 		ol.left--
+		ol.ran = true
 		if q.parts > 0 {
 			r.releaseSplitGroupLocked(ol, q)
 		}
@@ -557,13 +559,14 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 		return true // every loop ran, or a soft stop left the queue for a successor
 	}
 	// A run that is ending on purpose counts its oldest unfinished loop as
-	// its last, the way a single loop cut short always was.
+	// its last, the way a single loop cut short always was. One a free lane
+	// opened ahead, and that ran nothing, is no loop of the run.
 	last := nextLoopNo(r.Loops())
 	r.pendingMu.Lock()
 	ol := r.roll.open[last]
 	delete(r.roll.open, last)
 	r.pendingMu.Unlock()
-	if ol != nil {
+	if ol != nil && (ol.ran || last == 1) {
 		r.closeLoop(ctx, ol)
 	}
 	return true
