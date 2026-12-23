@@ -903,21 +903,11 @@ func LookPath(name string) string {
 // mutable input: a PATH that changed in between files an answer computed for
 // one machine under the key of another.
 //
-// If name already contains a path separator or is absolute, it is returned if it
-// is a regular executable file, or "" otherwise.
+// A name that holds a path separator is not searched for: it is that file, made
+// absolute, or "" when it is not executable.
 func LookPathIn(path, name string) string {
-	if filepath.IsAbs(name) {
-		if executable(name) {
-			return name
-		}
-		return ""
-	}
 	if strings.ContainsAny(name, "/\\") {
-		abs, err := filepath.Abs(name)
-		if err != nil {
-			return ""
-		}
-		if executable(abs) {
+		if abs, err := filepath.Abs(name); err == nil && executable(abs) {
 			return abs
 		}
 		return ""
