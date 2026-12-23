@@ -133,6 +133,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   their path instead of by number.
 - `--dir` and `--dirs` accept an existing directory whose name holds `*`, `?`, or
   `[`.
+- `--jobs-target` no longer moves a branch that another worktree has checked out,
+  where every landed change then looked staged for removal. The commits wait on
+  `refs/gauntlet/jobs-target/<branch>`.
+- Files that a failed in-place attempt hid with an ignore file of its own no
+  longer stay for the next commit step.
+- A run that a budget or a finish request ends no longer counts a loop in which
+  nothing ran.
+- The dashboard names no replay command for a run that could not be recorded.
+- `sbom.json` names every license of a module whose license file holds several.
 - Reviews land, and their branches are kept until they have, under
   `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
   `core.ignoreStat`, and `commit.cleanup=strip`, which could drop a review's
