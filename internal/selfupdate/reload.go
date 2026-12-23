@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -63,25 +64,40 @@ type Watcher struct {
 	Change <-chan string // receives the executable path once it changes
 }
 
+// image is the running executable as its first reader found it on disk.
+type image struct {
+	path string
+	base fingerprint
+	err  error
+}
+
+var running = sync.OnceValue(func() (img image) {
+	if img.path, img.err = os.Executable(); img.err != nil {
+		return img
+	}
+	if resolved, err := filepath.EvalSymlinks(img.path); err == nil {
+		img.path = resolved
+	}
+	img.base, img.err = stat(img.path)
+	return img
+})
+
+// Remember notes what the executable looks like now, for a Watch that starts
+// later to compare with: a binary replaced in between is a change too.
+func Remember() { running() }
+
 // Watch starts watching the current executable. A zero interval means 5s.
 func Watch(ctx context.Context, every time.Duration) (*Watcher, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	if resolved, err := filepath.EvalSymlinks(self); err == nil {
-		self = resolved
-	}
-	base, err := stat(self)
-	if err != nil {
-		return nil, err
+	img := running()
+	if img.err != nil {
+		return nil, img.err
 	}
 	if every <= 0 {
 		every = 5 * time.Second
 	}
 	ch := make(chan string, 1)
-	w := &Watcher{path: self, every: every, Change: ch}
-	go w.run(ctx, ch, base)
+	w := &Watcher{path: img.path, every: every, Change: ch}
+	go w.run(ctx, ch, img.base)
 	return w, nil
 }
 

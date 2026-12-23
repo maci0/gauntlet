@@ -21,6 +21,7 @@ import (
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/prompt"
+	"github.com/maci0/gauntlet/internal/selfupdate"
 	"github.com/maci0/gauntlet/internal/ui"
 )
 
@@ -84,6 +85,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		// so it reaches the picker branchless instead of failing it.
 		return failExit("failed", fmt.Sprintf("cannot read the repository state of %s: %v", dir, err))
 	}
+	selfupdate.Remember() // the screen may stay open for hours
 	argv, ok, err := ui.Pick(ctx, ui.PickConfig{
 		Dir:         dir,
 		PromptDir:   opts.promptDir,
