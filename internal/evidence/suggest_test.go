@@ -3078,6 +3078,12 @@ func TestScoreUnitsSaturate(t *testing.T) {
 	}
 }
 
+// withoutProgramKinds is the table a head under a test path is searched for,
+// as a list: the reference for skipping those kinds in the one automaton.
+func withoutProgramKinds(wanted []markEntry) []markEntry {
+	return slices.DeleteFunc(slices.Clone(wanted), func(m markEntry) bool { return programKinds[m.says] })
+}
+
 func TestMarkACMatchesReference(t *testing.T) {
 	refScan := func(wanted []markEntry, head []byte, skip [2]uint64) map[string]int {
 		s := signals{mark: map[string]int{}}
@@ -3111,9 +3117,11 @@ func TestMarkACMatchesReference(t *testing.T) {
 		}
 		return s.mark
 	}
-	if defaultWantedBuckets.ac == nil || defaultInTestsBuckets.ac == nil {
-		t.Fatal("expected init-compiled Aho-Corasick automata for built-in marks")
+	buckets := builtinBuckets()
+	if buckets.ac == nil {
+		t.Fatal("expected a compiled Aho-Corasick automaton for built-in marks")
 	}
+	clientOrProgram := [2]uint64{clientKinds[0] | programKindBits[0], clientKinds[1] | programKindBits[1]}
 	heads := [][]byte{
 		[]byte(""),
 		// Duplicate needle: fetch( must emit both uidata and httpclient (or only httpclient when clientKinds skipped).
@@ -3141,20 +3149,20 @@ func TestMarkACMatchesReference(t *testing.T) {
 	}
 	tables := []struct {
 		name    string
-		buckets *markBuckets
 		wanted  []markEntry
+		refSkip [2]uint64
 		skip    [2]uint64
 	}{
-		{"wanted_no_skip", &defaultWantedBuckets, marks, [2]uint64{}},
-		{"wanted_skip_client", &defaultWantedBuckets, marks, clientKinds},
-		{"in_tests_skip_client", &defaultInTestsBuckets, withoutProgramKinds(marks), clientKinds},
+		{"wanted_no_skip", marks, [2]uint64{}, [2]uint64{}},
+		{"wanted_skip_client", marks, clientKinds, clientKinds},
+		{"in_tests_skip_client", withoutProgramKinds(marks), clientKinds, clientOrProgram},
 	}
 	for _, tb := range tables {
 		for _, raw := range heads {
 			head := asciiFold(nil, raw)
 			got := signals{mark: map[string]int{}}
-			markFoundBucketed(&got, tb.buckets, head, tb.skip)
-			want := refScan(tb.wanted, head, tb.skip)
+			markFoundBucketed(&got, buckets, head, tb.skip)
+			want := refScan(tb.wanted, head, tb.refSkip)
 			if len(got.mark) != len(want) {
 				t.Fatalf("%s head %q: got %v, want %v", tb.name, raw, got.mark, want)
 			}
@@ -3170,7 +3178,9 @@ func TestMarkACMatchesReference(t *testing.T) {
 	s.mark = map[string]int{}
 	unityHead := asciiFold(nil, []byte("unityengine monobehaviour gameobject\n"))
 	for i := range langMinFiles + 2 {
-		markFoundBucketed(&s, &defaultWantedBuckets, unityHead, [2]uint64{})
+		// A test's head in between neither counts nor uses up the cap.
+		markFoundBucketed(&s, buckets, unityHead, clientOrProgram)
+		markFoundBucketed(&s, buckets, unityHead, [2]uint64{})
 		want := min(i+1, langMinFiles)
 		if got := s.mark["unitytype"]; got != want {
 			t.Fatalf("after %d heads: unitytype = %d, want %d", i+1, got, want)
@@ -3210,11 +3220,12 @@ func BenchmarkMarkFoundBucketed(b *testing.B) {
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
 			s := signals{mark: make(map[string]int, 16)}
+			buckets := builtinBuckets()
 			b.ResetTimer()
 			for b.Loop() {
 				clear(s.mark)
 				s.satisfied = [2]uint64{}
-				markFoundBucketed(&s, &defaultWantedBuckets, tc.head, [2]uint64{})
+				markFoundBucketed(&s, buckets, tc.head, [2]uint64{})
 			}
 		})
 	}
