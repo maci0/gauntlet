@@ -93,7 +93,9 @@ var errWorkKept = errors.New("the agent committed or moved HEAD itself")
 // the base and HEAD can be the agent's or those of a branch it switched to,
 // merged, or reset to, so they never land: they and the edits go to a lane
 // branch named from tag, wt's current one afterwards, with errWorkKept.
-func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result, tag string) (subject string, changed bool, err error) {
+func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result, tag string,
+	loopNo, laneIdx int) (subject string, changed bool, err error) {
+
 	tip, branch, err := r.worktreeHEAD(ctx, wt)
 	if err != nil {
 		return "", false, err
@@ -116,7 +118,7 @@ func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result
 	}
 	changes, err := treeChanges(ctx, r.repo, wt.Dir)
 	if err != nil {
-		r.log("Cannot read the status of the %s worktree, so the commit subject falls back to a generic one: %v",
+		r.logReview(loopNo, laneIdx, res.Review, "Cannot read the status of the %s worktree, so the commit subject falls back to a generic one: %v",
 			res.Review, err)
 	}
 	subject = commitSubject(res.Subject, changes)
@@ -139,7 +141,7 @@ func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result
 		}
 	}
 	if err != nil {
-		r.log("Cannot clean up the %s branch: %v", res.Review, err)
+		r.logReview(loopNo, laneIdx, res.Review, "Cannot clean up the %s branch: %v", res.Review, err)
 	}
 	return "", false, fmt.Errorf("%w, so its work is not landed but kept on branch %s; to land it once checked: %s",
 		errWorkKept, kept, r.landingHint(wt.Branch, subject))

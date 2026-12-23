@@ -239,7 +239,7 @@ func (r *Runner) claimCut(key splitKey) (*splitCut, bool) {
 // fillCut lists the tree wt holds and cuts it for every copy of q's pass. A
 // failure, a panic included, reaches the copies already waiting and is then
 // forgotten, so the next copy to ask lists again.
-func (r *Runner) fillCut(ctx context.Context, wt *gitx.Worktree, q laneItem, cut *splitCut) {
+func (r *Runner) fillCut(ctx context.Context, wt *gitx.Worktree, q laneItem, lane int, cut *splitCut) {
 	cut.err = errors.New("split cut panicked")
 	defer func() {
 		if cut.err != nil {
@@ -254,7 +254,7 @@ func (r *Runner) fillCut(ctx context.Context, wt *gitx.Worktree, q laneItem, cut
 		var left int
 		cut.shards, left = splitShards(files, q.parts)
 		if left > 0 {
-			r.log("Split: %s leaves %s to no copy: %d parts name at most %d entries each; split into more parts to cover the rest",
+			r.logReview(q.loop, lane, q.review, "Split: %s leaves %s to no copy: %d parts name at most %d entries each; split into more parts to cover the rest",
 				q.review, humanize.Plural(left, "file", "files"), q.parts, splitEntriesMax)
 		}
 	}
@@ -267,13 +267,13 @@ func (r *Runner) fillCut(ctx context.Context, wt *gitx.Worktree, q laneItem, cut
 // outside the cut (a non-split copy, parts 0, or a part past the copies the
 // cut was made for) is an empty scope: indexing would hand one copy another's
 // files. The returned slice is the caller's own.
-func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem) ([]string, error) {
+func (r *Runner) splitScope(ctx context.Context, wt *gitx.Worktree, q laneItem, lane int) ([]string, error) {
 	if q.part < 1 || q.part > q.parts {
 		return nil, nil
 	}
 	cut, claimed := r.claimCut(q.splitKey())
 	if claimed {
-		r.fillCut(ctx, wt, q, cut)
+		r.fillCut(ctx, wt, q, lane, cut)
 	}
 	select {
 	case <-cut.done:
@@ -312,7 +312,7 @@ func (r *Runner) runSplitPart(ctx context.Context, wt *gitx.Worktree, q laneItem
 		r.publishReviewEnd(res, q.loop, lane, "", "", 1)
 		return res
 	}
-	scope, err := r.splitScope(ctx, wt, q)
+	scope, err := r.splitScope(ctx, wt, q, lane)
 	if ctx.Err() != nil {
 		return unstarted(q.review)
 	}

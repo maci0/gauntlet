@@ -189,9 +189,9 @@ func TestCostAccountingOnCommitAndConflictLaunches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", route, err)
 		}
-		pr, stopped := r.boundedLaunch(t.Context(), &lease, route, procOpts{Tool: "claude", Stream: true, NoSandbox: true, Argv: []string{bin}})
-		if pr.Err != nil || pr.ExitCode != 0 || stopped {
-			t.Fatalf("%s: %+v (%v)", route, pr, stopped)
+		pr, over := r.boundedLaunch(t.Context(), &lease, procOpts{Tool: "claude", Stream: true, NoSandbox: true, Argv: []string{bin}})
+		if pr.Err != nil || pr.ExitCode != 0 || over != "" {
+			t.Fatalf("%s: %+v (%s)", route, pr, over)
 		}
 	}
 	if h := r.settingsHandoff(); h.Cost != 60_000_000 || h.CostReports != 2 || h.EstimatedReports != 0 {

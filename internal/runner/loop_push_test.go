@@ -417,7 +417,7 @@ func TestSplitScopeConcurrentFirstArriversShareOneCut(t *testing.T) {
 			wg.Go(func() {
 				<-start
 				q := laneItem{review: "sec-review", loop: 1, part: part, parts: parts}
-				scopes[part-1], errs[part-1] = r.splitScope(context.Background(), wt, q)
+				scopes[part-1], errs[part-1] = r.splitScope(context.Background(), wt, q, 0)
 			})
 		}
 		close(start)

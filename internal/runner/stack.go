@@ -403,7 +403,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	review := q.review
 
 	title, changed, err := r.commitReview(context.WithoutCancel(ctx), wt, *res,
-		fmt.Sprintf("%s-%02d", r.laneTag(loopNo), scheduleIndex+1))
+		fmt.Sprintf("%s-%02d", r.laneTag(loopNo), scheduleIndex+1), loopNo, noLane)
 	if err != nil {
 		res.Branch = wt.Branch
 		r.failStackLayer(ctx, res, loopNo, q, wt.Branch, parent, err)

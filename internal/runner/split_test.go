@@ -233,7 +233,7 @@ func TestSplitShardsSpreadSourceNotConfig(t *testing.T) {
 // to no copy, and the run says how many files that is: a pass that skipped
 // them in silence would read as a review of the whole tree.
 func TestSplitReportsFilesNoCopyCovers(t *testing.T) {
-	const dirs = 2*splitEntriesMax + 5
+	const dirs = 2*splitEntriesMax + 4 // main.go of testRepo is the fifth file over
 	repo := testRepo(t)
 	for d := range dirs {
 		dir := filepath.Join(repo, fmt.Sprintf("d%02d", d))
@@ -253,7 +253,7 @@ func TestSplitReportsFilesNoCopyCovers(t *testing.T) {
 	covered := 0
 	for part := 1; part <= 2; part++ {
 		scope, err := r.splitScope(t.Context(), &gitx.Worktree{Dir: repo},
-			laneItem{review: "sec-review", loop: 1, part: part, parts: 2})
+			laneItem{review: "sec-review", loop: 1, part: part, parts: 2}, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,6 +266,9 @@ func TestSplitReportsFilesNoCopyCovers(t *testing.T) {
 	bus.Close()
 	for _, ev := range <-recorded {
 		if strings.Contains(ev.Text, "to no copy") {
+			if ev.Review != "sec-review" || ev.Loop != 1 || ev.Lane != 2 {
+				t.Errorf("the line names review %q, loop %d, worker %d: %s", ev.Review, ev.Loop, ev.Lane, ev.Text)
+			}
 			lines = append(lines, ev.Text)
 		}
 	}

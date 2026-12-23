@@ -3098,7 +3098,7 @@ func TestSplitScopePanicReleasesTheWaitingCopies(t *testing.T) {
 		// The cut stays claimed until fillCut below, so this copy waits for it
 		// whenever it is scheduled, unless it asks after the cut is forgotten,
 		// and then it fails to list a directory that does not exist.
-		_, err := r.splitScope(context.Background(), &gitx.Worktree{Dir: "/nonexistent"}, second)
+		_, err := r.splitScope(context.Background(), &gitx.Worktree{Dir: "/nonexistent"}, second, 0)
 		waiter <- err
 	}()
 	func() {
@@ -3107,7 +3107,7 @@ func TestSplitScopePanicReleasesTheWaitingCopies(t *testing.T) {
 				t.Error("the panic was swallowed")
 			}
 		}()
-		r.fillCut(context.Background(), nil, q, cut)
+		r.fillCut(context.Background(), nil, q, 0, cut)
 	}()
 	select {
 	case err := <-waiter:

@@ -116,7 +116,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		return res
 	}
 
-	msg, changed, err := r.commitReview(cleanCtx, wt, res, tag)
+	msg, changed, err := r.commitReview(cleanCtx, wt, res, tag, loopNo, laneIdx)
 	if err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot commit %s worktree: %v", review, err)
 		res.Status = StatusFail
@@ -636,7 +636,7 @@ func (r *Runner) watchUsageAttempt(ctx context.Context, spec agent.Spec, dir, re
 	reader := getOpenTranscript(spec.Tool, dir, since)
 	if none, ok := reader.(noTranscript); ok {
 		if _, logged := r.noTranscriptLogged.LoadOrStore(none.why, true); !logged {
-			r.log("Warning: %s, so its token counts and budgets rest on what it prints", none.why)
+			r.logReview(loopNo, laneIdx, review, "Warning: %s, so its token counts and budgets rest on what it prints", none.why)
 		}
 	}
 	w := &usageWatch{

@@ -527,6 +527,9 @@ func TestUnreadableTranscriptIsLoggedOnce(t *testing.T) {
 	warned := 0
 	for _, ev := range events {
 		if ev.Kind == EvLog && strings.Contains(ev.Text, "session transcript") {
+			if ev.Review == "" {
+				t.Errorf("the warning names no review: %+v", ev)
+			}
 			warned++
 		}
 	}

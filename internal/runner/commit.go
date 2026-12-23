@@ -308,13 +308,14 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 
 	r.log("Running %s step with %s", action, spec.Label())
 	r.st.addCommitRun()
-	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("%s step with %s", action, spec.Label()), withACP(ctx,
+	pr, over := r.boundedLaunch(ctx, &lease, withACP(ctx,
 		r.baseProcOpts(spec.Tool, argv, r.cfg.Dir, timeout, r.outputSink("commit", spec.Label(), 0, noLane)),
 		spec, commitPrompt, false, ""))
 
 	status := StatusOK
 	switch {
-	case overBudget:
+	case over != "":
+		r.log("OVER BUDGET: %s step with %s %s", action, spec.Label(), over)
 		status = StatusFail
 	case pr.Err != nil:
 		r.log("%s step FAILED to launch (%s): %v", action, spec.Label(), pr.Err)

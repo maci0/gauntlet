@@ -300,7 +300,7 @@ func TestSplitScopeSecondLoopRecutsBandVsOneThread(t *testing.T) {
 			wg.Add(1)
 			go func(part int) {
 				defer wg.Done()
-				got[part], errs[part] = r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: loop, part: part + 1, parts: parts})
+				got[part], errs[part] = r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: loop, part: part + 1, parts: parts}, 0)
 			}(part)
 		}
 		wg.Wait()
@@ -377,7 +377,7 @@ func TestSplitScopeConcurrentCopiesShareOneCut(t *testing.T) {
 		wg.Add(1)
 		go func(part int) {
 			defer wg.Done()
-			got[part], errs[part] = r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: part + 1, parts: parts})
+			got[part], errs[part] = r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: part + 1, parts: parts}, 0)
 		}(part)
 	}
 	wg.Wait()
@@ -392,7 +392,7 @@ func TestSplitScopeConcurrentCopiesShareOneCut(t *testing.T) {
 	if len(got[0]) > 0 {
 		got[0][0] = "mutated/"
 	}
-	again, err := r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: 1, parts: parts})
+	again, err := r.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: 1, parts: parts}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

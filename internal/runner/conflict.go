@@ -307,12 +307,12 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	}
 	note("Resolving the %s conflict in %s with %s", review,
 		safePathList(paths, pathListLimit), spec.Label())
-	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("conflict step for %s with %s", review, spec.Label()), withACP(ctx,
+	pr, over := r.boundedLaunch(ctx, &lease, withACP(ctx,
 		r.baseProcOpts(spec.Tool, argv, wt.Dir, timeout, r.outputSink(review, spec.Label(), loopNo, laneIdx)),
 		spec, conflictPrompt, false, ""))
 	switch {
-	case overBudget:
-		note("Conflict step for %s stopped over budget, the resolution cannot be trusted", review)
+	case over != "":
+		note("OVER BUDGET: conflict step for %s with %s %s, so its resolution cannot be trusted", review, spec.Label(), over)
 		return false
 	case pr.Err != nil:
 		note("Conflict step could not launch %s: %v", spec.Label(), pr.Err)

@@ -12,6 +12,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -100,12 +101,11 @@ func (c *reviewCap) spent() (tokens int, tripped bool) {
 // the tally takes the launch's final usage, so a launch with neither counts
 // nothing toward either.
 //
-// start names the launch in the over-budget log line, the way a review is
-// named there. The boolean reports an over-budget stop, which the caller
-// reads as its launch having failed: the work it did not land, and counting
+// over says how a budget stopped the launch, "" when none did. The caller logs
+// it and reads its launch as failed: the work it did not land, and counting
 // it as landed would free a tree git still sees dirty or merge a resolution
 // nothing finished.
-func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start string, o procOpts) (procResult, bool) {
+func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, o procOpts) (pr procResult, over string) {
 	launchCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	cap := r.liveReviewCap(stop)
@@ -115,7 +115,7 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start str
 		poolCap.reading(u.Reported())
 	}
 	started := r.now()
-	pr := r.runBilledProc(launchCtx, lease.spec, o)
+	pr = r.runBilledProc(launchCtx, lease.spec, o)
 	lease.elapsed = max(r.now().Sub(started), 0)
 	spentTokens, overBudget := cap.spent()
 	poolSpent, overPoolBudget := poolCap.spent()
@@ -124,11 +124,11 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start str
 	r.releaseAgent(lease, pr, tokens, overBudget || overPoolBudget)
 	r.wakeBudgetWaiters()
 	if overBudget {
-		r.log("OVER BUDGET: %s stopped after spending %d tokens, the run's whole budget", start, spentTokens)
+		over = fmt.Sprintf("stopped after spending %d tokens, the run's whole budget", spentTokens)
 	} else if overPoolBudget {
-		r.log("OVER BUDGET: %s stopped after spending %d tokens, reaching its agent budget", start, poolSpent)
+		over = fmt.Sprintf("stopped after spending %d tokens, reaching its agent budget", poolSpent)
 	}
-	return pr, overBudget || overPoolBudget
+	return pr, over
 }
 
 // helperCapLimit is the most one helper launch, or one run of helper
