@@ -1010,18 +1010,10 @@ func (m *model) apply(ev runner.Event) {
 		r.status, r.agentLbl = statusRunning, ev.Agent
 		m.endRun(ev)
 		if l := m.lane(m.laneKey(ev)); l != nil {
-			// The lane's clock, not the event's. The elapsed column and the
-			// timeout meter are m.now minus this, and the timeout they mirror
-			// is a monotonic timer in the process that launched the agent: a
-			// wall-clock stamp taken from the journal has no monotonic
-			// reading, so an NTP step during a review empties the meter and
-			// rewinds the elapsed column on a run the timer has not touched.
-			// The tick that last refreshed m.now bounds the error at one redraw.
-			//
-			// lastAt seeds on the same clock sampleRate reads (m.now in
-			// EvUsage), not ev.Time, so the first window is not measured
-			// across two clocks. Zero when m.now is unset: sampleRate
-			// treats a zero baseline as no measurement.
+			// m.now, not ev.Time: the elapsed column and the timeout meter mirror a
+			// monotonic timer, and a journal's stamp steps with the wall clock.
+			// sampleRate reads the same clock, and treats a zero one as no
+			// measurement.
 			if len(l.runs) == 0 {
 				l.lastThinkAt = time.Time{}
 			}

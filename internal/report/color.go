@@ -71,19 +71,10 @@ const (
 // termDumb is the TERM value that cannot render a Palette.
 const termDumb = "dumb"
 
-// ColorEnabled honors NO_COLOR (any value but empty after trimming, see
-// no-color.org) and TERM=dumb; either one wins over CLICOLOR_FORCE /
-// FORCE_COLOR, which turn color back on for a pipe, which is what
-// `gauntlet … | less -R` needs. Failing both, it asks whether the stream
-// is a terminal.
-//
-// TERM and NO_COLOR are compared the way every other documented value is
-// read, trimmed (and TERM case-folded). An exact match let TERM=DUMB, or a
-// TERM carrying a trailing space from a wrapper that appends to it, keep a
-// Palette a dumb terminal cannot show, while the variable two lines below
-// answered the same question the documented way; a NO_COLOR of only spaces
-// likewise counted as set while stating nothing, unlike every other variable
-// here, where a blank value defers to the next rule instead of deciding it.
+// ColorEnabled honors NO_COLOR (see no-color.org) and TERM=dumb, then
+// CLICOLOR_FORCE / FORCE_COLOR, which color a pipe as `gauntlet … | less -R`
+// needs, and else asks whether f is a terminal. Values are trimmed, and TERM is
+// case-folded; a blank one decides nothing.
 func ColorEnabled(f *os.File) bool {
 	if strings.TrimSpace(os.Getenv(EnvNoColor)) != "" {
 		return false

@@ -28,19 +28,9 @@ type Totals struct {
 	commitFails int
 	ins, del    int
 	tokens      int
-	// timedTokens is the share of tokens from results with positive
-	// Elapsed, the same results agentTime sums. The tok/s rate divides
-	// this by agentTime, never the run total: untimed tokens have no
-	// seconds behind them, and counting them against timed seconds
-	// alone inflates the rate past any regression the timed work made.
-	// It mirrors AgentSummary.TimedTokens.
-	//
-	// agentTime is not kept beside it from Stats.Totals: Stats folds an
-	// empty-status publication result by its Elapsed but skips it
-	// before any per-agent row, so a run-level rate over those figures
-	// would divide timed tokens by seconds no review ran and print a
-	// tok/s for a run of length zero. Both are summed from the
-	// per-agent rows below, the only figures that share one unit.
+	// timedTokens is the tokens of the results agentTime sums, the only ones a
+	// tok/s rate may divide by it. Both come from the per-agent rows: Stats.Totals
+	// also folds publication results, whose seconds no review ran.
 	timedTokens int
 	// reviewThinking and reviewTokens are the reasoning share over the
 	// per-agent rows, the same set timedTokens sums. The run reasoning

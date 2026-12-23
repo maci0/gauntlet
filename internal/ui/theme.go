@@ -570,21 +570,10 @@ func writeBlankFrameRows(out *strings.Builder, f *frameParts, innerW, n int) {
 	}
 }
 
-// panel wraps content in a titled instrument frame, forcing exact inner
-// dimensions.
-//
-// The frame is drawn here rather than by lipgloss's border, and the body never
-// reaches lipgloss at all. A border over a block this package has already cut
-// to an exact width re-measures every one of its rows to find the width it
-// was told, and a profile of a busy dashboard put two thirds of a frame's CPU
-// there, at ten frames a second for the life of a run. What is drawn is the
-// frame lipgloss was drawing: a corner, that width of horizontal, a corner,
-// and then a left glyph, the padding, the row, the padding, and a right glyph
-// on every line, each piece in the border's own escape sequence.
-// TestPanelEqualsLipglossFrame holds that against the library's own border,
-// as drawn; the horizontal edge is the one place the two differ in bytes for
-// the same picture, and TestFrameTableMatchesTheBorderItReplaces holds the
-// glyph table and edge separately.
+// panel wraps content in a titled frame of exact inner dimensions. It draws the
+// border itself: lipgloss measures every row again to find the width it was given,
+// which took two thirds of a busy frame's CPU. TestPanelEqualsLipglossFrame and
+// TestFrameTableMatchesTheBorderItReplaces hold the picture to lipgloss's.
 func panel(title, content string, innerW, innerH int) string {
 	f := &paletteNow().frame
 	rows := paddedLines(content, innerW, innerH)

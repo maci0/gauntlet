@@ -710,21 +710,6 @@ const (
 	envReducedMotion = "REDUCED_MOTION"
 )
 
-// motionOff reports whether the run asked for a still screen. Terminals have
-// no prefers-reduced-motion, so the accommodation is GAUNTLET_NO_ANIMATION,
-// NO_MOTION, or REDUCED_MOTION: anything but empty, "0", "false", "no", or
-// "off" (case and surrounding space ignored, per envx.On below) freezes the
-// dashboard's one animated glyph, whose cycling otherwise starts
-// on its own and outlives three seconds of reasoning (WCAG 2.2.2: such motion
-// must be stoppable). The m key in ui.go toggles a session override on top, so
-// a keyboard user who meets the moving screen can stop it from the screen
-// that is moving (SC 2.2.2 Pause, Stop, Hide). The variables are read on
-// every call, not once at startup: redrawEvery re-reads them each tick, so
-// one exported after launch still takes effect on the next tick.
-//
-// The values that mean off come from envx, the same reader the color-force
-// variables go through: the list is stated once in docs/CLI.md, and a second
-// copy here is one that answers differently the moment one of them is edited.
 // motionEnvs is the read order motionOff consults, fixed for the process
 // life: building the slice per call allocated it on every tick lookup.
 var motionEnvs = [3]string{envNoAnimation, envNoMotion, envReducedMotion}
@@ -742,6 +727,10 @@ func NoTUI() bool {
 	return envx.On(os.Getenv(envNoTUI))
 }
 
+// motionOff reports whether the run asked for a still screen: one of motionEnvs
+// holds anything but empty, "0", "false", "no" or "off", as envx.On reads them. It
+// freezes the turning reasoning glyph, which WCAG 2.2.2 wants stoppable; the m key
+// overrides it for the session. Read on every tick, so a later export counts.
 func motionOff() bool {
 	// Resolve is the documented precedence: the first non-blank name
 	// decides, so an explicit false in GAUNTLET_NO_ANIMATION outranks an
@@ -1820,23 +1809,11 @@ func (m *model) appendFooterKeys(keys []keyHint, scrollable bool) []keyHint {
 	if m.cfg.OnRerun != nil {
 		keys = append(keys, keyHint{"r", "again"})
 	}
-	// The motion stop is named on the screen that moves, not only in the
-	// help overlay a reader on a turning screen has to open first: a key
-	// that exists but is named nowhere reachable without leaving the moving
-	// screen is not a stop a reader can find in time (SC 2.2.2). It dies
-	// with the run the way the pause key does: a finished run's glyph rests
-	// already, so naming m there describes a press that does nothing. The
-	// label flips only for the session override: under GAUNTLET_NO_ANIMATION
-	// a press cannot turn motion back on, so "motion" there would name an
-	// action the key cannot take, the way pause/resume names only what
-	// space actually does in each state. m sits last, after filter, and
-	// only where the line has room for it beside the readings: the legend
-	// holds its ground and the readings take what is left, so an m segment
-	// fitted unconditionally on a narrow line costs a reading its place.
-	// Below that width the help overlay still names m, which is the route
-	// that screen already had; at ordinary widths the stop is named on the
-	// screen that moves. The fallback (scrollable=false) names it too:
-	// its repaint still moves ten times a second.
+	// The stop for the moving glyph is named on the screen that moves (SC 2.2.2),
+	// while something can move, and only where the line has room beside the
+	// readings: elsewhere the help overlay names it. The fallback screen repaints
+	// too, so it names m as well. The label flips only for the session override,
+	// since m cannot turn motion back on under GAUNTLET_NO_ANIMATION.
 	still := "still"
 	// motionOff is three env reads; the label only matters when the m
 	// segment is actually appended below, and only against a held
@@ -1900,28 +1877,13 @@ func helpRows(lines []string, w int) []string {
 // way they move the feed below it.
 var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G"}
 
-// helpLegend is the overlay's own key row, as whole segments a narrow pane
-// drops from the right. The first survives always: a reader with no way to
-// close the overlay is stuck in it.
+// helpLegend is the overlay's own key row: every key scrollHelp binds, in whole
+// segments that a narrow pane drops from the right, never cut inside a name
+// (WCAG 3.3.2). The first always stays: it is the way out.
 //
-// Every key scrollHelp binds to is named here, and the row is segmented
-// rather than one fixed string: a pane narrower than a fixed string was cut
-// mid-name ("j/k scrol"), naming a key that does not exist, and space was
-// left out entirely even though it pages down. A key that works, is
-// unmentioned, and reads as broken is the one a keyboard user cannot tell from
-// a missing one (WCAG 3.3.2). Fitting whole segments fixes both: what does
-// not fit is a key that was never claimed, not half of one that was, and
-// fitSegments marks what it dropped.
-//
-// motion adds the m key, the one overlay key that acts on the dashboard behind
-// it, naming what a press does now as footerKeys does. The launcher has no
-// moving glyph and its m press changes nothing, so it passes false.
-//
-// pos is where the reader is in the help, empty when the whole page fits and
-// there is nothing to be lost by. It is a segment like the key names and sits
-// after them, so a pane too narrow for the whole row is the pane that drops
-// it first: a key the reader has to press outranks knowing which page they
-// are on.
+// motion adds the m key, which acts on the dashboard behind the overlay; the
+// launcher has nothing that moves and passes false. pos is the page the reader is
+// on, last because a key outranks it, and empty when everything fits.
 func helpLegend(w int, pos string, motion bool) string {
 	segs := slices.Clone(helpLegendKeys)
 	switch {
@@ -2084,18 +2046,9 @@ func cellWidth(s string) int {
 	return cellWidthUpTo(s, math.MaxInt)
 }
 
-// cellWidthUpTo is cellWidth for a caller that only needs to know whether
-// s fits w columns and, if it does, its width: it stops the byte scan once
-// the count passes w and answers w+1, the same over-budget answer a cut
-// test reads it for. A string that fits is counted whole, exactly as
-// cellWidth counts it, escapes included. The fallback past the budget
-// differs from cellWidth's in one way only: a non-ASCII string already
-// counted past w by its plain ASCII bytes is over budget whatever its
-// wide glyphs measure, so it answers w+1 without the grapheme walk. A
-// non-ASCII string still within budget at its first non-ASCII byte falls
-// back to lipgloss.Width unchanged, braille chart cells excepted: they
-// are one cell per rune on cellWidth's own fast path, so they count
-// here too and an over-budget chart row answers w+1 with no walk.
+// cellWidthUpTo is cellWidth for a caller that only asks whether s fits w: over
+// budget it stops the scan and answers w+1. A non-ASCII string still within w falls
+// back to lipgloss.Width, except braille chart cells, which are one cell per rune.
 func cellWidthUpTo(s string, w int) int {
 	n := 0
 	for i := 0; i < len(s); {
