@@ -521,6 +521,23 @@ func TestControlsCursorNamesItself(t *testing.T) {
 	}
 }
 
+// What a run that ended or is finishing no longer takes is not offered.
+func TestReadOnlyControlsOfferNoActions(t *testing.T) {
+	m := newModel(Config{
+		Controls: controlTestRead(func() runner.ControlSnapshot { return runner.ControlSnapshot{} }),
+		Control:  func(_ string, _ runner.ControlCommand) error { return nil },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
+	controlApply(t, m, controlPress(m, "c"))
+	if got := m.renderControls(); !strings.Contains(got, "Enter actions") {
+		t.Fatalf("a live run offers no actions:\n%s", got)
+	}
+	m.Update(finishingMsg{})
+	if got := m.renderControls(); !strings.Contains(got, "Read-only") || strings.Contains(got, "Enter actions") {
+		t.Fatalf("read-only controls offer actions:\n%s", got)
+	}
+}
+
 func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
 	r := controlTestRunner(t)
 	m := newModel(Config{Controls: controlTestRead(r.Controls), Control: func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }})

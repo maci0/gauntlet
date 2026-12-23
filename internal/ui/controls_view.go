@@ -87,6 +87,9 @@ func (m *model) renderControlBody(h int) string {
 
 	title := m.controlTabTitle()
 	footer := "? help  Esc back  Enter actions  / search"
+	if m.controlsReadOnly() {
+		footer = "? help  Esc back  / search"
+	}
 	if p.reviewSets {
 		footer = "g reviews  " + footer
 	} else if p.tab == controlReviews {
