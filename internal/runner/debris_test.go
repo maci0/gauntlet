@@ -76,6 +76,28 @@ fi`
 			checkUser()
 		}
 	}
+	// What git could not commit stays in a directory of its own, and only that.
+	checkAside := func(t *testing.T, repo, body string) {
+		t.Helper()
+		kept, _ := filepath.Glob(filepath.Join(repo, ".gauntlet", "worktrees", "*-kept-*"))
+		want := 0
+		if strings.Contains(body, "nested") {
+			want = 1
+		}
+		if len(kept) != want {
+			t.Errorf("set aside %q, want %d", kept, want)
+		}
+		for _, dir := range kept {
+			if _, err := os.Stat(filepath.Join(dir, "nested", ".git")); err != nil {
+				t.Error(err)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = os.Remove(filepath.Join(repo, ".gauntlet", "worktrees")) // fails when a checkout is left
+		_ = os.Remove(filepath.Join(repo, ".gauntlet"))
+	}
 	for name, tc := range debris {
 		t.Run("lane, "+name, func(t *testing.T) {
 			repo := testRepo(t)
@@ -83,7 +105,9 @@ fi`
 			set, _ := promptSet(t, "a-review", "b-review", "c-review", "d-review")
 			cfg := baseConfig(t, repo, set, set.Names(), fakeAgent(t, t.TempDir(), "claude", script(tc.body)))
 			cfg.Jobs, cfg.NoSandbox = 2, true
-			check(runQuiet(t, cfg), tc.want, tc.kept, "?? user.txt", "main")
+			r := runQuiet(t, cfg)
+			checkAside(t, repo, tc.body)
+			check(r, tc.want, tc.kept, "?? user.txt", "main")
 			if _, err := os.Lstat(filepath.Join(repo, ".gauntlet")); !os.IsNotExist(err) {
 				t.Errorf(".gauntlet is left behind: %v", err)
 			}
@@ -100,7 +124,9 @@ fi`
 			check := setUp(t, repo)
 			cfg := stackConfig(t, repo, []string{"a-review", "b-review"}, script(tc.body))
 			cfg.NoSandbox = true
-			check(runQuiet(t, cfg), tc.want, tc.kept, "!! user.txt",
+			r := runQuiet(t, cfg)
+			checkAside(t, repo, tc.body)
+			check(r, tc.want, tc.kept, "!! user.txt",
 				strings.Fields(gitOut(t, repo, "for-each-ref", "--format=%(refname)", "refs/heads/review/"))...)
 		})
 	}

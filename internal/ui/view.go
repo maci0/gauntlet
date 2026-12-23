@@ -360,7 +360,7 @@ func LogKind(text string) normalize.Kind {
 		strings.HasPrefix(text, "TIMEOUT"),
 		strings.HasPrefix(text, "OVER BUDGET"),
 		strings.HasPrefix(text, "LOST OUTPUT"),
-		strings.HasPrefix(text, "STACK STOPPED"),
+		strings.HasPrefix(text, "Stopping: "),
 		strings.HasPrefix(text, "Cannot "),
 		strings.HasPrefix(text, "Not merging"),
 		strings.HasPrefix(text, "Interrupted"),

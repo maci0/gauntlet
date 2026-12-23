@@ -6,9 +6,11 @@ package runner
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 // OnProgress promises that the event for a result is on the bus before the
@@ -46,6 +48,29 @@ func TestOutcomeIsPublishedBeforeItIsRecorded(t *testing.T) {
 	}
 }
 
+// Display drops a newline, which would run two joined errors together.
+func TestJoinedErrorsStayApart(t *testing.T) {
+	bus := NewBus()
+	events := bus.Subscribe(16)
+	r := &Runner{bus: bus, st: &Stats{}}
+	err := errors.Join(errors.New("push failed"), errors.New("rename failed"))
+	r.failStackLayer(t.Context(), &Result{Review: "a-review"}, 1, queued{review: "a-review", seq: -1}, "branch", "main", err)
+	r.logReview(1, 0, "a-review", "Cannot land: %v", err)
+	bus.Close()
+	for _, want := range []string{"LAYER FAILED: a-review: push failed; rename failed", "Cannot land: push failed; rename failed"} {
+		ev := <-events
+		for ev.Kind != EvLog {
+			ev = <-events
+		}
+		if ev.Text != want {
+			t.Errorf("logged %q, want %q", ev.Text, want)
+		}
+	}
+	if got := r.Stats().Results()[0].Detail; got != "push failed; rename failed" {
+		t.Errorf("the summary says %q", got)
+	}
+}
+
 func TestStackPublicationPrecedesItsRecord(t *testing.T) {
 	repo, _ := stackRepo(t)
 	fakeGH(t)
@@ -79,6 +104,53 @@ echo 'RESULT: changed=1'`)
 	r.Run(t.Context())
 	if got := r.Stats().Counts(); got.OK != 3 || published != 3 {
 		t.Fatalf("counts = %+v with %d published, want three layers", got, published)
+	}
+}
+
+// A checkpoint that holds a layer's result holds the layer as the stack's head:
+// a run resumed from it would otherwise cut the next review from the layer
+// below, and leave that one out of the stack.
+func TestStackHeadMovesWithTheRecord(t *testing.T) {
+	repo, _ := stackRepo(t)
+	fakeGH(t)
+	reviews := []string{"a-review", "b-review", "c-review"}
+	cfg := stackConfig(t, repo, reviews, `
+echo "$*" | cksum > "$(basename "$PWD")-$$.txt"
+echo 'SUBJECT: fix: add a layer'
+echo 'RESULT: changed=1'`)
+	for _, tc := range []struct{ name, failCreate string }{
+		{"pushed without a pull request", "1"}, {"recovered", ""}, {"published", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GAUNTLET_GH_FAIL_CREATE", tc.failCreate)
+			if tc.name == "published" {
+				for name := range strings.FieldsSeq(gitOut(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/review")) {
+					gitOut(t, repo, "branch", "-D", name)
+					gitOut(t, repo, "push", "origin", "--delete", name)
+				}
+			}
+			var r *Runner
+			calls := 0
+			cfg.OnProgress = func() {
+				if r == nil || calls == len(reviews) {
+					return // the loop end
+				}
+				calls++
+				_, _, h := r.ControlHandoff(true)
+				tip, _ := r.repo.Tip(t.Context(), "refs/heads/"+h.StackHead)
+				if !strings.HasPrefix(h.StackHead, gitx.StackLoopPrefix(1, calls-1, reviews[calls-1])) || h.StackHeadTip != tip || h.StackPublished != calls {
+					t.Errorf("after %d records the stack is %d layers and ends in %s (%s)", calls, h.StackPublished, h.StackHead, h.StackHeadTip)
+				}
+			}
+			r, err := New(t.Context(), cfg, NewBus())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Run(t.Context())
+			if got := len(r.Stats().Results()); got != 3 || calls != 3 {
+				t.Fatalf("%d results, %d checks, want 3", got, calls)
+			}
+		})
 	}
 }
 

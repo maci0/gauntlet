@@ -846,10 +846,22 @@ func (r *Repo) stageAll(ctx context.Context, extra ...string) error {
 	return nil
 }
 
+// SetAside moves the files of a checkout that could not be committed to a
+// directory named name beside it, and returns that. w checks out anew at its
+// next Advance, and the next run's SweepWorktreeRoot removes the directory.
+func (w *Worktree) SetAside(name string) (string, error) {
+	w.repo.wtMu.Lock()
+	defer w.repo.wtMu.Unlock()
+	// The .git file would lead to the index of the checkout that comes next.
+	// A repository the agent made in its place does not go, and may stay.
+	_ = os.Remove(filepath.Join(w.Dir, ".git"))
+	kept := w.repo.worktreeDir(name)
+	return kept, os.Rename(w.Dir, kept)
+}
+
 // unstageRepositories takes the repositories inside the checkout off the index
 // and staged, and names them in an error. Git stages the commit of one and none
-// of its files, which are gone with the checkout. One that .gitmodules names is
-// a submodule, and stays.
+// of its files. One that .gitmodules names is a submodule, and stays.
 func (r *Repo) unstageRepositories(ctx context.Context, staged map[string]string) error {
 	var found []string
 	for path, entry := range staged {

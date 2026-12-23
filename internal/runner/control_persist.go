@@ -195,6 +195,11 @@ type ControlHandoff struct {
 	// these, not a later reading: that one could hold a row whose tokens
 	// Settings already counts.
 	Results []Result `json:"-"`
+	// StackHead, StackHeadTip, and StackPublished are the stack as of the
+	// queue: a layer is either still queued or part of it.
+	StackHead      string `json:"-"`
+	StackHeadTip   string `json:"-"`
+	StackPublished int    `json:"-"`
 }
 
 type reviewHandoff struct {
@@ -244,6 +249,7 @@ func (r *Runner) ControlHandoff(includeRunning bool) (int, []string, ControlHand
 		h.StackSkips = slices.Clone(r.resumeStackSkips)
 	}
 	h.Workers = r.workersHandoffLocked()
+	h.StackHead, h.StackHeadTip, h.StackPublished = r.stack.branch, r.stack.tip, r.stack.published
 	r.pendingMu.Unlock()
 	h.Pool = r.poolHandoff()
 	h.Settings = r.settingsHandoff()
