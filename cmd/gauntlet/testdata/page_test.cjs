@@ -482,6 +482,53 @@ test("a server that is gone leaves no command to copy", async () => {
   assert.equal(page.$("launchBtn").disabled, true);
 });
 
+test("no command older than the form is copied or confirmed", async () => {
+  const page = new Page();
+  await page.run(1000);
+  page.$("launchBtn").disabled = false; // the server has no agent installed
+  const copied = [];
+  page.navigator.clipboard = { writeText: async (text) => copied.push(text) };
+  const turnOn = (id) => {
+    page.$(id).checked = true;
+    page.$(id).fire("change");
+  };
+  turnOn("commit");
+  page.$("argvCopy").click();
+  await page.settle();
+  assert.deepEqual(copied, [page.text("argvPreview")]);
+  assert.match(copied[0], / --commit /);
+  assert.equal(page.text("footerStatus"), "Command copied.");
+
+  page.answers.set("/api/v1/runs/argv", { argv: ["--once", "--push"], blocked: "", dirty: false });
+  turnOn("push");
+  assert.equal(page.text("footerStatus"), "", "a note about the command before the change stays");
+  await page.run(500);
+  page.answers.set("/api/v1/runs/argv", { argv: ["--push", "--yolo"], blocked: "", dirty: false });
+  turnOn("yolo");
+  page.$("launchBtn").click();
+  page.$("launchBtn").click();
+  await page.settle();
+  assert.equal(page.$("confirmDialog").open, true);
+  assert.match(page.text("confirmList"), /Commandgauntlet --push --yolo$/);
+});
+
+test("a note on a dry run goes with the form it ran", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/argv", { argv: ["--once"], blocked: "", dirty: false });
+  page.answers.set("/api/v1/runs/dry-run", { argv: ["--once"], output: "Dry run" });
+  await page.run(1000);
+  page.$("dryRunBtn").click();
+  page.view.fire("focus");
+  assert.equal(page.text("footerStatus"), "Running dry run…");
+  await page.settle();
+  assert.equal(page.text("footerStatus"), "Dry run complete.");
+  page.$("once").checked = true;
+  page.$("once").fire("change");
+  assert.equal(page.text("footerStatus"), "");
+  page.$("jobsDec").click();
+  assert.equal(page.text("footerStatus"), "Jobs is already at 1.");
+});
+
 test("a number that is not one starts nothing", async () => {
   const page = new Page();
   await page.run(500);

@@ -137,8 +137,9 @@
   var launchBusy = false;
   var pendingRun = null; // the run the open confirmation asks about
   var dryRunBusy = false;
-  var previewTimer = null;
+  var previewTimer = null; // set while the command shown is older than the form
   var previewSeq = 0;
+  var previewed = Promise.resolve(); // the newest preview, answered
   var reviewEntries = [];
   var agentRowsState = [];
   var selectedEntry = null;
@@ -468,10 +469,23 @@
     setText($("configInfo"), parts.join(", "));
   }
 
+  // Called for every change: a note about the form as it was goes too.
   function scheduleArgvPreview() {
+    if (!launchBusy && !dryRunBusy) {
+      footerStatusEl.textContent = "";
+    }
     renderBlocked();
     clearTimeout(previewTimer);
     previewTimer = setTimeout(refreshArgvPreview, 300);
+  }
+
+  // Calls use once the command on screen is the form's.
+  function withCurrentCommand(use) {
+    if (previewTimer) {
+      refreshArgvPreview();
+    }
+    var newest = previewed;
+    newest.then(() => (newest === previewed && !previewTimer ? use() : withCurrentCommand(use)));
   }
 
   function noPreview(reason) {
@@ -482,13 +496,15 @@
   }
 
   function refreshArgvPreview() {
+    clearTimeout(previewTimer);
+    previewTimer = null;
     var seq = ++previewSeq;
     if (badNumber()) {
       noPreview("");
       return;
     }
     var state = collectState();
-    apiPost("/api/v1/runs/argv", { state: state }).then(
+    previewed = apiPost("/api/v1/runs/argv", { state: state }).then(
       (data) => {
         if (seq !== previewSeq) {
           return;
@@ -1264,7 +1280,7 @@
   }
 
   function startRun() {
-    if (effectiveBlockedText() || launchBusy) {
+    if (effectiveBlockedText() || launchBusy || confirmDialogEl.open) {
       return;
     }
     var s = summaryParts();
@@ -2804,18 +2820,18 @@
     renderBranchCommands();
     scheduleArgvPreview();
   });
-  $("branchCopyBtn").addEventListener("click", () => {
-    var text = branchCmdPreEl.textContent || "";
-    if (!text) {
-      return;
-    }
-    copyToStatus(
-      text,
-      branchCmdStatusEl,
-      "Copied.",
-      "Copy failed: select the commands and copy them manually.",
-    );
-  });
+  $("branchCopyBtn").addEventListener("click", () =>
+    withCurrentCommand(() => {
+      if (branchCmdPreEl.textContent) {
+        copyToStatus(
+          branchCmdPreEl.textContent,
+          branchCmdStatusEl,
+          "Copied.",
+          "Copy failed: select the commands and copy them manually.",
+        );
+      }
+    }),
+  );
 
   $("reviewsAllOn").addEventListener("click", () => setAllReviews(true));
   $("reviewsAllOff").addEventListener("click", () => setAllReviews(false));
@@ -2861,10 +2877,10 @@
     var want = parseIntOr(jobsEl.value, 1) + delta;
     var clamped = clampJobs(want);
     jobsEl.value = String(clamped);
+    scheduleArgvPreview();
     if (stackedEl.checked || clamped !== want) {
       noteJobsBound(want);
     }
-    scheduleArgvPreview();
   }
   $("jobsDec").addEventListener("click", () => stepJobs(-1));
   $("jobsInc").addEventListener("click", () => stepJobs(1));
@@ -2934,7 +2950,7 @@
     }
   });
 
-  launchBtnEl.addEventListener("click", startRun);
+  launchBtnEl.addEventListener("click", () => withCurrentCommand(startRun));
   dryRunBtnEl.addEventListener("click", dryRun);
   // A dialog opened over a disabled or hidden trigger (a failed launch's
   // result over the busy Start, a dry run's over its busy button) restores
@@ -2963,14 +2979,19 @@
     launchRun(pendingRun);
   });
   argvCopyEl.addEventListener("click", () =>
-    copyToStatus(
-      argvPreviewEl.textContent,
-      footerStatusEl,
-      "Command copied.",
-      "Copy failed: select the command and copy it manually.",
-    ),
+    withCurrentCommand(() => {
+      if (!argvCopyEl.disabled) {
+        copyToStatus(
+          argvPreviewEl.textContent,
+          footerStatusEl,
+          "Command copied.",
+          "Copy failed: select the command and copy it manually.",
+        );
+      }
+    }),
   );
   buildLiveTabs();
+  restoreForm();
   syncSwitches();
   // logos.js is async: when it lands after agent marks were drawn with
   // the fallback, swap the vendor SVGs in. When the table is already
