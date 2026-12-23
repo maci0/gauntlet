@@ -74,33 +74,32 @@ gauntlet -r quick --stacked-prs --pr-base main
 
 ## Install
 
-Install the latest release binary:
+Install the latest release binary. The block verifies the download against the
+release's `checksums.txt` and stops at the first failure, before anything is
+executable:
 
 ```sh
-mkdir -p ~/.local/bin
-release=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest) || exit 1
-ver=$(printf '%s\n' "$release" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
-if [ -z "$ver" ]; then echo "install failed: could not resolve the latest release" >&2; exit 1; fi
-os=$(uname -s) || exit 1
-os=$(printf '%s\n' "$os" | tr '[:upper:]' '[:lower:]')
-case "$os" in
-linux|darwin) ;;
-*) echo "install failed: unsupported platform: $os (linux and darwin only)" >&2; exit 1 ;;
-esac
-arch=$(uname -m)
-case "$arch" in
-x86_64) arch=amd64 ;;
-aarch64|arm64) arch=arm64 ;;
-*) echo "install failed: unsupported machine architecture: $arch" >&2; exit 1 ;;
-esac
-asset="gauntlet_${ver}_${os}_${arch}"
-base="https://github.com/maci0/gauntlet/releases/download/v${ver}"
-# Download under the name checksums.txt lists, verify that file, and only then
-# install it as gauntlet. The subshell aborts on the first failure, so a
-# mismatch leaves nothing executable behind.
 (
 	set -e
+	mkdir -p ~/.local/bin
 	cd ~/.local/bin
+	release=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest)
+	ver=$(printf '%s\n' "$release" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
+	if [ -z "$ver" ]; then echo "install failed: could not resolve the latest release" >&2; exit 1; fi
+	os=$(uname -s)
+	os=$(printf '%s\n' "$os" | tr '[:upper:]' '[:lower:]')
+	case "$os" in
+	linux|darwin) ;;
+	*) echo "install failed: unsupported platform: $os (linux and darwin only)" >&2; exit 1 ;;
+	esac
+	arch=$(uname -m)
+	case "$arch" in
+	x86_64) arch=amd64 ;;
+	aarch64|arm64) arch=arm64 ;;
+	*) echo "install failed: unsupported machine architecture: $arch" >&2; exit 1 ;;
+	esac
+	asset="gauntlet_${ver}_${os}_${arch}"
+	base="https://github.com/maci0/gauntlet/releases/download/v${ver}"
 	curl -fsSL "$base/$asset" -o "$asset"
 	curl -fsSL "$base/checksums.txt" -o checksums.txt
 	awk -v a="$asset" '$2 == a || $2 == "*"a' checksums.txt > asset.sha256
