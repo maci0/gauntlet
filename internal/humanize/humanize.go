@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Seconds decodes the elapsed seconds a journal and an event stream persist as
@@ -244,4 +245,16 @@ func ListOf(items []string, limit, total int) string {
 		list += " and " + strconv.Itoa(total-len(shown)) + " more"
 	}
 	return list
+}
+
+// ShellWord is s as one word of a command line: quoted where a POSIX shell would
+// split or expand it, so a command shown to a reader pastes back as it ran.
+func ShellWord(s string) string {
+	special := func(r rune) bool {
+		return !unicode.In(r, unicode.L, unicode.M, unicode.N) && !strings.ContainsRune("@%_+=:,./-", r)
+	}
+	if s != "" && !strings.ContainsFunc(s, special) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

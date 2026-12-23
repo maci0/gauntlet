@@ -500,7 +500,7 @@
         }
         lastPreviewArgv = data.argv;
         renderBranchCommands();
-        argvPreviewEl.textContent = `gauntlet ${data.argv.join(" ")}`;
+        argvPreviewEl.textContent = commandLine(data.argv);
         // The preview truncates with an ellipsis; the full command is the
         // one thing a reader copies to replay, so it stays reachable
         // whole on hover and to the copy button beside it.
@@ -579,6 +579,11 @@
     return `'${s.replace(/'/g, "'\\''")}'`;
   }
 
+  // The command line for argv, as a reader can paste it into a shell.
+  function commandLine(argv) {
+    return ["gauntlet", ...argv].map(shellQuote).join(" ");
+  }
+
   function branchWorktreePath(dir, branch) {
     var slug = branch.replace(/[^A-Za-z0-9._-]+/g, "-");
     return `${dir.replace(/\/+$/, "")}-web-${slug}`;
@@ -618,8 +623,7 @@
       " " +
       shellQuote(branch) +
       "\n" +
-      "gauntlet " +
-      argv.map(shellQuote).join(" ");
+      commandLine(argv);
     branchCmdsEl.hidden = false;
     branchCmdStatusEl.textContent = "";
   }
@@ -2175,7 +2179,7 @@
       liveStateEl.setAttribute("data-state", ds);
     }
     setText(liveRunIdEl, live.runId ? `run ${live.runId}` : "");
-    setText(liveArgvEl, live.argv.length ? `gauntlet ${live.argv.join(" ")}` : "");
+    setText(liveArgvEl, live.argv.length ? commandLine(live.argv) : "");
     liveEmptyEl.hidden = hasRun;
     liveBodyEl.hidden = !hasRun;
     // Read before the controls are disabled: a disabled button can lose focus.
@@ -2592,7 +2596,7 @@
     apiPost("/api/v1/runs/dry-run", { state: collectState() })
       .then(
         (data) => {
-          showResult("Dry run", data.output || `gauntlet ${data.argv.join(" ")}`);
+          showResult("Dry run", data.output || commandLine(data.argv));
           footerStatusEl.textContent = "Dry run complete.";
         },
         (err) => {

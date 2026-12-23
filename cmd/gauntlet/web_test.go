@@ -1543,6 +1543,27 @@ func TestWebLiveControlsShowTheirAnswer(t *testing.T) {
 	}
 }
 
+// The command is on the page to be copied. Joined with bare spaces, a directory
+// or an instruction holding one pasted back as another command.
+func TestWebCommandsAreQuotedForTheShell(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(js), `argv.join(" ")`) {
+		t.Error("app.js joins an argv without quoting it")
+	}
+	for _, want := range []string{
+		`return ["gauntlet", ...argv].map(shellQuote).join(" ");`,
+		"argvPreviewEl.textContent = commandLine(data.argv);",
+		`setText(liveArgvEl, live.argv.length ? commandLine(live.argv) : "");`,
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q", want)
+		}
+	}
+}
+
 // The narrow-screen rule named classes no element has, so a suggestion's reason
 // and weight kept their wide-screen columns on a phone.
 func TestWebSuggestionClassesMatchTheirRules(t *testing.T) {

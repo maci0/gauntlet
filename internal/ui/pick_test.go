@@ -1949,6 +1949,22 @@ func TestPickCommandPreviewCutsOnAFlag(t *testing.T) {
 	}
 }
 
+// The preview is a command to copy: a directory with a space is one argument.
+func TestPickCommandPreviewQuotesForTheShell(t *testing.T) {
+	p := demoPicker()
+	p.cfg.Dir = "/home/dev/it's here"
+	p.w, p.h, p.ready = 200, 30, true
+	const want = `gauntlet -C '/home/dev/it'\''s here'`
+	for name, got := range map[string]string{"command": p.renderCommand(), "narrow": p.renderNarrow()} {
+		if got = stripANSI(got); !strings.Contains(got, want) {
+			t.Errorf("%s = %q, want it to hold %q", name, got, want)
+		}
+	}
+	if got := p.argv()[1]; got != p.cfg.Dir {
+		t.Errorf("the run gets %q, want the directory unquoted", got)
+	}
+}
+
 // The preview budget is in terminal cells, not bytes: a directory named
 // with wide glyphs is three bytes a cell, and counting bytes dropped the
 // --prompt-dir argument from a line that had room for it.

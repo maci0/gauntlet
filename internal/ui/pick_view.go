@@ -151,6 +151,15 @@ func (p *picker) renderHeader() string {
 	return spreadW(strings.Join(left, "  "), leftW, right, rightW, p.w)
 }
 
+// command is argv with each word quoted as a shell needs it.
+func (p *picker) command() []string {
+	words := p.argv()
+	for i, word := range words {
+		words[i] = humanize.ShellWord(word)
+	}
+	return words
+}
+
 // renderCommand is the command this screen composes, at rest. It is cut on a
 // token boundary rather than at a column: a cut that lands inside a flag
 // leaves "--sugge…" on screen, which is not a flag, and a reader cannot tell
@@ -159,7 +168,7 @@ func (p *picker) renderHeader() string {
 // marker says the line stops there.
 func (p *picker) renderCommand() string {
 	const prompt = "$ "
-	argv := p.argv()
+	argv := p.command()
 	// Width past the prompt, minus a column so the marker never fuses with the
 	// last argument kept.
 	room := p.w - cellWidth(prompt) - 1
@@ -577,7 +586,7 @@ func fitSegments(segs []string, gap string, w int) string {
 // the pane for the same reason the dashboard's fallback does: a wrapped
 // fallback is a taller broken screen, not a smaller one.
 func (p *picker) renderNarrow() string {
-	command := renderPalette(paletteValue, "gauntlet "+strings.Join(p.argv(), " "))
+	command := renderPalette(paletteValue, "gauntlet "+strings.Join(p.command(), " "))
 	rows := []string{
 		wordmark() + renderPalette(paletteDim, "  compose a run"),
 		// A fallback that only says it is the fallback leaves the reader on a
