@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/selfupdate"
@@ -564,6 +566,41 @@ func TestResumeDropsTheHandoffWhenItsReplyCannotBeWritten(t *testing.T) {
 	}
 	if len(left) != 0 {
 		t.Errorf("the refused resume left its handoff behind: %v", left)
+	}
+}
+
+// GAUNTLET_HOME is relative to where the command was typed, and a resume
+// continues in the run's directory: the handoff and the successor stay in the
+// tree the checkpoint came from.
+func TestResumeKeepsARelativeStateRoot(t *testing.T) {
+	work := t.TempDir()
+	dir, here := filepath.Join(work, "deep", "tree"), filepath.Join(work, "here")
+	for _, d := range []string{dir, here} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(here)
+	t.Setenv("GAUNTLET_HOME", "../state")
+	const runID = "20261001T015123Z-1a2b"
+	if err := saveCheckpoint(checkpoint{
+		Handoff: handoff{RunID: runID, Dirs: map[string]dirHandoff{handoffKey(dir): {}}},
+		Argv:    []string{"--once"}, Cwd: dir, Updated: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var root, handoffDir string
+	reexec = func(_, statePath string, _ []string) error {
+		root, _ = gauntlethome.Dir()
+		handoffDir = filepath.Dir(filepath.Dir(statePath))
+		return nil
+	}
+	t.Cleanup(func() { reexec = selfupdate.Reexec })
+	if code := cmdResumeAt(io.Discard, report.Palette{}, runID, false); code != exitOK {
+		t.Fatalf("exit code %d, want %d", code, exitOK)
+	}
+	if want := filepath.Join(work, "state"); root != want || handoffDir != want {
+		t.Errorf("the successor's state root is %s and its handoff in %s, want %s", root, handoffDir, want)
 	}
 }
 
