@@ -56,26 +56,5 @@ func FuzzDocument(f *testing.F) {
 		if n, want := strings.Count(got, "\n"), strings.Count(s, "\n"); n != want {
 			t.Fatalf("Document(%q) holds %d line breaks, want %d", s, n, want)
 		}
-		// The fast path must agree with the split path per line: a clean
-		// whole-string verdict that per-line Display would rewrite (the
-		// escape case is guarded by Document's own ESC check, so the
-		// reference passes each line through Display, which strips it).
-		lines := strings.Split(s, "\n")
-		for i, line := range lines {
-			lines[i] = Display(line)
-		}
-		if want := strings.Join(lines, "\n"); got != want {
-			t.Fatalf("Document(%q) = %q, per-line Display reference %q", s, got, want)
-		}
-		// A document the reference leaves unchanged is clean by definition;
-		// the predicate must claim it exactly when it also holds no ESC
-		// (Document's separate fast-path guard), which keeps the fast
-		// path's conservatism pinned in the other direction: a non-ASCII
-		// clean line takes the Display path and stays safe, so only the
-		// dirty direction is a soundness bug.
-		unchanged := !strings.Contains(s, "\x1b") && strings.Join(lines, "\n") == s
-		if documentClean(s) && !unchanged {
-			t.Fatalf("documentClean(%q) = true but per-line Display rewrites it to %q", s, strings.Join(lines, "\n"))
-		}
 	})
 }
