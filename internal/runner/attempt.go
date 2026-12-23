@@ -252,7 +252,7 @@ func (r *Runner) mayRetry() bool {
 	defer p.mu.Unlock()
 	count := 0
 	for _, a := range p.agents {
-		if a.mode != "removed" {
+		if a.mode != poolModeRemoved {
 			count++
 			if count > 1 {
 				return true
@@ -271,7 +271,7 @@ func (r *Runner) shouldResume(spec agent.Spec, wt *gitx.Worktree) (bool, bool) {
 	p := r.lockPool()
 	sameTool := 0
 	for _, a := range p.agents {
-		if a.mode != "removed" && a.spec.Tool == spec.Tool {
+		if a.mode != poolModeRemoved && a.spec.Tool == spec.Tool {
 			sameTool++
 		}
 	}

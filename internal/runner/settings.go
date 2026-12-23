@@ -240,7 +240,7 @@ func (r *Runner) settingRows() []ControlRow {
 	p := r.lockPool()
 	keys := make([]string, 0, len(p.order))
 	for _, id := range p.order {
-		if a := p.agents[id]; a.mode != "removed" {
+		if a := p.agents[id]; a.mode != poolModeRemoved {
 			keys = append(keys, costKey(a.spec))
 		}
 	}
