@@ -632,14 +632,16 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				}
 			}
 			err := acpSession(pipe, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, text, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
+			if isACPUnsupportedErr(err) || errors.Is(err, errACPInvalidModel) || errors.Is(err, errACPAuthenticationRequired) {
+				// Before its input ends: an agent that goes on from there can
+				// start a process the kill misses, which then holds the pipes.
+				runx.KillGroup(cmd, syscall.SIGKILL)
+			}
 			acpIn.Close()
 			splitter.Flush()
 			flushText()
 			if err != nil {
 				recordStreamErr(fmt.Errorf("ACP session: %w", err))
-				if isACPUnsupportedErr(err) || errors.Is(err, errACPInvalidModel) || errors.Is(err, errACPAuthenticationRequired) {
-					runx.KillGroup(cmd, syscall.SIGKILL)
-				}
 			}
 			finished <- err
 		})
