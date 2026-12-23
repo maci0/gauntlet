@@ -776,15 +776,7 @@ func (r *Runner) cleanWorktreeRoot() {
 	}
 }
 
-// nextLoopNo is the loop about to run, or the count after one completes:
-// completed+1, held at math.MaxInt rather than wrapping negative. loopCount
-// starts at zero and only this package increments it, so the ceiling needs
-// MaxInt completed loops no run reaches; the guard matches queueSeq in
-// loop.go and stackPass, whose inputs arrive from a handoff on disk. A
-// wrapped loop number would publish a negative Loop and collide lane tags.
-func nextLoopNo(completed int) int {
-	if completed < math.MaxInt {
-		return completed + 1
-	}
-	return math.MaxInt
-}
+// nextLoopNo is the loop about to run, or the count after one completes, held
+// at math.MaxInt: a wrapped number would publish a negative Loop and collide
+// lane tags.
+func nextLoopNo(completed int) int { return saturatingAdd(completed, 1) }
