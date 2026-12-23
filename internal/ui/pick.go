@@ -1076,7 +1076,7 @@ func (p *picker) reviewArgs() string {
 // what remains is a word --reviews reads as something else.
 //
 // A tree carrying security-review.md would otherwise be named as "security",
-// which the parser resolves as the security set -- eight other reviews, and
+// which the parser resolves as the security set: eight other reviews, and
 // not the one that was ticked. The same applies to "suggest", which would turn
 // on the triage agent. Sets and the keyword are resolved before review names,
 // so the full name is the only spelling that means what was selected.
