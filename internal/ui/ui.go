@@ -97,13 +97,14 @@ func (c Config) now() func() time.Time {
 // New builds a dashboard fed by one subscription to the run's event bus.
 func New(cfg Config, events <-chan runner.Event) *Dashboard {
 	return newDashboard(events,
-		tea.NewProgram(newPaced(newModel(cfg)), tea.WithAltScreen(), tea.WithFPS(dashboardFPS)))
+		tea.NewProgram(newPaced(newModel(cfg)), tea.WithAltScreen(), tea.WithFPS(screenFPS)))
 }
 
-// dashboardFPS is how often the renderer wakes to look for a new frame, which
-// it does whether or not there is one. Frames come at tickEvery, so this only
-// bounds how long a keypress waits to show.
-const dashboardFPS = 20
+// screenFPS is how often the renderer wakes to look for a new frame, which it
+// does whether or not there is one, on both screens. The dashboard's frames come
+// at tickEvery and the launcher's from the keyboard, so this only bounds how
+// long a keypress waits to show.
+const screenFPS = 20
 
 // paced is the model the program runs. Bubble Tea calls View after every
 // message, so each line of a burst of agent output would draw a frame the next

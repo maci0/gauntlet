@@ -74,7 +74,7 @@ type PickReview struct {
 // when the user left without launching anything.
 func Pick(cfg PickConfig) (argv []string, ok bool, err error) {
 	p := newPicker(cfg)
-	out, err := tea.NewProgram(p, tea.WithAltScreen()).Run()
+	out, err := tea.NewProgram(p, tea.WithAltScreen(), tea.WithFPS(screenFPS)).Run()
 	if err != nil {
 		return nil, false, err
 	}
