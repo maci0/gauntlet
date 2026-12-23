@@ -1551,3 +1551,30 @@ func TestStackBodyMatchesANoteAgainstARawNonUTF8FileName(t *testing.T) {
 		t.Fatalf("Overview = %q, want the note for the file the commit touched", body.Overview)
 	}
 }
+
+// A budget ends a stacked pass the way it ends the other modes: the queue is
+// dropped, the loop is closed, and a checkout whose layers are all published
+// is removed.
+func TestTokenBudgetFinishesTheStackedPass(t *testing.T) {
+	repo, _ := stackRepo(t)
+	fakeGH(t)
+	cfg := stackConfig(t, repo, []string{"a-review", "b-review", "c-review"}, `
+echo layer > layer.txt
+echo "Total tokens: 1000"
+echo 'SUBJECT: fix: add a layer'
+echo 'RESULT: changed=1'`)
+	cfg.TokenBudget, cfg.MaxLoops = 500, 0
+	r, events := runRecorded(t, cfg)
+	if n := countKind(events, EvPullRequest); n != 1 {
+		t.Fatalf("published %d layers, want 1", n)
+	}
+	if n := countKind(events, EvLoopEnd); n != 1 {
+		t.Errorf("loop_end events = %d, want 1", n)
+	}
+	if queue := r.pendingQueue(); len(queue) != 0 {
+		t.Errorf("queue left behind: %v", queue)
+	}
+	if list := gitOut(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Errorf("stack worktree survived:\n%s", list)
+	}
+}

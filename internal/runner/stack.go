@@ -379,16 +379,9 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			return false
 		}
 		r.checkUsageLimit(ctx)
-		if r.finish.Load() {
+		if r.finish.Load() || r.stopForBudget() {
 			r.dropPending()
-			if pushed && !r.holdStackCheckout {
-				dropWorktree = true
-			}
-			return true
-		}
-		if why := r.budgetExhausted(); why != "" {
-			r.log("%s budget exhausted, finishing up", why)
-			return false
+			break
 		}
 		q, ok := r.takeControlled(ctx)
 		if !ok {
