@@ -547,6 +547,23 @@ func TestEnvInNamesTheChildDirectory(t *testing.T) {
 	}
 }
 
+// Git exports these to a hook, and an agent sent to a worktree with them still
+// set edits the index and commits to the branch of the operator's checkout.
+func TestEnvInNamesNoRepository(t *testing.T) {
+	t.Setenv("GIT_DIR", "/elsewhere/.git")
+	t.Setenv("GIT_INDEX_FILE", "/elsewhere/.git/index")
+	t.Setenv("GIT_AUTHOR_NAME", "someone")
+	env := EnvIn(t.TempDir())
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_INDEX_FILE=") {
+			t.Errorf("EnvIn passes %s on", kv)
+		}
+	}
+	if !slices.Contains(env, "GIT_AUTHOR_NAME=someone") {
+		t.Error("EnvIn dropped the author's name")
+	}
+}
+
 func TestLookPath(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "mytool")

@@ -706,9 +706,6 @@ func replaceValue(s string, re *regexp.Regexp) string {
 // output that becomes an error string passes through it.
 func FirstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
-	// RedactSecrets runs the userinfo pass itself before its other
-	// patterns, so the separate RedactUserinfo call here would repeat
-	// a regex over a line it already cleaned.
 	return RedactSecrets(line)
 }
 
@@ -716,26 +713,8 @@ func FirstLine(s string) string {
 // and relative segments so subprocesses never resolve binaries from the
 // working directory.
 func CleanPATH(raw string) string {
-	// One SplitList pass, not two: the entries kept here are the ones the
-	// dirty case joins, so a PATH with a relative or empty entry splits
-	// once instead of being scanned to prove it dirty and split again to
-	// filter it. When nothing was dropped the kept entries are raw's own
-	// entries, so the join is skipped and raw returns itself — the common
-	// launch case, and every memo fill after the first.
-	parts := filepath.SplitList(raw)
-	kept := parts[:0]
-	dropped := false
-	for _, dir := range parts {
-		if dir != "" && filepath.IsAbs(dir) {
-			kept = append(kept, dir)
-		} else {
-			dropped = true
-		}
-	}
-	if !dropped && raw != "" {
-		return raw
-	}
-	return strings.Join(kept, string(os.PathListSeparator))
+	dirs := slices.DeleteFunc(filepath.SplitList(raw), func(dir string) bool { return !filepath.IsAbs(dir) })
+	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
 // defaultPathDirs are the absolute directories a process with no PATH falls
@@ -821,51 +800,10 @@ func AbsPATH() string {
 	return absPATHMemo.abs
 }
 
-// absPATHEnvMemo caches AbsPATHEnv on the raw environment, like
-// gitEnvMemo caches its overlay on os.Environ. Every subprocess launch
-// rebuilds this slice (an Environ copy plus a PATH-prefix scan and a
-// string concat per PATH entry); the result is a pure function of env and
-// the memoized AbsPATH, so an unchanged environment reuses it. Callers get
-// a clone: EnvIn filters the returned slice in place (env[:0]), and
-// handing the memoized slice out would let that rewrite and retention
-// corrupt the cache entry other launches read.
-var absPATHEnvMemo struct {
-	mu   sync.Mutex
-	raw  []string
-	env  []string
-	warm bool
-}
-
-// absPATHEnvSnapshot returns the memoized AbsPATHEnv slice without cloning.
-// Callers must treat the returned slice as read-only.
-func absPATHEnvSnapshot() []string {
-	env := os.Environ()
-	absPATHEnvMemo.mu.Lock()
-	defer absPATHEnvMemo.mu.Unlock()
-	if absPATHEnvMemo.warm && slices.Equal(absPATHEnvMemo.raw, env) {
-		return absPATHEnvMemo.env
-	}
-	abs := AbsPATH()
-	out := make([]string, 0, len(env)+1)
-	seen := false
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "PATH=") {
-			out = append(out, "PATH="+abs)
-			seen = true
-			continue
-		}
-		out = append(out, kv)
-	}
-	if !seen {
-		out = append(out, "PATH="+abs)
-	}
-	absPATHEnvMemo.raw, absPATHEnvMemo.env, absPATHEnvMemo.warm = env, out, true
-	return out
-}
-
-// AbsPATHEnv returns the current process environment with PATH replaced by AbsPATH.
+// AbsPATHEnv returns the current process environment with PATH replaced by
+// AbsPATH.
 func AbsPATHEnv() []string {
-	return slices.Clone(absPATHEnvSnapshot())
+	return OverlayOn(os.Environ(), []string{"PATH=" + AbsPATH()})
 }
 
 // gitRepoEnv is what points git at a repository, an index, or an object store
@@ -889,75 +827,46 @@ func DropGitRepoEnv(env []string) []string {
 }
 
 // EnvIn is AbsPATHEnv for a child whose working directory is dir, with PWD
-// naming dir and DropGitRepoEnv applied. os/exec updates PWD itself only when Cmd.Env is nil, so a child
-// handed an explicit environment inherits this process's PWD, and a runtime
-// that resolves its project from PWD before getcwd (opencode does) then works
-// in the operator's checkout instead of the worktree it was launched in. A dir
-// that cannot be made absolute drops PWD, which leaves the child on getcwd.
+// naming dir and DropGitRepoEnv applied. os/exec updates PWD itself only when
+// Cmd.Env is nil, so a child handed an explicit environment inherits this
+// process's PWD, and a runtime that resolves its project from PWD before getcwd
+// (opencode does) then works in the operator's checkout instead of the worktree
+// it was launched in. A dir that cannot be made absolute drops PWD, which
+// leaves the child on getcwd.
 func EnvIn(dir string) []string {
 	env := DropGitRepoEnv(AbsPATHEnv())
 	if dir == "" {
 		return env
 	}
-	out := env[:0]
-	for _, kv := range env {
-		if !strings.HasPrefix(kv, "PWD=") {
-			out = append(out, kv)
-		}
-	}
+	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "PWD=") })
 	if abs, err := filepath.Abs(dir); err == nil {
-		out = append(out, "PWD="+abs)
+		env = append(env, "PWD="+abs)
 	}
-	return out
-}
-
-// OverlayEnv returns AbsPATHEnv with every KEY=value in extra replacing the
-// entry for that key, appended where the environment carries none. A child
-// handed an explicit environment inherits duplicates verbatim and getenv
-// returns the first match, so appending a pin behind an ambient value would
-// pin nothing: the ambient entry has to be dropped for the pin to be the
-// one the child reads.
-func OverlayEnv(extra []string) []string {
-	return OverlayOn(absPATHEnvSnapshot(), extra)
+	return env
 }
 
 // OverlayOn returns env with every entry for a key in extra replaced by
-// extra's own value, appended where env carries none. The result never
-// aliases env: callers filter or extend the returned slice in place
-// (EnvIn), so handing env itself back on the empty-extra path would let
-// one caller's rewrite corrupt the slice another still holds.
+// extra's own value, appended where env carries none. A child handed an
+// explicit environment inherits duplicates verbatim and getenv returns the
+// first match, so a pin appended behind an ambient value would pin nothing. The
+// result never aliases env.
 func OverlayOn(env, extra []string) []string {
-	if len(extra) == 0 {
-		return slices.Clone(env)
+	keys := make([]string, len(extra))
+	for i, kv := range extra {
+		keys[i], _, _ = strings.Cut(kv, "=")
 	}
 	out := make([]string, 0, len(env)+len(extra))
-	if len(extra) <= 8 {
-		var keysBuf [8]string
-		keys := keysBuf[:0]
-		for _, e := range extra {
-			k, _, _ := strings.Cut(e, "=")
-			keys = append(keys, k)
-		}
-		for _, kv := range env {
-			key, _, _ := strings.Cut(kv, "=")
-			if !slices.Contains(keys, key) {
-				out = append(out, kv)
-			}
-		}
-		return append(out, extra...)
-	}
-	keys := make(map[string]bool, len(extra))
-	for _, e := range extra {
-		k, _, _ := strings.Cut(e, "=")
-		keys[k] = true
-	}
 	for _, kv := range env {
-		key, _, _ := strings.Cut(kv, "=")
-		if !keys[key] {
+		if key, _, _ := strings.Cut(kv, "="); !slices.Contains(keys, key) {
 			out = append(out, kv)
 		}
 	}
 	return append(out, extra...)
+}
+
+// OverlayEnv is OverlayOn over AbsPATHEnv.
+func OverlayEnv(extra []string) []string {
+	return OverlayOn(AbsPATHEnv(), extra)
 }
 
 // executable reports whether path names a regular file with an execute bit,
@@ -1033,11 +942,5 @@ func (t *Tool) Path() string {
 // argument in POSIX shells (sh, bash, zsh), enclosed in single quotes with interior
 // single quotes escaped.
 func ShQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	if !strings.Contains(s, "'") {
-		return "'" + s + "'"
-	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
