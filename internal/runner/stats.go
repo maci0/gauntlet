@@ -389,18 +389,6 @@ func (s *Stats) Add(r Result) {
 	}
 }
 
-// unlisted is the part of the run tally that no row in Results accounts for:
-// the launches addTokens recorded alone, and the rows past the detail bound.
-func (s *Stats) unlisted() (tokens, thinking int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, r := range s.detail() {
-		addBounded(&tokens, r.Tokens)
-		addBounded(&thinking, r.Thinking)
-	}
-	return max(s.tokens-tokens, 0), max(s.thinking-thinking, 0)
-}
-
 // Seed pre-loads results carried over from an earlier process. A hot reload
 // continues the same run, so its successor must report the whole run, not just
 // what happened after the swap. A second Seed of an already-seeded Stats is
@@ -484,14 +472,26 @@ func (s *Stats) DetailDropped() int {
 // an accent reads in the letter a reader looks for it under instead of at the
 // end of the list.
 func (s *Stats) Results() []Result {
+	rows, _, _ := s.handoff()
+	return rows
+}
+
+// handoff is Results and the part of the run tally none of its rows accounts
+// for: the launches addTokens recorded alone, and the rows past the detail
+// bound. One lock covers both, so no spend is in neither or in both.
+func (s *Stats) handoff() (rows []Result, otherTokens, otherThinking int) {
+	var tokens, thinking int
 	s.mu.Lock()
-	out := append([]Result(nil), s.detail()...)
-	for i := range out {
-		out[i] = cloneResult(out[i])
+	rows = append([]Result(nil), s.detail()...)
+	for i := range rows {
+		rows[i] = cloneResult(rows[i])
+		addBounded(&tokens, rows[i].Tokens)
+		addBounded(&thinking, rows[i].Thinking)
 	}
+	otherTokens, otherThinking = max(s.tokens-tokens, 0), max(s.thinking-thinking, 0)
 	s.mu.Unlock()
-	slices.SortStableFunc(out, reviewNameComparator)
-	return out
+	slices.SortStableFunc(rows, reviewNameComparator)
+	return rows, otherTokens, otherThinking
 }
 
 // reviewNameComparator is the one collation every result sort shares, built

@@ -240,7 +240,9 @@ exit 1`)
 }
 
 // The successor of a hot reload seeds the carried rows, which name neither the
-// commit steps nor the retried attempts nor the rows past the detail bound.
+// commit steps nor the retried attempts nor the rows past the detail bound. A
+// checkpoint is taken while reviews run: the spend of one whose row lands later
+// is carried once.
 func TestHandoffCarriesTokensNoResultAccountsFor(t *testing.T) {
 	r := &Runner{st: NewStats(time.Time{}, nil)}
 	r.st.addTokens(700, 50)
@@ -249,7 +251,10 @@ func TestHandoffCarriesTokensNoResultAccountsFor(t *testing.T) {
 	for range MaxDetailResults {
 		r.st.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 1})
 	}
-	encoded, err := json.Marshal(ControlHandoff{Settings: r.settingsHandoff()})
+	r.st.addTokens(5, 1) // a review that has ended and not yet recorded
+	_, _, saved := r.ControlHandoff(true)
+	r.st.Add(Result{Review: "c-review", Status: StatusOK, Tokens: 5, Thinking: 1, tallied: true})
+	encoded, err := json.Marshal(saved)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,16 +266,15 @@ func TestHandoffCarriesTokensNoResultAccountsFor(t *testing.T) {
 	run := &Tokens{}
 	next := &Runner{st: NewStats(time.Time{}, run)}
 	next.restoreSettings(h)
-	next.st.Seed(r.st.Results(), 0, 0)
+	next.st.Seed(saved.Results, 0, 0)
 
-	if want := 700 + 30 + MaxDetailResults; r.st.Tokens() != want || next.st.Tokens() != want {
+	if want := 700 + 30 + MaxDetailResults + 5; r.st.Tokens() != want || next.st.Tokens() != want {
 		t.Errorf("tokens = %d before and %d after the reload, want %d", r.st.Tokens(), next.st.Tokens(), want)
 	}
-	if want := 50 + 3; r.st.Thinking() != want || next.st.Thinking() != want {
+	if want := 50 + 3 + 1; r.st.Thinking() != want || next.st.Thinking() != want {
 		t.Errorf("thinking = %d before and %d after the reload, want %d", r.st.Thinking(), next.st.Thinking(), want)
 	}
-	again, _ := next.st.unlisted()
-	if first, _ := r.st.unlisted(); again != first {
-		t.Errorf("a second reload would carry %d tokens, want %d", again, first)
+	if _, again, _ := next.st.handoff(); again != saved.Settings.OtherTokens {
+		t.Errorf("a second reload would carry %d tokens, want %d", again, saved.Settings.OtherTokens)
 	}
 }

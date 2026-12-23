@@ -291,11 +291,16 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 		var loops int
 		controls := d.carriedControls
 		var pending []string
+		// Seeded stats already include what earlier processes did, so this is
+		// the whole run's history, not just this process's slice.
+		var results []runner.Result
 		if d.r != nil {
 			loops, pending, controls = d.r.ControlHandoff(includeRunning)
 			loops = addLoopsSaturating(d.carriedLoops, loops)
+			results = controls.Results
 		} else {
 			loops = d.loops
+			results = d.stats.Results()
 		}
 		dh := dirHandoff{
 			Loops:       loops,
@@ -304,9 +309,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 			Reviews:     d.reviews,
 			CommitRuns:  d.stats.CommitRuns(),
 			CommitFails: d.stats.CommitFails(),
-			// Seeded stats already include what earlier processes did, so this
-			// is the whole run's history, not just this process's slice.
-			Results: d.stats.Results(),
+			Results:     results,
 		}
 		if d.prep != nil {
 			dh.StackBase, dh.StackBaseTip = d.prep.Base, d.prep.BaseTip
