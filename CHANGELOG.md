@@ -79,6 +79,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   no review starts, nothing is committed, merged, or pushed, and the run exits
   1; edits and lane branches are kept, and `gauntlet resume` goes on after a
   switch back. It used to commit and land on whatever was checked out.
+- Both dashboards show an agent that commits or resolves a conflict as at work.
+  The event stream has `step_start` and `step_end` for it, and `web_state` has
+  `steps`.
+- The web dashboard keeps the form over a reload of the page, shows a run being
+  stopped as "Stopping", and marks the failures the runner reports in the feed.
+- The CLI no longer starts git's automatic garbage collection in a reviewed
+  repository, and removes only the records of its own worktrees.
 - The bundled reviews no longer hold outdated or contradictory claims, among
   them defaults of Kubernetes, Helm, Argo CD, and Flux, deprecated helper tools,
   and steps that two reviews left to each other.
@@ -142,6 +149,31 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   nothing ran.
 - The dashboard names no replay command for a run that could not be recorded.
 - `sbom.json` names every license of a module whose license file holds several.
+- A repository that a review leaves in its isolated checkout no longer lands as a
+  submodule without a source. It is named, and the review's other work stays on
+  its branch.
+- An in-place review that fails after you switched branches leaves the checkout
+  alone. Undoing it used to switch back and delete your uncommitted work.
+- `--resolve-conflicts` no longer refuses a resolution because of a symbolic link,
+  a submodule, or a large file that git merged by itself.
+- A `--jobs` run that is canceled no longer counts its last loop as completed.
+- A layer of a stacked run that was committed before and only now got its pull
+  request is no longer reported as reused.
+- A run refused at startup leaves no untracked `.gauntlet.lock` in `git status`.
+- A `--jobs` run whose first commit step fails exits 1 with the reason, not 2 with
+  the usage error for a dirty tree.
+- `gauntlet pick` runs in the directory it shows when that name holds `$`, `*`,
+  `?`, or `[`.
+- `gauntlet runs` counts a review that did not land as failed after its index was
+  rebuilt.
+- The web dashboard copies and confirms the command of the form as it stands, not
+  the one from before the last change.
+- `--suggest` accepts a review whose name holds a space, and `--suggest-agent
+  gauntlet` offers `agentrules-review` for `GEMINI.md` and for the rule
+  directories of Cursor, Windsurf, Devin, and GitHub.
+- An agent installed or removed while `gauntlet web` runs is noticed.
+- The install command in the README no longer closes the shell it is pasted into
+  when it fails.
 - Reviews land, and their branches are kept until they have, under
   `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
   `core.ignoreStat`, and `commit.cleanup=strip`, which could drop a review's
@@ -364,6 +396,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A `core.worktree` that names another directory is refused.
 - A review that replaces its isolated checkout with a symbolic link can no
   longer make the run commit to and clean the repository the link names.
+- A symbolic link that a review leaves in `.git/worktrees` can no longer make git
+  delete the directory it names.
+- The base branch is stripped of control and bidirectional characters in the
+  question of `--stacked-prs`.
 - `GIT_DIR`, `GIT_INDEX_FILE`, and related variables no longer redirect git,
   `gh`, or agents to another repository.
 - The operator's credential helper stays off git's command line.
