@@ -49,7 +49,7 @@ bind, token, and host fence rather than the operator's OS account alone.
   ([DESIGN.md](DESIGN.md#isolated-parallel-reviews---jobs-n), rule 1), and why the runner rewinds
   only its own worktrees to a base commit between retry attempts
   (`git checkout --force -B` and `git clean -fd`, `ResetToBase`,
-  `internal/gitx/worktree.go:1137-1157`; `cleanAt`, `worktree.go:1159-1175`). In-place retries
+  `internal/gitx/worktree.go:1139-1159`; `cleanAt`, `worktree.go:1161-1177`). In-place retries
   restore a snapshot of the user's checkout taken before the attempt (`Snapshot`
   and `Restore`, `internal/gitx/snapshot.go`): the user's own uncommitted files
   come back, the failed attempt's edits do not, and HEAD is never moved past
@@ -598,14 +598,14 @@ depends on the mode, and each is a real privilege transition:
 
 - **`--jobs > 1` (worktree isolation):** the runner stages and commits each
   worktree itself (`commitReview`, `internal/runner/subject.go:68-136`; `CommitAll`,
-  `internal/gitx/worktree.go:792-827`); agents stay forbidden to run git
+  `internal/gitx/worktree.go:792-829`); agents stay forbidden to run git
   ([DESIGN.md](DESIGN.md#isolated-parallel-reviews---jobs-n) rule 3). Between
   attempts the runner puts the worktree back on its own branch at the base
   commit and removes untracked files, so attempt N+1 starts where N did
   (`resetForRetrySnap`, `internal/runner/attempt.go:826-854`; `ResetToBase`,
-  `internal/gitx/worktree.go:1137-1157`). It names the branch rather than resetting the
+  `internal/gitx/worktree.go:1139-1159`). It names the branch rather than resetting the
   one HEAD is on, because an agent may have switched to one that is the user's
-  (`forceCheckout`, `internal/gitx/worktree.go:1214-1229`). This authority is exercised
+  (`forceCheckout`, `internal/gitx/worktree.go:1221-1236`). This authority is exercised
   only inside worktrees the runner created. Lanes reuse one worktree across
   reviews; each advance starts from a known commit.
 - **`--jobs-target` (pinned branch landing):** the operator names a local branch
@@ -662,12 +662,12 @@ depends on the mode, and each is a real privilege transition:
     `internal/gitx/worktree.go:315-343`), and a removal must resolve strictly inside
     that root (`removeWorktreeDir`, `internal/gitx/worktree.go:479-511`). A failed
     prune or an empty root that cannot be removed is reported, not read as a
-    finished sweep (`PruneWorktrees`, `internal/gitx/worktree.go:1390-1406`;
-    `CleanWorktreeRoot`, `internal/gitx/worktree.go:1473-1498`). The startup sweep
+    finished sweep (`PruneWorktrees`, `internal/gitx/worktree.go:1397-1413`;
+    `CleanWorktreeRoot`, `internal/gitx/worktree.go:1480-1505`). The startup sweep
     deletes every entry under the root, so it makes the same proof first, skips
     anything that is not a real directory, and runs only while the run lock is
     held, so no other run in the clone has a checkout there
-    (`SweepWorktreeRoot`, `internal/gitx/worktree.go:1408-1471`).
+    (`SweepWorktreeRoot`, `internal/gitx/worktree.go:1415-1478`).
 - **Sequential in place with `--commit`/`--push`:** a failed review's retry
   restores a snapshot of the user's checkout taken before the attempt
   (`Snapshot`, `internal/gitx/snapshot.go:36-70`; `Restore`,
@@ -697,9 +697,9 @@ depends on the mode, and each is a real privilege transition:
   most ten minutes (`conflictTimeout`, `internal/runner/conflict.go:26-29`) with a
   prompt that names only sanitization-safe paths and forbids git
   (`ConflictPrompt`, `compose.go:436-447`). An agent that commits or changes branch
-  itself fails the step. The marker scan covers the whole commit, the conflicted
-  paths plus everything else the agent touched, because the commit stages it
-  whole; a status that cannot be read keeps the branch for a human
+  itself fails the step. The marker scan covers the conflicted
+  paths plus everything else the agent touched, because the commit stages the
+  checkout whole; a status that cannot be read keeps the branch for a human
   (`resolveAndVerifyConflict`, `internal/runner/conflict.go:195-225`; `commitScope`,
   `internal/runner/conflict.go:227-249`). The runner commits and merges a clean result.
   Same advisory fence, same permission-bypassed process, narrower file set.
@@ -937,7 +937,7 @@ is a warning: the run's own report is already written.
 | Injection through `Signals:` into the file-signal suggester | known kinds, a restricted character set, at most 12 tokens of 40 code points, folded and NFC-composed on both sides. A `mark:` value is searched for in file heads, never executed. A head whose read failed is skipped: a wrong signal steers which reviews run | `signalsFromBody`, `internal/prompt/prompt.go:267-305`; `peek`, `internal/evidence/suggest.go:1639-1694` |
 | Terminal escapes or spoofed layout in anything displayed | escape sequences, controls, bidi and format characters, and separators are removed, invalid UTF-8 is repaired, and cuts land on whole grapheme clusters; the runner also limits the line rate and width and collapses duplicates | `Sanitize`, `internal/normalize/display.go:20-33`; `Display`, `display.go:127-140`; `Clip`, `display.go:419-433`; `outputRateLimit`, `internal/runner/attempt.go:27-37`; `streamLineCols`, `internal/runner/exec.go:62-66` |
 | Hostile file names forging conflict-prompt instructions | a path holding controls, format characters, `RESOLVE:`, or the fence closer, or longer than 1024 code points, is dropped; the list is fenced in `<files>`; more than 50 files skips the launch; markers left behind still block the merge | `conflictPathOK`, `internal/prompt/compose.go:467-472`; `ConflictPrompt`, `compose.go:436-447`; `Runner.runConflictAgent`, `internal/runner/conflict.go:251-337` |
-| A conflict marker outside the conflicted files reaching the merge | the scan covers everything the commit would stage; a file or a status it cannot read refuses the resolution | `resolveAndVerifyConflict`, `internal/runner/conflict.go:195-225`; `commitScope`, `conflict.go:227-249`; `Worktree.CommitScope`, `internal/gitx/worktree.go:995-1029` |
+| A conflict marker outside the conflicted files reaching the merge | the scan covers everything the commit would stage except what git merged by itself and the agent left as it was; a file or a status it cannot read refuses the resolution | `resolveAndVerifyConflict`, `internal/runner/conflict.go:195-225`; `commitScope`, `conflict.go:227-249`; `Worktree.CommitScope`, `internal/gitx/worktree.go:997-1031` |
 | Shell injection through the printed conflict command | branch and message are quoted for a POSIX shell | `conflictHint`, `internal/runner/conflict.go:347-350`; `ShQuote`, `internal/runx/runx.go:945-950` |
 | Model output becoming a commit subject, a PR title, or a stored note | secrets, home paths, and addresses are redacted as each line is parsed, controls and format characters stripped, and the line cut to 100 code points, 300 for a skip reason. Every subject, whatever its source (the agent, the changed files, or history read back during stack recovery), then passes one function that repeats this and cuts to 72, so a source added later inherits it | `cleanReportedLine`, `internal/agent/notes.go:138-171`; `ParseSubject`, `notes.go:91-101`; `ParseSkip`, `notes.go:110-136`; `clipSubject`, `internal/runner/subject.go:326-346` |
 | A generated branch name cut inside a multi-byte character | the text is cut on grapheme boundaries after invalid bytes are repaired | `Clip`, `internal/normalize/display.go:419-433`; `shortTipLen`, `internal/runner/stack.go:207` |
@@ -955,8 +955,8 @@ is a warning: the run's own report is already written.
 | An absurd line count in git output or a journal | a figure over 2^40, or over what an `int` holds, counts as none, and journal totals stop at that bound instead of wrapping | `parseCount`, `internal/gitx/stats.go:45-76`; `maxPlausibleCount`, `internal/gitx/stats.go:37-43`; `addCount`, `internal/journal/index.go:1091-1112` |
 | Repository or agent text rendering as markup in a pull-request body | flattened to one line, sanitized, NFC-composed, bounded; in prose Markdown delimiters and entities are escaped, backticks replaced, and a zero-width space parts what GitHub matches after rendering (a mention, an email, an issue reference, math), so none of them takes effect. Emoji codes and commit hashes stay active. Overview notes are joined only while the 400-code-point bound lasts, and only for paths the commit touched | `mdText`, `internal/runner/prbody.go:141-158`; `escapeInline`, `prbody.go:172-183`; `mdCode`, `prbody.go:214-222`; `Runner.stackBody`, `internal/runner/stack.go:894-954` |
 | A reload picking up a partial binary | two equal stat readings in a row are required. They show the file has settled, not that it is complete or authentic: that rests on writers that rename atomically, as the updater does | `Watcher.run`, `internal/selfupdate/reload.go:101-132`; `applyTo`, `internal/selfupdate/selfupdate.go:295-378` |
-| Concurrent agents corrupting one tree | one lock per checkout; parallel reviews only across directories or in separate worktrees with serialized merges; checkouts only under `.gauntlet/worktrees`, created and removed under one mutex; a conflict is resolved in a scratch checkout or keeps its branch | `Acquire`, `internal/runner/lock.go:79-138`; `ensureWorktreeRoot`, `internal/gitx/worktree.go:315-343`; `Worktree.Remove`, `worktree.go:1253-1275`; [DESIGN.md](DESIGN.md#concurrency-model) |
-| Option injection and revision collisions in git arguments | branches and revisions follow `--` or `--end-of-options`. Where git takes neither, as in `worktree add`, the name is validated first, and a leading dash is refused before `check-ref-format` could read it as an option. A push refspec side may hold no `:`, leading `+` or `-`, glob, whitespace, or control, and a push target must be a valid full ref. A remote whose host or repository starts with a dash is refused | `ValidateBranchName`, `internal/gitx/branch.go:902-918`; `commitIshUsable`, `internal/gitx/exec.go:65-69`; `pushRefspecSideUsable`, `internal/gitx/branch.go:617-630`; `PushRef`, `branch.go:1142-1166`; `pushChecked`, `branch.go:589-607`; `ParseRemote`, `internal/ghx/ghx.go:46-110` |
+| Concurrent agents corrupting one tree | one lock per checkout; parallel reviews only across directories or in separate worktrees with serialized merges; checkouts only under `.gauntlet/worktrees`, created and removed under one mutex; a conflict is resolved in a scratch checkout or keeps its branch | `Acquire`, `internal/runner/lock.go:79-138`; `ensureWorktreeRoot`, `internal/gitx/worktree.go:315-343`; `Worktree.Remove`, `worktree.go:1260-1282`; [DESIGN.md](DESIGN.md#concurrency-model) |
+| Option injection and revision collisions in git arguments | branches and revisions follow `--` or `--end-of-options`. Where git takes neither, as in `worktree add`, the name is validated first, and a leading dash is refused before `check-ref-format` could read it as an option. A push refspec side may hold no `:`, leading `+` or `-`, glob, whitespace, or control, and a push target must be a valid full ref. A remote whose host or repository starts with a dash is refused | `ValidateBranchName`, `internal/gitx/branch.go:902-918`; `commitIshUsable`, `internal/gitx/exec.go:65-69`; `pushRefspecSideUsable`, `internal/gitx/branch.go:617-630`; `PushRef`, `branch.go:1105-1129`; `pushChecked`, `branch.go:589-607`; `ParseRemote`, `internal/ghx/ghx.go:46-110` |
 | Launching every review from a launcher filter that matches none | Enter checks the block reason first, and the status line shows it | `blocked`, `internal/ui/pick_view.go:221-230`; `statusLine`, `pick_view.go:349-385` |
 | A reviewed tree defining its own agents | the definitions file is read only from the state root. A definition is an argv, never a shell line: blank elements, hidden characters, a repeated or misplaced placeholder, duplicate or unknown fields, and built-in names are refused. `--agent-cmd` replaces the file's entry of the same name | `CustomFilePath`, `internal/agent/custom.go:784-795`; `Custom.validate`, `custom.go:102-151`; `Custom.validateArgv`, `custom.go:178-216`; `unmarshalStrict`, `custom.go:719-739`; `rejectDuplicateKeys`, `custom.go:741-782` |
 | Directory traversal through a run id | at most 128 characters of `[a-zA-Z0-9_.-]`, without `..`; the shard directory comes from the id's own timestamp | `ValidRunID`, `internal/journal/history.go:106-115`; `shardFromRunID`, `history.go:197-208` |
@@ -978,7 +978,7 @@ is a warning: the run's own report is already written.
 | A dashboard that never ran holding its bus subscription | the run releases it on return, which ends the program before joining the forwarder | `Dashboard.Release`, `internal/ui/ui.go:692-704`; deferred at `cmd/gauntlet/main.go:978` |
 | The operator's account name or address in text kept on disk or exported | home becomes `~` and addresses `[redacted]` in every free-text journal field, the index's arguments and agent labels, telemetry labels, and stored subjects; secrets go first, so a URL password is not taken for part of an address. An `@` before an effort level or an eight-digit date names an agent, not an address, and stays. Only whole path components match. The terminal and the `--log` file keep the path | `journaledEvent`, `cmd/gauntlet/main.go:1432-1456`; `journaledArgs`, `main.go:1465-1474`; `redactJournalText`, `main.go:1491-1497`; `RedactHome`, `internal/normalize/display.go:272-304`; `RedactEmails`, `internal/normalize/normalize.go:88-104`; `agentLabel`, `internal/telemetry/telemetry.go:755-761` |
 | An unbounded read of a file the reviewed tree chooses | `.git/info/exclude` is read through an 8 KiB buffer whatever its size; a license is read to 1 MiB, and `go list` output to 8 MiB under a deadline that kills its process group | `excludedIn`, `internal/gitx/worktree.go:277-304`; `licenseFileMax`, `internal/sbom/license.go:67-69`; `moduleDirs`, `license.go:125-164` |
-| A checkout reported gone while it is still on disk | the handle keeps its directory until the removal succeeded | `Worktree.Remove`, `internal/gitx/worktree.go:1253-1275` |
+| A checkout reported gone while it is still on disk | the handle keeps its directory until the removal succeeded | `Worktree.Remove`, `internal/gitx/worktree.go:1260-1282` |
 | A cut-short transcript taken for a finished review, commit, merge, or schedule | the read error is kept beside the exit code and fails whoever parses the answer: a review retries, the commit step refuses, the conflict step keeps the branch, and the suggester asks the next agent. A cancel or timeout, which breaks the same pipes on purpose, is checked first | `scanLines`, `internal/runner/exec.go:859-882`; `StreamErr`, `exec.go:135-140`; `runReviewAttempt`, `internal/runner/attempt.go:300-572`; `runCommitStep`, `internal/runner/commit.go:277-389`; `CommitNow`, `commit.go:66-143`; `Runner.runConflictAgent`, `internal/runner/conflict.go:251-337`; `Suggest`, `internal/runner/suggest.go:66-189` |
 | A commit decided on an unread answer about what is staged | one function reads the index for the commit and the merge, and any exit other than staged or clean is an error | `nothingStaged`, `internal/gitx/status.go:209-224` |
 | A local process or a rebinding page using the `web` listener | a loopback address only; a `Host` check before a random per-process token, compared in constant time; the token in a cookie named for the port or a bearer header, and never on the opener's command line, which gets an address that works once; JSON and a same-authority `Origin` on changes, cross-site fetches refused; bodies capped at 4 MiB and decoded strictly; a launch is argv through the flag parser, one at a time, replayed by `Idempotency-Key`. The page has a CSP and renders events as text, and the access log records the matched route, never the query. R10 has what the token allows | `webServer.api`, `cmd/gauntlet/web.go:451-507`; `allowedHost`, `web.go:509-539`; `authorized`, `web.go:590-606`; `spendOpenNonce`, `web.go:564-574`; `cookieName`, `web.go:562`; `webCrossSiteRefused`, `web.go:881-887`; `logWebRequest`, `web.go:424-449`; `readWebBody`, `cmd/gauntlet/web_api.go:34-47`; `decodeWebStrict`, `web_api.go:49-65`; `handleWebLaunch`, `web_api.go:593-612`; `buildWebArgv`, `cmd/gauntlet/web_argv.go:125-237`; `webComboBlocked`, `web_argv.go:362-480` |
@@ -1134,7 +1134,7 @@ author of the reviewed repository:
   file outside real shard directories or without a valid run id.
 - **Slug collision across reviews.** A lane branch, a checkout, and a scratch
   directory are named from the review's slug (`BranchSlug`,
-  `internal/gitx/worktree.go:1500-1520`). It keeps letters and digits of any script,
+  `internal/gitx/worktree.go:1507-1527`). It keeps letters and digits of any script,
   NFC-composed: an ASCII-only slug gave unrelated reviews one branch, and their
   work each other's name. Names that differ only in punctuation still share a
   slug; run, loop, and lane come from the tag before it (`LaneBranch`,
