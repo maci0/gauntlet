@@ -2250,9 +2250,9 @@
     liveEmptyEl.hidden = hasRun;
     liveBodyEl.hidden = !hasRun;
     // Read before the controls are disabled: a disabled button can lose focus.
+    var focused = document.activeElement;
     var controlFocused =
-      !live.running &&
-      [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].indexOf(document.activeElement) !== -1;
+      [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].includes(focused) || panel.contains(focused);
     panel.hidden = !live.running || live.finishing;
     if (panel.hidden && panel.open) {
       panel.open = false;
@@ -2270,9 +2270,9 @@
       liveStopBtnEl.classList.remove("armed");
     }
     // The run controls leave with the run: three dead buttons beside the
-    // outcome only ask to be clicked. Hiding the focused one would drop
-    // keyboard focus to the page (SC 2.4.3), so it moves to the button
-    // that replaces them.
+    // outcome only ask to be clicked. A focused one that is hidden or
+    // disabled, here or in Live controls, would drop keyboard focus to the
+    // page (SC 2.4.3), so it moves to the button that is still of use.
     livePauseBtnEl.hidden = liveFinishBtnEl.hidden = liveStopBtnEl.hidden = !live.running;
     liveBackBtnEl.hidden = live.running;
     // A finished run is the ordinary case for the same command again, the
@@ -2281,8 +2281,8 @@
     // leave the obvious next action a tab click away with nothing on
     // screen saying so.
     liveRerunBtnEl.hidden = !hasRun || live.running;
-    if (controlFocused) {
-      liveBackBtnEl.focus();
+    if (controlFocused && (focused.disabled || !focused.offsetParent)) {
+      (live.running ? liveStopBtnEl : liveBackBtnEl).focus();
     }
 
     setText(

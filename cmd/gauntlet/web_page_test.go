@@ -80,6 +80,11 @@ func TestWebPage(t *testing.T) {
 		webRun.send(webRun.metaEvent(), false)
 	}
 	step("open late", late)
+	step("finishing", func() {
+		webRun.finishing = true
+		webRun.publishMeta()
+		webRun.finishing = false
+	})
 	step("usage", events(usage))
 	step("more usage", events(moreUsage))
 	step("last ends", events(lastEnd))

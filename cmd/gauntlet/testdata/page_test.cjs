@@ -657,6 +657,22 @@ test("a stopped run counts neither what it cut nor what never started as finishe
   }
 });
 
+test("a control that goes away hands its focus on", async () => {
+  const page = new Page();
+  await page.send("start");
+  page.$("liveFinishBtn").focus();
+  await page.send("finishing");
+  assert.equal(page.document.activeElement.getAttribute("id"), "liveStopBtn");
+  await page.send("finish");
+  assert.equal(page.document.activeElement.getAttribute("id"), "liveBackBtn");
+
+  await page.send("start");
+  page.$("liveControls").open = true;
+  page.$("controlTabs").children[0].focus();
+  await page.send("finish");
+  assert.equal(page.document.activeElement.getAttribute("id"), "liveBackBtn");
+});
+
 test("a run with no workers says so in place of an empty list", async () => {
   const page = new Page();
   await page.send("start");
