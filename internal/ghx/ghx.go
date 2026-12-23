@@ -70,8 +70,8 @@ func ParseRemote(raw string) (repo, host string, err error) {
 		}
 		host, repo = u.Hostname(), strings.TrimPrefix(u.Path, "/")
 	}
-	// A trailing slash is a legal spelling of the same remote -- it is what a
-	// browser address bar copies -- and it reaches remote.<name>.url exactly
+	// A trailing slash is a legal spelling of the same remote (it is what a
+	// browser address bar copies), and it reaches remote.<name>.url exactly
 	// as it was typed, since RemoteURL deliberately reports the raw value.
 	// Cut it before .git so both orders parse: left in place it makes an
 	// empty last path segment, the OWNER/REPO shape check counts two slashes,

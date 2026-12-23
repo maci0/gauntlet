@@ -12,7 +12,7 @@ import (
 // The two branch listings answer different questions and must not be swapped.
 // Branches is a merge-target list, so it hides both of the tool's own
 // namespaces. LaneBranches is the opposite: it names the lane branches a merge
-// refused to land, because those commits exist nowhere else -- the journal
+// refused to land, because those commits exist nowhere else: the journal
 // records the branch name and nothing about what is on it. Listing the wrong
 // set here either hides work the operator has to recover by hand or sends
 // somebody to bundle up a stack the remote already holds.

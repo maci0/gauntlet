@@ -1106,7 +1106,7 @@ tidy: ## fail unless go.mod and go.sum are exactly what go mod tidy writes
 # the release, so only the goX.Y.Z prefix is compared. The pin is `:=`, so an
 # ambient `GO_VERSION` cannot move it, while an explicit
 # `make dist GO_VERSION=x.y.z` on the command line still wins over the file
-# assignment -- which is how a maintainer ships a deliberate toolchain bump
+# assignment, which is how a maintainer ships a deliberate toolchain bump
 # without editing this file first.
 .PHONY: toolchain
 toolchain:

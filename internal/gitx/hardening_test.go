@@ -540,8 +540,8 @@ func TestWorktreeDirSlugItsLeaf(t *testing.T) {
 }
 
 // Signing is the one program a reviewed config reaches without an attribute
-// file, so a repo carrying both halves of it -- a gpg.program and the toggle
-// that makes git run it -- got arbitrary code execution on the first commit a
+// file, so a repo carrying both halves of it (a gpg.program and the toggle
+// that makes git run it) got arbitrary code execution on the first commit a
 // review made. Drive the real commit path: the planted program writes a file,
 // and the assertion is that the file is never there.
 func TestPlantedSigningProgramDoesNotRunOnCommit(t *testing.T) {

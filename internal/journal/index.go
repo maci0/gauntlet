@@ -166,8 +166,8 @@ func holdsStream(path string) bool {
 // tree that ships one as a symlink must not decide where the record goes. The
 // root itself is a different question, and it is the only one this call asks.
 //
-// A tree restored under a path whose ancestor is a link -- /var on macOS, the
-// system temporary directory, a home directory that is itself a link -- holds
+// A tree restored under a path whose ancestor is a link (/var on macOS, the
+// system temporary directory, a home directory that is itself a link) holds
 // its journals already, and reading them works, because no reader walks that
 // chain. Re-walking it here made the derived index the one thing a restore
 // could not rebuild: the listing then exited nonzero and reported a

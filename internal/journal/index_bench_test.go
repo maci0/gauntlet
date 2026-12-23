@@ -39,8 +39,8 @@ func seedIndex(b *testing.B, rows int) string {
 // appendIndex under withIndexLock (index.go), the only caller shape a
 // finished run takes, so the timed call is that wrapper. Timing the
 // unlocked helper this benchmark names measured the scan, write and sync
-// alone and read a lock regression -- the lock file open, the flock, the
-// home check -- as no change, while a figure naming what a finished run
+// alone and read a lock regression (the lock file open, the flock, the
+// home check) as no change, while a figure naming what a finished run
 // pays passed the cheaper path as its price. The row is removed
 // between iterations. Left in place, the file would grow with b.N and a
 // faster machine, running more iterations, would time a different scan than

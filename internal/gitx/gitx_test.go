@@ -895,7 +895,7 @@ func processAlive(pid int) bool {
 // keep the test quick also loses a race the test is not about. On macOS the
 // first exec of a freshly written hook script pays a one-time security check,
 // and under a loaded suite a one-second deadline landed before the hook had
-// backgrounded anything -- no grandchild, no pid file, and a failure that
+// backgrounded anything: no grandchild, no pid file, and a failure that
 // reads as the hook never running.
 func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 	r := newRepo(t)

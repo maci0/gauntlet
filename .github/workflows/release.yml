@@ -344,7 +344,7 @@ jobs:
             # same call, so a failure mid-upload (a dropped platform binary, a
             # truncated sbom.json) leaves a public release `releases/latest`,
             # the updater, and the README install all resolve, missing the
-            # very files they verify against -- and the immutability refusal
+            # very files they verify against, and the immutability refusal
             # above then forbids repairing it. The draft create makes the
             # release exist without making it visible; the upload fills it
             # (with --clobber, like the draft-repair branch, so a retried
