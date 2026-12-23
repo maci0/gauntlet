@@ -38,6 +38,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.68.0
+
 ### Added
 
 - `--max-fixes N` sets how many issues one review may fix (default 10), and `--max-fix-lines N` sets how many lines one fix may change in a file (default 300). `0` removes either limit. Both are also in the web builder and saved presets, and conflict with `--yolo`.
