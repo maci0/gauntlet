@@ -725,7 +725,7 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 // It is how a conflict gets somewhere private to be resolved: the conflicted
 // state lives in a scratch checkout, never in the tree the user is working in.
 func (w *Worktree) SquashIn(ctx context.Context, branch string) ([]string, error) {
-	return w.mergeIn(ctx, branch, "--squash")
+	return w.mergeIn(ctx, branch, "--ff", "--squash")
 }
 
 // MergeIn starts a true merge of ref into this checkout without committing

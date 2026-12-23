@@ -223,7 +223,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	// else, and a caller that forgot Invalidate would attribute the merged
 	// review's lines to whichever review sampled next.
 	r.Invalidate()
-	out, err := r.run(ctx, gitSlow, "merge", "--squash", "--no-verify", "--", branch)
+	out, err := r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--", branch)
 	if err != nil {
 		// A conflicted merge narrates on stdout and leaves unmerged entries in
 		// the index; other failures explain on stderr and leave the index

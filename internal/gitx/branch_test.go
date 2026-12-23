@@ -60,6 +60,33 @@ func TestMergeTwiceIsIdempotent(t *testing.T) {
 	}
 }
 
+// Git refuses --squash beside --no-ff, which two settings can ask for.
+func TestSquashUnderAConfiguredMergeCommit(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "merge.ff", "false")
+	gitIn(t, r.Dir, "config", "branch.main.mergeoptions", "--no-ff")
+	gitIn(t, r.Dir, "switch", "-qc", "review")
+	put(t, "x\n", r.Dir, "new.txt")
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "work")
+	gitIn(t, r.Dir, "switch", "-q", "main")
+	base, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := r.AddWorktree(ctx, "lane-0", "run-l1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conflicts, err := wt.SquashIn(ctx, "review"); err != nil || len(conflicts) > 0 {
+		t.Errorf("SquashIn = %q, %v", conflicts, err)
+	}
+	if got := r.Merge(ctx, "review", "test: land"); !got.Merged {
+		t.Errorf("Merge = %+v", got)
+	}
+}
+
 func TestMergeConflictDetailNamesTheConflict(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
