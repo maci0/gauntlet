@@ -240,10 +240,6 @@ func (s *webRunState) stateEvent(now time.Time) []byte {
 func (s *webRunState) snapshot() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var lastCode any
-	if s.lastCode != nil {
-		lastCode = *s.lastCode
-	}
 	// argv is a list in every run state; null before the first launch would
 	// make a typed client handle two shapes for one field.
 	return map[string]any{
@@ -252,7 +248,7 @@ func (s *webRunState) snapshot() map[string]any {
 		"paused":    s.isPaused(),
 		"argv":      nonNil(s.argv),
 		"runId":     s.runID,
-		"lastCode":  lastCode,
+		"lastCode":  s.lastCode,
 	}
 }
 
