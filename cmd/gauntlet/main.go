@@ -827,8 +827,8 @@ func run(argv []string) (code int) {
 		// wait on an agent for all of --suggest-timeout, and would date
 		// these lines before the ones above them.
 		if resumed {
-			rep.Logf(time.Time{}, "Reloaded into gauntlet %s (run %s, reload #%d, %d loops carried over)",
-				version, runID, prior.Reloads, prior.Loops())
+			rep.Logf(time.Time{}, "Reloaded into gauntlet %s (run %s, reload #%d, %s carried over)",
+				version, runID, prior.Reloads, humanize.Plural(prior.Loops(), "loop", "loops"))
 		}
 		rep.Logf(time.Time{}, "gauntlet %s, run %s, agents: %s", version, runID, strings.Join(agent.Labels(agents), ", "))
 		if autoDetected {

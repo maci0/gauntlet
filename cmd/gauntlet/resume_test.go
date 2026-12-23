@@ -693,8 +693,9 @@ func TestReloadCountsSpendOutsideTheResults(t *testing.T) {
 			}
 			t.Setenv("GAUNTLET_STATE", path)
 
-			if code := run(append(f.argv(), "--dirs", other, "--token-budget", "1000")); code != exitOK {
-				t.Fatalf("the run exited %d", code)
+			code, out, errOut := runUnattended(t, append(f.argv(), "--dirs", other, "--token-budget", "1000"))
+			if code != exitOK || !strings.Contains(out, "reload #0, 1 loop carried over") {
+				t.Fatalf("the run exited %d\n%s%s", code, out, errOut)
 			}
 			launched, err := os.ReadFile(f.log)
 			if err != nil && !os.IsNotExist(err) {
