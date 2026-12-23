@@ -187,8 +187,19 @@ func (r *Runner) cleanupConflictWorktree(ctx context.Context, wt *gitx.Worktree,
 }
 
 func (r *Runner) resolveAndVerifyConflict(ctx context.Context, review string, paths []string, wt *gitx.Worktree, note func(string, ...any), loopNo, laneIdx int) error {
-	if len(paths) > 0 && !r.runConflictAgent(ctx, review, paths, wt, note, loopNo, laneIdx) {
-		return errConflictUnresolved
+	if len(paths) > 0 {
+		if !r.runConflictAgent(ctx, review, paths, wt, note, loopNo, laneIdx) {
+			return errConflictUnresolved
+		}
+		// A commit of the agent's own leaves nothing to scan or commit here,
+		// which reads as a resolution that kept only the target's side.
+		tip, err := r.repo.SubRepo(wt.Dir).Tip(ctx, "HEAD")
+		if err != nil {
+			return fmt.Errorf("cannot verify the %s conflict resolution: %w", review, err)
+		}
+		if tip != wt.Base() {
+			return fmt.Errorf("the %s conflict step committed its own resolution, leaving the branch for a human", review)
+		}
 	}
 	scope, err := commitScope(ctx, wt, paths)
 	if err != nil {

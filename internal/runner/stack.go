@@ -451,13 +451,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	wt *gitx.Worktree, res *Result, parent, parentTip string, layer int, launchBefore string, probe *stackProbe) (string, string, bool) {
 	review := q.review
 
-	changes, chErr := treeChanges(context.WithoutCancel(ctx), r.repo, wt.Dir)
-	if chErr != nil {
-		r.log("Cannot read the status of the %s layer worktree, so the commit subject falls back to a generic one: %v",
-			review, chErr)
-	}
-	title := commitSubject(res.Subject, changes)
-	changed, err := wt.CommitAll(context.WithoutCancel(ctx), title)
+	title, changed, err := r.commitReview(context.WithoutCancel(ctx), wt, *res)
 	if err != nil {
 		r.failStackLayer(ctx, res, loopNo, q, branch, parent, err)
 		return "", "", r.discardEmptyStackLayer(ctx, wt, review) == nil

@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -77,6 +78,65 @@ func treeChanges(ctx context.Context, repo *gitx.Repo, dir string) (gitx.Changes
 		return repo.SubRepo(dir).Status(ctx, nil)
 	}
 	return gitx.Open(dir).Status(ctx, nil)
+}
+
+// commitReview records what a review left in its own checkout as one commit on
+// the checkout's base, and returns the commit's subject. changed is false when
+// the review left nothing.
+func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result) (subject string, changed bool, err error) {
+	if err := r.uncommit(ctx, wt); err != nil {
+		return "", false, err
+	}
+	changes, err := treeChanges(ctx, r.repo, wt.Dir)
+	if err != nil {
+		r.log("Cannot read the status of the %s worktree, so the commit subject falls back to a generic one: %v",
+			res.Review, err)
+	}
+	subject = commitSubject(res.Subject, changes)
+	changed, err = wt.CommitAll(ctx, subject)
+	return subject, changed, err
+}
+
+// uncommit turns commits the agent made in wt back into staged edits on wt's
+// base. An agent is told to run no git command; the work of one that commits
+// anyway would read as no change and be dropped, or publish the agent's own
+// commit messages.
+func (r *Runner) uncommit(ctx context.Context, wt *gitx.Worktree) error {
+	sub, branch, base := r.repo.SubRepo(wt.Dir), wt.Branch, wt.Base()
+	tip, err := sub.Tip(ctx, "HEAD")
+	if err != nil {
+		return fmt.Errorf("cannot read the worktree's HEAD: %w", err)
+	}
+	if tip == base {
+		return nil
+	}
+	// The rest of the edits join the agent's commits, so one commit names all of it.
+	if _, err := wt.CommitAll(ctx, "chore: update files"); err != nil {
+		return err
+	}
+	if tip, err = sub.Tip(ctx, "HEAD"); err != nil {
+		return fmt.Errorf("cannot read the worktree's HEAD: %w", err)
+	}
+	// Advance and StartBranch bring the checkout back to its own branch, which
+	// the agent may have left for another one.
+	err = wt.Advance(ctx, base)
+	if err == nil {
+		err = r.repo.DeleteBranch(ctx, branch)
+	}
+	if err == nil {
+		err = wt.StartBranch(ctx, branch, base)
+	}
+	var conflicts []string
+	if err == nil {
+		conflicts, err = wt.SquashIn(ctx, tip)
+	}
+	if err == nil && len(conflicts) > 0 {
+		err = fmt.Errorf("conflicts in %s", safePathList(conflicts, pathListLimit))
+	}
+	if err != nil {
+		return fmt.Errorf("cannot take over the commits the agent made, which end at %s: %w", tip, err)
+	}
+	return nil
 }
 
 func subjectFromChanges(ch gitx.Changes) string {

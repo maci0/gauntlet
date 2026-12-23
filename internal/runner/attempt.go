@@ -116,13 +116,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		return res
 	}
 
-	changes, chErr := treeChanges(cleanCtx, r.repo, wt.Dir)
-	if chErr != nil {
-		r.log("Cannot read the status of the %s worktree, so the commit subject falls back to a generic one: %v",
-			review, chErr)
-	}
-	msg := commitSubject(res.Subject, changes)
-	changed, err := wt.CommitAll(cleanCtx, msg)
+	msg, changed, err := r.commitReview(cleanCtx, wt, res)
 	if err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot commit %s worktree: %v", review, err)
 		res.Status = StatusFail
