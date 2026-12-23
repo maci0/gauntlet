@@ -364,6 +364,12 @@ Rules the runner enforces:
    on top of the review's base are certain to be its work, so if HEAD or the
    review's branch has other commits, none of it lands or is published: it
    stays on a branch under `gauntlet/` for a human, and the review fails.
+   The same holds for a review with a path git cannot add: the rest of its
+   work is on that branch. What an agent did to the checkout's own git files is
+   undone once it ends (`Worktree.Repair`, `internal/gitx/worktree.go`): a
+   `.git` it removed or replaced, a lock, an unfinished rebase. Until then
+   `GIT_CEILING_DIRECTORIES` keeps git, the agent's and the runner's, from
+   finding the user's repository around a checkout without one.
 4. **Merges are serialized** in completion order. By default they land in
    the launch checkout, and only while it is on the branch the run started on
    (`strayed`, `internal/runner/loop.go`): a squash onto another branch would

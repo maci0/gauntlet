@@ -43,6 +43,9 @@ type Worktree struct {
 	base   string // the commit the checkout was cut from
 	repo   *Repo
 	sub    *Repo
+	link   []byte // what git wrote in the checkout's .git file
+	gitDir string // the directory it names
+	dirty  bool   // cleanAt failed, so another review's edits may be there
 }
 
 // newWorktree builds the handle and the repository that drives the checkout.
@@ -53,8 +56,59 @@ func newWorktree(r *Repo, dir, branch, base string) *Worktree {
 	w := &Worktree{Dir: dir, Branch: branch, base: base, repo: r}
 	if dir != "" {
 		w.sub = r.subRepo(dir)
+		w.readLink()
 	}
 	return w
+}
+
+// readLink records the .git file, for Repair, while git alone has written it.
+func (w *Worktree) readLink() {
+	w.gitDir = gitDirOf(w.Dir)
+	w.link, _ = os.ReadFile(filepath.Join(w.Dir, ".git"))
+}
+
+// Repair puts back what git keeps for the checkout, once the agent that worked
+// in it has ended: the .git file it removed or replaced, and what a killed git
+// or an unfinished rebase, cherry-pick or bisect of its own left, which would
+// refuse the commit and every branch after it.
+func (w *Worktree) Repair() error {
+	if w == nil || w.Dir == "" {
+		return nil
+	}
+	if gitDirOf(w.Dir) != w.gitDir {
+		if err := tightenCheckout(w.Dir); err != nil {
+			return err
+		}
+		link := filepath.Join(w.Dir, ".git")
+		if err := removeTree(link); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(link, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(w.link)
+		if err = errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(w.gitDir)
+	for _, e := range entries {
+		if leftOpen(e.Name()) {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(w.gitDir, e.Name())))
+		}
+	}
+	return err
+}
+
+// leftOpen reports whether name, in a worktree's git directory, is a lock or
+// the state of an operation the runner never starts. A merge is one it does.
+func leftOpen(name string) bool {
+	switch name {
+	case "rebase-merge", "rebase-apply", "sequencer", "CHERRY_PICK_HEAD", "REVERT_HEAD":
+		return true
+	}
+	return strings.HasSuffix(name, ".lock") || strings.HasPrefix(name, "BISECT_")
 }
 
 // subRepo is the handle that runs git inside the checkout. It is nil once the
@@ -373,7 +427,11 @@ func (r *Repo) AdoptStackWorktree(ctx context.Context, tag string) (*Worktree, e
 	if !worktreeListed(string(out), dir) {
 		return nil, fmt.Errorf("stack worktree %s is not registered", dir)
 	}
-	return newWorktree(r, dir, "", ""), nil
+	w := newWorktree(r, dir, "", "")
+	if at, err := r.place(); err != nil || RealPath(filepath.Dir(w.gitDir)) != RealPath(filepath.Join(at.commonDir, "worktrees")) {
+		return nil, errors.Join(fmt.Errorf("stack worktree %s has lost its .git file", dir), err)
+	}
+	return w, nil
 }
 
 // worktreeListed reports whether porcelain names dir. Git prints the path
@@ -441,12 +499,40 @@ func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
 	_, removeErr := r.run(ctx, gitNormal, "worktree", "remove", "--force", "--force", dir)
 	_, statErr := os.Stat(dir)
 	if removeErr != nil || !errors.Is(statErr, fs.ErrNotExist) {
-		if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
+		if err := removeTree(dir); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove worktree dir: %w", err)
 		}
 		_, _ = r.run(ctx, gitNormal, "worktree", "prune")
 	}
 	return nil
+}
+
+// removeTree is os.RemoveAll for what an agent wrote.
+func removeTree(dir string) error {
+	err := os.RemoveAll(dir)
+	if errors.Is(err, fs.ErrPermission) {
+		openDirs(dir)
+		err = os.RemoveAll(dir)
+	}
+	return err
+}
+
+// openDirs makes every directory in dir writable to its owner, best effort.
+// An agent can leave some that are not, as a Go module cache is, and nothing
+// can be deleted from those.
+func openDirs(dir string) {
+	_ = os.Chmod(dir, ownerOnly)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	_ = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			_ = root.Chmod(name, ownerOnly)
+		}
+		return nil
+	})
 }
 
 // registered reports whether git can have a worktree at dir on record. It files
@@ -626,6 +712,11 @@ func (w *Worktree) StartBranch(ctx context.Context, branch, base string) error {
 	if !commitIshUsable(base) {
 		return errOptionRefused(base)
 	}
+	if w.dirty {
+		if err := w.cleanAt(ctx, "", base); err != nil {
+			return err
+		}
+	}
 	sub := w.subRepo()
 	if _, err := sub.run(ctx, gitNormal, "switch", "--quiet", "-c", branch, base, "--"); err != nil {
 		tip, tipErr := w.repo.Tip(ctx, "refs/heads/"+branch)
@@ -642,6 +733,35 @@ func (w *Worktree) StartBranch(ctx context.Context, branch, base string) error {
 		}
 	}
 	w.Branch, w.base = branch, base
+	return nil
+}
+
+// KeepOn puts the checkout on branch, made at HEAD unless it is there already,
+// and leaves the index and the files as they are: a merge an agent left open
+// would have git refuse a switch.
+func (w *Worktree) KeepOn(ctx context.Context, branch string) error {
+	if w == nil || w.repo == nil || w.Dir == "" {
+		return errors.New("nil worktree")
+	}
+	w.repo.wtMu.Lock()
+	defer w.repo.wtMu.Unlock()
+	if err := w.repo.ValidateBranchName(ctx, branch); err != nil {
+		return err
+	}
+	sub := w.subRepo()
+	tip, err := sub.Tip(ctx, "HEAD")
+	if err != nil {
+		return err
+	}
+	if _, err := sub.run(ctx, gitNormal, "branch", "--no-track", "--", branch, tip); err != nil {
+		if there, tipErr := sub.Tip(ctx, "refs/heads/"+branch); tipErr != nil || there != tip {
+			return fmt.Errorf("git branch %s: %w", branch, err)
+		}
+	}
+	if _, err := sub.run(ctx, gitNormal, "symbolic-ref", "HEAD", "refs/heads/"+branch); err != nil {
+		return fmt.Errorf("git symbolic-ref: %w", err)
+	}
+	w.Branch, w.base = branch, tip
 	return nil
 }
 
@@ -664,7 +784,9 @@ func (w *Worktree) DiscardCurrent(ctx context.Context) error {
 }
 
 // CommitAll stages everything in the worktree and commits it. It reports
-// whether there was anything to commit.
+// whether there was anything to commit. Both a commit and an error is a commit
+// without the paths git could not add: one unreadable file, or a repository
+// without a commit, must not cost the rest of a review.
 //
 // Calling it again with nothing new staged commits nothing and reports false,
 // so a retry of the finish step cannot split one review across two commits.
@@ -678,24 +800,30 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 		return false, errors.New("nil worktree")
 	}
 	sub := w.subRepo()
-	if err := sub.stageAll(ctx); err != nil {
+	addErr := sub.stageAll(ctx)
+	if addErr != nil && !exitsWith(sub.stageAll(ctx, "--ignore-errors"), 1) {
+		return false, addErr
+	}
+	// The commit has one parent, whatever merge the agent left open.
+	if err := os.Remove(filepath.Join(w.gitDir, "MERGE_HEAD")); err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
 	if clean, err := sub.nothingStaged(ctx); err != nil || clean {
-		return false, err
+		return false, errors.Join(addErr, err)
 	}
 	err := sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
 		"-c", "core.logAllRefUpdates=true")
-	return err == nil, err
+	return err == nil, errors.Join(addErr, err)
 }
 
 // stageAll stages the whole checkout, with what lies beyond the patterns of a
 // sparse one: git leaves that out otherwise, and fails over a new file there.
-func (r *Repo) stageAll(ctx context.Context) error {
-	_, err := r.run(ctx, gitNormal, "add", "-A", "--sparse")
+func (r *Repo) stageAll(ctx context.Context, extra ...string) error {
+	args := append([]string{"add", "-A"}, extra...)
+	_, err := r.run(ctx, gitNormal, append(args, "--sparse")...)
 	if exitsWith(err, 129) {
 		// Git before 2.34 has no such option.
-		_, err = r.run(ctx, gitNormal, "add", "-A")
+		_, err = r.run(ctx, gitNormal, args...)
 	}
 	if err != nil {
 		return fmt.Errorf("git add: %w", err)
@@ -976,20 +1104,54 @@ func (w *Worktree) ResetToBase(ctx context.Context) error {
 	if w == nil || w.repo == nil || w.Dir == "" {
 		return nil
 	}
+	w.repo.wtMu.Lock()
+	defer w.repo.wtMu.Unlock()
 	return w.cleanAt(ctx, w.Branch, w.base)
 }
 
 // cleanAt puts the checkout on branch at commit, detached there for "", without
-// uncommitted changes or untracked files.
+// uncommitted changes or untracked files. One that an agent deleted is cut
+// again. Callers hold wtMu.
 func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
-	sub := w.subRepo()
-	if err := sub.forceCheckout(ctx, branch, commit); err != nil {
+	w.dirty = true
+	err := w.subRepo().cleanHere(ctx, branch, commit)
+	if err != nil {
+		if _, statErr := os.Lstat(w.Dir); !os.IsNotExist(statErr) {
+			openDirs(w.Dir)
+		} else if cutErr := w.cutAgain(ctx, commit); cutErr != nil {
+			return errors.Join(err, cutErr)
+		}
+		err = w.subRepo().cleanHere(ctx, branch, commit)
+	}
+	w.dirty = err != nil
+	return err
+}
+
+func (w *Worktree) cutAgain(ctx context.Context, commit string) error {
+	if err := w.repo.ensureWorktreeRoot(); err != nil {
 		return err
 	}
-	if _, err := sub.run(ctx, gitNormal, "clean", "-ffd"); err != nil {
-		return fmt.Errorf("git clean: %w", err)
+	if _, err := w.repo.addWorktreeCheckout(ctx, w.Dir, "", commit); err != nil {
+		return err
 	}
+	w.readLink()
 	return nil
+}
+
+func (r *Repo) cleanHere(ctx context.Context, branch, commit string) error {
+	if err := r.forceCheckout(ctx, branch, commit); err != nil {
+		return err
+	}
+	for {
+		out, err := r.run(ctx, gitNormal, "clean", "-ffd")
+		if err != nil {
+			return fmt.Errorf("git clean: %w", err)
+		}
+		// What an ignore file of the review's own hid shows once that is gone.
+		if !bytes.Contains(out, []byte(".gitignore")) {
+			return nil
+		}
+	}
 }
 
 // forceCheckout puts branch at commit and checks it out, or detaches there for

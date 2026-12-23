@@ -143,6 +143,9 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 	cmd := exec.CommandContext(ctx, g, args...)
 	if r != nil {
 		cmd.Dir = r.Dir
+		if r.ceiling != "" {
+			extraEnv = append(slices.Clone(extraEnv), "GIT_CEILING_DIRECTORIES="+r.ceiling)
+		}
 	}
 	cmd.Stdin = stdin
 	// core.sshCommand is executed for every ssh fetch, ls-remote, and push,
@@ -193,9 +196,6 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 	return out.Bytes(), err
 }
 
-// gitOutputMax bounds stdout and stderr of one git command. Listings and
-// short answers live far below this; a hostile tree or a runaway hook must
-// not fill RAM. A var so tests can shrink it; production always sees this.
 // oneLine joins the lines git explains itself on, for an error that is logged
 // as one line. A line that ends in a colon introduces the next.
 func oneLine(s string) string {
@@ -206,6 +206,9 @@ func oneLine(s string) string {
 	return strings.ReplaceAll(strings.Join(lines, "; "), ":; ", ": ")
 }
 
+// gitOutputMax bounds stdout and stderr of one git command. Listings and
+// short answers live far below this; a hostile tree or a runaway hook must
+// not fill RAM. A var so tests can shrink it; production always sees this.
 // Concurrent git calls read it, so tests write it through setGitOutputMax:
 // a plain write racing a lane's read is a data race.
 var gitOutputMax atomic.Int64
