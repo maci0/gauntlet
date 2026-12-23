@@ -138,9 +138,9 @@ func TestProbeJournalHoldsItsLockUntilReleased(t *testing.T) {
 	record(t, "20260825T090000Z-0001", base)
 	path := journalPath("20260825T090000Z-0001")
 
-	h, err := probeJournal(path)
-	if err != nil || !h.idle {
-		t.Fatalf("probeJournal = idle=%v err=%v, want an idle hold", h.idle, err)
+	h, idle, err := probeJournal(path)
+	if err != nil || !idle || h == nil {
+		t.Fatalf("probeJournal = %v, idle=%v err=%v, want an idle hold", h, idle, err)
 	}
 	other, _, err := safefile.OpenRead(path)
 	if err != nil {
@@ -153,7 +153,7 @@ func TestProbeJournalHoldsItsLockUntilReleased(t *testing.T) {
 	if err := other.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.close(); err != nil {
+	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
 	again, _, err := safefile.OpenRead(path)

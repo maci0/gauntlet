@@ -105,18 +105,18 @@ func lockIndex(fd int, wait time.Duration, now func() time.Time, sleep func(time
 // It is a shared lock, because two handles on one stream are two writers of the
 // same run, not two runs: a hot reload's successor appends to the journal its
 // predecessor closed. Prune asks the other half of the question with
-// journalIdle, which needs an exclusive lock, so one writer never blocks
+// probeJournal, which needs an exclusive lock, so one writer never blocks
 // another and a prune still sees every one of them.
 //
-// A filesystem that does not implement flock takes no lock. Prune then moves
-// whatever the keep window names, which is what it did before the lock existed,
-// so the journal is never lost to a lock this kernel cannot hold.
+// A filesystem that does not implement flock takes no lock, and the journal is
+// written all the same. No prune runs there: it needs the index lock, which
+// that filesystem refuses too.
 func lockWriter(f *os.File) {
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 }
 
 // openStreams is the journal files this process has open for writing, and
-// journalIdle consults it because the kernel cannot be asked the question
+// probeJournal consults it because the kernel cannot be asked the question
 // portably. The writer's shared lock is per open file description on Linux, so
 // the probe's separate descriptor conflicts with it and the run reads as busy;
 // on macOS a lock belongs to the process, so the probe converts this process's

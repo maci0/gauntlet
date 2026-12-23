@@ -36,124 +36,123 @@ func quarantinePath(runID string) string {
 	return filepath.Join(prunedDir(), shardFromRunID(runID), runID+".jsonl")
 }
 
-// journalPath is where a run's journal lives while it is in the listing.
-//
-// A run id names the shard it is filed under, but Open falls back to the run's
-// own start date for an id that names none, so the derived path is not where
-// such a run sits. The tree is asked instead, and the derived path is what a
-// run that is not written yet gets.
-func journalPath(runID string) string {
-	if p, ok, err := locateRun(runID); err == nil && ok {
-		return p
-	}
-	return filepath.Join(runsDir(), shardFromRunID(runID), runID+".jsonl")
+// quarantiner moves a batch of runs from runs/ into pruned/. It collects the
+// directories the moves change, so sync records each one once.
+type quarantiner struct {
+	made    map[string]bool // shards of pruned/ created or found by this batch
+	arrived map[string]bool // directories that gained a journal
+	left    map[string]bool // directories that lost one
 }
 
-// quarantine moves one pruned journal out of the listing and into pruned/.
+func newQuarantiner() *quarantiner {
+	return &quarantiner{made: map[string]bool{}, arrived: map[string]bool{}, left: map[string]bool{}}
+}
+
+// sync records the arrivals before the departures, so no crash can keep a
+// removal whose journal never arrived.
+func (q *quarantiner) sync() error {
+	return errors.Join(syncDirs(q.arrived), syncDirs(q.left))
+}
+
+// moveRun moves the first of one run's copies into pruned/ and unlinks the
+// others, which are the same run by the one-entry-per-id rule.
 //
-// A link plus an unlink of the source, not a copy: it is the same
-// filesystem, the listing loses the run at once the second step lands, and
-// a crash leaves the journal under one name or both rather than half of
-// it. Both directories are synced, since neither the removal nor the
-// arrival is recorded anywhere else.
-//
-// The move is refused when the destination already holds this run's
-// journal: replacing it would make the copy that just arrived the one the
-// quarantine kept -- possibly the shorter one, possibly a
-// stray filed where the id does not name, while a live journal is appended
-// to under the stated id. Prune already moves the run's listed copy first
-// (allJournals dedupes by id); a second copy that arrives at this path is
-// the same run by the id-is-the-key rule, so dropping it loses no run.
-//
-// Only a regular file there earns that duplicate drop, though. A symlink,
-// a FIFO, or a directory planted at the destination is not this run's
-// journal, and dropping the listed copy into it would lose the run while
-// the planted node stays: the quarantine would hold a link to somewhere
-// else and the listing would have lost its only real copy. Anything but a
-// regular file is refused and the source stays.
-//
-// The check and the move are one atomic step, not Lstat then Rename: a
-// copy planted at dst between the two would be silently replaced by
-// Rename, which does not refuse an existing destination. Link refuses
-// EEXIST instead, so the loser falls through to the duplicate handling
-// (or the non-regular refusal) with the held copy intact. Link + unlink
-// of the source is the same one-inode move Rename made, synced the same
-// way; the unlink follows the link, so a crash leaves the journal under
-// both names or only the destination, never nowhere.
-// syncDirs syncs every directory in dirs in sorted order. When collect is nil
-// it stops at the first error; otherwise it passes each error to collect.
-func syncDirs(dirs map[string]struct{}, collect func(error)) error {
-	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
-		if err := safefile.SyncDir(dir); err != nil {
-			if collect == nil {
-				return err
-			}
-			collect(err)
+// Every copy is held under an exclusive lock from its probe to the last
+// unlink, and one open copy keeps the whole run: its writer would otherwise
+// append to a journal filed under pruned/, or to an unlinked one. The locks
+// are released before the next run is probed, so a prune holds a few
+// descriptors however many runs it moves.
+func (q *quarantiner) moveRun(copies []namedJournal) (moved bool, err error) {
+	var held []*os.File
+	defer func() {
+		for _, f := range held {
+			err = errors.Join(err, f.Close())
+		}
+	}()
+	for _, c := range copies {
+		f, idle, err := probeJournal(c.path)
+		if err != nil {
+			return false, fmt.Errorf("cannot tell whether %s is in use: %w", c.id, err)
+		}
+		if !idle {
+			return false, nil
+		}
+		if f != nil {
+			held = append(held, f)
 		}
 	}
-	return nil
+	// Asked again now that every probe has answered: on macOS a probe's lock
+	// replaces this process's own shared lock, so a stream opened here since
+	// its probe is known only by name.
+	for _, c := range copies {
+		if holdsStream(c.path) {
+			return false, nil
+		}
+	}
+	if err := q.move(copies[0].id, copies[0].path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil // already gone, which is what the move wanted
+		}
+		return false, err
+	}
+	for _, c := range copies[1:] {
+		switch rerr := os.Remove(c.path); {
+		case rerr == nil:
+			q.left[filepath.Dir(c.path)] = true
+		case !errors.Is(rerr, fs.ErrNotExist):
+			err = errors.Join(err, rerr)
+		}
+	}
+	return true, err
 }
 
-func quarantine(runID, path string) error {
-	dstDirs := make(map[string]struct{}, 1)
-	srcDirs := make(map[string]struct{}, 1)
-	if err := quarantineDeferred(runID, path, nil, dstDirs, srcDirs); err != nil {
-		return err
-	}
-	if err := syncDirs(dstDirs, nil); err != nil {
-		return err
-	}
-	return syncDirs(srcDirs, nil)
-}
-
-// quarantineDeferred moves one pruned journal into pruned/ without syncing
-// directories immediately, recording each modified destination and source
-// directory in syncDstDirs and syncSrcDirs so a batch caller (pruneLocked)
-// can sync each unique directory once after the loop. When createdDstDirs is
-// non-nil, destination directories already created during the batch skip
-// redundant MkdirAllPrivateDurable walks.
-func quarantineDeferred(runID, path string, createdDstDirs, syncDstDirs, syncSrcDirs map[string]struct{}) error {
+// move files one journal under pruned/ by a link and an unlink, so the listing
+// loses the run at once and a crash leaves the journal under one name or both,
+// never neither. Link refuses an existing destination, where Rename would
+// replace it.
+//
+// A regular file already at the destination is this run by the id-is-the-key
+// rule, so the arriving copy is dropped and the held one stays. Anything else
+// there (a symlink, a FIFO, a directory) is not this run's journal, and
+// dropping the listed copy for it would lose the run, so it is refused.
+func (q *quarantiner) move(runID, path string) error {
 	dst := quarantinePath(runID)
 	dstDir := filepath.Dir(dst)
-	if _, ok := createdDstDirs[dstDir]; !ok {
+	if !q.made[dstDir] {
 		if err := gauntlethome.MkdirAllPrivateDurable(dstDir); err != nil {
 			return err
 		}
-		if createdDstDirs != nil {
-			createdDstDirs[dstDir] = struct{}{}
-		}
+		q.made[dstDir] = true
 	}
-	dropDuplicate := func(fi fs.FileInfo) error {
+	switch err := os.Link(path, dst); {
+	case err == nil:
+		q.arrived[dstDir] = true
+	case errors.Is(err, fs.ErrExist):
+		fi, err := os.Lstat(dst)
+		if err != nil {
+			return err
+		}
 		if !fi.Mode().IsRegular() {
 			return fmt.Errorf("quarantine destination %s is not a regular file", dst)
 		}
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-		syncSrcDirs[filepath.Dir(path)] = struct{}{}
-		return nil
-	}
-	if fi, err := os.Lstat(dst); err == nil {
-		return dropDuplicate(fi)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.Link(path, dst); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			// Planted between the check and the link: judge it by the
-			// same rule the check above applied.
-			if fi, lerr := os.Lstat(dst); lerr == nil {
-				return dropDuplicate(fi)
-			}
-		}
+	default:
 		return err
 	}
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	syncDstDirs[dstDir] = struct{}{}
-	syncSrcDirs[filepath.Dir(path)] = struct{}{}
+	q.left[filepath.Dir(path)] = true
 	return nil
+}
+
+// syncDirs syncs every directory in dirs, in sorted order so two runs over the
+// same tree report the same errors.
+func syncDirs(dirs map[string]bool) error {
+	var errs []error
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+		errs = append(errs, safefile.SyncDir(dir))
+	}
+	return errors.Join(errs...)
 }
 
 // groupByID groups journals by run id in walk order.
@@ -201,12 +200,6 @@ func trimQuarantine(keep int) (int, error) {
 	if keep < 0 {
 		keep = 0 // a negative keep covers nothing: evict all, never slice held[keep:]
 	}
-	// One walk serves the listing and the duplicate grouping alike:
-	// listQuarantined then copiesByID re-read the whole pruned/ tree
-	// (every shard's ReadDir plus a stat per entry) a second time to
-	// recover copies the listing had already dropped. sortNewestFirst
-	// dedupes in place over its own backing, so all still holds every
-	// copy for the grouping below.
 	all, err := walkJournals(prunedDir())
 	if err != nil {
 		return 0, err
@@ -215,42 +208,33 @@ func trimQuarantine(keep int) (int, error) {
 	if len(held) <= keep {
 		return 0, nil
 	}
-	// Every copy of an evicted run goes: held dedupes by id, so
-	// unlinking only the listed copy would leave its duplicates behind,
-	// past every keep, and the next trim would count the run as held again.
+	// held has one entry per run; every copy of an evicted run goes, or the
+	// next trim would count the run as held again.
 	byID := groupByID(all)
-	touched := make(map[string]struct{}, 4)
+	left := map[string]bool{}
 	evicted := 0
+	var errs []error
 	for _, q := range slices.Backward(held[keep:]) {
-		copies := byID[q.id]
-		if len(copies) == 0 {
-			copies = []namedJournal{q}
-		}
 		removed := false
-		for _, copy := range copies {
-			// A file already gone was destroyed by something else, and the
-			// caller warns about permanent loss, so it does not enter the
-			// count. It does enter touched's sync: an evicted run stays
-			// evicted only where the removal is recorded.
-			if err := os.Remove(copy.path); err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
-					continue
+		for _, c := range byID[q.id] {
+			// A file already gone was destroyed by something else, so it is
+			// not counted as this trim's loss. One that will not go is
+			// reported and passed over, so it cannot keep the bound from
+			// holding for every other run.
+			if err := os.Remove(c.path); err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					errs = append(errs, err)
 				}
-				return evicted, err
+				continue
 			}
 			removed = true
-			touched[filepath.Dir(copy.path)] = struct{}{}
+			left[filepath.Dir(c.path)] = true
 		}
 		if removed {
 			evicted++
 		}
 	}
-	// One sync per directory that lost a copy, after every unlink: syncing
-	// per file repeats the same directory sync for each run a shard held.
-	if err := syncDirs(touched, nil); err != nil {
-		return evicted, err
-	}
-	return evicted, removeEmptyDirs(touched, prunedDir())
+	return evicted, errors.Join(append(errs, syncDirs(left), removeEmptyDirs(left, prunedDir()))...)
 }
 
 // Quarantined reports the runs a prune has put aside and can still be
@@ -358,45 +342,32 @@ func Restore(runID string) error {
 				break
 			}
 		}
-		dst := journalPath(runID)
+		dst := filepath.Join(runsDir(), shardFromRunID(runID), runID+".jsonl")
 		if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
 			return err
 		}
 		if err := os.Rename(src, dst); err != nil {
 			return err
 		}
+		// The arrival is recorded before any other copy is unlinked.
 		if err := safefile.SyncDir(filepath.Dir(dst)); err != nil {
 			return err
 		}
-		if err := safefile.SyncDir(filepath.Dir(src)); err != nil {
-			return err
-		}
-		emptied := map[string]struct{}{filepath.Dir(src): {}}
-		syncDupDirs := map[string]struct{}{}
+		left := map[string]bool{filepath.Dir(src): true}
+		var errs []error
 		for _, c := range copies {
 			if c.path == src {
 				continue
 			}
-			if err := os.Remove(c.path); err != nil {
-				if !errors.Is(err, fs.ErrNotExist) {
-					return err
-				}
-				continue
+			if err := os.Remove(c.path); err == nil {
+				left[filepath.Dir(c.path)] = true
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
 			}
-			dir := filepath.Dir(c.path)
-			syncDupDirs[dir] = struct{}{}
-			emptied[dir] = struct{}{}
 		}
-		if err := syncDirs(syncDupDirs, nil); err != nil {
-			return err
-		}
-		// The move is what empties the shard it came out of, so the directory
-		// goes with it, the way the prune's own move does. Left behind, one
-		// empty directory per restore is the unbounded growth the quarantine
-		// bound exists to stop, and no later trim can remove it: trim removes
-		// only directories it emptied itself, and this shard held no file
-		// for it to unlink.
-		if err := removeEmptyDirs(emptied, prunedDir()); err != nil {
+		// The shards the copies left go with them when nothing else is in
+		// them: a trim removes only the directories it emptied itself.
+		if err := errors.Join(append(errs, syncDirs(left), removeEmptyDirs(left, prunedDir()))...); err != nil {
 			return err
 		}
 		// A row left over from before the prune would be reconstructed from
@@ -410,31 +381,24 @@ func Restore(runID string) error {
 	})
 }
 
-// removeEmptyDirs deletes the directories a set of removals emptied, and
-// syncs the parent of each one that goes, since a directory stays until its
-// parent records the removal. root is the tree whose own removal is the end of
-// the walk rather than something to sync the parent of: it is recreated on
-// demand, so syncing a parent that still holds it would sync a directory that
-// is no longer there.
-func removeEmptyDirs(touched map[string]struct{}, root string) error {
-	emptied, removedRoot := false, false
-	// Sorted so two runs of the same prune over the same tree remove dirs
-	// in the same order and report the same errors.
-	for _, dir := range slices.Sorted(maps.Keys(touched)) {
+// removeEmptyDirs deletes the directories a set of removals emptied, then syncs
+// root, whose entries they were: a directory stays until its parent records the
+// removal. root itself may be one of them, for a journal filed at the top of
+// the tree; it is recreated on demand, so nothing records its removal.
+func removeEmptyDirs(dirs map[string]bool, root string) error {
+	emptied := false
+	var errs []error
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
 		switch err := os.Remove(dir); {
 		case err == nil:
-			emptied = true
-			removedRoot = removedRoot || dir == root
-		case errors.Is(err, fs.ErrNotExist):
-		case errors.Is(err, syscall.ENOTEMPTY), errors.Is(err, syscall.EEXIST):
+			emptied = emptied || dir != root
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTEMPTY), errors.Is(err, syscall.EEXIST):
 		default:
-			return err
+			errs = append(errs, err)
 		}
 	}
-	if !emptied || removedRoot {
-		// The root is the tree the bound applies to, and it is recreated on
-		// demand, so there is no parent here whose sync records its removal.
-		return nil
+	if emptied {
+		errs = append(errs, safefile.SyncDir(root))
 	}
-	return safefile.SyncDir(root)
+	return errors.Join(errs...)
 }
