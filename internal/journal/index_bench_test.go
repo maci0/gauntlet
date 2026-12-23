@@ -134,7 +134,7 @@ func BenchmarkAppendIndexLocked(b *testing.B) {
 
 // indexIno is the file identity a rewrite changes and an append keeps:
 // WriteStreamAtomic renames a fresh temp over index.jsonl, so inode (and
-// device) differ after commitIndex while appendLinesLocked keeps both. The
+// device) differ after commitIndex while appendRowsLocked keeps both. The
 // append benchmarks pin their branch on it because row counts alone cannot:
 // a rewrite that dropped and re-added the timed row leaves one row, as an
 // append of a fresh id does.

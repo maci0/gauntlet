@@ -5,6 +5,7 @@ package journal
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -199,6 +200,22 @@ func TestRebuildNamesTheRunItCannotRead(t *testing.T) {
 	}
 }
 
+// With no row to add, a repair leaves a missing index missing.
+func TestRepairWithoutARowWritesNoIndex(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	lost := closedRun(t, time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC), "/a")
+	replaceWithDeadLink(t, journalPath(lost))
+	if err := os.Remove(indexPath()); err != nil {
+		t.Fatal(err)
+	}
+	if runs, err := Recent(1); len(runs) != 0 || err == nil || !strings.Contains(err.Error(), lost+":") {
+		t.Errorf("listing is %v with error %v, want no run and an error about %s", runIDs(runs), err, lost)
+	}
+	if _, err := os.Lstat(indexPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Lstat(%s) = %v, want no index", indexPath(), err)
+	}
+}
+
 // The repair spares later listings work and adds nothing to this one, which
 // therefore neither fails nor waits when the index cannot be written.
 func TestRecentListsAHoleItCannotRepair(t *testing.T) {
@@ -241,14 +258,14 @@ func TestRecentListsAHoleItCannotRepair(t *testing.T) {
 	}
 }
 
-// A repair larger than one batch still writes every run once, oldest first.
-func TestRecoverIndexInBatches(t *testing.T) {
+// A repair larger than its buffer still writes every run once, oldest first.
+func TestRecoverIndexPastItsBuffer(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	at := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
-	const runs = 9
+	const runs = 5
 	want := make([]string, runs)
 	for i := range want {
-		want[i] = orphanRun(t, at.Add(time.Duration(i)*time.Hour), "/"+strings.Repeat("d", recoverBatch/4), "doc-review")
+		want[i] = orphanRun(t, at.Add(time.Duration(i)*time.Hour), "/"+strings.Repeat("d", indexBufBytes/2), "doc-review")
 	}
 	if _, err := Recent(1); err != nil {
 		t.Fatal(err)
