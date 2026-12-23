@@ -354,3 +354,21 @@ func TestPausePastTheRuntimeBudgetLaunchesNothing(t *testing.T) {
 		t.Errorf("counts %+v, want nothing recorded", c)
 	}
 }
+
+// A paused run that reaches its time budget ends there. It must say why, as a
+// run that spends the budget on reviews does.
+func TestPausedRunNamesTheBudgetThatEndedIt(t *testing.T) {
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, testRepo(t), set, []string{"a-review"}, "/bin/false")
+	cfg.Runtime = 500 * time.Millisecond
+	cfg.ResumeControls = ControlHandoff{Paused: true}
+
+	_, events := runRecorded(t, cfg)
+
+	if n := countKind(events, EvReviewStart); n != 0 {
+		t.Fatalf("a paused run started %d reviews", n)
+	}
+	if !sawLog(events, "Runtime budget exhausted") {
+		t.Fatalf("the run ended without naming its budget: %+v", events)
+	}
+}

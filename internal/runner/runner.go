@@ -494,11 +494,7 @@ func (r *Runner) Run(ctx context.Context) {
 
 	firstLoop := true
 	for {
-		if ctx.Err() != nil || r.soft.Load() {
-			return
-		}
-		if why := r.budgetExhausted(); why != "" {
-			r.log("%s budget exhausted, finishing up", why)
+		if ctx.Err() != nil || r.soft.Load() || r.stopForBudget() {
 			return
 		}
 		if jobs := r.workerJobs(); !r.cfg.StackedPRs && (jobs > 1 || firstLoop && (r.cfg.Jobs > 1 || r.hasResumeWorkerSlots())) {
@@ -510,6 +506,7 @@ func (r *Runner) Run(ctx context.Context) {
 		firstLoop = false
 		loopNo := nextLoopNo(r.Loops())
 		if !r.waitOpenSequential(ctx, loopNo) {
+			r.stopForBudget() // says so when a budget ended a paused wait
 			return
 		}
 		r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
