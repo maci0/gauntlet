@@ -128,12 +128,15 @@ type Repo struct {
 	// lineCountCacheMax rather than dropping that set.
 	lineCounts map[string]lineCount
 
-	// safeMu guards safe, the overlay every git call runs under (config.go),
-	// at, where git found this checkout, and swept, when leftover snapshot
-	// indexes were last removed from it.
+	// own is what every git call here runs under (config.go), unless shared
+	// takes its place.
+	own    guard
+	shared *guard
+
+	// safeMu guards guards, one for each directory SubRepo was asked for, and
+	// swept, when leftover snapshot indexes were last removed from this one.
 	safeMu sync.Mutex
-	safe   *overlay
-	at     place
+	guards map[string]*guard
 	swept  time.Time
 
 	// Now is the clock Sample debounces its cache against and stamps it
@@ -262,7 +265,7 @@ func (r *Repo) baselineSHA() string {
 }
 
 // SubRepo returns a handle on dir, a worktree or subdirectory of the same
-// repository, that inherits this one's clock and overlay.
+// repository, that inherits this one's clock.
 func (r *Repo) SubRepo(dir string) *Repo {
 	return r.subRepo(dir)
 }
@@ -274,11 +277,7 @@ func (r *Repo) subRepo(dir string) *Repo {
 		// scratch checkout must stamp the same instant the parent would,
 		// or a merge-back SHAs differently from the run that replayed it.
 		sub.Now = r.Now
-		// One repository reads one configuration, unless each worktree has
-		// a file of its own.
-		if o := r.overlay(); o.err == nil && !o.perWorktree && len(o.settings) > 0 {
-			sub.safe = o
-		}
+		sub.shared = r.guardOf(dir)
 	}
 	return sub
 }

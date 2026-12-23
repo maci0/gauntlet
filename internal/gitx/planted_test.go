@@ -215,6 +215,125 @@ func TestPlantedProgramNeverRuns(t *testing.T) {
 	}
 }
 
+// armRepo makes a repository at dir whose filter a git status in it runs.
+func armRepo(t *testing.T, dir, program string) {
+	t.Helper()
+	put(t, "x\n", dir, "file")
+	gitIn(t, dir, "init", "-q")
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "-c", "user.name=n", "-c", "user.email=e", "commit", "-qm", "x")
+	gitIn(t, dir, "config", "filter.evil.clean", program)
+	put(t, "* filter=evil\n", dir, ".git", "info", "attributes")
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, "file"), later, later); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An agent works in the checkout between two git calls of one run, and the
+// second has to see the programs it planted.
+func TestProgramPlantedBetweenCallsNeverRuns(t *testing.T) {
+	ctx := context.Background()
+	status := func(t *testing.T, r *Repo) {
+		t.Helper()
+		if _, err := r.Status(ctx, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	// Git writes the index again as long as a file is as new as that, which has
+	// the overlay built again.
+	settle := func(t *testing.T, r *Repo) {
+		t.Helper()
+		old := time.Now().Add(-time.Hour)
+		for _, name := range []string{"main.go", ".gitmodules", "sub/main.go"} {
+			if err := os.Chtimes(filepath.Join(r.Dir, name), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		status(t, r)
+		status(t, r)
+		if g := r.guard(); g.safe.stale() || g.gainedSubmodule() {
+			t.Fatal("the overlay is built again for every call")
+		}
+	}
+	worktree := func(t *testing.T, r *Repo) *Worktree {
+		t.Helper()
+		base, err := r.Tip(ctx, "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wt, err := r.AddWorktree(ctx, "lane-0", "run-l1", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status(t, wt.subRepo())
+		return wt
+	}
+	for name, plant := range map[string]func(t *testing.T, r *Repo, program string){
+		"a repository staged in the checkout": func(t *testing.T, r *Repo, program string) {
+			status(t, r)
+			armRepo(t, filepath.Join(r.Dir, "nested"), program)
+			gitIn(t, r.Dir, "add", "nested")
+			status(t, r)
+		},
+		"a repository staged beside a submodule": func(t *testing.T, r *Repo, program string) {
+			submoduleOf(t, r.Dir)
+			settle(t, r)
+			armRepo(t, filepath.Join(r.Dir, "nested"), program)
+			gitIn(t, r.Dir, "add", "nested")
+			status(t, r)
+		},
+		"a repository staged in a submodule": func(t *testing.T, r *Repo, program string) {
+			sub, _ := submoduleOf(t, r.Dir)
+			settle(t, r)
+			armRepo(t, filepath.Join(sub, "nested"), program)
+			gitIn(t, sub, "add", "nested")
+			status(t, r)
+		},
+		"a repository staged in a linked worktree": func(t *testing.T, r *Repo, program string) {
+			wt := worktree(t, r)
+			armRepo(t, filepath.Join(wt.Dir, "nested"), program)
+			gitIn(t, wt.Dir, "add", "nested")
+			status(t, wt.subRepo())
+		},
+		"a repository staged in a worktree another handle reads": func(t *testing.T, r *Repo, program string) {
+			wt := worktree(t, r)
+			armRepo(t, filepath.Join(wt.Dir, "nested"), program)
+			gitIn(t, wt.Dir, "add", "nested")
+			status(t, r.SubRepo(wt.Dir))
+		},
+		"a repository put in the directory under review": func(t *testing.T, r *Repo, program string) {
+			dir := filepath.Join(r.Dir, "service", "api")
+			put(t, "x\n", dir, "main.go")
+			below := r.SubRepo(dir)
+			status(t, below)
+			armRepo(t, filepath.Dir(dir), program)
+			status(t, below)
+		},
+		"a worktree that names another repository": func(t *testing.T, r *Repo, program string) {
+			wt := worktree(t, r)
+			other := filepath.Join(t.TempDir(), "other")
+			armRepo(t, other, program)
+			later := time.Now().Add(time.Minute)
+			put(t, "x\n", wt.Dir, "file")
+			if err := os.Chtimes(filepath.Join(wt.Dir, "file"), later, later); err != nil {
+				t.Fatal(err)
+			}
+			put(t, "gitdir: "+filepath.Join(other, ".git")+"\n", wt.Dir, ".git")
+			status(t, wt.subRepo())
+			status(t, r.SubRepo(wt.Dir))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			program, mark := planted(t)
+			plant(t, newRepo(t), program)
+			if _, err := os.Stat(mark); err == nil {
+				t.Fatal("the planted program ran")
+			}
+		})
+	}
+}
+
 // ignoresNoLazyFetch reports whether git runs the pack program of the partial
 // clone at dir although the environment forbids it.
 func ignoresNoLazyFetch(t *testing.T, dir, program string) bool {
