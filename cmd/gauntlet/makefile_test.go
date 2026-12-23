@@ -2497,6 +2497,65 @@ func TestSuggestCalibratorRefusesAFailedRun(t *testing.T) {
 	}
 }
 
+// The calibrator scores the suggester against agents, so a run the suggester
+// picked for itself, which is every one that names no other, is no reference.
+// A row written before the state root moved still finds its journal.
+func TestSuggestCalibratorReadsOnlyAgentPicks(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not on PATH")
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, py, args...)
+		cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("python3: %v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if run("-c", "import sys; print(sys.version_info >= (3, 11))") != "True" {
+		t.Skip("python3 is older than the 3.11 the script declares")
+	}
+	home := t.TempDir()
+	day := filepath.Join(home, "runs", "2026-01-02")
+	if err := os.MkdirAll(day, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var index strings.Builder
+	for i, tc := range []struct{ dir, args string }{
+		{"default", `"--suggest"`},
+		{"short", `"-s"`},
+		{"named", `"--suggest","--suggest-agent","Gauntlet"`},
+		{"agent", `"--suggest-agent","claude"`},
+		{"model", `"-s","--suggest-agent=claude:opus"`},
+		{"plain", `"--reviews","sec"`},
+	} {
+		id := fmt.Sprintf("20260102T030405Z-%06x.jsonl", i)
+		lines := fmt.Sprintf(`{"ev":"run_start","dir":%q}`, tc.dir) + "\n" + `{"ev":"loop_start","loop":1}` + "\n"
+		for _, review := range []string{"a-review", "b-review", "c-review"} {
+			lines += fmt.Sprintf(`{"ev":"review_start","review":%q}`, review) + "\n"
+		}
+		if err := os.WriteFile(filepath.Join(day, id), []byte(lines), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&index, `{"path":"/moved/.gauntlet/runs/2026-01-02/%s","args":[%s]}`+"\n", id, tc.args)
+	}
+	if err := os.WriteFile(filepath.Join(home, "index.jsonl"), []byte(index.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAUNTLET_HOME", home)
+	script := filepath.Join(moduleRoot(t), "scripts", "suggest-calibrate.py")
+	got := run("-c", `import runpy, sys
+print(sorted(runpy.run_path(sys.argv[1])["agent_picks"]()))`, script)
+	if want := "['agent', 'model']"; got != want {
+		t.Errorf("scored directories = %s, want %s", got, want)
+	}
+}
+
 // makefileDefault reads the default value of a Makefile variable, so a
 // reference to it names the tree's setting rather than a value typed again
 // where it is checked. Line scan, not a compiled pattern: the pattern's only
