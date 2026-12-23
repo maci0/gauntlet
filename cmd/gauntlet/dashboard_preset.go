@@ -56,18 +56,11 @@ func checkPresetDir(dir string) error {
 	return nil
 }
 
-// presetsOnDisk counts the preset files under dir, the number a restore
-// compares across two trees. It reads the archived tree the caller names
-// rather than this process's own state root, for the same reason
-// agent.DefinitionsOnDisk takes a path: the count is about the copy, not
-// what this process resolved at startup. A missing directory is zero, not
-// an error, mirroring a missing agents.json; a directory that cannot be
-// read is an error, because it is not a tree that held no presets. Only
-// regular files with the preset suffix count: a stale atomic-write temp
-// or a stray entry in the directory is not a definition a restore can
-// lose, and counting it would make a clean restore read as short. Whether
-// each file parses is loadDashboardPreset's question, not this count's,
-// exactly as DefinitionsOnDisk counts entries without expanding them.
+// presetsOnDisk counts the preset files under dir, for a restore to compare.
+// dir is the tree the caller names, not this process's state root. A missing
+// directory is zero, and one that cannot be read is an error. Only regular
+// files with the preset suffix count, whether or not they parse: a stale
+// temporary file is no preset to lose.
 func presetsOnDisk(dir string) (int, error) {
 	names, err := presetNames(dir)
 	return len(names), err

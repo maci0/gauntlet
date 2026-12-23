@@ -10,6 +10,7 @@
 package ui
 
 import (
+	"cmp"
 	"math"
 	"os"
 	"path/filepath"
@@ -1318,10 +1319,7 @@ func (m *model) review(name string) *reviewState {
 }
 
 func (m *model) directoryTag(dir string) string {
-	if label := m.dirTags[dir]; label != "" {
-		return label
-	}
-	return filepath.Base(dir)
+	return cmp.Or(m.dirTags[dir], filepath.Base(dir))
 }
 
 type laneKeyPair struct {

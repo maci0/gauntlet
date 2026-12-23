@@ -11,19 +11,11 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 )
 
-// registerTranscript is a no-op: this build opted out of transcript reading
-// with `-tags notoktop`, so a definition's usage block has nowhere to go.
-// A spec naming roots returns an error naming the dropped measurement,
-// because a silent nil reads as registered and the custom agent then
-// reports no live token counts, a zero rate that decides budgets and
-// doctor output, with no line saying this checkout cannot measure it.
-// The caller (configureAgents) already refuses on this error, so such a
-// definition fails fast in this build instead of running unmeasured. A
-// nil spec, or one naming no roots, measures nothing either way and stays
-// accepted.
+// registerTranscript has nothing to register: this build reads no
+// transcripts. A definition of the operator's own that names roots is an
+// error, so that it fails at once instead of running with a token count of
+// zero.
 func registerTranscript(name string, u *agent.UsageSpec) error {
-	// A shipped definition goes unmeasured, which is what this build opted
-	// into; only an operator's own definition naming roots is refused.
 	if u == nil || len(u.Roots) == 0 || agent.Shipped(name) {
 		return nil
 	}

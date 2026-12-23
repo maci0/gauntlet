@@ -3,10 +3,9 @@
 
 package main
 
-// The help screen. Go's flag.PrintDefaults lists every alias as its own entry
-// and sorts them alphabetically, which turns the flag set into one unordered
-// wall of lines. This renders them grouped, aliased, aligned, and wrapped
-// instead. A test keeps this table and the registered flags from drifting apart.
+// The help screen, grouped and wrapped. flag.PrintDefaults lists every alias
+// as an entry of its own, alphabetically. A test holds this table to the
+// registered flags.
 
 import (
 	"bytes"
@@ -194,19 +193,15 @@ var helpExitCodes = []struct{ Code, Meaning string }{
 	{"130", "interrupted"},
 }
 
-// helpEnvVar is one row of the environment section. Secret marks a variable
-// whose value must never be printed; `gauntlet doctor` reports it as present
-// and never as a value, so the marking has one home rather than one here and
-// one there.
+// helpEnvVar is one row of the environment section. Secret marks a value
+// that must never be printed, by `gauntlet doctor` either.
 type helpEnvVar struct {
 	Name, Help string
 	Secret     bool
 }
 
-// helpEnvVars is the environment section: the variables a consumer can set to
-// change gauntlet's behavior. GAUNTLET_HOME and GH_TOKEN/GITHUB_TOKEN are
-// read by internal packages (gauntlethome, selfupdate); the color names are
-// report.go's consts, so this table cannot drift from colorEnabled.
+// helpEnvVars is the environment section: every variable that changes
+// gauntlet's behavior. The color names are report's own constants.
 var helpEnvVars = []helpEnvVar{
 	{"TMPDIR", "absolute temporary directory added to sandbox writable roots alongside /tmp; relative values and a directory that does not exist grant nothing (make test ignores exported TMPDIR)", false},
 	{"XDG_DATA_HOME", "absolute XDG data root; its opencode subdirectory is writable by OpenCode in the sandbox", false},
@@ -246,10 +241,8 @@ var helpEnvVars = []helpEnvVar{
 // spaces, the four-character code column, and the space after it.
 const exitCodeIndent = 2 + 4 + 1
 
-// printHelp prints command's own screen, or the full one when command is "".
-// The screen goes out in one write, and its failure is returned: a caller that
-// exits 0 over a help screen nobody received reports success for a request it
-// never answered.
+// printHelp prints command's own screen, or the full one when command is "",
+// in one write whose failure it returns.
 func printHelp(out io.Writer, pal report.Palette, width int, command string) error {
 	var b bytes.Buffer
 	width = max(width, minTerminalWidth)
@@ -326,9 +319,7 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 	head("examples")
 	commands(helpExamples)
 
-	// A subcommand reads its own flags and refuses the rest, so the screen
-	// says which are its own. The list is the one rejectStrayFlags checks, so
-	// the screen and the refusal cannot name different flags.
+	// The list rejectStrayFlags checks, so the screen and the refusal agree.
 	head("subcommand flags")
 	subCol := 0
 	for _, name := range commandNames {
@@ -346,9 +337,6 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 		}
 		fmt.Fprintf(out, "  %-*s  %s\n", subCol, name, pal.Dim(own))
 	}
-	// One sentence carries the rule both ways: the globals may lead, and a
-	// subcommand's own flags follow it. Wrapped like the rest, so it stays
-	// readable on a narrow terminal.
 	fmt.Fprintf(out, "  %s\n", pal.Dim(report.WrapIndent(
 		"--output, --json, --log, and --no-color work with every command, and may precede it; "+
 			"every other flag belongs after the subcommand it is for", width, 2)))

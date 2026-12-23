@@ -18,10 +18,9 @@ import (
 )
 
 // stackPreflight runs one directory's stacked-mode checks before any agent
-// (the suggestion agent included) can start: the dirty-checkout consent, the
+// starts, the suggest step's included: the dirty-checkout consent, the
 // remote and gh validation, the pinned base fetch, and the snapshot worktree
-// that prompt discovery reads instead of the checkout. The suggest step also
-// reads the snapshot, through dirRun.scanDir.
+// that discovery and the suggest step read (dirRun.scanDir).
 func stackPreflight(ctx context.Context, d *dirRun, opts *options, carried dirHandoff,
 	resumed bool, runID string, ownArtifacts map[string]bool,
 	in *bufio.Reader, interactive bool, out io.Writer) error {
@@ -29,10 +28,9 @@ func stackPreflight(ctx context.Context, d *dirRun, opts *options, carried dirHa
 	cfg := runner.Config{
 		Dir: d.dir, StackedPRs: true, PRBase: opts.prBase, PushRemote: opts.pushRemote,
 		OwnArtifacts: ownArtifacts, RunID: runID,
-		// A hot-reload successor continues an isolation decision already made
-		// by the original process, and keeps the base commit it pinned:
-		// prompting again could strand the run, and fetching again could hand
-		// it a base that moved, splitting the resumed stack into a new one.
+		// A hot-reload successor keeps the consent and the base its
+		// predecessor pinned: asking again could strand the run, and a base
+		// that moved would split the resumed stack in two.
 		AllowDirtyStack: resumed,
 		ResumeStackTip:  carried.StackBaseTip,
 	}
@@ -67,10 +65,8 @@ func stackPreflight(ctx context.Context, d *dirRun, opts *options, carried dirHa
 	return nil
 }
 
-// cleanupSnapshots removes the base snapshot checkouts a stacked run read its
-// prompts and suggestion signals from. Callers defer it until the run ends;
-// the snapshot is read only by prompt discovery and the suggest step, which
-// run before the reviewers.
+// cleanupSnapshots removes the base snapshot checkouts of a stacked run.
+// Only discovery and the suggest step read them.
 func cleanupSnapshots(runs []*dirRun) {
 	for _, d := range runs {
 		if d.snapshot == nil {
@@ -94,10 +90,9 @@ func cleanupSnapshots(runs []*dirRun) {
 // is not read as this refusal.
 var errStackConfirm = errors.New("stacked PRs need confirmation to exclude uncommitted changes; rerun with --yes")
 
-// confirmStackIsolationWith makes the omission boundary explicit. A stacked
-// run is safe beside a dirty checkout because it starts from a fetched remote
-// commit, but silently reviewing a different tree from the one on screen is
-// surprising. Unattended callers must opt in with --yes.
+// confirmStackIsolationWith names what a stacked run leaves out. It starts
+// from a fetched commit, not from the tree on screen, so without a terminal
+// it needs --yes.
 func confirmStackIsolationWith(ctx context.Context, out io.Writer, in *bufio.Reader, interactive bool, opts *options,
 	dirty *runner.StackDirtyError) (bool, error) {
 	// Only the paths shown are sanitized: a tree can hold thousands of

@@ -26,9 +26,8 @@ import (
 // Vars so a test can shrink them before it starts a build and restore them
 // once the build has returned.
 var (
-	// semcodeIndexTimeout bounds one directory's index build. The indexer
-	// walks the whole tree before the first review starts; without a cap a
-	// wedged build would hang the run indefinitely.
+	// semcodeIndexTimeout bounds one directory's index build, so a wedged
+	// one cannot hang the run before its first review.
 	semcodeIndexTimeout = 30 * time.Minute
 	// indexerWait is how long Run may outlive the indexer before its pipes
 	// are closed.
@@ -37,28 +36,17 @@ var (
 	semcodeIndexLanes = availableCPUs
 )
 
-// semcodeIndexer is the helper --semcode builds the index with. Named once so
-// the check run() makes before taking the locks, the one buildSemcodeIndex
-// makes when it gets there, and the --dry-run warning cannot each go looking
-// for a different binary.
+// semcodeIndexer is the helper --semcode builds the index with, named once
+// for run()'s check, the build, and the --dry-run warning.
 const semcodeIndexer = "semcode-index"
 
 // buildSemcodeIndex runs the indexer once per directory before the loop, so
 // reviews can answer call-graph and type queries from an index.
 //
-// The builds are independent (one tree each) and the indexer is CPU/disk
-// bound, so they run concurrently through a semaphore capped at
-// semcodeIndexLanes: on a machine with more CPUs than directories every
-// build starts at once, and on one with fewer the surplus waits instead of
-// oversubscribing the CPUs the process may run on. Every directory still
-// gets exactly one build; the cap changes only how many run at once. Output
-// still goes to the terminal through runIndexer's DisplayWriters, so
-// concurrent streams interleave line-wise as parallel reviews' output
-// already does; the failure report names the first failing directory in run
-// order, not whichever goroutine finished first. The per-directory timeout
-// and the parent-context interrupt keep the sequential verdicts: a parent
-// cancel still answers exitInterrupted before any per-directory failure is
-// reported.
+// The builds run together, at most semcodeIndexLanes at once, since the
+// indexer is bound by CPU and disk. Their output interleaves by line. The
+// failure reported is that of the first directory in run order, and an
+// interrupt of the run comes before any failure.
 func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	idx := agent.Resolve(semcodeIndexer)
 	if idx == "" {
@@ -86,10 +74,8 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 			}
 			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
 			err := runIndexer(ictx, out, idx, []string{"-s", "."}, d.dir)
-			// The deadline is latched by the context that fired it, so reading it
-			// after the cancel below still answers DeadlineExceeded for a build
-			// that ran out of budget; a deadline that had not fired yet is not a
-			// timeout to report.
+			// A deadline that fired stays readable after the cancel; one
+			// that did not is no timeout.
 			timedOut := errors.Is(ictx.Err(), context.DeadlineExceeded)
 			cancel()
 			results[i] = result{err: err, timedOut: timedOut}
@@ -121,9 +107,8 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	return exitOK
 }
 
-// stdoutLock and stderrLock are held for one whole DisplayWriter Write or
-// Flush, so what one indexer writes at a time is not split by the lines of the
-// others.
+// stdoutLock and stderrLock are held for one Write or Flush, so what one
+// indexer writes at a time stays in one piece.
 var stdoutLock, stderrLock sync.Mutex
 
 type lockedStream struct {
@@ -143,23 +128,19 @@ func (s lockedStream) Flush() error {
 	return s.w.Flush()
 }
 
-// runIndexer runs a helper binary to completion, its stdout on out. The output
-// is not parsed, only filtered on its way to the terminal: the indexer reports
-// what it walked, and the reviewed tree names the files, so an escape sequence
-// or a bidi override in a file name would otherwise reach the operator's
+// runIndexer runs a helper binary to completion, its stdout on out. The
+// reviewed tree names the files the indexer reports, so its output is
+// filtered: an escape sequence or a bidi override must not reach the
 // terminal.
 //
-// The child gets its own process group and the deadline kill takes down the
-// whole group: semcode-index is an external binary that may have children of
-// its own, and killing only its pid would orphan them (see runProc for the
-// same rule applied to agents).
+// The deadline kills the child's whole process group, since semcode-index
+// may have children of its own (runProc does the same for agents).
 func runIndexer(ctx context.Context, out io.Writer, bin string, args []string, dir string) error {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = runx.EnvIn(dir)
-	// One writer per stream: DisplayWriter is per-stream state, and the copy
-	// goroutines for stdout and stderr run concurrently. The stream locks
-	// serialize each handle across every concurrent run.
+	// One writer per stream: a DisplayWriter has state, and stdout and
+	// stderr are copied concurrently.
 	stdout := lockedStream{&stdoutLock, normalize.NewDisplayWriter(out)}
 	stderr := lockedStream{&stderrLock, normalize.NewDisplayWriter(os.Stderr)}
 	cmd.Stdout, cmd.Stderr = stdout, stderr

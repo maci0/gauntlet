@@ -13,23 +13,14 @@ import (
 )
 
 // enableOpenCodeDB turns reading of opencode's SQLite session store on or
-// off: the store is the only way to see what an opencode review spends, since
-// it prints no counters and keeps no JSONL. The reader reports false unless
-// the build carries the `sqlite` tag, since the database driver is linked
-// in by that tag alone, and calling it with false leaves the file source
-// registered for the tool instead. This wrapper adds nothing: this file is
-// built whenever transcript reading is, with or without the driver.
+// off, the only record of what an opencode review spends. False means the
+// build lacks the sqlite tag, which links the driver.
 func enableOpenCodeDB(on bool) bool { return agentusage.EnableOpenCodeDB(on) }
 
-// registerTranscript teaches the reader where a defined agent keeps its
-// session transcripts, which is what gives a non-built-in agent live counts.
-// A nil spec makes it forget where an earlier definition of the name said.
-//
-// The roots arrive resolved: a definition writes them the way every other path
-// in this program is written, with ~ and $VAR, and this is where those are
-// turned into a path the reader can open. The reader expands neither $VAR nor
-// anything else, so a root it received verbatim would name a directory that
-// does not exist and the counts would silently stay at zero.
+// registerTranscript tells the reader where a defined agent keeps its
+// session transcripts, for live token counts; a nil spec makes it forget an
+// earlier definition of the name. The reader expands neither ~ nor $VAR, so
+// the roots are resolved here.
 func registerTranscript(name string, u *agent.UsageSpec) error {
 	if u == nil {
 		agentusage.UnregisterSpec(name)

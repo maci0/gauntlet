@@ -45,9 +45,7 @@ func probeTools() (map[string]string, func(string) bool) {
 }
 
 // ratioLabel reports n of total installed, green only when every one is
-// present. An empty total (no agent defined, no helper in either class)
-// reads red, not green: 0 == 0 would claim a complete inventory of nothing,
-// and the red cell is the one asking why the class is empty.
+// present. An empty total is red: 0 of 0 would claim a complete inventory.
 func ratioLabel(pal report.Palette, n, total int) string {
 	s := fmt.Sprintf("%d/%d", n, total)
 	switch {
@@ -152,10 +150,9 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		}
 		tool(mark(ok, pal.Yellow), strings.ReplaceAll(c.Name, "|", " or "), pal.Dim(c.Purpose))
 	}
-	// git's floor is a documented requirement, and an older one fails every
-	// review with "unknown option: --end-of-options" rather than anything that
-	// names the cause. A resolved git whose version cannot be read is named too:
-	// no line at all reads as a floor check that passed.
+	// An older git fails every review with "unknown option:
+	// --end-of-options", which names no cause. An unread version is named
+	// too, or the check would seem to have passed.
 	if p.have("git") {
 		below, known := gitx.BelowFloor(p.gitVersion)
 		switch {
@@ -195,9 +192,8 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		n := 0
 		cells := make([]string, len(tools))
 		for i, t := range tools {
-			// An entry with alternatives is present when any of its binaries
-			// resolved, and is named by its primary, the way SplitTools
-			// hands the same entry to the prompt.
+			// Present when any alternative resolved, and named by its
+			// primary, as in the prompt.
 			label, _, _ := strings.Cut(t, "|")
 			ok := p.have(t)
 			if ok {
@@ -239,12 +235,9 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 		pal.Bold("Recommended"), ratioLabel(pal, recHave, recAll),
 		pal.Bold("Stack-specific"), ratioLabel(pal, optHave, len(seen)-recAll))
 
-	// Which tree this process reads, and where the answer came from, plus
-	// where persistent definitions are read from: a run that wrote somewhere
-	// unexpected cannot otherwise be told apart from one that did not. Printed
-	// before the verdict, because a box with no agent CLI is exactly the box
-	// whose state root is in question. The definitions file is named only when
-	// it exists.
+	// The tree this process reads, where that answer came from, and the
+	// definitions file if there is one. Before the verdict, since a machine
+	// with no agent CLI is the one whose state root is in question.
 	line(pal.Dim("State: " + p.root + "  (" + gauntlethome.Source() + ")"))
 	if f := agent.CustomFilePath(); f != "" {
 		if _, err := os.Stat(f); err == nil {
@@ -278,10 +271,8 @@ func doctor(out io.Writer, pal report.Palette, overrides map[string]string, widt
 	return p.code()
 }
 
-// printHistory reports what the state tree holds, so a restore is checked
-// rather than assumed: a journal without its index row is a run a listing will
-// reconstruct, and an index row without its journal is a run nothing can read
-// back. None of it changes the verdict.
+// printHistory reports what the state tree holds, so that a restore can be
+// checked. None of it changes the verdict.
 func (p *doctorProbe) printHistory(line func(string), pal report.Palette) {
 	if p.historyErr != nil {
 		line(pal.Yellow("Run history unreadable: " + p.historyErr.Error()))
@@ -320,10 +311,10 @@ func (p *doctorProbe) printHistory(line func(string), pal report.Palette) {
 	}
 }
 
-// printUnlanded names the lane branches a run kept because their merge did not
-// land. Their commits are in the reviewed repository and in no copy of the
-// state tree, so a machine retired with them on it loses the review itself.
-// The names come from that repository: they are sanitized here.
+// printUnlanded names the lane branches a run kept because their merge did
+// not land. Their commits are only in the reviewed repository, so a machine
+// retired with them loses the reviews. The names come from there too, and
+// are sanitized.
 func (p *doctorProbe) printUnlanded(line func(string), pal report.Palette) {
 	if p.unlandedErr != nil {
 		line(pal.Yellow("Unlanded reviews unreadable: " + normalize.Sanitize(p.unlandedErr.Error())))
@@ -344,36 +335,28 @@ func (p *doctorProbe) printUnlanded(line func(string), pal report.Palette) {
 	line(pal.Dim("  nothing else holds their commits: " + laneBundleHint))
 }
 
-// unlandedShown is how many branch names the unlanded-review line prints.
-// A machine that accumulated conflicts is exactly the machine this line is for,
-// and a list that scrolls the rest of the report away helps nobody.
+// unlandedShown bounds the branch names printed, so a long list does not
+// scroll the rest of the report away.
 const unlandedShown = 5
 
-// laneBundleHint is what keeps the commits those branches hold. The journal
-// names the branch and nothing about what is on it, so recovering the work
-// means copying the refs, which is one command and is not done by any backup of
-// the state tree.
+// laneBundleHint keeps the commits of those branches, which no backup of the
+// state tree does: the journal only names the branch.
 const laneBundleHint = "git bundle create <file> --all"
 
-// laneBranches lists the lane branches the repository this process runs in
-// still holds. The working directory, not the reviewed tree a run would pick:
-// doctor reports on the machine it was started in, and a directory that is not
-// a repository has no branches to name. A listing that fails reports its
-// failure rather than nothing: unlanded work is the one output no state-tree
-// backup holds, so a doctor that read "no branches" over a store it could
-// not list would tell an operator the reviews are safe when it never looked.
+// laneBranches lists the lane branches in the repository doctor was started
+// in, not in a tree a run would review. Outside a repository there are none.
+// A listing that fails is an error: "no branches" would call the reviews
+// safe unchecked.
 func laneBranches() ([]string, error) {
 	return gitx.Open(".").LaneBranches(context.Background())
 }
 
-// envSettingLine reports which documented variables this process actually
-// saw, so an operator can tell a knob that is unset from one set to empty.
-// Nothing here interprets a value, because the rules differ per variable.
+// envSettingLine reports which documented variables this process saw, so an
+// unset one can be told from an empty one.
 //
-// GAUNTLET_HOME is left out: the State line above already names it and where
-// it came from. A variable carrying a secret is reported as present and never
-// as a value, and any other value is redacted: an OTLP endpoint can hold a
-// password and an SSH command a token, and this report gets pasted.
+// The State line already covers GAUNTLET_HOME. A secret is only reported as
+// present, and every other value is redacted, because this report gets
+// pasted: an OTLP endpoint can hold a password and an SSH command a token.
 func envSettingLine() string {
 	var set []string
 	for _, e := range helpEnvVars {
@@ -404,15 +387,11 @@ func binRunnable(path string) bool {
 }
 
 // stateRootProblem says why the state root cannot hold a run journal, or ""
-// when it can. A root that does not exist yet is not a problem for that
-// reason alone: the first run creates it. What decides there is the chain
-// above it, which the same check answers, so nothing here is created on
-// doctor's account.
+// when it can. The first run creates a missing root, so then the chain above
+// it decides, and nothing is created here.
 //
-// Writability is proved by creating a temp file in the root and removing
-// it. The root is gauntlet's own directory and every run writes there, so
-// the probe touches nothing the operator has not already agreed to; asking
-// the kernel instead needs a direct dependency on x/sys for one call.
+// Writability is proved by creating and removing a file in the root, where
+// every run writes. Asking the kernel would take a dependency on x/sys.
 func stateRootProblem(root string) string {
 	fi, err := os.Stat(root)
 	switch {
@@ -439,19 +418,13 @@ func stateRootProblem(root string) string {
 	return uncreatableChain(root)
 }
 
-// uncreatableChain reports why a run could not create the directories it
-// journals into under root, or "" when it could.
+// uncreatableChain reports why a run could not create its journal
+// directories under root, or "" when it could.
 //
-// The writability probe beside it answers a different question: a plain create
-// in the root succeeds while every journal write is still refused, because each
-// one goes through MkdirAllPrivateDurable, which will not create through a
-// component that is not a real directory. That is a root whose runs/ or
-// pruned/ arrived as a symlink (the reviewed tree can ship one when the root
-// degraded to .gauntlet beside it), or a root reached through such a
-// component, such as /var on macOS or a home directory that is a link. A run
-// that cannot journal says so in one warning line that scrolls past mid-run,
-// so the tree then stops recording with nothing else to notice it: here it is
-// the finding, before the verdict.
+// A plain create in the root can succeed while every journal write is
+// refused: MkdirAllPrivateDurable does not create through a symlink, such as
+// a planted runs/ or pruned/, /var on macOS, or a home directory that is a
+// link. The run itself says so only in a warning that scrolls past.
 func uncreatableChain(root string) string {
 	for _, sub := range journal.StateSubdirs() {
 		if err := gauntlethome.CheckChain(filepath.Join(root, sub)); err != nil {
@@ -461,14 +434,10 @@ func uncreatableChain(root string) string {
 	return ""
 }
 
-// unmatchedRuns names what the index and the journals do not agree about, in
-// the direction that decides whether the run can come back. A journal the
-// index does not name is a run that died before its summary row, and the next
-// listing appends one from the event stream. The other direction cannot be
-// repaired: a row whose journal is gone names a run no copy of the tree holds,
-// which is the state a half-restored archive leaves behind, and pointing at a
-// listing to fix it would send an operator after a command that cannot bring
-// the run back.
+// unmatchedRuns names what the index and the journals disagree about. A
+// journal without a row is a run that died before its summary, and the next
+// listing appends one. A row without a journal, as a half-restored archive
+// leaves behind, cannot be repaired, so no command is named for it.
 func unmatchedRuns(st journal.Status) string {
 	if st.Journals == 0 {
 		return fmt.Sprintf("%s named by the index with no journal on disk, and no listing can rebuild %s",
@@ -478,24 +447,16 @@ func unmatchedRuns(st journal.Status) string {
 	return fmt.Sprintf("%d not matched by the index (gauntlet runs repairs what it can reconstruct)", st.Disagreed)
 }
 
-// sweepProbeLeftovers removes probe files an earlier doctor was killed before
-// it could unlink, so a crash does not leave one behind per run. A removal
-// that fails is swallowed on purpose: it means the same thing the probe is
-// about to report, and the probe's own create-close-remove is what surfaces
-// it with the path and the reason. The prefix cannot match anything but a
-// probe file: the name is reserved for this, and every other file the tool
-// writes carries a different one. The age cutoff keeps a doctor running now
-// from unlinking the probe a second one is in the middle of writing.
+// sweepProbeLeftovers removes the probe files of doctors killed before they
+// could. A failed removal is ignored: the probe that follows reports the
+// cause. The age spares the probe of a doctor running now.
 func sweepProbeLeftovers(root string) {
 	gauntlethome.SweepStaleTemps(root, stateProbePrefix, stateProbeMaxAge, nil)
 }
 
-// stateProbePrefix names the temp file the writability probe creates, so one
-// left behind by an interrupted doctor is recognizable and never mistaken
-// for a run journal.
+// stateProbePrefix names the probe files, and no other file.
 const stateProbePrefix = ".gauntlet-doctor-"
 
-// stateProbeMaxAge is how old a probe file has to be before the sweep takes it.
-// A probe lives for the length of one create, write, close, and remove, so any
-// file older than this belongs to a doctor that did not get that far.
+// stateProbeMaxAge is far longer than a probe's one create, close, and
+// remove.
 const stateProbeMaxAge = time.Minute

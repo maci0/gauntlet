@@ -69,6 +69,54 @@ func TestRepairedCheckoutCommitsAndCleans(t *testing.T) {
 	}
 }
 
+// A checkout replaced by a link to another repository is dropped, and that
+// repository keeps its .git, its modes and its files.
+func TestRepairLeavesALinkedRepositoryAlone(t *testing.T) {
+	r, other := newRepo(t), newRepo(t)
+	shIn(t, other.Dir, "chmod 755 .; echo mine > user.txt")
+	head := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(w.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other.Dir, w.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Repair(); err == nil {
+		t.Error("Repair accepted a link in place of the checkout")
+	}
+	if changed, err := w.CommitAll(t.Context(), "fix: edit"); err == nil || changed {
+		t.Errorf("CommitAll = %v, %v, want a refusal", changed, err)
+	}
+	if err := w.Advance(t.Context(), head); err != nil {
+		t.Errorf("the next review cannot start: %v", err)
+	}
+	if got := gitOut(t, other.Dir, "status", "--porcelain", "--branch"); got != "## main\n?? user.txt" {
+		t.Errorf("the other repository is %q", got)
+	}
+	if fi, err := os.Stat(other.Dir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("the other repository's directory is %v, %v", fi.Mode(), err)
+	}
+}
+
+func TestOpenDirsFollowsNoLink(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.Chmod(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	openDirs(link)
+	if fi, err := os.Stat(outside); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("the directory behind the link is %v, %v", fi.Mode(), err)
+	}
+}
+
 // A discarded review leaves nothing for the next one's commit to pick up.
 func TestAdvanceLeavesNothingOfADiscardedReview(t *testing.T) {
 	for name, script := range map[string]string{

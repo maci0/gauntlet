@@ -25,15 +25,11 @@ import (
 	"github.com/maci0/gauntlet/internal/ui"
 )
 
-// cmdPick opens the launcher and runs what it composed. The launcher itself
-// decides nothing: it hands back an argv, which goes through the same parser
-// and the same run path as a hand-typed one, so there is no second way to
-// start a run that could drift from the first.
+// cmdPick opens the launcher and runs what it composed: an argv, parsed and
+// run like a hand-typed one, so there is no second way to start a run.
 func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
-	// The launcher composes one run for one tree, so a --dirs that names
-	// several is refused rather than narrowed: taking the first would drop
-	// the rest of the list without a word, and the run the user composed would
-	// cover a different set of trees than the one they named.
+	// Taking the first of several would run the composed review on a tree
+	// list other than the one named.
 	if len(opts.resolvedDirs) > 1 {
 		return failExit("usage", fmt.Sprintf("pick reviews one directory; --dirs named %d. "+
 			"Run gauntlet once per directory instead.", len(opts.resolvedDirs)))
@@ -57,12 +53,8 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		}
 		return failExit("usage", err.Error())
 	}
-	// A dropped project prompt is a review the launcher will not offer and the
-	// run will not schedule, and a conflicting duplicate is one of two files
-	// where only one is ever read. main.go prints the same warnings for the
-	// hand-typed path; a launcher that omitted them would let the same tree
-	// report two different review sets depending on which way the run was
-	// started.
+	// As in run, so that both ways to start show which project prompts were
+	// dropped or duplicated.
 	for _, w := range warnings {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", w)
 	}
@@ -75,14 +67,9 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		if interrupted(ctx, err) {
 			return exitInterrupted
 		}
-		// A git failure leaves the launcher with no branch to name, and the
-		// screen renders an empty branch as "this checkout".
-		// An operator composing a run would read that as a tree with nothing to
-		// merge into and nothing uncommitted, when the truth is that git never
-		// answered. Saying so costs one line and keeps the composed run from
-		// being chosen against a repository state nobody could read. A detached
-		// HEAD is not an error here: CurrentBranch reports ("", nil) for it,
-		// so it reaches the picker branchless instead of failing it.
+		// The screen renders an empty branch as "this checkout", so a
+		// failing git would read as a clean tree with nothing to merge into.
+		// A detached HEAD is not an error: CurrentBranch reports ("", nil).
 		return failExit("failed", fmt.Sprintf("cannot read the repository state of %s: %v", dir, err))
 	}
 	selfupdate.Remember() // the screen may stay open for hours
@@ -136,17 +123,11 @@ func commandLine(argv []string) string {
 	return normalize.Sanitize("gauntlet " + strings.Join(mapSlice(argv, humanize.ShellWord), " "))
 }
 
-// availableCPUs is the picker's concurrency ceiling: what a run started
-// from here can actually run on, intersected with what --jobs accepts.
-// GOMAXPROCS(0) reflects the process affinity mask and a cgroup quota,
-// and the runtime keeps an unpinned default up to date as the mask
-// moves. An explicit GOMAXPROCS=100 on a host pinned to one CPU still
-// reads 100, so a pinned value is capped by the mask NumCPU counted at
-// startup instead. NumCPU alone stays stale if the mask moves after
-// startup, which is why the live GOMAXPROCS reading leads and NumCPU
-// only caps it. The ceiling is also bounded by maxJobs: a picker that
-// offers more --jobs than the parser accepts (64) composes a run its
-// own refusal rejects.
+// availableCPUs is the picker's concurrency ceiling: the CPUs a run started
+// from here can use, and no more --jobs than the parser accepts. GOMAXPROCS
+// leads because the runtime keeps it current with the affinity mask and the
+// cgroup quota. A pinned value does not follow them, so NumCPU, counted at
+// startup, caps it.
 func availableCPUs() int {
 	n := runtime.GOMAXPROCS(0)
 	if c := runtime.NumCPU(); c > 0 && n > c {
@@ -193,43 +174,26 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 }
 
 // treeState is what the launcher needs to know about the repository: the
-// branch a run would sit on, the other local branches it could be merged
-// into, and whether tracked files are dirty, which is what worktree isolation
-// refuses. Untracked files do not block --jobs, so they do not block the
-// launcher either. Outside a git repository there is none of it, and the
-// launcher simply does not offer those choices.
+// branch a run would sit on, the local branches it could be merged into, and
+// whether tracked files are dirty, which --jobs refuses. Untracked files do
+// not count.
 //
-// A git that cannot answer is not a repository with nothing to say.
-// CurrentBranch already goes to some lengths to keep a detached HEAD
-// ("", nil) apart from a broken repository, and this was the one caller that
-// threw the distinction away: a failing git rendered as a branchless, clean
-// checkout, and an operator composing a run would read that as a tree with
-// nothing to merge into and nothing uncommitted. A directory git does not
-// manage is still not a failure (there is no branch to offer), so
-// ErrNotRepository keeps the preflight's answers empty instead of refusing
-// the launcher over a tree that never had git state to read. A detached
-// HEAD likewise reaches the caller as ("", nil): branchless, not an error.
+// Outside a repository all of it is empty, and the launcher does not offer
+// those choices. A git that cannot answer is an error: rendered as a clean
+// checkout without a branch, it would mislead whoever composes the run. A
+// detached HEAD has an empty branch and no error.
 func treeState(ctx context.Context, dir string) (branch string, targets []string, dirty bool, err error) {
 	branch, targets, dirty, _, err = treeStateRepo(ctx, dir)
 	return branch, targets, dirty, err
 }
 
-// treeStateRepo is treeState plus the repository verdict CurrentBranch
-// already reached: the web config preview needs it to choose the bundled
-// set for a non-repository directory, and asking git a second time for the
-// same answer cost one sequential git startup per config, prompt-preview,
-// and argv-preview request. isRepo is false only on the not-a-repository
-// answer treeState folds to ("", nil, false, nil); a detached HEAD is a
-// repository with an empty branch, so it stays true.
+// treeStateRepo is treeState plus whether dir is in a repository, for the
+// web preview, which picks the bundled set without one. Asking git again
+// took one more process per request.
 func treeStateRepo(ctx context.Context, dir string) (branch string, targets []string, dirty bool, isRepo bool, err error) {
 	repo := gitx.Open(dir)
-	// The three probes are independent reads of one tree and pay three
-	// git startups; run them together instead of in sequence. Repo
-	// reads are safe concurrently (status_concurrent_test pins Status
-	// against a shared own-artifact set), and each probe
-	// keeps its own error so the distinctions above survive: a
-	// not-a-repository answer still reads as no branch to offer, and a
-	// broken store still fails rather than rendering a clean tree.
+	// Three independent reads, each a git process, so they run together.
+	// Each keeps its own error for the distinctions above.
 	var (
 		wg                     sync.WaitGroup
 		branches               []string
@@ -246,9 +210,7 @@ func treeStateRepo(ctx context.Context, dir string) (branch string, targets []st
 		}
 		return "", nil, false, false, err
 	}
-	// Branches and Status read the same tree CurrentBranch just proved
-	// is a repository; their errors are genuine failures, not the
-	// not-a-repository case handled above.
+	// dir is in a repository, so these are genuine failures.
 	if err := cmp.Or(branchesErr, statusErr); err != nil {
 		return "", nil, false, true, err
 	}

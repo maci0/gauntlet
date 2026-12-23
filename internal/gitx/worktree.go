@@ -77,6 +77,11 @@ func (w *Worktree) Repair() error {
 	if w == nil || w.Dir == "" {
 		return nil
 	}
+	// What a link here names may be the user's own repository, and everything
+	// after this would work on that one.
+	if fi, err := os.Lstat(w.Dir); err == nil && !fi.IsDir() {
+		return errors.Join(fmt.Errorf("the agent replaced the checkout %s", w.Dir), os.Remove(w.Dir))
+	}
 	if gitDirOf(w.Dir) != w.gitDir {
 		if err := tightenCheckout(w.Dir); err != nil {
 			return err
@@ -516,6 +521,9 @@ func removeTree(dir string) error {
 // An agent can leave some that are not, as a Go module cache is, and nothing
 // can be deleted from those.
 func openDirs(dir string) {
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return
+	}
 	_ = os.Chmod(dir, ownerOnly)
 	root, err := os.OpenRoot(dir)
 	if err != nil {

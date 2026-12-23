@@ -43,12 +43,9 @@ type doctorCore struct {
 type doctorGit struct {
 	Version    string `json:"version"`
 	BelowFloor bool   `json:"below_floor"`
-	// VersionKnown is false exactly when the version could not be read
-	// against the floor: below_floor then decides nothing, and a consumer
-	// must not read it as "meets the floor" (the text doctor prints "no
-	// version in ..." beside the same line). Pointer so "unknown" is a
-	// value distinct from a known false; omitempty would drop that
-	// distinction into the same byte shape as a pass.
+	// VersionKnown is false when the version could not be compared with the
+	// floor, and below_floor then decides nothing. A pointer, because
+	// omitempty would drop a false.
 	VersionKnown *bool `json:"version_known,omitempty"`
 }
 
@@ -86,9 +83,8 @@ func writeDoctorJSON(out io.Writer, overrides map[string]string) int {
 	}
 	code := p.code()
 	if code == exitFail {
-		// Noted only after the document is on stdout: the envelope is the
-		// last stderr line, and it has to name the verdict the report just
-		// printed, not a write failure that replaced it.
+		// After the document, so that the envelope names the verdict, and
+		// not when writing the document failed.
 		noteExit("failed", "no usable agent, or the state root is unusable",
 			"Install an agent, or fix the state root named in the report.")
 	}
@@ -132,9 +128,8 @@ func (p *doctorProbe) document() doctorDoc {
 		doc.AgentsJSONErr = redactJournalEntry(err.Error())
 	}
 	if p.unlandedErr != nil {
-		// An empty list over a failed listing reads as "nothing unlanded",
-		// the one claim this field must not make unchecked: null, with the
-		// failure named beside it.
+		// Null, not an empty list, which would claim that nothing is
+		// unlanded.
 		doc.Unlanded = nil
 		doc.UnlandedErr = redactJournalEntry(p.unlandedErr.Error())
 	}
@@ -165,11 +160,8 @@ func buildDoctorAgentRow(name string, found map[string]string, overrides map[str
 		if def.Note != "" {
 			note += ": " + def.Note
 		}
-		// An executable the definition names through a variable the
-		// operator has not exported expands to nothing, and the launch
-		// path refuses it. The row says which variable, rather than
-		// showing a missing mark beside a definition that reads as
-		// complete.
+		// The definition names its executable through a variable that is not
+		// exported, which the launch path refuses.
 		if err := agent.BinaryError(name); err != nil {
 			note, broken = err.Error(), true
 		}
