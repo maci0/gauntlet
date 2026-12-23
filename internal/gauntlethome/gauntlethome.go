@@ -268,12 +268,8 @@ func ExpandPath(p string) (string, error) {
 // never finished; the age keeps a concurrent writer's in-flight file safe.
 const StaleTempAge = 24 * time.Hour
 
-// WriteFileAtomic writes data to path atomically: see WriteStreamAtomic,
-// which also syncs dir so the rename itself survives a power cut. Callers
-// whose write is itself a durability claim, a checkpoint or a reload
-// handoff, already sync the directory after this returns; WriteStreamAtomic
-// does it too, so a caller that trusts "atomic" is not silently trusting a
-// rename the next boot may not remember.
+// WriteFileAtomic is WriteStreamAtomic for data already in memory, at the mode
+// CreateTemp chooses.
 func WriteFileAtomic(dir, prefix, path string, data []byte) error {
 	return WriteStreamAtomic(dir, prefix, path, 0, func(w io.Writer) error {
 		_, err := w.Write(data)
@@ -323,18 +319,12 @@ func WriteStreamAtomic(dir, prefix, path string, perm os.FileMode, write func(io
 
 // NewTempFile creates a temp file in dir whose name starts with prefix, after
 // removing the leftovers there older than StaleTempAge that start with the same
-// prefix. The sweep and the new file take one prefix because a caller that
-// spells both has to keep them equal: a file created under a prefix the sweep
-// does not look for is a leftover nothing will ever remove.
+// prefix. One prefix serves both: a file created under a name the sweep does
+// not look for is a leftover nothing will ever remove.
 //
-// now is the clock the cutoff is measured against, nil meaning time.Now, as in
-// SweepStaleTemps.
-//
-// The sweep is throttled per directory and prefix: it scans the whole
-// directory, so running it on every write makes each atomic write O(dir
-// size). A temp
-// must be a day old before it is swept, so a minute between sweeps removes
-// nothing later than that bound by more than a minute.
+// now is the clock the cutoff is measured against, nil meaning time.Now. The
+// sweep reads the whole directory, so it runs at most once per sweepMinInterval
+// for a directory and prefix.
 func NewTempFile(dir, prefix string, now func() time.Time) (*os.File, error) {
 	if now == nil {
 		now = time.Now
@@ -376,30 +366,19 @@ func sweepDue(dir, prefix string, now time.Time) bool {
 }
 
 // SweepStaleTemps removes regular files in dir matching prefix whose modification
-// time is older than age. Best effort: failures are ignored.
+// time is older than age. Best effort: failures are ignored. A negative age,
+// which would put the cutoff in the future, removes nothing.
 //
-// now is the clock the cutoff is measured against, nil meaning time.Now. The
-// cutoff is the one decision here that depends on when the sweep runs, so a
-// caller that owns a clock passes it and the sweep boundary is reproducible
-// from that clock alone rather than from when it happened to run.
+// now is the clock the cutoff is measured against, nil meaning time.Now.
 func SweepStaleTemps(dir, prefix string, age time.Duration, now func() time.Time) {
-	if now == nil {
-		now = time.Now
-	}
-	// Age is a duration, so a negative one is not a duration either: the
-	// cutoff would move into the future and sweep every file the prefix
-	// matches, however fresh, where the caller meant "keep everything
-	// younger than age". Clamp it to a no-op age that sweeps nothing: a
-	// file modified exactly now still survives the After check below, and
-	// one modified in the future keeps surviving it too.
 	if age < 0 {
 		return
 	}
+	if now == nil {
+		now = time.Now
+	}
 	cutoff := now().Add(-age)
-	// Streamed, not ReadDir: this runs on every journal index commit, and a
-	// state root holding a year of runs pays one entry slice per write for a
-	// scan that needs one entry at a time. A missing directory ends the
-	// stream with its error, which is the no-op ReadDir's error gave.
+	// In batches: a state root can hold a file for every run of a year.
 	f, err := os.Open(dir)
 	if err != nil {
 		return
@@ -412,15 +391,6 @@ func SweepStaleTemps(dir, prefix string, age time.Duration, now func() time.Time
 			if !strings.HasPrefix(name, prefix) {
 				continue
 			}
-			// The mode comes from the stat, not from the directory entry type. A
-			// readdir that reports no type (some network and FUSE mounts, and
-			// XFS without ftype) makes Go hand back ModeIrregular, which reads as
-			// "not a regular file", and the sweep would then never remove
-			// anything on a tree whose state root is exactly such a mount: the
-			// leftovers accumulate beside the binary forever. Info is the lstat
-			// Go already performed for the entry's other fields, so it costs
-			// nothing extra where the type is known, and it keeps a symlink out
-			// of the way because the link itself is what is stat-ed.
 			fi, err := e.Info()
 			if err != nil || !fi.Mode().IsRegular() || fi.ModTime().After(cutoff) {
 				continue
