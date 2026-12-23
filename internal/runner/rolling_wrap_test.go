@@ -44,13 +44,13 @@ func TestRollingShuffleSaturatesAtResumeCeiling(t *testing.T) {
 // negative, which the exit gate reads as no lane alive.
 func TestLaneExitWidthSaturates(t *testing.T) {
 	r := &Runner{cfg: Config{Reviews: []string{"a-review"}, Split: map[string]int{"a-review": math.MaxInt}}}
-	if got := r.laneExitWidth(); got != math.MaxInt {
-		t.Fatalf("laneExitWidth with MaxInt split = %d, want %d", got, math.MaxInt)
+	if got := r.laneExitWidthLocked(); got != math.MaxInt {
+		t.Fatalf("laneExitWidthLocked with MaxInt split = %d, want %d", got, math.MaxInt)
 	}
 	r.cfg.Split = map[string]int{"a-review": 3}
 	r.resume = []string{"a-review", "a-review"}
-	if got := r.laneExitWidth(); got < 3 {
-		t.Fatalf("laneExitWidth ordinary = %d, want at least 3", got)
+	if got := r.laneExitWidthLocked(); got < 3 {
+		t.Fatalf("laneExitWidthLocked ordinary = %d, want at least 3", got)
 	}
 	if got := saturatingMul(math.MaxInt, 2); got != math.MaxInt {
 		t.Errorf("saturatingMul(MaxInt,2) = %d, want %d", got, math.MaxInt)

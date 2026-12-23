@@ -604,6 +604,29 @@ echo 'RESULT: changed=1'`)
 	}
 }
 
+// A review name may open with a number of its own. Its layer is still found
+// under its schedule position, or the repeated run would launch the agent
+// again over work that is already published.
+func TestStackedPRsRecoverAReviewNamedAfterANumber(t *testing.T) {
+	repo, _ := stackRepo(t)
+	fakeGH(t)
+	marker := filepath.Join(t.TempDir(), "reviews")
+	cfg := stackConfig(t, repo, []string{"2-factor-review"}, `
+echo x >> "`+marker+`"
+echo first > first.txt
+echo 'SUBJECT: fix: require a second factor'
+echo 'RESULT: changed=1'`)
+
+	runQuiet(t, cfg)
+	if r := runQuiet(t, cfg); r.Stats().Counts().OK != 1 {
+		t.Fatalf("repeated run: %+v, want the published layer reused", r.Stats().Counts())
+	}
+	started, _ := os.ReadFile(marker)
+	if got := strings.Count(string(started), "x"); got != 1 {
+		t.Fatalf("the agent ran %d times, want once", got)
+	}
+}
+
 func TestStackedPRsResumePublishesCommittedBranchWithoutRerunningAgent(t *testing.T) {
 	repo, _ := stackRepo(t)
 	_, statePath := fakeGH(t)

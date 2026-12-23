@@ -517,7 +517,7 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// cannot happen (no usable topic, or the name is taken locally or on
 	// the remote) keeps the provisional name, which is unique by
 	// construction; the stack stays publishable either way.
-	branch = r.renameProvisionalBranch(ctx, loopNo, scheduleIndex, review, title, branch, probe, func(final string) error {
+	branch = r.renameProvisionalBranch(loopNo, scheduleIndex, review, title, branch, probe, func(final string) error {
 		return wt.RenameBranch(ctx, final)
 	})
 	res.Branch = branch
@@ -561,8 +561,8 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	return branch, branchTip, true
 }
 
-func (r *Runner) renameProvisionalBranch(ctx context.Context, loopNo, index int, review, title, branch string, probe *stackProbe, rename func(string) error) string {
-	final := r.stackFinalBranch(ctx, loopNo, index, review, title, branch, probe)
+func (r *Runner) renameProvisionalBranch(loopNo, index int, review, title, branch string, probe *stackProbe, rename func(string) error) string {
+	final := r.stackFinalBranch(loopNo, index, review, title, branch, probe)
 	if final == "" {
 		return branch
 	}
@@ -570,7 +570,7 @@ func (r *Runner) renameProvisionalBranch(ctx context.Context, loopNo, index int,
 		r.log("Keeping provisional stack branch %s: %v", branch, err)
 		return branch
 	}
-	probe.remember(final)
+	probe.local[final] = true
 	return final
 }
 
@@ -612,80 +612,15 @@ const (
 	stackRecoverCurrent
 )
 
-// stackProbe is one pass's recovery listing, loaded once at the first
-// recoverStackLayer call: every review/ branch name locally and its remote
-// tip. Recovery used to ls-remote once per layer; a pass over N reviews
-// paid N network round trips to learn what one listing answers. The
-// snapshot never goes stale inside a pass: each schedule index is queried
-// once, in order, and a branch a layer publishes carries that layer's
-// index in its name, so no later query in the pass matches it.
+// stackProbe is one pass's recovery listing, loaded by the first
+// recoverStackLayer call: every review/ branch, locally and on the remote. One
+// listing serves the pass, since each schedule index is asked about once and a
+// branch a layer publishes carries that layer's index.
 type stackProbe struct {
-	locals  []string
 	local   map[string]bool
-	remotes map[string]string
-	// byIndex groups the listing's names by the schedule position their
-	// prefix carries, built once at load: recovery used to scan every
-	// local name and range every remote per layer, so a pass over N
-	// reviews paid N scans of a listing that grows with every stack ever
-	// pushed to the remote. A name whose position does not parse (a
-	// topic branch, a foreign stack's) groups under none and is never a
-	// layer candidate either way.
-	byIndex map[int][]string
+	remotes map[string]string // branch to tip
 	loaded  bool
 	err     error
-}
-
-// stackLayerIndex parses the 1-based schedule position out of a stack
-// branch name ("review/07-…" on pass 1, "review/02-07-…" on later
-// passes), the same position StackLoopPrefix stamps. The second number
-// on a multi-pass name is the position; the first is the pass, which the
-// prefix match in recoverStackLayer still checks. Reports false for a
-// name with no position, which no layer prefix has either.
-func stackLayerIndex(name string) (int, bool) {
-	rest, ok := strings.CutPrefix(name, gitx.StackBranchPrefix)
-	if !ok {
-		return 0, false
-	}
-	// One or two numeric fields, then '-': the position is the last field
-	// before the review stem.
-	for fields := range 2 {
-		i := scanNumericField(rest)
-		if i < 0 {
-			return 0, false
-		}
-		n := 0
-		for _, c := range rest[:i] {
-			// Refuse before the multiply, not after it: the post-check
-			// below only sees a value already wrapped on a 32-bit int,
-			// where "4294967297" folds to 1 and groups under layer 1.
-			// (1<<30)/10 keeps the next step under 2^31 on every int width.
-			if n > (1<<30)/10 {
-				return 0, false
-			}
-			n = n*10 + int(c-'0')
-			if n > 1<<30 {
-				return 0, false
-			}
-		}
-		rest = rest[i+1:]
-		if fields == 1 || scanNumericField(rest) < 0 {
-			return n, n > 0
-		}
-	}
-	return 0, false
-}
-
-// scanNumericField returns the index of '-' after a leading ASCII digit run,
-// or -1 when s does not open with digits followed by '-'.
-func scanNumericField(s string) int {
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	if i > 0 && i < len(s) && s[i] == '-' {
-		return i
-	}
-	return -1
 }
 
 // stackPrefixOf reports whether name is prefix itself or extends it past
@@ -702,46 +637,30 @@ func (p *stackProbe) load(ctx context.Context, r *Runner) error {
 		return p.err
 	}
 	p.loaded = true
-	// Locals: for-each-ref with the trailing slash matches every child.
-	p.locals, p.err = r.repo.LocalBranchesWithPrefix(ctx, gitx.StackBranchPrefix)
-	if p.err != nil {
-		return p.err
+	locals, err := r.repo.LocalBranchesWithPrefix(ctx, gitx.StackBranchPrefix)
+	if err != nil {
+		p.err = err
+		return err
 	}
-	p.local = make(map[string]bool, len(p.locals))
-	for _, n := range p.locals {
-		p.local[n] = true
+	p.local = make(map[string]bool, len(locals))
+	for _, name := range locals {
+		p.local[name] = true
 	}
-	// Remotes: ls-remote patterns are globs, not prefixes — "review/"
-	// matches nothing there, while the old per-layer prefix worked only
-	// because its "-*" pattern caught the topic suffix. The "*" makes
-	// the interpolated pattern refs/heads/review/*, one round trip for
-	// the pass; recoverStackLayer filters to its layer's prefix after.
+	// The local listing matches every child of a trailing slash. ls-remote
+	// patterns are globs and need the star.
 	remotePrefix := gitx.StackBranchPrefix + "*"
 	if r.stackReadFromPush {
 		p.remotes, p.err = r.repo.RemotePushBranchesWithPrefix(ctx, r.cfg.PushRemote, remotePrefix)
 	} else {
 		p.remotes, p.err = r.repo.RemoteBranchesWithPrefix(ctx, r.cfg.PushRemote, remotePrefix)
 	}
-	if p.err != nil {
-		return p.err
-	}
-	// Group the listing by schedule position once, so each layer reads
-	// only its own candidates instead of scanning the whole listing.
-	seen := make(map[string]bool, len(p.locals)+len(p.remotes))
-	p.byIndex = make(map[int][]string)
-	add := func(name string) {
-		if idx, ok := stackLayerIndex(name); ok && !seen[name] {
-			seen[name] = true
-			p.byIndex[idx] = append(p.byIndex[idx], name)
-		}
-	}
-	for _, name := range p.locals {
-		add(name)
-	}
-	for name := range p.remotes {
-		add(name)
-	}
-	return nil
+	return p.err
+}
+
+// taken reports whether the listing holds a branch, locally or on the remote.
+func (p *stackProbe) taken(name string) bool {
+	_, remote := p.remotes[name]
+	return remote || p.local[name]
 }
 
 // recoverStackLayer finishes or reuses a layer left by an earlier process. It
@@ -765,11 +684,14 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		return parent, parentTip, false, err
 	}
 	remotes := probe.remotes
-	// Only this layer's position group can hold its prefix, so the filter
-	// runs over that group instead of the pass's whole listing.
 	var names []string
-	for _, name := range probe.byIndex[scheduleIndex+1] {
+	for name := range probe.local {
 		if stackPrefixOf(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	for name := range remotes {
+		if !probe.local[name] && stackPrefixOf(name, prefix) {
 			names = append(names, name)
 		}
 	}
@@ -846,7 +768,7 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// but never for a name the remote already knows: the remote must stay
 	// self-describing, and renaming under an open PR would strand its head.
 	if branch == provisional && !remoteFound {
-		branch = r.renameProvisionalBranch(ctx, loopNo, scheduleIndex, review, title, branch, probe, func(final string) error {
+		branch = r.renameProvisionalBranch(loopNo, scheduleIndex, review, title, branch, probe, func(final string) error {
 			return r.repo.RenameBranch(ctx, branch, final)
 		})
 	}
@@ -893,64 +815,19 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 // stack's short base tip appended at the end, where nobody reads it; if even
 // that is taken, "" says to keep the provisional name, which is unique by
 // construction.
-func (r *Runner) stackFinalBranch(ctx context.Context, loopNo, index int, review, subject, current string, probe *stackProbe) string {
+func (r *Runner) stackFinalBranch(loopNo, index int, review, subject, current string, probe *stackProbe) string {
 	final := gitx.StackLoopFinalBranch(r.stackPass(loopNo), index, review, subject)
 	if final == "" || final == current {
 		return ""
 	}
-	if !r.stackNameTaken(ctx, final, probe) {
+	if !probe.taken(final) {
 		return final
 	}
 	final += "-" + normalize.Clip(r.stackBaseTip, shortDisambiguatorLen)
-	if final == current || r.stackNameTaken(ctx, final, probe) {
+	if final == current || probe.taken(final) {
 		return ""
 	}
 	return final
-}
-
-// stackNameTaken reports whether a branch name is already in use locally or
-// on the remote. The pass probe already listed every review/ branch locally
-// and on the remote, so a loaded probe answers from that listing instead of
-// paying a Tip and an ls-remote per layer for a name only a pre-existing
-// branch could hold: a layer's candidate embeds its schedule index, which
-// no earlier layer in the pass shares, and probe.remember folds each rename
-// back in. An unreadable remote counts as taken on the live path: renaming
-// onto a name that cannot be checked risks a rejected push over what is only
-// cosmetics.
-func (r *Runner) stackNameTaken(ctx context.Context, name string, probe *stackProbe) bool {
-	if probe != nil && probe.loaded && probe.err == nil {
-		if _, ok := probe.remotes[name]; ok {
-			return true
-		}
-		return probe.local[name]
-	}
-	if _, err := r.repo.Tip(ctx, "refs/heads/"+name); err == nil {
-		return true
-	}
-	var found bool
-	var err error
-	if r.stackReadFromPush {
-		_, found, err = r.repo.RemotePushBranchTip(ctx, r.cfg.PushRemote, name)
-	} else {
-		_, found, err = r.repo.RemoteBranchTip(ctx, r.cfg.PushRemote, name)
-	}
-	return err != nil || found
-}
-
-// remember folds a branch this pass renamed into the probe listing, so a
-// later taken-check in the same pass sees it without a fresh listing. A
-// not-yet-loaded probe has nothing to fold into.
-func (p *stackProbe) remember(name string) {
-	if p == nil || !p.loaded || p.err != nil {
-		return
-	}
-	if _, ok := p.remotes[name]; !ok && !p.local[name] {
-		p.locals = append(p.locals, name)
-		if p.local == nil {
-			p.local = map[string]bool{}
-		}
-		p.local[name] = true
-	}
 }
 
 // stackKeep is a layer whose commit stays and whose failure must not end

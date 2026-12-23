@@ -208,7 +208,7 @@ const maxOpenRollingLoops = 2 // one loop of lookahead
 func (r *Runner) canOpenNextLocked(lane int) bool {
 	ro := r.roll
 	loopNo := ro.next
-	if !r.canOpenLocked(loopNo) || lane >= r.laneExitWidth() {
+	if !r.canOpenLocked(loopNo) || lane >= r.laneExitWidthLocked() {
 		return false
 	}
 	if r.live.lanes {
@@ -247,18 +247,15 @@ func (r *Runner) openNextLocked(lane int) (loopNo int, opened bool) {
 	return loopNo, true
 }
 
-// saturatingMul is a*b held at the largest int, for the lane gate widths
-// below: a split count from a Config built outside parseSplit (a handoff,
-// a test) can be past the point where the product wraps negative, and a
-// negative width reads as no lane alive at all. The flag path bounds both
-// factors (reviews in memory, splits at the --jobs ceiling), so this only
-// turns a wrapped gate into a saturated one. saturatingAdd is its sum form.
+// saturatingMul is a*b held at the largest int. A split count from a Config
+// built outside parseSplit can be past the point where the product wraps
+// negative, and a negative width reads as no lane alive at all.
 func saturatingMul(a, b int) int {
 	if a <= 0 || b <= 0 {
 		return 0
 	}
-	if a > int(^uint(0)>>1)/b {
-		return int(^uint(0) >> 1)
+	if a > math.MaxInt/b {
+		return math.MaxInt
 	}
 	return a * b
 }
@@ -267,19 +264,8 @@ func saturatingAdd(a, b int) int {
 	return satAdd(a, b, math.MaxInt)
 }
 
-// laneExitWidth is the widest loop left to open, in expanded (split) items:
-// the count of lanes that must stay alive because a later loop may give
-// them a slot. With several split reviews --max-reviews can leave a loop
-// holding any one of them, so the gate needs the widest split value, not
-// the first map order offered: a lane past that gate would exit before a
-// loop whose widest review reaches it. The resume remainder expands by
-// the same parts, for the same reason. Gate only: the queue itself assigns
-// by position%Jobs, so a wider gate starts no extra work.
-//
-// Caller holds pendingMu (nextFor does). The former laneGateWidth helper
-// re-acquired pendingMu itself and saturated perLoop*n by plain wrap,
-// which self-deadlocked here and could still wrap negative; its resume
-// term folded len(r.resume) unexpanded, which laneExitWidth supersedes.
+// expandedWidthLocked is how many lane items the named reviews schedule: one
+// each, or one per copy of a split review.
 func (r *Runner) expandedWidthLocked(names []string) int {
 	w := 0
 	for _, name := range names {
@@ -288,7 +274,10 @@ func (r *Runner) expandedWidthLocked(names []string) int {
 	return w
 }
 
-func (r *Runner) laneExitWidth() int {
+// laneExitWidthLocked is the widest loop left to open, in lane items: how many
+// lanes a later loop may still give work. --max-reviews can leave a loop
+// holding any one split review, so it is the widest split that counts.
+func (r *Runner) laneExitWidthLocked() int {
 	perLoop := r.perLoopLocked()
 	width := perLoop
 	for _, n := range r.cfg.Split {
