@@ -286,7 +286,11 @@ func Summary(dst io.Writer, pal Palette, dirs []Dir, wall time.Duration) error {
 			fmt.Fprintf(out, "    url     %s\n", pr.URL)
 		}
 	}
-	fmt.Fprintf(out, "%s %d\n", pal.Blue("Total reviews run:"), t.counts.Total())
+	total := fmt.Sprint(t.counts.Total() - t.counts.NotStarted)
+	if t.counts.NotStarted > 0 {
+		total += fmt.Sprintf(" (%d not started)", t.counts.NotStarted)
+	}
+	fmt.Fprintf(out, "%s %s\n", pal.Blue("Total reviews run:"), total)
 	fmt.Fprintf(out, "  Passed: %s\n", pal.Green(fmt.Sprint(t.counts.OK)))
 	fmt.Fprintf(out, "  Failed: %s\n", pal.Red(fmt.Sprint(failedCount(t.counts))))
 	for _, row := range []struct {
@@ -294,7 +298,7 @@ func Summary(dst io.Writer, pal Palette, dirs []Dir, wall time.Duration) error {
 		n     int
 	}{
 		{"  Skipped", t.counts.Skipped},
-		{"  Interrupted", t.counts.Interrupted},
+		{"  Interrupted", t.counts.Interrupted - t.counts.NotStarted},
 		{"  Merge conflicts", t.counts.Conflict},
 		{"  Unrecognized outcomes", t.counts.Other},
 	} {
@@ -361,7 +365,7 @@ func Summary(dst io.Writer, pal Palette, dirs []Dir, wall time.Duration) error {
 				n   int
 			}{
 				{"skipped", a.Counts.Skipped},
-				{"interrupted", a.Counts.Interrupted},
+				{"interrupted", a.Counts.Interrupted - a.Counts.NotStarted},
 				{"conflict", a.Counts.Conflict},
 				{"other", a.Counts.Other},
 			} {

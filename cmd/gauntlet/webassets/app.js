@@ -1629,7 +1629,9 @@
     if (!ev.status) {
       return;
     }
-    lane.done += runs;
+    if (ev.status !== "interrupted") {
+      lane.done += runs;
+    }
     if (liveFailed(ev.status)) {
       lane.failed += runs;
     }
@@ -1866,6 +1868,9 @@
         break;
       }
       case "review_end":
+        if (ev.status === "interrupted" && !ev.prompt_sha256) {
+          break; // a stop reached it before it started
+        }
         live.runs.delete(ev.lane || 0);
         endReviews(ev, 1);
         if (agentRunning(ev.review)) {
@@ -2122,11 +2127,13 @@
 
   // Finished, failed and running counts, and the denominator when the run
   // reported one. The total is per pass, so it scales with the pass number;
-  // without one there is no share to show and the bar stays hidden.
+  // without one there is no share to show and the bar stays hidden. An
+  // interrupted review ran and did not finish.
   function liveTotals() {
-    var t = { done: 0, failed: 0, running: live.runs.size, tokens: live.tokens, of: 0 };
+    var t = { done: 0, failed: 0, running: live.runs.size, tokens: live.tokens, of: 0, left: 0 };
+    var cut = live.counts.interrupted || 0;
     for (var k in live.counts) {
-      t.done += live.counts[k];
+      t.done += k === "interrupted" ? 0 : live.counts[k];
       if (liveFailed(k)) {
         t.failed += live.counts[k];
       }
@@ -2135,7 +2142,8 @@
       t.tokens += run.tokens;
     }
     if (live.total > 0) {
-      t.of = Math.max(live.total * Math.max(live.loop, 1), t.done);
+      t.of = Math.max(live.total * Math.max(live.loop, 1), t.done + cut);
+      t.left = t.of - t.done - cut - t.running;
     }
     return t;
   }
@@ -2289,8 +2297,10 @@
     statFailEl.classList.toggle("bad", t.failed > 0);
     setText(statRunEl, fmtCount(t.running));
     setText(statTokEl, fmtTokens(t.tokens));
-    var left = t.of - t.done - t.running;
-    setText(liveWaitingEl, live.running && left > 0 ? `${fmtCount(left)} not started yet.` : "");
+    setText(
+      liveWaitingEl,
+      t.left > 0 ? `${fmtCount(t.left)} not started${live.running ? " yet" : ""}.` : "",
+    );
     renderLiveElapsed();
     renderLiveAgents();
     renderLiveReviews();

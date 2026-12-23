@@ -585,3 +585,17 @@ test("Run again asks before a run that pushes", async () => {
   page.$("confirmGo").click();
   assert.deepEqual(page.sent, [["/api/v1/runs/current/again", { argv: ["--once", "--push"] }]]);
 });
+
+test("a stopped run counts neither what it cut nor what never started as finished", async () => {
+  for (const step of ["stopped", "open late, stopped"]) {
+    const page = new Page();
+    page.$("navLive").click();
+    await page.send(step);
+    assert.equal(page.text("liveState"), "Ended early (exit 130)");
+    assert.equal(page.text("liveTitle"), "0 of 3 reviews finished", step);
+    assert.equal(page.text("statDone"), "0");
+    assert.deepEqual(page.reviews(), ["Interrupted|doc-review|claude"], step);
+    assert.equal(page.agents()[0], "claude|—|—|0|0|n/a|n/a");
+    assert.equal(page.text("liveWaiting"), "2 not started.");
+  }
+});

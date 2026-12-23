@@ -661,7 +661,7 @@ func TestFooterAvgRateUsesTimedTokensOnly(t *testing.T) {
 func TestInterruptedReviewsReachTheTally(t *testing.T) {
 	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
 	m := newModel(demoConfig())
-	m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review",
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review", PromptSHA: "ab",
 		Agent: "claude", Status: runner.StatusInterrupted, Time: base})
 	if got := stripANSI(m.gridTitle(titleRoom)); !strings.Contains(got, "interrupted 1") {
 		t.Fatalf("tally %q omits the interrupted count", got)
@@ -671,6 +671,31 @@ func TestInterruptedReviewsReachTheTally(t *testing.T) {
 	}
 	if got := stripANSI(newModel(demoConfig()).gridTitle(titleRoom)); strings.Contains(got, "interrupted") {
 		t.Fatalf("an empty tally still advertises interruptions: %q", got)
+	}
+}
+
+// A stop ends the queued reviews too. They ran nothing, so they are not beside
+// the interrupted one in the tally, the grid or their agent's count.
+func TestReviewsAStopReachedFirstAreNotInterrupted(t *testing.T) {
+	m := newModel(demoConfig())
+	m.w, m.h = 200, 60
+	m.apply(runner.Event{Kind: runner.EvReviewStart, Review: "sec-review", Agent: "claude", PromptSHA: "ab"})
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review", Agent: "claude", PromptSHA: "ab",
+		Status: runner.StatusInterrupted, Elapsed: 2})
+	for _, name := range []string{"code-review", "doc-review", "perf-review", "test-review"} {
+		m.apply(runner.Event{Kind: runner.EvReviewEnd, Review: name, Agent: "claude", Status: runner.StatusInterrupted})
+	}
+	if got := stripANSI(m.gridTitle(titleRoom)); !strings.Contains(got, "interrupted 1  not started 4") {
+		t.Errorf("tally = %q", got)
+	}
+	if got := stripANSI(m.renderMinimal()); !strings.Contains(got, "interrupted 1  not started 4") {
+		t.Errorf("small screen = %q", got)
+	}
+	if got := m.reviews["code-review"].gridStatus(); got != statusPending {
+		t.Errorf("a review that never started is drawn as %q", got)
+	}
+	if got := m.lanes["claude"].done; got != 0 {
+		t.Errorf("the agent finished %d reviews, want 0", got)
 	}
 }
 

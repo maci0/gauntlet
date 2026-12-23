@@ -1141,7 +1141,7 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		// named below so a partial conversion cannot leave one raw.
 		"`${fmtCount(t.done)} of ${fmtCount(t.of)}`",
 		"`${fmtCount(t.done)} of ${fmtCount(t.of)} reviews finished, ${fmtCount(t.failed)} failed`",
-		"`${fmtCount(left)} not started yet.`",
+		"`${fmtCount(t.left)} not started${",
 		"`Maximum ${fmtCount(currentCpus)} (CPUs).`",
 		"`all ${fmtCount(total)}`",
 		"setText(ui.cells[3], fmtCount(lane.done))",
@@ -1177,7 +1177,7 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"setText(ui.cells[3], String(lane.done))",
 		"setText(ui.cells[4], String(lane.failed))",
 		"`${t.done} of ${t.of}`",
-		"`${left} not started yet.`",
+		"`${t.left} not started${",
 		"`Maximum ${currentCpus} (CPUs).`",
 		"`${h}:${p(m)}:${p(sec)}`",
 		"tabName.toLowerCase()",

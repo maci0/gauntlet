@@ -193,13 +193,15 @@ counts (finished, failed, running, elapsed, tokens), the argv, an Agents
 table with fixed columns (one row per agent: mark, agent, oldest running
 review + attempt and `+N` for the others it runs in parallel, time on it,
 done/failed, tokens, tok/s), a Reviews list
-(Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started yet"), and the Feed
+(Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started"), and the Feed
 (retained lines, `!` error mark, repeat counts; all / results-and-errors
 filter, pause button). The tab title carries progress and outcome.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
 (graceful), **Stop now** (two-step confirm, the `q`×2 rule); they leave
 when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
 think share, sparkline, activity chart, budget meter, conflicts list.
+A review a stop cut short is Interrupted and not finished; the ones behind it
+never started, and are only in the "not started" count.
 A page opened, reloaded, or reconnected during a run shows the whole run so
 far, except feed lines from before it connected. Agent output is sanitized
 and stripped of secrets before it reaches the stream, and the page renders
@@ -283,7 +285,9 @@ while the run starts), `argv`, `exit_code` (`null` until the run ends),
 `elapsed_ms`, `total` (reviews per loop), `loop`, `agents`, `done`
 (`{agent, review, status, runs, tokens}` for each combination, latest last)
 and `running` (`{agent, lane, review, attempt, tokens, elapsed_ms}`, oldest
-first; `tokens` is 0 until the agent reports).
+first; `tokens` is 0 until the agent reports). A `review_end` that is
+`interrupted` with no `prompt_sha256` ends a review that never started; `done`
+leaves those out.
 
 Live events reuse the bus with a bounded buffer per client, and go out at
 most every 100 ms. `output`/`usage` events drop for a slow client (the bus's
