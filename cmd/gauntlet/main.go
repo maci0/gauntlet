@@ -1167,20 +1167,27 @@ func run(argv []string) (code int) {
 		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
 	}
 	// The summary and the checkpoint are settled, so a successor is a new run
-	// and `gauntlet resume` does not offer this one. Locks go before the exec:
-	// the successor takes them, and an exec that fails still leaves.
+	// and `gauntlet resume` does not offer this one.
 	if rerun.Load() {
-		releaseAll(runs)
-		exe, err := os.Executable()
-		if err == nil {
-			err = reexec(exe, "", argv)
-		}
-		if err != nil {
+		if err := startAgain(runs, argv); err != nil {
 			fmt.Fprintf(os.Stderr, "Rerun failed: %v\n", err)
 		}
-		return code
 	}
 	return code
+}
+
+// startAgain replaces this process with a new run of argv, and returns only
+// when that failed. What the run defers does not happen across an exec: the
+// snapshots go here, named after a run the successor is not, and the locks go
+// after them, because the successor takes its own.
+func startAgain(runs []*dirRun, argv []string) error {
+	cleanupSnapshots(runs)
+	releaseAll(runs)
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return reexec(exe, "", argv)
 }
 
 // recordEvents writes the run's events to its journal until events closes. A
