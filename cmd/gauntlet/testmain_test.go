@@ -44,6 +44,9 @@ import (
 // OTEL_SDK_DISABLED keeps every review run here off the machine's metrics
 // port, 127.0.0.1:9464 by default, which an operator's own run may hold;
 // internal/telemetry tests the endpoint on a free port.
+//
+// GIT_CONFIG_GLOBAL keeps the operator's git configuration out: commit signing
+// alone would ask their key agent about every commit a fixture makes.
 func TestMain(m *testing.M) {
 	if base, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
 		os.Setenv("TMPDIR", base)
@@ -55,6 +58,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("GAUNTLET_HOME", dir)
 	os.Unsetenv("XDG_STATE_HOME")
 	os.Setenv("OTEL_SDK_DISABLED", "true")
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

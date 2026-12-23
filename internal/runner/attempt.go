@@ -69,7 +69,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 	oldBranch := wt.Branch
 	branch := gitx.LaneBranch(tag, gitx.BranchSlug(review))
 	if err := wt.StartBranch(cleanCtx, branch, base); err != nil {
-		r.logReview(loopNo, laneIdx, review, "Cannot start branch for %s in lane %d: %v", review, laneIdx, err)
+		r.logReview(loopNo, laneIdx, review, "Cannot start branch for %s in worker %d: %v", review, laneIdx+1, err)
 		res := Result{Review: review, Agent: r.pickAgent(review, nil),
 			ExitCode: -1, Status: StatusFail, Detail: err.Error()}
 		r.publishReviewEnd(res, loopNo, laneIdx, "", "", 1)
@@ -88,13 +88,13 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		branchToDelete := wt.Branch
 		tip := base
 		if t, err := r.repo.Tip(cleanCtx, baseRef); err != nil {
-			r.logReview(loopNo, laneIdx, review, "Cannot read %s after %s, advancing lane %d to its previous base: %v",
-				baseRef, review, laneIdx, err)
+			r.logReview(loopNo, laneIdx, review, "Cannot read %s after %s, advancing worker %d to its previous base: %v",
+				baseRef, review, laneIdx+1, err)
 		} else if t != "" {
 			tip = t
 		}
 		if err := wt.Advance(cleanCtx, tip); err != nil {
-			r.logReview(loopNo, laneIdx, review, "Cannot advance lane %d after %s: %v", laneIdx, review, err)
+			r.logReview(loopNo, laneIdx, review, "Cannot advance worker %d after %s: %v", laneIdx+1, review, err)
 			if !deleteBranch {
 				// A later switch or removal must leave the unlanded branch intact.
 				wt.Branch = ""

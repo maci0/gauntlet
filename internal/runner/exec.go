@@ -234,9 +234,8 @@ type procOpts struct {
 // fast the host happened to execute the first attempt. A caller that passes
 // no clock still gets this: nil falls back to time.Now.
 func runProc(ctx context.Context, o procOpts) procResult {
-	now := o.Now
-	if now == nil {
-		now = time.Now
+	if o.Now == nil {
+		o.Now = time.Now
 	}
 	launch := func(o procOpts) procResult {
 		if o.admitCost != nil {
@@ -253,7 +252,7 @@ func runProc(ctx context.Context, o procOpts) procResult {
 		}
 		return result
 	}
-	started := now()
+	started := o.Now()
 	result := launch(o)
 	if (!isACPUnsupportedErr(result.StreamErr) && !(o.ACPFallbackAuth && errors.Is(result.StreamErr, errACPAuthenticationRequired)) && !(o.ACPFallbackInvalidModel && errors.Is(result.StreamErr, errACPInvalidModel))) || len(o.ACPFallbackArgv) == 0 || result.TimedOut || result.Canceled || ctx.Err() != nil {
 		return result
@@ -262,7 +261,7 @@ func runProc(ctx context.Context, o procOpts) procResult {
 		// max(..., 0): a clock reading before started (a stepped wall
 		// clock under a nil Now, a test double) would otherwise grow the
 		// fallback's timeout past the review's own budget.
-		elapsed := max(now().Sub(started), 0)
+		elapsed := max(o.Now().Sub(started), 0)
 		o.Timeout -= elapsed
 		if o.Timeout <= 0 {
 			// The budget spent on the first attempt is spent: the
@@ -417,59 +416,19 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 
 	// Live usage tracking. Counters an agent prints are cumulative within a
-	// run, so the maximum seen so far is the current value.
+	// run, so the maximum seen so far is the current value. Usage and Envelope
+	// run under usageMu, so two streams cannot deliver readings out of order.
 	var usageMu sync.Mutex
 	live := agent.Usage{Output: -1, Thinking: -1, Total: -1}
-	// emitting is cleared once the result is being assembled, so a pump that
-	// outlives drainGrace cannot publish usage or output for a review that
-	// has already ended: those events are keyed by agent, and would land on
-	// whatever that agent starts next. The flag is cleared under usageMu, and
-	// callbacks is incremented under the same lock, so a Sink or Usage call
-	// cannot start after the clear, and in-flight ones finish before return.
-	var emitting atomic.Bool
-	emitting.Store(true)
-	var callbacks sync.WaitGroup
-	var usageReportMu sync.Mutex
-	// deliver runs f under the same gate every callback goes through: no call
-	// starts once emitting is cleared, and the wait for the in-flight ones
-	// happens before the result is assembled.
-	deliver := func(f func()) {
-		if !emitting.Load() {
-			return
-		}
-		usageMu.Lock()
-		if !emitting.Load() {
-			usageMu.Unlock()
-			return
-		}
-		callbacks.Add(1)
-		usageMu.Unlock()
-		defer callbacks.Done()
-		f()
-	}
 	report := func(u agent.Usage) {
-		if !u.Known() {
-			return
-		}
 		usageMu.Lock()
-		if !emitting.Load() {
-			usageMu.Unlock()
-			return
+		defer usageMu.Unlock()
+		if next := maxUsage(live, u); next != live {
+			live = next
+			if o.Usage != nil {
+				o.Usage(live)
+			}
 		}
-		next := maxUsage(live, u)
-		grew := next != live
-		live = next
-		snapshot := live
-		if !grew || o.Usage == nil {
-			usageMu.Unlock()
-			return
-		}
-		usageMu.Unlock()
-		deliver(func() {
-			usageReportMu.Lock()
-			defer usageReportMu.Unlock()
-			o.Usage(snapshot)
-		})
 	}
 	observe := func(line string) {
 		if o.Usage == nil || !agent.MayCarryUsage(line) {
@@ -487,17 +446,17 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// outbid a figure.
 	var reported = agent.Usage{Output: -1, Thinking: -1, Total: -1}
 	reportEnvelope := func(u agent.Usage) {
-		if u.Known() {
-			usageMu.Lock()
-			reported = maxUsage(reported, u)
-			snapshot := reported
-			usageMu.Unlock()
-			// The provider's own figure, and the only one a caller may act on:
-			// report below is also fed the numbers scraped out of prose.
-			if o.Envelope != nil {
-				deliver(func() { o.Envelope(snapshot) })
-			}
+		if !u.Known() {
+			return
 		}
+		usageMu.Lock()
+		reported = maxUsage(reported, u)
+		// The provider's own figure, and the only one a caller may act on:
+		// report below is also fed the numbers scraped out of prose.
+		if o.Envelope != nil {
+			o.Envelope(reported)
+		}
+		usageMu.Unlock()
 		report(u)
 	}
 	// ACP reports this figure in the final prompt response. It counts toward
@@ -529,21 +488,19 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		if o.Sink == nil {
 			return
 		}
-		deliver(func() {
-			sinkMu.Lock()
-			defer sinkMu.Unlock()
-			o.Sink(l)
-		})
+		sinkMu.Lock()
+		defer sinkMu.Unlock()
+		o.Sink(l)
 	}
 	var streamCost streamBilling // owned by the stdout pump
 	var acpCost billingReport    // owned by the ACP goroutine
-	newStreamSink := func(name string) (handle func(line string), flush func()) {
+	newStreamSink := func(name string, now func() time.Time) (handle func(line string), flush func()) {
 		var norm *normalize.Normalizer
 		if o.Sink != nil {
 			norm = normalize.New(normalize.Config{
 				MaxLinesPerSec: o.MaxLinesPerSec,
 				MaxWidth:       streamLineCols,
-				Now:            o.Now,
+				Now:            now,
 			})
 		}
 		// A stream may deliver its text as fragments, so each stream keeps the
@@ -622,8 +579,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		return handle, flush
 	}
 	pump := func(name string, r io.Reader) {
-		handle, flush := newStreamSink(name)
-		if err := scanLines(r, handle); err != nil {
+		clock := &readClock{r: r, now: o.Now}
+		handle, flush := newStreamSink(name, clock.Now)
+		if err := scanLines(clock, handle); err != nil {
 			recordStreamErr(fmt.Errorf("reading %s of %s: %w", name, o.Argv[0], err))
 		}
 		flush()
@@ -648,7 +606,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					emitTool(norm.Push(s))
 				}
 			}
-			handle, flushText := newStreamSink("stdout")
+			handle, flushText := newStreamSink("stdout", o.Now)
 			splitter := newLineSplitter(handle)
 			err := acpSession(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			if norm != nil {
@@ -723,7 +681,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// EOF follows the child and, via the group kill, its children. A
 	// grandchild that somehow holds a pipe open only costs this grace period:
 	// the closes below evict any read or prompt write still parked on these
-	// descriptors, so neither the pumps nor this function outlive it.
+	// descriptors, so neither the pumps nor this function outlive it. No
+	// callback runs after the drain: Sink and Usage events are keyed by agent,
+	// and a late one would land on whatever that agent starts next.
 	drained := make(chan struct{})
 	go func() { wg.Wait(); close(drained) }()
 	drainC, stopDrain := o.after(getDrainGrace())
@@ -737,10 +697,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		<-drained
 	}
 	stopDrain()
-	usageMu.Lock()
-	emitting.Store(false)
-	usageMu.Unlock()
-	callbacks.Wait()
 
 	final := tail.Bytes()
 	res.Subject = agent.ParseSubject(final)
@@ -748,7 +704,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	res.SkipReason, res.Skipped = agent.ParseSkip(final)
 	res.Note = lastNote(final)
 	tailUsage := agent.ParseUsage(final)
-	usageMu.Lock()
 	// An agent that reported its counters reports them here, and the two text
 	// scrapings are only what an agent without that mode leaves behind. A run
 	// bills what it recorded against --token-budget and reports it as what the
@@ -759,10 +714,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	} else {
 		res.Usage = maxUsage(live, tailUsage)
 	}
-	usageMu.Unlock()
-	streamMu.Lock()
 	res.StreamErr = streamErr
-	streamMu.Unlock()
 	if o.ACPPrompt != nil {
 		res.Billing = acpCost
 	} else {
@@ -808,6 +760,28 @@ func resetLineBuf(buf []byte) []byte {
 		return nil
 	}
 	return buf[:0]
+}
+
+// readClock reads now at most once between two reads of r. The lines of one
+// read arrived together, so the rate limit needs no reading for each of them.
+type readClock struct {
+	r    io.Reader
+	now  func() time.Time
+	at   time.Time
+	read bool // at was taken since the last Read
+}
+
+func (c *readClock) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read = false
+	return n, err
+}
+
+func (c *readClock) Now() time.Time {
+	if !c.read {
+		c.at, c.read = c.now(), true
+	}
+	return c.at
 }
 
 // scanLines splits r into lines and hands each to handle. It is bufio.Scanner

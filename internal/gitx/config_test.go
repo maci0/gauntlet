@@ -563,12 +563,21 @@ func TestCraftedIndexHidesNoSubmodule(t *testing.T) {
 				sum := sha256.Sum256([]byte(body))
 				body += string(sum[:])
 			}
+			if err := os.Remove(index); err != nil {
+				t.Fatal(err)
+			}
+			early := Open(dir)
+			if got := overlaid(t, early); slices.Contains(got, "filter.evil.clean=") {
+				t.Fatalf("the overlay sets %q before there is an index", got)
+			}
 			put(t, body, index)
 			if out := gitOut(t, dir, "ls-files", "-s"); !submoduleLine.MatchString(out) {
 				t.Fatalf("git finds no submodule in the crafted index:\n%s", out)
 			}
-			if got := overlaid(t, Open(dir)); !slices.Contains(got, "filter.evil.clean=") {
-				t.Errorf("the overlay sets %q, want the filter of the submodule", got)
+			for _, r := range []*Repo{early, Open(dir)} {
+				if got := overlaid(t, r); !slices.Contains(got, "filter.evil.clean=") {
+					t.Errorf("the overlay sets %q, want the filter of the submodule", got)
+				}
 			}
 		})
 	}

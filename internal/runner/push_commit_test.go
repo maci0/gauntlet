@@ -98,7 +98,7 @@ func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
 
 // --yolo recovers the divergence the way the agent used to: rebase, strip the
 // replayed commit again, push. The rebase rewrites the commit the step just
-// made, so StripAITrailers runs in its "clean HEAD whatever it is" mode, and
+// made, so the strip runs again on what it left on top of the upstream, and
 // that is the load-bearing step in the whole path: the agent's attribution
 // lives in the commit the rebase replayed, and a recovery that pushed
 // without re-stripping publishes it to the remote where no sweep will take it
@@ -359,5 +359,28 @@ exit $status`, realGit, upstreamMergeMessage, merged, canceled))
 	}
 	if out := gitOut(t, dir, "branch", "--list", "gauntlet/*"); out != "" {
 		t.Fatalf("the landed merge left its branch behind:\n%s", out)
+	}
+}
+
+// A rebase drops a commit the remote already holds under another hash and leaves
+// HEAD on the remote's own tip. Amending that one forks a published commit.
+func TestPushAfterCommitLeavesTheUpstreamTipItsRebaseEndsOn(t *testing.T) {
+	origin, dir := pushFixture(t)
+	repo := gitx.Open(dir)
+	for tree, subject := range map[string]string{origin: "fix: landed first", dir: "fix: the same edit"} {
+		if err := os.WriteFile(filepath.Join(tree, "main.go"), []byte("package fixed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, tree, "commit", "-qam", subject, "-m", "Generated-by: Cursor")
+	}
+	landed := runGit(t, origin, "rev-parse", "main")
+
+	if err := pushAfterCommit(t.Context(), repo, true, nil); err != nil {
+		t.Fatalf("the remote holds the edit, and the push still failed: %v", err)
+	}
+	for _, tree := range []string{origin, dir} {
+		if got := runGit(t, tree, "rev-parse", "main"); got != landed {
+			t.Errorf("main in %s = %s, want the landed commit %s", tree, got, landed)
+		}
 	}
 }

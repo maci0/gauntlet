@@ -474,7 +474,10 @@ The invariants are:
    that is already taken locally or on the remote gets the same fragment
    appended, so a rename never lands on a branch that is not its own.
    Existing branches and PRs are checked before an agent starts, which makes
-   hot reload and repeated invocation convergent. The rename to that published
+   hot reload and repeated invocation convergent. The runner's own commit
+   carries a reflog reason of its own (`CommitAll`, `CommittedHere`): an
+   unpushed branch without one holds commits an agent made before anything
+   checked them, so recovery sets it aside. The rename to that published
    name converges on its own too: a source branch that is gone with the target
    in its place is a rename that already landed. A `gh pr create` that fails
    after GitHub accepted it is recovered by that same head/base lookup, so a
@@ -695,8 +698,9 @@ When a replacement is detected, the swap proceeds like this:
    reviews in flight run to completion, including their commit, publication,
    and merge work. A review claimed but not launched, because it waits for an
    agent or a pause, returns to the queue.
-2. Each directory's unfinished queue, results, loop count, and commit tallies
-   are written to `state/<run-id>.json` under the state root, which is
+2. Each directory's unfinished queue, live controls, results, loop count, and
+   commit tallies, and the tokens no result accounts for, are written to
+   `state/<run-id>.json` under the state root, which is
    `~/.local/state/gauntlet` unless `GAUNTLET_HOME` says otherwise.
 3. The journal is flushed and closed **without** an index row, and the
    directory locks are released.

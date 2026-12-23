@@ -457,6 +457,7 @@ func TestACPFallbackTimeoutChargesInjectedClock(t *testing.T) {
 if [ "$1" = acp ] && [ "$2" = --help ]; then echo 'Agent Client Protocol'; exit 0; fi
 if [ "$1" = acp ]; then
   echo acp >> "$GAUNTLET_TEST_ACP_LOG"
+  read -r init
   printf '%s\n' '{"id":1,"error":{"code":-32601,"message":"unsupported"}}'
   exit 0
 fi

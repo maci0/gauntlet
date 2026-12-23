@@ -1435,10 +1435,18 @@ func TestStackedPRsRecoveryFinishesRenameOfCommittedProvisionalLayer(t *testing.
 	repo, _ := stackRepo(t)
 	_, statePath := fakeGH(t)
 	base := gitOut(t, repo, "rev-parse", "main")
-	tree := gitOut(t, repo, "rev-parse", "main^{tree}")
-	commit := gitOut(t, repo, "commit-tree", tree, "-p", "main", "-m", "fix: recover the stranded layer")
 	provisional := gitx.StackLoopProvisionalBranch(base, 1, 0, "sec-review")
-	gitOut(t, repo, "branch", provisional, commit)
+	killed, err := gitx.Open(repo).AddStackWorktree(t.Context(), provisional, "killed", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(killed.Dir, "stranded.txt"), []byte("fixed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := killed.CommitAll(t.Context(), "fix: recover the stranded layer"); err != nil || !changed {
+		t.Fatalf("CommitAll = %v, %v", changed, err)
+	}
+	commit := gitOut(t, repo, "rev-parse", provisional)
 
 	marker := filepath.Join(t.TempDir(), "reviews")
 	cfg := stackConfig(t, repo, []string{"sec-review"}, `

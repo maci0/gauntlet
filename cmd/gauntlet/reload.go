@@ -65,6 +65,10 @@ type handoff struct {
 	// before the field existed resolves a fresh seed.
 	Seed    uint64 `json:"seed,omitempty"`
 	Reloads int    `json:"reloads"`
+	// HelperTokens is what the launches that belong to no directory's results
+	// spent, the suggest step and the commit offered before a --jobs run. They
+	// count against --token-budget, so a successor starts its tally with them.
+	HelperTokens int `json:"helper_tokens,omitempty"`
 	// JournalError and JournalDropped carry a predecessor's journal
 	// failure across the exec: the quiet close that precedes a reload
 	// records what this process could not write, and the exec ends the
@@ -261,12 +265,12 @@ func startReloadWatch(ctx context.Context, opts *options, runs []*dirRun, bus *r
 
 // buildHandoff captures queue and live controls before results so a review
 // finishing between the reads cannot disappear from both.
-func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uint64, reloads int,
+func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uint64, reloads, helperTokens int,
 	runs []*dirRun, includeRunning bool) handoff {
 	h := handoff{
 		RunID: runID, StartedAt: start, Elapsed: elapsed, Seed: seed,
-		Reloads: reloads,
-		Dirs:    make(map[string]dirHandoff, len(runs)),
+		Reloads: reloads, HelperTokens: helperTokens,
+		Dirs: make(map[string]dirHandoff, len(runs)),
 	}
 	for _, d := range runs {
 		if d.stats == nil {
@@ -319,7 +323,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 // second reload in a row carries it forward unchanged.
 func doReload(path, runID string, start time.Time, elapsed time.Duration, runs []*dirRun, prior handoff,
 	seed uint64, argv []string, out io.Writer, journalErr error) {
-	h := buildHandoff(runID, start, elapsed, seed, nextReloads(prior.Reloads), runs, false)
+	h := buildHandoff(runID, start, elapsed, seed, nextReloads(prior.Reloads), prior.HelperTokens, runs, false)
 	if journalErr != nil {
 		h.JournalError = journalErr.Error()
 	} else {

@@ -656,7 +656,8 @@ func (w *Worktree) DiscardCurrent(ctx context.Context) error {
 //
 // The agent is forbidden to run git itself, so this is the only writer: a
 // single commit per review, authored by the runner, with no AI attribution in
-// the message (the same rule the commit-step prompt enforces).
+// the message (the same rule the commit-step prompt enforces). The branch's
+// reflog records it as such for CommittedHere.
 func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) {
 	if w == nil || w.repo == nil || w.Dir == "" {
 		return false, errors.New("nil worktree")
@@ -675,11 +676,24 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	if clean {
 		return false, nil
 	}
-	if _, err := sub.run(ctx, gitNormal,
-		"commit", "--no-verify", "--quiet", "-m", message); err != nil {
+	if _, err := sub.runEnv(ctx, nil, []string{"GIT_REFLOG_ACTION=" + commitAllReason}, gitNormal,
+		"-c", "core.logAllRefUpdates=true", "commit", "--no-verify", "--quiet", "-m", message); err != nil {
 		return false, fmt.Errorf("git commit: %w", err)
 	}
 	return true, nil
+}
+
+// commitAllReason is the reflog reason of a CommitAll commit, where git itself
+// writes "commit".
+const commitAllReason = "commit (review)"
+
+// CommittedHere reports whether the local branch holds a CommitAll commit,
+// made under this name or one it was renamed from. The answer comes from this
+// repository's reflog, so a commit somebody else made does not count, nor does
+// one whose entry has expired.
+func (r *Repo) CommittedHere(ctx context.Context, branch string) (bool, error) {
+	out, err := r.run(ctx, gitQuick, "log", "-g", "--format=%gs", "refs/heads/"+branch, "--")
+	return strings.Contains("\n"+string(out), "\n"+commitAllReason+": "), err
 }
 
 // SquashIn stages another branch's work in this checkout without committing

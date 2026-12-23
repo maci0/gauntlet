@@ -41,7 +41,7 @@ func TestCheckpointStampsFromTheRunClock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writeCheckpoints(progress, func() {}, runs, runID, origin, origin, 4242, 0,
+		writeCheckpoints(progress, func() {}, runs, runID, origin, origin, 4242, handoff{},
 			[]string{"--once"}, bus, func() time.Time { return at })
 	}()
 
@@ -96,7 +96,7 @@ func testCheckpointWaitsForTheJournalSync(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writeCheckpoints(progress, func() { <-synced }, runs, runID, origin, origin, 4242, 0,
+		writeCheckpoints(progress, func() { <-synced }, runs, runID, origin, origin, 4242, handoff{},
 			[]string{"--once"}, bus, func() time.Time { return origin })
 	}()
 

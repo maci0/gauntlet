@@ -693,11 +693,12 @@ func run(argv []string) (code int) {
 	}
 	// One tally for every directory's runner: --token-budget is a ceiling on
 	// what the run spends, and a per-runner total would make it a ceiling per
-	// directory, so N directories would allow N times the budget. It starts at
-	// zero here because each directory's carried results are seeded into it
-	// below, which is what carries a reload's spending into its successor.
-	// It is declared before planning so the suggest step's spend joins it.
+	// directory, so N directories would allow N times the budget. A reload's
+	// spending is carried in two parts: the helpers' here, and each
+	// directory's when its results are seeded below. It is declared before
+	// planning so the suggest step's spend joins it.
 	var runTokens runner.Tokens
+	runTokens.Add(prior.HelperTokens)
 	opts.runTokens = &runTokens
 
 	if err := planReviews(ctx, needPlanning(runs, prior, resumed), opts, agents, stdout, pal, runClock); err != nil {
@@ -712,6 +713,7 @@ func run(argv []string) (code int) {
 		}
 		return failExit("usage", err.Error())
 	}
+	prior.HelperTokens = runTokens.Total()
 
 	if opts.list {
 		for i, d := range runs {
@@ -904,6 +906,7 @@ func run(argv []string) (code int) {
 		if _, done := carried.Controls.RemainingLoops(opts.maxLoops, carried.Loops); done {
 			d.stats = runner.NewStats(startedAt, &runTokens)
 			d.stats.Seed(carried.Results, carried.CommitRuns, carried.CommitFails)
+			carried.Controls.SeedOther(d.stats)
 			d.loops, d.carriedControls = carried.Loops, carried.Controls
 			continue
 		}
@@ -946,7 +949,9 @@ func run(argv []string) (code int) {
 		}
 		r, err := runner.New(ctx, cfg, bus)
 		if errors.Is(err, runner.ErrDirtyTree) && !opts.stackedPRs {
+			spent := runTokens.Total()
 			committed, refused := commitFirst(ctx, d.dir, agents, opts, stdout, pal, bus.Clock(), bus.AfterFn(), &runTokens)
+			runner.AddSaturating(&prior.HelperTokens, runTokens.Total()-spent)
 			if committed {
 				r, err = runner.New(ctx, cfg, bus)
 			} else if refused {
@@ -1016,7 +1021,7 @@ func run(argv []string) (code int) {
 			journalSync <- synced
 			<-synced
 		}
-		writeCheckpoints(progress, syncJournal, runs, runID, origin, startedAt, opts.seed, prior.Reloads, argv, bus, runClock)
+		writeCheckpoints(progress, syncJournal, runs, runID, origin, startedAt, opts.seed, prior, argv, bus, runClock)
 	})
 	// The checkpoint on disk counts the processes before this one. Lane branches
 	// are named after that count, so a resume of this process, killed before
@@ -1223,7 +1228,7 @@ func recordEvents(jrnl *journal.Journal, events <-chan runner.Event, syncs <-cha
 //
 // syncJournal returns once every event published before the call is on disk.
 func writeCheckpoints(progress <-chan struct{}, syncJournal func(), runs []*dirRun, runID string, origin, startedAt time.Time,
-	seed uint64, reloads int, argv []string, bus *runner.Bus, now func() time.Time) {
+	seed uint64, prior handoff, argv []string, bus *runner.Bus, now func() time.Time) {
 
 	cwd, err := os.Getwd()
 	pid := os.Getpid()
@@ -1247,7 +1252,7 @@ func writeCheckpoints(progress <-chan struct{}, syncJournal func(), runs []*dirR
 		// record). Syncing first would race a review finishing in between.
 		at := now()
 		cp := checkpoint{
-			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, reloads, runs, true),
+			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, prior.Reloads, prior.HelperTokens, runs, true),
 			Argv:    argv, Cwd: cwd, PID: pid, Version: version, Updated: at,
 		}
 		syncJournal()

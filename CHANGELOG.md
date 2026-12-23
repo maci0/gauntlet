@@ -63,6 +63,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   scraper that accepts it.
 - `OTEL_EXPORTER_OTLP_HEADERS` values holding a control character are refused
   at startup instead of failing every export.
+- `--dirs` refuses two directories of one git checkout, whose agents shared a
+  working tree and could undo or commit each other's work. Pass the checkout
+  with `--dir`, and `--paths` for the parts of it.
 
 ### Fixed
 
@@ -78,6 +81,59 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   cites, and a progress report with no event can no longer hang the end of a
   run.
 - `gauntlet update` retries a download whose connection timed out.
+- Ctrl-C and SIGTERM end `show`, `runs`, `doctor`, `schema`, and `version` while
+  they print, with exit code 130 and, with JSON output, the `interrupted` error.
+- A confirmation prompt ends when the run is interrupted, and with `--json` it
+  is shown before the answer is read.
+- An interrupted `gauntlet pick` exits 130 instead of reporting a git failure.
+- Closing the terminal stops the running agents and keeps the run for
+  `gauntlet resume`. Under `nohup` the run goes on.
+- Agents no longer start with SIGPIPE ignored, which kept some shell pipelines
+  from ending.
+- A resumed run killed before its first result can be resumed again without a
+  branch name conflict.
+- `gauntlet resume --json` leaves no handoff file behind when its output cannot
+  be written.
+- The CLI starts normally in commands an agent runs after a hot reload or a
+  resume.
+- `--semcode` output goes to `--log` and the `--json` records, and the indexer
+  ignores an inherited `GIT_DIR`.
+- `gauntlet pick` and `gauntlet resume` print the run's command quoted for the
+  shell.
+- Text from an agent or a prompt shows as plain text in a pull request body: no
+  link, mention, issue reference, math, or formatting in it takes effect.
+- A stacked run no longer publishes commits an agent made before an earlier run
+  was killed. They are kept on a `gauntlet/` branch the log names.
+- The commit step no longer rewrites the last commit of a branch its agent
+  switched to, or a commit the remote already holds. A commit step that ends
+  on another branch than it started on fails and names both.
+- Tokens spent by the suggest step, the commit before a `--jobs` run, and a
+  finished directory stay in the budget across a reload and `gauntlet resume`.
+- Lanes no longer keep a CPU busy while every review is disabled and unchanged
+  loops are counted.
+- A change made in the live controls while the dashboard is behind on events no
+  longer freezes it.
+- Every log line of a `--jobs` run numbers workers from 1.
+- A prompt saved as UTF-16 without a byte order mark is read as text, and a
+  prompt that is neither UTF-8 nor UTF-16 is refused with the reason.
+- A prompt name holding a character that shows as nothing is refused in every
+  case, not for a fixed list of them.
+- `--suggest` takes the name of a review with a dot in it from an agent's
+  answer.
+- The history and the exported metrics keep an agent's effort, as in
+  `codex@medium`, instead of showing `[redacted]`, and shorten a home directory
+  that a colon, quote, or space follows.
+- A `dsh` model with two slashes names the same provider over ACP and on the
+  command line, and an interrupted run no longer waits for dsh to report its
+  default provider.
+- A custom agent whose `{model}` or `{effort}` has no value is started without
+  the option in front of it.
+- `12k` or `45%` in an agent's output is not read as a token count, and a tab in
+  a reported path or subject becomes a space.
+- Exemplars exported over OTLP carry their value, and an endpoint that already
+  ends in a signal's path is refused behind a path prefix too.
+- `runs --json` writes control and bidirectional characters in directory names
+  as `\u` escapes.
 - An ACP launch whose agent exits before it reads its prompt ends instead of
   hanging past its timeout.
 - ACP tool calls that carry content show their title in the feed.
@@ -157,6 +213,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   with `=` in their name, configured hooks, `gpg.ssh.defaultKeyCommand`,
   `core.alternateRefsCommand`, and the filters and pack programs of
   submodules.
+- Submodules, worktree links, and configuration planted between two git calls
+  of a run are noticed and disarmed before git reads them, also when the file
+  keeps its size and its date is set back.
+- A review marker in a repository's own prompt is escaped in any letter case or
+  spacing, and when characters that show as nothing split it.
 - A `core.worktree` that names another directory is refused.
 - `GIT_DIR`, `GIT_INDEX_FILE`, and related variables no longer redirect git,
   `gh`, or agents to another repository.
@@ -164,6 +225,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The commit step strips attribution trailers however it ends.
 - The web token stays out of the browser opener's command line.
 - Remotes with control or bidirectional characters are refused.
+- The credentials of a URL written behind a second scheme, as in
+  `https://https://user:token@host/`, are redacted.
 
 ## 1.69.0
 

@@ -136,6 +136,52 @@ func TestStripAITrailersLeavesCleanCommitsAlone(t *testing.T) {
 	}
 }
 
+// A commit that HEAD was moved to is somebody's own, whatever its message says.
+// One made since is this step's, also when HEAD was reset in place afterwards.
+func TestStripAITrailersAmendsOnlyACommitMadeSince(t *testing.T) {
+	commit := []string{"commit", "-q", "--allow-empty", "-m", "fix: x\n\nGenerated-by: Cursor"}
+	toTheirs := []string{"switch", "-q", "theirs"}
+	for name, tc := range map[string]struct {
+		moves    [][]string
+		noReflog bool
+		strip    bool
+	}{
+		"switch":                     {moves: [][]string{toTheirs}},
+		"reset":                      {moves: [][]string{{"reset", "-q", "--hard", "theirs"}}},
+		"fast-forward":               {moves: [][]string{{"merge", "-q", "--ff-only", "theirs"}}},
+		"commit":                     {moves: [][]string{commit}, strip: true},
+		"commit, then reset":         {moves: [][]string{commit, {"reset", "-q"}}, strip: true},
+		"commit on another branch":   {moves: [][]string{toTheirs, commit}, strip: true},
+		"commit that keeps no trace": {moves: [][]string{commit}, noReflog: true, strip: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			gitIn(t, r.Dir, "switch", "-q", "-c", "theirs")
+			gitIn(t, r.Dir, commit...)
+			gitIn(t, r.Dir, "switch", "-q", "-")
+			if tc.noReflog {
+				gitIn(t, r.Dir, "config", "core.logAllRefUpdates", "false")
+				if err := os.RemoveAll(filepath.Join(r.Dir, ".git", "logs")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := gitOut(t, r.Dir, "rev-parse", "HEAD")
+			for _, args := range tc.moves {
+				gitIn(t, r.Dir, args...)
+			}
+			tip := gitOut(t, r.Dir, "rev-parse", "HEAD")
+
+			stripped, err := r.StripAITrailers(t.Context(), before)
+			if err != nil || stripped != tc.strip {
+				t.Fatalf("StripAITrailers = %v, %v, want %v", stripped, err, tc.strip)
+			}
+			if moved := gitOut(t, r.Dir, "rev-parse", "HEAD") != tip; moved != tc.strip {
+				t.Errorf("HEAD moved = %v, want %v", moved, tc.strip)
+			}
+		})
+	}
+}
+
 // An unchanged HEAD must stay untouched: stripping old history is not this
 // step's job.
 func TestStripAITrailersSkipsUnmovedHEAD(t *testing.T) {

@@ -1238,3 +1238,43 @@ func TestCommonDirFromLinkedWorktree(t *testing.T) {
 		t.Fatal("CommonDir outside a repository succeeded")
 	}
 }
+
+// Recovery publishes what the runner committed, so its commit has to be told
+// from one an agent or a person made on the same branch or on a copy of it.
+func TestCommittedHereKnowsOnlyTheRunnersCommits(t *testing.T) {
+	r := newRepo(t)
+	ctx := t.Context()
+	gitIn(t, r.Dir, "config", "core.logAllRefUpdates", "false")
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	wt, err := r.AddStackWorktree(ctx, "review/01-a-wip-abc123", "run", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := func(branch string, want bool) {
+		t.Helper()
+		if got, err := r.CommittedHere(ctx, branch); err != nil || got != want {
+			t.Errorf("CommittedHere(%s) = %v, %v, want %v", branch, got, err, want)
+		}
+	}
+	expect("review/01-a-wip-abc123", false)
+	if err := os.WriteFile(filepath.Join(wt.Dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := wt.CommitAll(ctx, "fix: a"); err != nil || !changed {
+		t.Fatalf("CommitAll = %v, %v", changed, err)
+	}
+	expect("review/01-a-wip-abc123", true)
+	if err := wt.RenameBranch(ctx, "review/01-a-topic"); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, wt.Dir, "commit", "-q", "--amend", "-m", "fix: reworded by hand")
+	expect("review/01-a-topic", true)
+
+	gitIn(t, r.Dir, "branch", "review/01-a-copy", "review/01-a-topic")
+	expect("review/01-a-copy", false)
+	if err := wt.StartBranch(ctx, "review/02-b-wip-abc123", base); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, wt.Dir, "-c", "core.logAllRefUpdates=true", "commit", "-q", "--allow-empty", "-m", "agent words")
+	expect("review/02-b-wip-abc123", false)
+}

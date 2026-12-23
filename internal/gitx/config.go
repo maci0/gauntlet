@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/maci0/gauntlet/internal/safefile"
 )
@@ -122,7 +123,7 @@ type configEntry struct {
 
 // overlay is what every git call in one repository carries besides safeConfig:
 // the programs the repository's configuration names, disarmed. It is never
-// changed once built, so handles on one repository share it.
+// changed once built.
 type overlay struct {
 	// err refuses every git call: the configuration could not be read, or it
 	// points git at another directory.
@@ -135,8 +136,9 @@ type overlay struct {
 	// packs says the repository or a submodule named a pack program, and
 	// inSubmodule that a submodule names some program no setting here disarms.
 	packs, inSubmodule bool
-	// perWorktree says linked worktrees read a configuration file of their own.
-	perWorktree bool
+	// namesFormat says a repository names its object format, so that no index
+	// is taken for one of SHA-1.
+	namesFormat bool
 	// unread says git could not read a submodule, so nothing watched here
 	// tells when it can again.
 	unread  bool
@@ -221,12 +223,61 @@ func (r *Repo) overlay() *overlay {
 	if r == nil {
 		return &overlay{}
 	}
+	g := r.guard()
+	g.Lock()
+	defer g.Unlock()
+	if g.safe == nil || g.safe.stale() || g.gainedSubmodule() {
+		g.build(r)
+	}
+	return g.safe
+}
+
+// guard is the overlay of one directory and what it was built from. Handles
+// SubRepo returned for one directory share it. Handles on two directories do
+// not: a linked worktree has a .git file, an index and submodules of its own.
+type guard struct {
+	sync.Mutex
+	safe  *overlay
+	at    place       // where git found the checkout
+	index configStamp // the index when its submodules were last read
+}
+
+func (r *Repo) guard() *guard { return cmp.Or(r.shared, &r.own) }
+
+// maxGuards bounds the guards a handle keeps for a run that never ends.
+const maxGuards = 64
+
+func (r *Repo) guardOf(dir string) *guard {
 	r.safeMu.Lock()
 	defer r.safeMu.Unlock()
-	if r.safe == nil || r.safe.stale() {
-		r.safe = r.buildOverlay()
+	g := r.guards[dir]
+	if g == nil {
+		if r.guards == nil || len(r.guards) >= maxGuards {
+			r.guards = map[string]*guard{}
+		}
+		g = new(guard)
+		r.guards[dir] = g
 	}
-	return r.safe
+	return g
+}
+
+// gainedSubmodule reports whether the index changed since the overlay was built
+// and may hold a submodule that was not read. One that holds none is only
+// looked at again when it changes.
+func (g *guard) gainedSubmodule() bool {
+	if g.at.gitDir == "" {
+		return false
+	}
+	index := filepath.Join(g.at.gitDir, "index")
+	stamp := stampConfig(index)
+	if stamp == g.index {
+		return false
+	}
+	if g.safe.mayListSubmodules(index) {
+		return true
+	}
+	g.index = stamp
+	return false
 }
 
 // place is where git finds one checkout: its git directory, the one it shares
@@ -235,18 +286,14 @@ func (r *Repo) overlay() *overlay {
 // slash. A bare repository has no top.
 type place struct{ gitDir, commonDir, prefix, top string }
 
-// place is resolved once per handle: a checkout does not move under one.
 func (r *Repo) place() (place, error) {
-	r.safeMu.Lock()
-	defer r.safeMu.Unlock()
-	if r.at.gitDir == "" {
-		at, err := r.findPlace()
-		if err != nil {
-			return place{}, err
-		}
-		r.at = at
+	g := r.guard()
+	g.Lock()
+	defer g.Unlock()
+	if g.at.gitDir == "" || g.safe.stale() {
+		return r.findPlace()
 	}
-	return r.at, nil
+	return g.at, nil
 }
 
 func (r *Repo) findPlace() (place, error) {
@@ -272,53 +319,68 @@ func (r *Repo) findPlace() (place, error) {
 	return at, nil
 }
 
-// buildOverlay runs git with safeConfig alone: none of the commands it needs
-// runs a program the repository can name. safeMu is held.
-func (r *Repo) buildOverlay() *overlay {
+// build runs git with safeConfig alone: none of the commands it needs runs a
+// program the repository can name.
+func (g *guard) build(r *Repo) {
 	o := &overlay{}
+	g.safe = o
 	at, err := r.findPlace()
+	g.at = at
 	if err != nil {
 		if !IsNotRepository(classifyNotRepo(err)) {
 			o.err = err
 		}
 		// A repository created here later brings a configuration with it.
 		o.watch(filepath.Join(r.Dir, ".git"))
-		return o
+		return
 	}
-	r.at = at
+	// A repository can appear between here and the root, and the file of a
+	// linked worktree can name another one.
+	for dir := at.prefix; dir != ""; dir = dir[:strings.LastIndexByte(dir[:len(dir)-1], '/')+1] {
+		o.watch(filepath.Join(at.top, dir, ".git"))
+	}
+	if fi, err := os.Lstat(filepath.Join(at.top, ".git")); at.top != "" && (err != nil || !fi.IsDir()) {
+		o.watch(filepath.Join(at.top, ".git"))
+	}
 	if at.top != "" && !holds(at.top, at.gitDir) {
 		// A submodule's core.worktree names the directory it is checked out
 		// in. One that names another would have a commit pick up the files
 		// there, and a reset or a clean lose them.
 		o.err = fmt.Errorf("core.worktree of %s names %s, which is not its checkout", at.gitDir, at.top)
-		return o
+		return
 	}
 	// Watched whether or not they exist, and stamped before they are read.
+	g.index = stampConfig(filepath.Join(at.gitDir, "index"))
 	o.watch(filepath.Join(at.gitDir, "config"))
 	o.watch(filepath.Join(at.gitDir, "config.worktree"))
 	o.err = o.read(r.Dir, at.gitDir, cmp.Or(at.top, at.gitDir), 0)
 	o.readModules(filepath.Join(RealPath(at.gitDir), "modules"))
-	return o
 }
 
 // holds reports whether the .git entry of top, a directory or a file that
 // names one, leads to gitDir.
 func holds(top, gitDir string) bool {
-	entry := filepath.Join(top, ".git")
-	found, err := os.Stat(entry)
-	if err == nil && found.Mode().IsRegular() {
-		var link []byte
-		if link, err = os.ReadFile(entry); err != nil {
-			return false
-		}
-		target := strings.TrimRight(strings.TrimPrefix(string(link), "gitdir: "), "\r\n")
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(top, target)
-		}
-		found, err = os.Stat(target)
-	}
+	found, err := os.Stat(gitDirOf(top))
 	want, wantErr := os.Stat(gitDir)
 	return err == nil && wantErr == nil && os.SameFile(found, want)
+}
+
+// gitDirOf is the .git entry of top, or what it names if it is a file.
+func gitDirOf(top string) string {
+	entry := filepath.Join(top, ".git")
+	fi, err := os.Stat(entry)
+	if err != nil || !fi.Mode().IsRegular() {
+		return entry
+	}
+	link, err := os.ReadFile(entry)
+	if err != nil {
+		return entry
+	}
+	target := strings.TrimRight(strings.TrimPrefix(string(link), "gitdir: "), "\r\n")
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(top, target)
+	}
+	return target
 }
 
 // maxNestedRepos bounds how deep submodules within submodules are followed.
@@ -343,7 +405,7 @@ func (o *overlay) read(dir, gitDir, top string, nested int) error {
 	if err != nil {
 		return fmt.Errorf("cannot read the git configuration of %s: %w", dir, err)
 	}
-	helper, format, namesFormat := false, "sha1", false
+	helper, format := false, "sha1"
 	for _, e := range entries {
 		if !e.repo {
 			continue
@@ -364,9 +426,7 @@ func (o *overlay) read(dir, gitDir, top string, nested int) error {
 			}
 			o.watch(target)
 		case "extensions.objectformat":
-			format, namesFormat = e.value, true
-		case "extensions.worktreeconfig":
-			o.perWorktree = true
+			format, o.namesFormat = e.value, true
 		case "submodule.gitdir":
 			o.inSubmodule = o.inSubmodule || !inModules(e.value)
 		}
@@ -398,7 +458,11 @@ func (o *overlay) read(dir, gitDir, top string, nested int) error {
 			}
 		}
 	}
-	if nested < maxNestedRepos && (namesFormat || mayHoldSubmodules(filepath.Join(gitDir, "index"))) {
+	index := filepath.Join(gitDir, "index")
+	if nested > 0 {
+		o.watch(index) // the guard follows the first one
+	}
+	if nested < maxNestedRepos && o.mayListSubmodules(index) {
 		if err := o.readSubmodules(top, env, nested+1); err != nil {
 			return err
 		}
@@ -451,15 +515,20 @@ func (o *overlay) readSubmodules(top string, env []string, nested int) error {
 		if err != nil {
 			continue
 		}
-		err = o.read(dir, entry, dir, nested)
+		gitDir := gitDirOf(dir)
+		err = o.read(dir, gitDir, dir, nested)
 		if failed, ok := errors.AsType[*exec.ExitError](err); ok && failed.Exited() {
 			o.inSubmodule, o.unread = true, true
 		} else if err != nil {
 			return err
 		}
-		o.readModules(filepath.Join(entry, "modules"))
+		o.readModules(filepath.Join(gitDir, "modules"))
 	}
 	return nil
+}
+
+func (o *overlay) mayListSubmodules(index string) bool {
+	return o.namesFormat || mayHoldSubmodules(index)
 }
 
 // mayHoldSubmodules reports whether the index file could list a submodule. The

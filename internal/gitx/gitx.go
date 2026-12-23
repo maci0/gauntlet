@@ -128,12 +128,15 @@ type Repo struct {
 	// lineCountCacheMax rather than dropping that set.
 	lineCounts map[string]lineCount
 
-	// safeMu guards safe, the overlay every git call runs under (config.go),
-	// at, where git found this checkout, and swept, when leftover snapshot
-	// indexes were last removed from it.
+	// own is what every git call here runs under (config.go), unless shared
+	// takes its place.
+	own    guard
+	shared *guard
+
+	// safeMu guards guards, one for each directory SubRepo was asked for, and
+	// swept, when leftover snapshot indexes were last removed from this one.
 	safeMu sync.Mutex
-	safe   *overlay
-	at     place
+	guards map[string]*guard
 	swept  time.Time
 
 	// Now is the clock Sample debounces its cache against and stamps it
@@ -181,25 +184,25 @@ func getLineCountCacheMax() int { return int(lineCountCacheMax.Load()) }
 
 func setLineCountCacheMax(n int) { lineCountCacheMax.Store(int64(n)) }
 
-// configStamp identifies one reading of a config file. Size and mtime are the
-// same pair an entry of lineCounts is trusted on, and for the same reason: a
-// rewrite inside one filesystem timestamp tick reads as unchanged, and the
-// consequence there is one stale line count on a display number rather than a
-// driver git executes.
+// configStamp identifies one reading of a file the overlay was built from. An
+// agent can write as many bytes as before and set the modification time back,
+// but not the time the inode changed. A rewrite within one tick of the
+// filesystem's clock still reads as unchanged.
 type configStamp struct {
-	size    int64
-	modTime time.Time
+	inode             uint64
+	size              int64
+	modified, changed time.Time
 }
 
-// stampConfig reads a config file's identity. A file that cannot be read
-// stamps as the zero value, so a config that is missing and one that cannot be
-// opened do not read differently from a config that was never there.
+// stampConfig reads the identity of a file, or of the one a link leads to, as
+// git reads it. One that is not there stamps as the zero value.
 func stampConfig(path string) configStamp {
-	fi, err := os.Lstat(path)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return configStamp{}
 	}
-	return configStamp{size: fi.Size(), modTime: fi.ModTime()}
+	inode, changed := inodeOf(fi)
+	return configStamp{inode, fi.Size(), fi.ModTime(), changed}
 }
 
 // Open prepares a repo handle. The baseline commit used for line stats is
@@ -262,7 +265,7 @@ func (r *Repo) baselineSHA() string {
 }
 
 // SubRepo returns a handle on dir, a worktree or subdirectory of the same
-// repository, that inherits this one's clock and overlay.
+// repository, that inherits this one's clock.
 func (r *Repo) SubRepo(dir string) *Repo {
 	return r.subRepo(dir)
 }
@@ -274,11 +277,7 @@ func (r *Repo) subRepo(dir string) *Repo {
 		// scratch checkout must stamp the same instant the parent would,
 		// or a merge-back SHAs differently from the run that replayed it.
 		sub.Now = r.Now
-		// One repository reads one configuration, unless each worktree has
-		// a file of its own.
-		if o := r.overlay(); o.err == nil && !o.perWorktree && len(o.settings) > 0 {
-			sub.safe = o
-		}
+		sub.shared = r.guardOf(dir)
 	}
 	return sub
 }
