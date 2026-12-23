@@ -18,9 +18,10 @@ import (
 // resolveDirs expands and validates the target directories.
 //
 // A pattern is expanded here as well as by the shell, so a quoted --dirs
-// '~/src/*' works. Non-directories among a pattern's matches are skipped
-// (a glob over a source tree hits files too), but a literal path that is not
-// a directory is a usage error: the user named something specific.
+// '~/src/*' works, and one that matches nothing is taken literally if it
+// exists. Non-directories among a pattern's matches are skipped (a glob over a
+// source tree hits files too), but a literal path that is not a directory is a
+// usage error: the user named something specific.
 func resolveDirs(opts *options) ([]string, error) {
 	// Name the flag the user actually passed: a bad --dir value must not be
 	// reported as a --dirs problem.
@@ -45,13 +46,17 @@ func resolveDirs(opts *options) ([]string, error) {
 		globbed := isGlob(expanded)
 		if globbed {
 			found, err := filepath.Glob(expanded)
-			if err != nil {
+			_, literal := os.Lstat(expanded)
+			switch {
+			case len(found) > 0:
+				matches = found
+			case literal == nil:
+				globbed = false // the name itself holds the characters, as [slug] does
+			case err != nil:
 				return nil, fmt.Errorf("%s: bad pattern %q: %w", label, entry, err)
-			}
-			if len(found) == 0 {
+			default:
 				return nil, fmt.Errorf("%s: %q matched nothing", label, entry)
 			}
-			matches = found
 		}
 		added := 0
 		for _, m := range matches {
