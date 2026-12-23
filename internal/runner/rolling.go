@@ -398,7 +398,7 @@ func (r *Runner) closeLoop(ctx context.Context, ol *openLoop) {
 		if r.cfg.Commit || r.cfg.Push {
 			r.runCommitStep(ctx)
 		}
-		r.mergeStep(ctx, nextLoopNo(r.Loops()))
+		r.mergeStep(ctx, loop)
 		r.mergeMu.Unlock()
 	}
 	if ol.left == 0 && r.policyLoopDone(ctx, ol.policyBefore) {
@@ -550,8 +550,8 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 		// review an opened loop never started is recorded, not dropped.
 		for _, q := range queued {
 			res := r.interrupted(q.review)
-			r.st.Add(res)
 			r.publishReviewEnd(res, q.loop, noLane, "", "", 1)
+			r.st.Add(res)
 		}
 		r.progress()
 		return true

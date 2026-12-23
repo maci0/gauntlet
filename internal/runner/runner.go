@@ -192,10 +192,7 @@ type Config struct {
 	// the review from the unfinished queue: publishReviewEnd (or publishPullRequest
 	// for a stack layer) runs before the record at every site, so a
 	// consumer that waits for the journal to drain after this signal
-	// holds a checkpoint whose cited results are already journaled. The
-	// one call that records without a preceding publish is the lanes'
-	// hard-cancel sweep in runLanes, which publishes each interrupted
-	// result before its single progress call.
+	// holds a checkpoint whose cited results are already journaled.
 	OnProgress func()
 
 	// Gate, when set, holds scheduling while paused (the web UI's
