@@ -127,8 +127,8 @@ starts under a deterministic provisional name
 (`review/<NN>-<review>-wip-<base>`), takes its topic name once the commit
 exists, and only then is pushed. A resumed run finds already-published
 layers by listing branches under the deterministic prefix, then verifies each
-candidate by commit graph -- a recovered layer must be a one-commit child of
-the previous layer's tip -- so a same-named leftover from an older stack is
+candidate by commit graph: a recovered layer must be a one-commit child of
+the previous layer's tip, so a same-named leftover from an older stack is
 rejected by ancestry rather than mistaken for this run's work. A branch that
 is not on the remote yet is published only when this repository's reflog shows
 that a run committed it. Commits an agent made before its run was killed move
@@ -176,8 +176,8 @@ list stops at ten and counts the rest. The layer number counts published
 branches, not schedule positions, so a review that changed nothing does not
 leave a gap in the numbering. No body names the agent that wrote the change or
 the pass it came from, for the same reason commit subjects do not. Every value
-read out of the reviewed repository -- an agent's subject, a note, a prompt's
-summary, a path -- is flattened to one line and length-bounded before it becomes
+read out of the reviewed repository (an agent's subject, a note, a prompt's
+summary, a path) is flattened to one line and length-bounded before it becomes
 Markdown, and shows as the text it is: no link, mention, issue reference, or
 formatting in it takes effect. The whole body is capped.
 
@@ -325,8 +325,8 @@ the tree should not be left with uncommitted agent edits: it is the only stop
 that still runs the configured commit, publication, and merge steps.
 
 `Ctrl-C` reaches it first because the hard stop is rarely what an interactive
-operator means. An agent mid-review never sees the terminal's `SIGINT` at all
--- every agent runs in its own session, whichever CLI it is -- so what
+operator means. An agent mid-review never sees the terminal's `SIGINT` at all,
+since every agent runs in its own session, whichever CLI it is, so what
 `Ctrl-C` means is decided by gauntlet, and a review that is seconds from
 committing is worth one more `Ctrl-C` to kill. The session also means the
 agent has no controlling terminal: it cannot open `/dev/tty` and put the
@@ -353,7 +353,7 @@ before that happens:
 gauntlet -r quick --stacked-prs --usage-cmd 'my-usage-probe' --usage-limit 85
 ```
 
-Between reviews -- never during one -- the runner asks the command for a
+Between reviews, never during one, the runner asks the command for a
 percentage. At or above the limit it takes the graceful stop from the table
 above: the review in flight finishes, its layer is committed, pushed and
 published as a PR, the commit and merge steps still run, and no further review
@@ -373,8 +373,8 @@ between reviews; a later successful reading at or above the limit still ends
 the run gracefully.
 
 **Why a command, and not a number gauntlet reads itself.** The figure lives in
-the provider's API response headers -- for Anthropic,
-`anthropic-ratelimit-unified-5h-utilization` -- and no supported agent CLI
+the provider's API response headers (for Anthropic,
+`anthropic-ratelimit-unified-5h-utilization`), and no supported agent CLI
 passes it to a headless launch. Claude Code, for instance, turns that header
 into the `rate_limits.five_hour.used_percentage` field it hands to a status
 line, and status lines do not run under `--print`, which is how every agent
@@ -800,7 +800,7 @@ rebuilds its counts from `runs/`), but three fields live on its rows alone:
 `args`, `exit_code`, and `elapsed_s`, which `summarizeFile` cannot recover
 from a journal and only a clean Close records. A restore from journals alone
 therefore lists every run and loses the command line and exit code of each
-one, even though every count still agrees: the rebuild repairs a missing
+one, even though every review count still agrees: the rebuild repairs a missing
 index, it does not reproduce one. Backing the index up alongside the journals
 is what keeps those three fields; it costs one small file beside the tree it
 summarizes. A crash
@@ -991,7 +991,7 @@ restore directory to check the rebuilt index rather than expecting every
 listing to repair the persisted cache.
 
 An unreadable tree exits nonzero rather than printing zero counts. Doctor shows
-these counts in text and in its `history` object except `rows`, and names an
+these counts in its `history` object and all but `rows` in text, and names an
 unreadable `agents.json` rather than counting it as zero, but its exit code also
 reflects installed agents, so a nonzero doctor result alone does not establish a
 failed restore. If `truncated` is nonzero, retake the archive with no run

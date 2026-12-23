@@ -550,8 +550,8 @@ func (r *Repo) reclaimEmptyBranch(ctx context.Context, branch, base string) erro
 	if err != nil {
 		// A branch that does not exist is the ordinary case: nothing to
 		// reclaim. Git answers it with "unknown revision" at exit 128.
-		// Anything else -- a timed-out or cancelled read, a broken ref
-		// store, not-a-repository -- is not evidence the branch is
+		// Anything else (a timed-out or cancelled read, a broken ref
+		// store, not-a-repository) is not evidence the branch is
 		// absent, and a worktree add over a branch it never read would
 		// fail later with words that blame the add instead of the read.
 		if exitsWith(err, 128) && (strings.Contains(err.Error(), "unknown revision") || strings.Contains(err.Error(), "Needed a single revision")) {
@@ -1197,7 +1197,7 @@ func (r *Repo) PruneWorktrees(ctx context.Context) error {
 // under the worktree root. PruneWorktrees only drops git's bookkeeping for
 // checkouts whose directory is already gone, and CleanWorktreeRoot's os.Remove
 // refuses a non-empty root, so a single SIGKILL, OOM, or power cut would
-// otherwise pin every checkout that run left -- each a full copy of the tree --
+// otherwise pin every checkout that run left, each a full copy of the tree,
 // for every run after it.
 //
 // The root is this package's own scratch, and the caller must hold the run lock

@@ -577,8 +577,8 @@ func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
 // side name a second ref or turn a fast-forward-only publish into a
 // forced one: source "HEAD:refs/heads/main" would publish HEAD to main
 // whatever branch the caller named, and "+HEAD" would force it there.
-// Only a plain ref or commit-ish -- non-empty, no ':', no leading '+' or
-// '-', no glob, no whitespace or control -- may join one. The caller
+// Only a plain ref or commit-ish (non-empty, no ':', no leading '+' or
+// '-', no glob, no whitespace or control) may join one. The caller
 // resolves it to a commit before pushing (Tip), so a revision expression
 // such as "HEAD~1" still resolves, but it cannot smuggle a second refspec.
 func pushRefspecSideUsable(ref string) bool {

@@ -123,9 +123,9 @@ override GONOSUMDB :=
 export GONOSUMDB
 override GOINSECURE :=
 export GOINSECURE
-# GOVCS is the one download knob left ambient: `*:off` refuses every direct
-# version-control fetch, so a module the proxy cannot serve fails rather
-# than running git, hg, fossil, or svn from a server against this tree.
+# GOVCS=*:off refuses every direct version-control fetch, so a module the
+# proxy cannot serve fails rather than running git, hg, fossil, or svn from a
+# server against this tree.
 override GOVCS := *:off
 export GOVCS
 override GOAMD64 := v1
@@ -235,7 +235,7 @@ GOTAGS  := $(if $(TAGS),-tags $(TAGS),)
 # the `GOVULNCHECK_VERSION` exported by `vulnscan.yml`'s environment). A bump
 # edits the line, like every other pin above; the one documented override,
 # `make dist GO_VERSION=<x.y.z>` for a deliberate toolchain bump, still works
-# because `toolchain` reads the value `dist` was invoked with either way --
+# because `toolchain` reads the value `dist` was invoked with either way:
 # with `:=` the command line wins over the file, so the override stays and
 # only the ambient environment stops moving it.
 GO_VERSION := 1.27.5
