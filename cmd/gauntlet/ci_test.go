@@ -899,16 +899,23 @@ func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
 		offMain   = "a tag newer than what is published, on a commit main lacks"
 		candidate = "a release candidate, which sorts below its final"
 	)
+	const published = "v1.3.0\nv1.2.0"
 	cases := []struct {
-		name    string
-		tag     string
-		side    bool
-		wantErr string
+		name      string
+		tag       string
+		published string // "" makes the listing fail
+		side      bool
+		wantErr   string
 	}{
-		{onMain, "v1.4.0", false, ""},
-		{stale, "v1.2.0", false, "older than the published v1.3.0"},
-		{offMain, "v1.4.0", true, "origin/main does not carry"},
-		{candidate, "v1.4.0-rc.1", false, ""},
+		{onMain, "v1.4.0", published, false, ""},
+		{stale, "v1.2.0", published, false, "older than the published v1.3.0"},
+		{offMain, "v1.4.0", published, true, "origin/main does not carry"},
+		{candidate, "v1.4.0-rc.1", published, false, ""},
+		{"a second candidate", "v1.4.0-rc.2", "v1.4.0-rc.1\n" + published, false, ""},
+		{"the tenth candidate", "v1.4.0-rc.10", "v1.4.0-rc.9\n" + published, false, ""},
+		{"a candidate older than the last", "v1.4.0-rc.9", "v1.4.0-rc.10\n" + published, false, "older than the published v1.4.0-rc.10"},
+		{"a candidate of a published release", "v1.3.0-rc.1", published, false, "older than the published v1.3.0"},
+		{"a listing that fails", "v1.2.0", "", false, "cannot read the published releases"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -917,7 +924,7 @@ func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
 			// the answer it would give is the whole question: it prints the
 			// published tags the way the real --jq filter does.
 			var script strings.Builder
-			script.WriteString("gh() { printf '%s\\n' \"$PUBLISHED\"; }\n")
+			script.WriteString("gh() { [ -n \"$PUBLISHED\" ] && printf '%s\\n' \"$PUBLISHED\"; }\n")
 			script.WriteString(guard.String())
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
@@ -926,7 +933,7 @@ func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"GITHUB_REF_NAME="+tc.tag,
 				"GITHUB_SHA="+sha,
-				"PUBLISHED=v1.3.0\nv1.2.0",
+				"PUBLISHED="+tc.published,
 			)
 			out, err := cmd.CombinedOutput()
 			if tc.wantErr == "" {
