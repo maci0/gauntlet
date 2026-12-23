@@ -62,6 +62,32 @@ func submoduleOf(t *testing.T, dir string) (checkout, source string) {
 	return filepath.Join(dir, "sub"), source
 }
 
+// behindSubmodule adds a submodule to the repository at dir, clones the
+// result, and moves the submodule on, for a fetch in the clone to follow.
+func behindSubmodule(t *testing.T, dir string) (clone string) {
+	t.Helper()
+	sub, source := submoduleOf(t, dir)
+	clone = filepath.Join(t.TempDir(), "clone")
+	gitIn(t, dir, "-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", dir, clone)
+	gitIn(t, source, "commit", "-q", "--allow-empty", "-m", "more")
+	gitIn(t, sub, "-c", "protocol.file.allow=always", "pull", "-q")
+	gitIn(t, dir, "commit", "-qam", "move sub")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	return clone
+}
+
+// removeCheckout deletes the checkout of the submodule in the repository at
+// dir, and returns the git directory that stays, made usable without one.
+func removeCheckout(t *testing.T, dir string) (gitDir string) {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	gitDir = filepath.Join(dir, ".git", "modules", "sub")
+	gitIn(t, dir, "config", "--file", filepath.Join(gitDir, "config"), "--unset", "core.worktree")
+	return gitDir
+}
+
 // The configuration of the reviewed repository, and of the submodules checked
 // out in it, can name a program for git to run. None of them runs.
 func TestPlantedProgramNeverRuns(t *testing.T) {
@@ -125,15 +151,41 @@ func TestPlantedProgramNeverRuns(t *testing.T) {
 			}
 		},
 		"a submodule's pack program": func(t *testing.T, dir, program string) {
-			sub, source := submoduleOf(t, dir)
-			clone := filepath.Join(t.TempDir(), "clone")
-			gitIn(t, dir, "-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", dir, clone)
-			gitIn(t, source, "commit", "-q", "--allow-empty", "-m", "more")
-			gitIn(t, sub, "-c", "protocol.file.allow=always", "pull", "-q")
-			gitIn(t, dir, "commit", "-qam", "move sub")
+			clone := behindSubmodule(t, dir)
 			gitIn(t, filepath.Join(clone, "sub"), "config", "remote.origin.uploadpack", program)
-			t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 			if _, err := Open(clone).FetchRemoteBranchTip(ctx, "origin", "main"); err != nil {
+				t.Error(err)
+			}
+			if err := Open(clone).PullRebase(ctx); err != nil {
+				t.Error(err)
+			}
+		},
+		"the pack program of a submodule without a checkout": func(t *testing.T, dir, program string) {
+			clone := behindSubmodule(t, dir)
+			config := filepath.Join(removeCheckout(t, clone), "config")
+			gitIn(t, clone, "config", "--file", config, "remote.origin.uploadpack", program)
+			if _, err := Open(clone).FetchRemoteBranchTip(ctx, "origin", "main"); err != nil {
+				t.Error(err)
+			}
+			if err := Open(clone).PullRebase(ctx); err != nil {
+				t.Error(err)
+			}
+		},
+		"the filter of a submodule that is checked out again": func(t *testing.T, dir, program string) {
+			clone := behindSubmodule(t, dir)
+			gitDir := removeCheckout(t, clone)
+			gitIn(t, clone, "config", "--file", filepath.Join(gitDir, "config"), "filter.evil.smudge", program)
+			put(t, "* filter=evil\n", gitDir, "info", "attributes")
+			gitIn(t, clone, "config", "submodule.recurse", "true")
+			r := Open(clone)
+			snap, err := r.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Restore(ctx, snap); err != nil {
+				t.Error(err)
+			}
+			if err := r.PullRebase(ctx); err != nil {
 				t.Error(err)
 			}
 		},

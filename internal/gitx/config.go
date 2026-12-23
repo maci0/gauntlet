@@ -122,7 +122,7 @@ type overlay struct {
 	// reads none from the environment.
 	env, args []string
 	// packs says the repository or a submodule named a pack program, and
-	// inSubmodule that a submodule names some program besides its filters.
+	// inSubmodule that a submodule names some program no setting here disarms.
 	packs, inSubmodule bool
 	// perWorktree says linked worktrees read a configuration file of their own.
 	perWorktree bool
@@ -136,10 +136,13 @@ type watchedConfig struct {
 	stamp configStamp
 }
 
-func (o *overlay) watch(path string) {
-	if !slices.ContainsFunc(o.watched, func(w watchedConfig) bool { return w.path == path }) {
-		o.watched = append(o.watched, watchedConfig{path, stampConfig(path)})
+// watch adds a path to the watched ones, and reports whether it was new.
+func (o *overlay) watch(path string) bool {
+	if slices.ContainsFunc(o.watched, func(w watchedConfig) bool { return w.path == path }) {
+		return false
 	}
+	o.watched = append(o.watched, watchedConfig{path, stampConfig(path)})
+	return true
 }
 
 // stale reports whether a file the overlay was derived from has changed. A
@@ -162,17 +165,28 @@ func (o *overlay) argv(args []string) []string {
 	return append(append(out, o.verbFlags(args[0])...), args[1:]...)
 }
 
-// verbFlags is what only a transport verb's own flags can say. When a pack
-// program was named, git's own is pinned: remote.<name>.uploadpack is what a
-// fetch forks for a file remote and asks an ssh remote to run, receivepack is
-// its push counterpart, and no setting outranks them. When a submodule names a
-// program, the verb stays out of the submodules, where git would read that
-// configuration rather than this one. An operator's own pack program is
-// untouched while neither is the case.
+// verbFlags is what only a verb's own flags can say. When a pack program was
+// named, git's own is pinned: remote.<name>.uploadpack is what a fetch forks
+// for a file remote and asks an ssh remote to run, receivepack is its push
+// counterpart, and no setting outranks them. An operator's own pack program is
+// untouched while the repository names none.
+//
+// Inside a submodule git reads that submodule's configuration rather than this
+// one, so a pull or a push stays out when one names a program. A fetch always
+// does: nothing here reads a submodule's commits. So does a verb that moves a
+// checkout, whatever submodule.recurse says: no snapshot holds the uncommitted
+// work in a submodule, and a linked worktree has no git directory for one,
+// where git fails.
 func (o *overlay) verbFlags(verb string) (flags []string) {
-	pack := "--upload-pack=git-upload-pack"
+	pack, stayOut := "--upload-pack=git-upload-pack", o.inSubmodule
 	switch verb {
-	case "ls-remote", "fetch", "pull":
+	case "checkout", "read-tree", "reset", "switch":
+		return []string{"--no-recurse-submodules"}
+	case "fetch":
+		stayOut = true
+	case "ls-remote":
+		stayOut = false
+	case "pull":
 	case "push":
 		pack = "--receive-pack=git-receive-pack"
 	default:
@@ -181,7 +195,7 @@ func (o *overlay) verbFlags(verb string) (flags []string) {
 	if o.packs {
 		flags = append(flags, pack)
 	}
-	if o.inSubmodule && verb != "ls-remote" {
+	if stayOut {
 		flags = append(flags, "--no-recurse-submodules")
 	}
 	return flags
@@ -269,6 +283,7 @@ func (r *Repo) buildOverlay() *overlay {
 	o.watch(filepath.Join(at.gitDir, "config"))
 	o.watch(filepath.Join(at.gitDir, "config.worktree"))
 	o.err = o.read(r.Dir, cmp.Or(at.top, at.gitDir), 0)
+	o.readModules(filepath.Join(RealPath(at.gitDir), "modules"))
 	return o
 }
 
@@ -333,6 +348,8 @@ func (o *overlay) read(dir, top string, nested int) error {
 			format = e.value
 		case "extensions.worktreeconfig":
 			o.perWorktree = true
+		case "submodule.gitdir":
+			o.inSubmodule = o.inSubmodule || !inModules(e.value)
 		}
 		s, ok := inert(e.key)
 		pack := plain == "remote.uploadpack" || plain == "remote.receivepack"
@@ -411,8 +428,66 @@ func (o *overlay) readSubmodules(top string, nested int) error {
 		if err := o.read(dir, dir, nested); err != nil {
 			return err
 		}
+		o.readModules(filepath.Join(dir, ".git", "modules"))
 	}
 	return nil
+}
+
+// inModules reports whether the git directory a submodule.<name>.gitdir names
+// is where readModules looks, which is where git itself puts them.
+func inModules(gitdir string) bool {
+	return strings.HasPrefix(filepath.Clean(gitdir), ".git/modules/")
+}
+
+// readModules looks for the git directories of submodules in dir, a name with a
+// slash in it being a directory further down. One outlives its checkout, and a
+// fetch or a pull of a commit that moves the submodule runs git in there.
+func (o *overlay) readModules(dir string) {
+	_, err := os.Lstat(filepath.Join(dir, "HEAD"))
+	holdsRepo := err == nil
+	if !holdsRepo {
+		o.watch(dir)
+	}
+	fi, err := os.Lstat(dir)
+	switch {
+	case err != nil:
+	case !fi.IsDir():
+		// A link or a file that names a git directory can lead anywhere.
+		o.inSubmodule = true
+	case holdsRepo:
+		o.readAbsorbed(filepath.Join(dir, "config"))
+		o.readModules(filepath.Join(dir, "modules"))
+	default:
+		entries, err := os.ReadDir(dir)
+		o.inSubmodule = o.inSubmodule || err != nil
+		for _, e := range entries {
+			o.readModules(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// readAbsorbed reads the configuration of a submodule, unless it was read from
+// its checkout. Git finds no repository in a directory whose core.worktree is
+// gone, so the file is listed on its own, and a key that leads to another file
+// counts as one that names a program.
+func (o *overlay) readAbsorbed(config string) {
+	if !o.watch(config) {
+		return
+	}
+	out, err := (*Repo)(nil).execGit(context.Background(), nil, gitQuick,
+		staticArgv("config", "--file", config, "--list", "-z")...)
+	o.inSubmodule = o.inSubmodule || err != nil
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		_, program := inert(key)
+		switch plainKey(key) {
+		case "include.path", "includeif.path", "extensions.worktreeconfig":
+			program = true
+		case "submodule.gitdir":
+			program = !inModules(value)
+		}
+		o.inSubmodule = o.inSubmodule || program
+	}
 }
 
 // gitlinks picks the submodule paths out of `git ls-files -s -z` as it is

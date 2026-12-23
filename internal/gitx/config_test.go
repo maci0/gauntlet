@@ -216,6 +216,139 @@ func TestSubmoduleCheckoutIsAccepted(t *testing.T) {
 	}
 }
 
+// A git directory under .git/modules that no checkout leads to is read for
+// what it would have a pull or a push run.
+func TestModulesThatKeepGitOut(t *testing.T) {
+	plain := func(t *testing.T, path ...string) {
+		t.Helper()
+		put(t, "ref: refs/heads/main\n", append(path, "HEAD")...)
+		put(t, "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = x\n", append(path, "config")...)
+	}
+	evil := func(t *testing.T, config string, path ...string) {
+		t.Helper()
+		plain(t, path...)
+		put(t, config, append(path, "config")...)
+	}
+	const pack = "[remote \"origin\"]\n\tuploadpack = x\n"
+	cases := map[string]struct {
+		want bool
+		add  func(t *testing.T, dir, modules string)
+	}{
+		"nothing": {false, func(*testing.T, string, string) {}},
+		"no program": {false, func(t *testing.T, _, modules string) {
+			plain(t, modules, "sub")
+			plain(t, modules, "group", "sub")
+			plain(t, modules, "sub", "modules", "inner")
+		}},
+		"a program": {true, func(t *testing.T, _, modules string) { evil(t, pack, modules, "sub") }},
+		"a name with a slash": {true, func(t *testing.T, _, modules string) {
+			evil(t, pack, modules, "group", "sub")
+		}},
+		"a submodule of a submodule": {true, func(t *testing.T, _, modules string) {
+			plain(t, modules, "sub")
+			evil(t, pack, modules, "sub", "modules", "inner")
+		}},
+		"an include": {true, func(t *testing.T, _, modules string) {
+			evil(t, "[include]\n\tpath = more\n", modules, "sub")
+		}},
+		"a second configuration file": {true, func(t *testing.T, _, modules string) {
+			evil(t, "[extensions]\n\tworktreeConfig = true\n", modules, "sub")
+		}},
+		"a configuration git cannot read": {true, func(t *testing.T, _, modules string) {
+			evil(t, "[remote\n", modules, "sub")
+		}},
+		"a link": {true, func(t *testing.T, _, modules string) {
+			put(t, "", modules, "group", "keep")
+			if err := os.Remove(filepath.Join(modules, "group", "keep")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("..", filepath.Join(modules, "group", "sub")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"a file naming a git directory": {true, func(t *testing.T, _, modules string) {
+			put(t, "gitdir: /elsewhere\n", modules, "sub")
+		}},
+		"a git directory where git puts it": {false, func(t *testing.T, dir, _ string) {
+			gitIn(t, dir, "config", "submodule.sub.gitdir", ".git/modules/enc")
+		}},
+		"a git directory elsewhere": {true, func(t *testing.T, dir, _ string) {
+			gitIn(t, dir, "config", "submodule.sub.gitdir", "../modules/enc")
+		}},
+		"a git directory elsewhere, by way of the usual place": {true, func(t *testing.T, dir, _ string) {
+			gitIn(t, dir, "config", "submodule.sub.gitdir", ".git/modules/../../hidden/modules/enc")
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			if r.overlay().inSubmodule {
+				t.Fatal("a repository without submodules keeps git out of them")
+			}
+			tc.add(t, r.Dir, filepath.Join(r.Dir, ".git", "modules"))
+			// The same handle: a program planted after the first call counts.
+			if o := r.overlay(); o.err != nil || o.inSubmodule != tc.want {
+				t.Fatalf("inSubmodule = %v, %v; want %v", o.inSubmodule, o.err, tc.want)
+			}
+			for verb, stays := range map[string]bool{"fetch": true, "pull": tc.want, "push": tc.want, "ls-remote": false, "switch": true} {
+				if got := slices.Contains(r.overlay().verbFlags(verb), "--no-recurse-submodules"); got != stays {
+					t.Errorf("git %s stays out of submodules: %v, want %v", verb, got, stays)
+				}
+			}
+		})
+	}
+}
+
+// Git fails to move a linked worktree onto a commit with a submodule when it is
+// told to recurse, because that worktree has no git directory for one.
+func TestLaneReachesACommitWithASubmodule(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	submoduleOf(t, r.Dir)
+	tip := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "config", "submodule.recurse", "true")
+	wt, err := r.AddWorktree(ctx, "lane-0", "run-l1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.StartBranch(ctx, "next", tip); err != nil {
+		t.Error(err)
+	}
+	if err := wt.Advance(ctx, base); err != nil {
+		t.Error(err)
+	}
+	if err := wt.Advance(ctx, tip); err != nil {
+		t.Error(err)
+	}
+	if got := gitOut(t, wt.Dir, "rev-parse", "HEAD"); got != tip {
+		t.Errorf("the lane is at %s, want %s", got, tip)
+	}
+}
+
+// A snapshot records the commit a submodule is at, not the work in it.
+func TestRestoreKeepsTheWorkInASubmodule(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	sub, _ := submoduleOf(t, r.Dir)
+	gitIn(t, r.Dir, "config", "submodule.recurse", "true")
+	put(t, "package edited\n", sub, "main.go")
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "package attempt\n", r.Dir, "main.go")
+	if err := r.Restore(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, r.Dir, "diff", "--name-only", "--ignore-submodules"); got != "" {
+		t.Errorf("the attempt's edit survived the restore: %s", got)
+	}
+	if body, err := os.ReadFile(filepath.Join(sub, "main.go")); err != nil || string(body) != "package edited\n" {
+		t.Errorf("the submodule's file is %q, %v", body, err)
+	}
+}
+
 // Git exports these to a hook and to a `git rebase --exec` command.
 func TestInheritedRepositoryIsIgnored(t *testing.T) {
 	r, other := newRepo(t), newRepo(t)
