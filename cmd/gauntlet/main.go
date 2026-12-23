@@ -883,24 +883,6 @@ func run(argv []string) (code int) {
 		}
 	}
 
-	// journalDrained is closed by the journal consumer after it has
-	// written and, at a review or loop boundary, flushed the event it just
-	// handled. The checkpoint writer waits on it: a checkpoint saved
-	// before the flush would be durable (saveCheckpoint syncs) while the
-	// journal record for the review it just retired sat in the page
-	// cache, so a power cut would lose that result and resume would skip
-	// the review. Events published before the checkpoint snapshot entered
-	// the channel before the snapshot; the consumer is FIFO, so once the
-	// post-snapshot drain reports back, every record the snapshot cited
-	// is on disk. A nil journal (Open failed) still signals, so the
-	// checkpoint remains the only record and resume stays available.
-	// Buffered one: a level signal, not a counting token. The consumer
-	// keeps at most one pending signal, and the writer takes at most
-	// one per checkpoint, so a progress report with no fresh journal
-	// event behind it never blocks — the Flush the writer takes itself
-	// covers that tail.
-	journalDrained := make(chan struct{}, 1)
-	journalDone := make(chan struct{})
 	var consumers sync.WaitGroup
 	tapSink, tapGate := loadWebTap()
 	// The web server's live tap: when a launch set a tap, forward a
@@ -920,23 +902,8 @@ func run(argv []string) (code int) {
 	if tel != nil {
 		consumers.Go(func() { tel.Consume(telEvents) })
 	}
-	consumers.Go(func() {
-		for ev := range journalEvents {
-			if runner.Droppable(ev.Kind) {
-				continue
-			}
-			jrnl.Write(journaledEvent(ev))
-			// Flush resume boundaries before a successor appends to this file.
-			if ev.Kind == runner.EvLoopEnd || ev.Kind == runner.EvReviewEnd || ev.Control != nil {
-				jrnl.Flush()
-			}
-			select {
-			case journalDrained <- struct{}{}:
-			default:
-			}
-		}
-		close(journalDone)
-	})
+	journalSync := make(chan chan<- struct{})
+	consumers.Go(func() { recordEvents(jrnl, journalEvents, journalSync) })
 
 	var dashboardEvents <-chan runner.Event
 	if opts.tui {
@@ -1114,7 +1081,12 @@ func run(argv []string) (code int) {
 
 	var checkpoints sync.WaitGroup
 	checkpoints.Go(func() {
-		writeCheckpoints(progress, journalDrained, journalDone, jrnl, runs, runID, origin, startedAt, opts.seed, prior.Reloads, argv, bus, runClock)
+		syncJournal := func() {
+			synced := make(chan struct{})
+			journalSync <- synced
+			<-synced
+		}
+		writeCheckpoints(progress, syncJournal, runs, runID, origin, startedAt, opts.seed, prior.Reloads, argv, bus, runClock)
 	})
 
 	// From here a graceful quit has runners to reach; one that arrived while
@@ -1142,7 +1114,7 @@ func run(argv []string) (code int) {
 	// returning does not say whether they did: q on a finished screen closes a
 	// run that completed, and q during a review stops one that did not.
 	var ranToEnd atomic.Bool
-	interrupted := false
+	cutShort := false
 	if dash != nil {
 		// The dashboard owns the terminal and returns when the user quits or
 		// the run ends; quitting cancels the run. A pending hot reload closes
@@ -1170,7 +1142,7 @@ func run(argv []string) (code int) {
 		// Settle the ending before the cancel below: that cancel is this
 		// process letting go of the context now the dashboard is gone, and a
 		// run that finished would then exit 130 for closing its own screen.
-		interrupted = wasInterrupted(ctx.Err() != nil, true, ranToEnd.Load())
+		cutShort = wasInterrupted(ctx.Err() != nil, true, ranToEnd.Load())
 		stop()
 	}
 	workers.Wait()
@@ -1228,9 +1200,9 @@ func run(argv []string) (code int) {
 	// Without a dashboard, nothing cancels the context on the way out but a
 	// signal, so the two are the same question.
 	if dash == nil {
-		interrupted = ctx.Err() != nil
+		cutShort = ctx.Err() != nil
 	}
-	code = exitCode(interrupted, runs)
+	code = exitCode(cutShort, runs)
 	failWrite := func(msg string) {
 		fmt.Fprintln(os.Stderr, msg)
 		replaceExit("failed", msg, "")
@@ -1275,6 +1247,38 @@ func run(argv []string) (code int) {
 	return code
 }
 
+// recordEvents writes the run's events to its journal until events closes. A
+// channel sent on syncs is closed once every event published before it is on
+// disk: a checkpoint is durable, so one saved ahead of the record of a review
+// it retires would lose that result to a power cut.
+func recordEvents(jrnl *journal.Journal, events <-chan runner.Event, syncs <-chan chan<- struct{}) {
+	record := func(ev runner.Event) {
+		if runner.Droppable(ev.Kind) {
+			return
+		}
+		jrnl.Write(journaledEvent(ev))
+		// Flush resume boundaries before a successor appends to this file.
+		if ev.Kind == runner.EvLoopEnd || ev.Kind == runner.EvReviewEnd || ev.Control != nil {
+			jrnl.Flush()
+		}
+	}
+	for {
+		select {
+		case ev, open := <-events:
+			if !open {
+				return
+			}
+			record(ev)
+		case synced := <-syncs:
+			for range len(events) {
+				record(<-events)
+			}
+			jrnl.Flush()
+			close(synced)
+		}
+	}
+}
+
 // writeCheckpoints rewrites the run's crash checkpoint each time a runner
 // reports progress, until progress closes. A checkpoint that cannot be
 // written costs only the ability to resume after a crash, so the run goes on
@@ -1286,7 +1290,9 @@ func run(argv []string) (code int) {
 // inside the run: two runs of one seed under one frozen run clock wrote
 // checkpoints whose `updated` and whose handoff elapsed differed, so
 // `gauntlet resume` after a replay was not the state the replay described.
-func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, journalDone <-chan struct{}, jrnl *journal.Journal, runs []*dirRun, runID string, origin, startedAt time.Time,
+//
+// syncJournal returns once every event published before the call is on disk.
+func writeCheckpoints(progress <-chan struct{}, syncJournal func(), runs []*dirRun, runID string, origin, startedAt time.Time,
 	seed uint64, reloads int, argv []string, bus *runner.Bus, now func() time.Time) {
 
 	cwd, err := os.Getwd()
@@ -1304,33 +1310,17 @@ func writeCheckpoints(progress <-chan struct{}, journalDrained chan struct{}, jo
 			warn(err)
 			continue
 		}
-		// Snapshot first, then wait for the journal consumer to drain
-		// everything enqueued before the snapshot and flush it. Every
-		// result the snapshot cites had its event published before the
-		// snapshot read it (publishReviewEnd precedes recordTaken at the
-		// call sites that matter, and publishPullRequest precedes the
-		// stack record), so the FIFO drain covers them. Waiting before
-		// the snapshot would race a review finishing in between.
+		// Snapshot first, then sync the journal. Every result the
+		// snapshot cites had its event published before the snapshot
+		// read it (publishReviewEnd precedes recordTaken at the call
+		// sites that matter, and publishPullRequest precedes the stack
+		// record). Syncing first would race a review finishing in between.
 		at := now()
 		cp := checkpoint{
 			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, reloads, runs, true),
 			Argv:    argv, Cwd: cwd, PID: pid, Version: version, Updated: at,
 		}
-		if journalDrained != nil {
-			// Wait for the consumer to catch up, or for it to finish.
-			// Progress cannot close while a runner still publishes, and the
-			// only close path runs after the workers return, by which point
-			// every cited event is queued and the consumer signal follows.
-			select {
-			case <-journalDrained:
-			case <-journalDone:
-				// Consumer drained every queued event; the Flush
-				// below records what it handed the journal.
-			}
-		}
-		if jrnl != nil {
-			jrnl.Flush()
-		}
+		syncJournal()
 		// The stamp and the elapsed above share one reading: a stamp and
 		// an elapsed either side of a tick would disagree about when this
 		// progress happened.
@@ -1416,21 +1406,20 @@ func openLogAppend(path string) (*os.File, bool, error) {
 var syncLogDir = safefile.SyncDir
 
 func resolveRunAgents(opts *options) (agents []agent.Spec, autoDetected bool, errMsg string) {
-	agents = opts.agents
-	if len(agents) == 0 {
-		agents = agent.Installed()
-		autoDetected = true
+	if !opts.needsAgents() {
+		return opts.agents, false, ""
 	}
-	if opts.needsAgents() {
-		if len(agents) == 0 {
-			return nil, autoDetected, fmt.Sprintf("No auto-detectable agents found in PATH. Install one of: %s, "+
-				"or name an agent explicitly with --agents.", strings.Join(agent.Valid, ", "))
+	if len(opts.agents) > 0 {
+		if missing := missingAgentTool(opts.agents, opts.bin); missing != "" {
+			return nil, false, fmt.Sprintf("Required tool not found in PATH: %s", missing)
 		}
-		if missing := missingAgentTool(agents, opts.bin); missing != "" {
-			return nil, autoDetected, fmt.Sprintf("Required tool not found in PATH: %s", missing)
-		}
+		return opts.agents, false, ""
 	}
-	return agents, autoDetected, ""
+	if agents = agent.Installed(); len(agents) == 0 {
+		return nil, true, fmt.Sprintf("No auto-detectable agents found in PATH. Install one of: %s, "+
+			"or name an agent explicitly with --agents.", strings.Join(agent.Valid, ", "))
+	}
+	return agents, true, ""
 }
 
 // missingAgentTool returns the binary a run needs and this machine does not
@@ -1738,7 +1727,7 @@ func needPlanning(runs []*dirRun, prior handoff, resumed bool) []*dirRun {
 // terminal keeps the plain error rather than committing unattended.
 func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 	opts *options, out io.Writer, pal report.Palette, now func() time.Time,
-	after runner.TimerFn, runTokens ...*runner.Tokens) (committed, refused bool) {
+	after runner.TimerFn, runTokens *runner.Tokens) (committed, refused bool) {
 
 	// The run's own agent, never --suggest-agent: that one was asked which
 	// reviews apply, which says nothing about who should write commits, and a
@@ -1750,14 +1739,10 @@ func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 		return false, true
 	}
 	fmt.Fprintf(out, "Running the commit step with %s...\n", spec.Label())
-	var tally *runner.Tokens
-	if len(runTokens) > 0 {
-		tally = runTokens[0]
-	}
 	err := runner.CommitNow(ctx, runner.CommitOpts{
 		NoSandbox: opts.noSandbox, SandboxWrite: opts.sandboxWrite,
 		Dir: dir, Agent: spec, Bin: opts.bin, Push: opts.push, Yolo: opts.yolo,
-		Timeout: opts.timeout, TokenBudget: opts.tokenBudget, RunTokens: tally, Stream: opts.stream,
+		Timeout: opts.timeout, TokenBudget: opts.tokenBudget, RunTokens: runTokens, Stream: opts.stream,
 		Out: func(line string) { fmt.Fprintln(out, pal.Dim("  "+line)) },
 		Now: now, After: after,
 	})
