@@ -1534,7 +1534,7 @@ func TestSummaryCountsAReplayedLayerOnce(t *testing.T) {
 
 // A journal is a file the tool reads, so a count in it is whatever the bytes
 // held. Every other parse path in the tree bounds what a counter may claim
-// (agent.maxMatch, gitx.parseCount, streamjson.asInt); the rebuilt summary
+// (agent.maxMatch, gitx.parseCount, streamjson.parseCounter); the rebuilt summary
 // was the one that did not, so two events each claiming a figure near the
 // int64 ceiling carried the total past its end and the run reported a
 // negative number of deleted lines.
