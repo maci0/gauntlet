@@ -620,6 +620,10 @@ func TestStatusReportsUntrackedFilesWhateverTheConfigSays(t *testing.T) {
 func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(newRepo(t).Dir, "odd [ab]*?\\", "sub")
+	// Git names an untracked directory instead of the files in it.
+	put(t, "x\n", dir, "tracked.go")
+	gitIn(t, dir, "add", "tracked.go")
+	gitIn(t, dir, "commit", "-qm", "sub")
 	put(t, "x\n", dir, "report.log")
 	r := Open(dir)
 	if err := r.ExcludeOwnArtifacts(ctx); err != nil {

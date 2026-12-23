@@ -6,6 +6,7 @@ package gitx
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -290,6 +291,25 @@ func TestSubmoduleCheckoutIsAccepted(t *testing.T) {
 	sub := Open(filepath.Join(r.Dir, "sub"))
 	if ch, err := sub.Status(context.Background(), nil); err != nil || len(ch.Tracked)+len(ch.Untracked) > 0 {
 		t.Fatalf("status in a submodule = %+v, %v", ch, err)
+	}
+}
+
+// The empty tree the overlay reads attributes from is named, not computed.
+func TestEmptyTreeIsGitsOwn(t *testing.T) {
+	newRepo(t) // skips without git
+	for format, want := range emptyTrees {
+		t.Run(format, func(t *testing.T) {
+			dir := t.TempDir()
+			if out, err := exec.Command("git", "init", "-q", "--object-format="+format, dir).CombinedOutput(); err != nil {
+				t.Skipf("this git has no %s repositories: %s", format, out)
+			}
+			if got := gitOut(t, dir, "hash-object", "-t", "tree", os.DevNull); got != want {
+				t.Errorf("git's empty tree is %s, want %s", got, want)
+			}
+			if got := overlaid(t, Open(dir)); !slices.Contains(got, "attr.tree="+want) {
+				t.Errorf("the overlay sets %q, want attr.tree=%s", got, want)
+			}
+		})
 	}
 }
 

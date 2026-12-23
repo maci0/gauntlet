@@ -39,8 +39,8 @@ func TestExcludeOwnArtifactsConvergesOnOversizeFile(t *testing.T) {
 			t.Fatalf("%q written %d times, want 1 after a second call", entry, n)
 		}
 	}
-	appended := "\n# gauntlet's own scratch: per-review worktrees and the run lock\n/" + worktreeRoot + "/\n/" + LockName + "\n"
+	appended := "# gauntlet's own scratch: per-review worktrees and the run lock\n/" + worktreeRoot + "/\n/" + LockName + "\n"
 	if len(body) != len(pad)+len(appended) {
-		t.Fatalf("exclude grew to %d bytes, want one append of %d", len(body), len(pad))
+		t.Fatalf("exclude grew to %d bytes, want one append to %d", len(body), len(pad)+len(appended))
 	}
 }
