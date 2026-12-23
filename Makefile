@@ -437,12 +437,9 @@ help: ## show available targets
 # it names no loader.
 # `dist` reads the mode back out of every asset (see there), per GOOS. The
 # mode is the host's, whatever GOOS the caller set. `:=`, not `?=`: the
-# mode is a byte-changing build input `dist` verifies per asset, and `?=`
-# kept an ambient BUILD_MODE, so on Linux `make install` linked a glibc PT_INTERP pie no release ever
-# produced while `dist` shipped the static exe: different bytes under the
-# same name from CI and from a shell that exported the other spelling. A
-# command-line `make build BUILD_MODE=...` still wins over the file, so a
-# deliberate local experiment stays possible under its own name.
+# mode is a byte-changing build input `dist` verifies per asset, and an
+# ambient BUILD_MODE would make `make install` link other bytes than CI under
+# the same name. A command-line `make build BUILD_MODE=...` still wins.
 BUILD_MODE := $(if $(filter $(shell $(GO_PROBE) GOHOSTOS 2>/dev/null),linux),exe,pie)
 
 .PHONY: build
@@ -703,12 +700,12 @@ setup: ## fresh-clone check: core prerequisites, build, and one package's tests
 # shipped mode it ran in (plain beside the tags, cgo=0, the host arch
 # level, the shipped link mode, and the effective experiment set when the
 # toolchain enables any) before the figure lines, into the same log and
-# stdout: the elapsed
-# stamp below lands only in the run log, which a successful run deletes,
-# so without that line a pasted figure carries no build mode beside it.
-# The guard test
+# stdout: the elapsed stamp below lands only in the run log, which a
+# successful run deletes, so without that line a pasted figure carries no
+# build mode beside it. The guard test
 # (TestMakefileSpeedFiguresRunInShippedMode) is the only sanctioned
-# exception set: test, test-pkg, cover, and the shipped build.
+# exception set: test, test-pkg, cover, and the shipped build. TMPDIR is
+# handed on as to the tests: on a tmpfs a flush costs nothing.
 #
 # TESTFLAGS is refused here when it carries a flag that changes the timed
 # build (-race, -cover/-coverprofile/-covermode/-coverpkg, -gcflags,
@@ -717,8 +714,8 @@ setup: ## fresh-clone check: core prerequisites, build, and one package's tests
 # -race=false aside) or a second speed flag (-fuzz, -cpuprofile,
 # -memprofile, -trace, -blockprofile, -mutexprofile): this recipe never
 # forwards TESTFLAGS, so an accepted value would silently time the plain
-# build while the caller reads the figure as the build he named, or a
-# profile he asked for never lands. The bench line itself is refused if
+# build while the caller reads the figure as the build they named, or a
+# profile they asked for never lands. The bench line itself is refused if
 # TESTFLAGS is non-empty rather than forwarded: forwarding -ldflags or a
 # tool wrapper would time a build that is not the shipped one, and
 # forwarding a profile flag would write the figure beside a name the
@@ -793,7 +790,7 @@ bench: ## run one package's benchmarks in the shipped mode: make bench PKG=./int
 	exp=$$(GOENV=off GOTOOLCHAIN=local $(GO) env GOEXPERIMENT 2>/dev/null); \
 	if [ -n "$$exp" ]; then mode="$$mode+experiments=$$exp"; fi; \
 	mode="$$mode+buildmode=$(BUILD_MODE)"; \
-	{ { echo "bench: $$mode (package $(PKG))"; CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; }; \
+	{ { echo "bench: $$mode (package $(PKG))"; TMPDIR="$(TMPDIR)" CGO_ENABLED=0 $(GO) test $(GOTAGS) -run='^$$' -bench="$$pat" -count=1 $(PKG) 2>&1; }; \
 	echo $$? >"$$log.status"; } | tee "$$log" || { \
 		echo "bench: failed to keep the run log at $$log; the figures above are the only record" >&2; \
 		rm -f "$$log.status" "$$listed"; exit 1; }; \
@@ -912,8 +909,9 @@ cover: ## test coverage summary, gated by COVER_MIN
 # agent CLIs installed runs paths a CI runner skips, so a number taken locally
 # reads about two points high and would fail every pull request. This is CI's
 # figure, kept a little under it to absorb the shuffle. It ratchets: raise it
-# when CI reports higher, never lower it to make a change fit.
-COVER_MIN ?= 74.0
+# when CI reports higher, never lower it to make a change fit. `:=`, so an
+# exported COVER_MIN does not lower it either.
+COVER_MIN := 74.0
 
 # The `go` line in go.mod is the language minimum, and GOTOOLCHAIN above is
 # pinned to local so a build never fetches a toolchain behind the caller's
@@ -1105,7 +1103,6 @@ tidy: ## fail unless go.mod and go.sum are exactly what go mod tidy writes
 # assignment, which is how a maintainer ships a deliberate toolchain bump
 # without editing this file first.
 .PHONY: toolchain
-toolchain:
 toolchain: ## fail unless the local Go release is the one release artifacts are built with
 	@got="$$($(GO) env GOVERSION)"; want="go$(GO_VERSION)"; \
 		[ "$${got%%-*}" = "$$want" ] || { \
@@ -1277,12 +1274,10 @@ check-scripts: check-workflow-shell check-readme-shell site-check check-web ## r
 	node --check cmd/gauntlet/webassets/logos.js
 	node --check cmd/gauntlet/testdata/page_test.cjs
 
-# A `run:` body is shell too: the release path runs four of them on every tag,
-# and one of those bodies is what decides whether a release is published. The
-# Go build never reads a workflow, yamllint reads the YAML around the body and
-# not the shell inside it, and the only script shellcheck was given is
-# shots.sh, so a quoting or masked-return defect in that shell was found by
-# the tag that ran it rather than on the pull request that wrote it.
+# A `run:` body is shell too, and those in release.yml decide on every tag
+# whether a release is published. The Go build never reads a workflow and
+# yamllint reads the YAML around the body, so without this a quoting or
+# masked-return defect would first show in the tag that runs it.
 #
 # Each body is written out as its own file and linted with the flags
 # shots.sh gets, under the same TMPDIR every other test scratch path uses.
@@ -1401,12 +1396,10 @@ fmt-scripts: ## rewrite scripts with ruff format and web assets with Biome
 shots: ## regenerate the README screenshots with scripts/shots.sh
 	./scripts/shots.sh
 
-# Advisory scan of the dependency graph, the same invocation vulnscan.yml
-# runs on pull requests that touch go.mod or go.sum. The executable is pinned
-# for reproducibility, and GOTOOLCHAIN is local with the pinned GOROOT for it,
-# the same way `make staticcheck` runs its analyzer; it still reads the
-# current advisory database. One of three network targets, with
-# check-scripts and the first go command.
+# Advisory scan of the dependency graph, the invocation vulnscan.yml runs. The
+# executable is pinned for reproducibility, and GOTOOLCHAIN is local with the
+# pinned GOROOT for it, the same way `make staticcheck` runs its analyzer; it
+# still reads the current advisory database.
 .PHONY: vuln
 vuln: | test-tmpdir
 vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs)
@@ -1471,7 +1464,8 @@ install: build ## install into $(BINDIR) (BINDIR defaults to $(HOME)/.local/bin)
 	@# the same way a released one is, unless it is the same binary: a second
 	@# `make install` of an unchanged build would leave nothing to roll back to.
 	@if [ -f "$(BINDIR)/$(BINARY)" ] && ! cmp -s "$(BINARY)" "$(BINDIR)/$(BINARY)"; then cp -p "$(BINDIR)/$(BINARY)" "$(BINDIR)/$(BINARY).previous" || exit 1; if command -v sha256sum >/dev/null 2>&1; then digest=$$(sha256sum "$(BINDIR)/$(BINARY).previous") || exit 1; else digest=$$(shasum -a 256 "$(BINDIR)/$(BINARY).previous") || exit 1; fi; [ -n "$${digest%% *}" ] || { echo "install: no digest recorded for $(BINARY).previous" >&2; exit 1; }; printf '%s\n' "$${digest%% *}" > "$(BINDIR)/$(BINARY).previous.sha256" || exit 1; fi
-	install -m 0755 "$(BINARY)" "$(BINDIR)/$(BINARY)"
+	@# Renamed into place: nothing starts, or hands over to, half a binary.
+	new="$(BINDIR)/.$(BINARY).new.$$$$"; install -m 0755 "$(BINARY)" "$$new" && mv -f "$$new" "$(BINDIR)/$(BINARY)" || { rm -f "$$new"; exit 1; }
 	@case ":$$PATH:" in *:"$(BINDIR)":*) ;; *) \
 		echo "note: $(BINDIR) is not on PATH; add it so $(BINARY) can be found" >&2 ;; esac
 
@@ -1533,7 +1527,7 @@ clean: ## remove build artifacts
 # offset 0 and shell arithmetic over the bytes (ELF64 and Mach-O 64-bit,
 # either endianness), so it runs on the macOS leg of CI where BSD
 # `readelf`/`otool` spellings differ; a skip-offset `od` piped to `awk` read
-# an empty offset on the macOS runner, so neither `-j` nor `awk` is used; `doctor` already requires `od` beside every other build tool. A
+# an empty offset on the macOS runner, so neither `-j` nor `awk` is used. A
 # truncated or foreign header fails here rather than passing unchecked.
 .PHONY: dist
 dist: | toolchain
@@ -1795,14 +1789,12 @@ artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE fro
 # The two files that sit beside the binaries are compared too, and each copy
 # writes them under the release asset name rather than a bare binary name, so
 # the glob that fills checksums.txt reads the same names here as it does in
-# `artifacts`. A release ships six files, not four: checksums.txt and sbom.json
-# are built from the binaries and read by `gauntlet update` and by a scanner, so
-# a claim covering only the binaries leaves two published artifacts unverified.
-# sbom.json is the interesting one, since its serial number is hashed from what
-# it describes rather than drawn at random and its licenses are resolved out of
-# the module cache: that is a claim about determinism, and this is where it is
-# checked. The stamp is VERSION, the same value `dist` is handed, so the two
-# targets describe the same release.
+# `artifacts`. checksums.txt and sbom.json are built from the binaries and read
+# by `gauntlet update` and by a scanner, so a claim covering only the binaries
+# leaves two published artifacts unverified. The serial number of sbom.json is
+# hashed from what it describes and its licenses are resolved out of the module
+# cache, which this checks for determinism. The stamp is VERSION, the same value
+# `dist` is handed, so the two targets describe the same release.
 #
 # The two copies of a platform build at the same time and the platforms stay
 # in sequence, so a mismatch is still reported next to the platform it belongs
@@ -2067,6 +2059,11 @@ doctor: ## report every missing prerequisite in one run, with what to install
 	else \
 		bad "tar and cmp" "both are in the base system on Linux and macOS; a trimmed container image is the usual gap" "repro"; \
 	fi; \
+	if command -v od >/dev/null 2>&1; then \
+		ok "od (dist reads each binary's header with it)"; \
+	else \
+		bad "od" "coreutils on Linux, part of the base system on macOS; a trimmed container image is the usual gap" "dist, artifacts, release"; \
+	fi; \
 	if command -v install >/dev/null 2>&1; then \
 		ok "install (make install writes the binary with it, and cmp keeps the one it replaces)"; \
 	else \
@@ -2094,7 +2091,7 @@ doctor: ## report every missing prerequisite in one run, with what to install
 			bad "a writable wrangler deploy config home ($(WRANGLER_CONFIG_HOME))" "point WRANGLER_CONFIG_HOME at a directory you own holding the login session: WRANGLER_CONFIG_HOME=/path/to/config make site-deploy; a read-only or root-owned config home otherwise fails the deploy's log write" "site-deploy"; \
 		fi; \
 	else \
-		bad "npx" "install Node.js; it provides the npx that fetches the pinned wrangler" "site-check, site-deploy, check-web, fmt-web"; \
+		bad "npx" "install Node.js; it provides the npx that fetches the pinned wrangler" "site-check, site-deploy, check-web, fmt-web, check-scripts, fmt-scripts, verify"; \
 	fi; \
 	if command -v fc-match >/dev/null 2>&1; then \
 		ok "fc-match (scripts/shots.sh preflights the fonts it names)"; \

@@ -34,8 +34,9 @@ in the environment, not with `go env -w`: the Makefile exports `GOENV=off`
 over every recipe, so a value in the go env file never applies. The targets
 also preflight their own tools, so an older Go fails `make build`,
 `make vet`, and `make fmt` directly and `make check-scripts` names `uvx` and
-shellcheck itself. `tar` and `cmp` for `repro`, `install` for `make install`, and a
-checksum tool for `artifacts` are checked by `make doctor` alone.
+shellcheck itself. `tar` and `cmp` for `repro`, `od` for `dist`, `install` for
+`make install`, and a checksum tool for `artifacts` are checked by `make doctor`
+alone.
 
 - Go. The minimum is the `go` line in [go.mod](go.mod); any newer toolchain
   builds, tests, and formats the tree. The Makefile sets `GOTOOLCHAIN=local`,

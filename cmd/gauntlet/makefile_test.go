@@ -193,6 +193,65 @@ func TestMakefileHonorsGoSum(t *testing.T) {
 	}
 }
 
+// A run hands over to an installed binary while it is being replaced, so
+// make install may only put a complete one in place.
+func TestMakeInstallKeepsTheOldBinaryUntilTheNewOneIsWhole(t *testing.T) {
+	root := moduleRoot(t)
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fails=%v", fails), func(t *testing.T) {
+			work, tools := t.TempDir(), t.TempDir()
+			bin := filepath.Join(work, "bin")
+			write := func(path, text string, mode os.FileMode) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(text), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write(filepath.Join(bin, "gauntlet"), "old", 0o700)
+			write(filepath.Join(work, "gauntlet"), "new", 0o700)
+			if fails {
+				write(filepath.Join(tools, "install"), `#!/bin/sh
+[ "$1" != -d ] || exit 0
+for to; do :; done
+printf n > "$to"
+exit 1
+`, 0o700)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "-f", filepath.Join(root, "Makefile"),
+				"-o", "build", "install", "BINDIR="+bin)
+			cmd.Dir = work
+			cmd.Env = append(without(os.Environ(), "MAKEFLAGS="), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != fails {
+				t.Fatalf("make install: %v\n%s", err, out)
+			}
+			want := "new"
+			if fails {
+				want = "old"
+			}
+			if got := readRepoFile(t, filepath.Join(bin, "gauntlet")); got != want {
+				t.Errorf("the installed binary holds %q, want %q\n%s", got, want, out)
+			}
+			entries, err := os.ReadDir(bin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			if want := []string{"gauntlet", "gauntlet.previous", "gauntlet.previous.sha256"}; !slices.Equal(names, want) {
+				t.Errorf("the directory holds %q, want %q", names, want)
+			}
+		})
+	}
+}
+
 // DIST and BINARY are `:=` but overridable on the command line, and the
 // release path used them unquoted everywhere: `mkdir -p $(DIST)` on a path
 // with a space became `mkdir -p /tmp/gt spaced`, which failed before
@@ -2251,22 +2310,28 @@ func TestMakefileReproVariesEpochAndMtimesOnTheHostileSide(t *testing.T) {
 	}
 }
 
-func TestAmbientTMPDIRDoesNotReachARecipe(t *testing.T) {
+func TestAmbientSettingsDoNotReachARecipe(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
 	}
+	scratch := filepath.Join(home, ".cache/gauntlet/test")
 	for _, tc := range []struct {
 		target string
 		want   string
 	}{
-		{target: "test-tmpdir", want: `mkdir -p "` + filepath.Join(home, ".cache/gauntlet/test") + `"`},
+		{target: "test-tmpdir", want: `mkdir -p "` + scratch + `"`},
+		{target: "bench", want: `TMPDIR="` + scratch + `" CGO_ENABLED=0 go test`},
 		{target: "repro", want: `rm -rf "` + filepath.Join(home, ".cache/gauntlet/repro-")},
+		{target: "cover", want: "(floor " + makefileDefault(makefileText(t), "COVER_MIN") + "%)"},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "-n", tc.target)
+			if tc.target == "bench" {
+				cmd.Args = append(cmd.Args, "PKG=./internal/journal")
+			}
 			cmd.Dir = moduleRoot(t)
 			// The outer make hands its command-line variables to this process
 			// in MAKEFLAGS, and make reads them back in preference to the
@@ -2277,13 +2342,13 @@ func TestAmbientTMPDIRDoesNotReachARecipe(t *testing.T) {
 			env := without(os.Environ(), "MAKEFLAGS=")
 			env = without(env, "MFLAGS=")
 			env = without(env, "MAKEOVERRIDES=")
-			cmd.Env = append(env, "TMPDIR=/tmp", "REPRO_DIR=/tmp/repro")
+			cmd.Env = append(env, "TMPDIR=/tmp", "REPRO_DIR=/tmp/repro", "COVER_MIN=1.5")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("make %s dry run: %v\n%s", tc.target, err, out)
 			}
 			if !strings.Contains(string(out), tc.want) {
-				t.Errorf("make %s with TMPDIR=/tmp in the environment:\n%swant a recipe using %s", tc.target, out, tc.want)
+				t.Errorf("make %s with TMPDIR, REPRO_DIR and COVER_MIN in the environment:\n%swant a recipe using %s", tc.target, out, tc.want)
 			}
 			if strings.Contains(string(out), "/tmp/repro") {
 				t.Errorf("make %s acted on REPRO_DIR from the environment: %s", tc.target, out)
@@ -2568,7 +2633,8 @@ func makefileDefault(makefile, name string) string {
 			continue
 		}
 		rest = strings.TrimLeft(rest, " \t")
-		if v, ok := strings.CutPrefix(rest, "?="); ok {
+		if v, ok := strings.CutPrefix(rest, "?="); ok || strings.HasPrefix(rest, ":=") {
+			v = strings.TrimPrefix(v, ":=")
 			if v = strings.TrimLeft(v, " \t"); v != "" && !strings.ContainsAny(v, " \t\r") {
 				return v
 			}
@@ -2664,6 +2730,7 @@ func TestMakefileDoctorPreflightsEveryPrerequisite(t *testing.T) {
 		`mkdir -p "$(TMPDIR)"`,    // the test scratch directory test-tmpdir creates
 		"command -v tar",          // the archive repro cuts twice
 		"command -v cmp",          // the comparison repro ends on
+		"command -v od",           // the header dist reads back out of each binary
 		"command -v sha256sum",    // the checksum artifacts writes and verifies
 	} {
 		if !strings.Contains(recipe, want) {
