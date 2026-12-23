@@ -189,7 +189,7 @@ var helpExamples = []struct{ Cmd, Help string }{
 var helpExitCodes = []struct{ Code, Meaning string }{
 	{"0", "the command did what it was asked: every review ran and passed, or the listing, replay, or report was printed"},
 	{"1", "a review failed, timed out, never launched, would not merge, or ended in a status this build does not recognize; a commit step failed; doctor found no agent to launch or an unusable state root; update failed; the run listing could not be read in full; output to stdout could not be written (including a closed pipe, and a help screen nobody received)"},
-	{"2", "usage error; a run id that names no run; a restore of a run held in both the listing and the quarantine"},
+	{"2", "usage error; a run id that names no run; a restore of a run held in both the listing and the quarantine, or of one that has a crash checkpoint"},
 	{"75", "another instance holds the lock for that directory"},
 	{"130", "interrupted"},
 }
