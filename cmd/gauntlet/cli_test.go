@@ -1051,6 +1051,25 @@ func TestUnattendedDirtyTreeRefusalIsConfirmationRequired(t *testing.T) {
 	}
 }
 
+// The commit --yes agreed to is a commit step, and one that fails is exit 1
+// like any other: 2 told a script that its command line was wrong.
+func TestFailedCommitBeforeTheRunIsNoUsageError(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	stubClaude(t) // it commits nothing
+	dir, _ := gitRepo(t, "package main\n")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main // edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, errOut := runUnattended(t, []string{
+		"--json", "--jobs", "2", "--agents", "claude", "--reviews", "cli-review", "--yes", "--dirs", dir,
+	})
+	env := errorEnvelope(t, errOut)
+	msg, _ := env["message"].(string)
+	if code != exitFail || env["kind"] != "failed" || !strings.Contains(msg, "still uncommitted after the commit step") {
+		t.Errorf("exit %d, envelope %#v, want %d and the commit step's error\nstdout:\n%s\nstderr:\n%s", code, env, exitFail, stdout, errOut)
+	}
+}
+
 // The flag package spells a bad boolean "for -json:" and a bad value "for
 // flag -jobs:"; both have to come back in the spelling the help screen uses.
 // An unknown name keeps the dashes the reader typed, so a combined short

@@ -905,20 +905,24 @@ func run(argv []string) (code int) {
 			cfg.TraceChild = tel.ChildTrace
 		}
 		r, err := runner.New(ctx, cfg, bus)
+		kind := "usage"
 		if errors.Is(err, runner.ErrDirtyTree) && !opts.stackedPRs {
 			spent := runTokens.Total()
-			committed, refused := commitFirst(ctx, d.dir, agents, opts, stdout, pal, bus.Clock(), bus.AfterFn(), &runTokens)
+			committed, cerr := commitFirst(ctx, d.dir, agents, opts, stdout, pal, bus.Clock(), bus.AfterFn(), &runTokens)
 			runner.AddSaturating(&prior.HelperTokens, runTokens.Total()-spent)
-			if committed {
+			switch {
+			case committed:
 				r, err = runner.New(ctx, cfg, bus)
-			} else if refused {
+			case cerr != nil:
+				kind, err = "failed", cerr
+			case ctx.Err() == nil:
 				noteExit("confirmation_required", err.Error(), "Pass --yes or --yolo.")
 			}
 		}
 		if err != nil {
 			code := exitInterrupted
 			if !interrupted(ctx, err) {
-				code = failExit("usage", err.Error())
+				code = failExit(kind, err.Error())
 			}
 			bus.Close()
 			consumers.Wait()
@@ -1572,20 +1576,20 @@ func needPlanning(runs []*dirRun, prior handoff, resumed bool) []*dirRun {
 // commitFirst offers to have an agent commit the changes that made a --jobs
 // run refuse to start, and reports whether the caller can try again. It asks
 // first: --yes and --yolo are that consent, and without a terminal the plain
-// error stands.
+// error stands. err is a commit that was agreed to and failed.
 func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 	opts *options, out io.Writer, pal report.Palette, now func() time.Time,
-	after runner.TimerFn, runTokens *runner.Tokens) (committed, refused bool) {
+	after runner.TimerFn, runTokens *runner.Tokens) (committed bool, err error) {
 
 	// Never --suggest-agent, which was chosen to pick reviews.
 	spec := agents[0]
 	fmt.Fprintf(out, "\n%s has uncommitted changes, and --jobs %d needs a clean tree.\n",
 		normalize.Sanitize(dir), opts.jobs)
 	if !confirmCommit(ctx, out, opts, spec) {
-		return false, ctx.Err() == nil
+		return false, nil
 	}
 	fmt.Fprintf(out, "Running the commit step with %s...\n", spec.Label())
-	err := runner.CommitNow(ctx, runner.CommitOpts{
+	err = runner.CommitNow(ctx, runner.CommitOpts{
 		NoSandbox: opts.noSandbox, SandboxWrite: opts.sandboxWrite,
 		Dir: dir, Agent: spec, Bin: opts.bin, Push: opts.push, Yolo: opts.yolo,
 		Timeout: opts.timeout, TokenBudget: opts.tokenBudget, RunTokens: runTokens, Stream: opts.stream,
@@ -1593,11 +1597,10 @@ func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 		Now: now, After: after,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		return false, false
+		return false, err
 	}
 	fmt.Fprintln(out, "Committed. Continuing.")
-	return true, false
+	return true, nil
 }
 
 // assumeFlag names the flag that already answered a prompt on the run's
