@@ -3395,6 +3395,68 @@ func TestAppendIndexTerminatesAPartialTail(t *testing.T) {
 	}
 }
 
+// A run whose journal was cut mid-line by a power cut or a full disk can be
+// resumed. Its next event must not be welded onto the fragment: that event is
+// the run_start, and without it the review the resumed run replays counts as a
+// second one.
+func TestResumedJournalTerminatesAPartialTail(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	const id = "20260825T090000Z-0001"
+	process := func(at time.Time) string {
+		t.Helper()
+		j, err := Open(id, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.Write(map[string]any{"ev": "run_start", "ts": at, "dir": "/repo"})
+		j.Write(map[string]any{
+			"ev": "review_end", "ts": at.Add(time.Minute), "dir": "/repo",
+			"review": "bug", "loop": 1, "status": "ok",
+		})
+		if err := j.CloseQuiet(); err != nil {
+			t.Fatal(err)
+		}
+		return j.path
+	}
+	path := process(base)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"ev":"log","te`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	process(base.Add(time.Hour))
+	process(base.Add(2 * time.Hour))
+
+	var kinds []string
+	if err := Events(id, func(e map[string]any) { kinds = append(kinds, e["ev"].(string)) }); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"run_start", "review_end", "run_start", "review_end", "run_start", "review_end"}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("events = %q, want %q", kinds, want)
+	}
+	s, err := summarizeFile(id, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reviews != 1 {
+		t.Errorf("one review replayed by a resumed run counts as %d", s.Reviews)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("\n\n")) {
+		t.Errorf("a journal that ended on a whole line was given a blank one:\n%s", data)
+	}
+}
+
 // A backup that has only been written has not been proven restorable. The
 // archive docs/RUNS.md tells an operator to take is runs/ and pruned/ and
 // nothing derived, unpacked into an empty directory and read through

@@ -578,6 +578,12 @@ func Open(runID string, now time.Time) (*Journal, error) {
 		}
 	}
 	w := &lineBuffer{f: f.Write, buf: make([]byte, 0, journalBufferBytes)}
+	if !created && truncated(path) {
+		// The run continues a journal cut mid-line. Its next event is the
+		// run_start that tells a replayed ending from a second one, and
+		// welded onto the fragment it would parse as neither.
+		w.buf = append(w.buf, '\n')
+	}
 	return &Journal{runID: runID, path: path, f: f, w: w}, nil
 }
 
