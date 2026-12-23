@@ -214,7 +214,7 @@ func (r *Runner) resolveAndVerifyConflict(ctx context.Context, review string, pa
 		return fmt.Errorf("cannot verify the %s conflict resolution: %w", review, err)
 	}
 	if len(left) > 0 {
-		return fmt.Errorf("%s still has conflict markers in %s, leaving the branch for a human",
+		return fmt.Errorf("%s still has an unresolved conflict in %s, leaving the branch for a human",
 			review, safePathList(left, pathListLimit))
 	}
 	return nil

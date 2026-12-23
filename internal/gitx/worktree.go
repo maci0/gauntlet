@@ -23,7 +23,6 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/maci0/gauntlet/internal/runx"
 	"github.com/maci0/gauntlet/internal/safefile"
 )
 
@@ -43,6 +42,9 @@ type Worktree struct {
 	base   string // the commit the checkout was cut from
 	repo   *Repo
 	sub    *Repo
+	// unmarked holds the files the last merge conflicted on without writing a
+	// marker, as it left them: binary ones, and ones a side deleted.
+	unmarked map[string]fs.FileInfo
 }
 
 // newWorktree builds the handle and the repository that drives the checkout.
@@ -757,11 +759,16 @@ func (w *Worktree) mergeIn(ctx context.Context, ref string, mode ...string) ([]s
 		// The merge failed for a reason no editing can fix (a bad ref, a
 		// checkout git refused). Report git's own words alongside the cause,
 		// so a caller matching on the failure type still sees the narration.
-		detail := strings.TrimSpace(string(out))
-		if detail == "" {
-			return nil, fmt.Errorf("git merge %s %s: %w", strings.Join(mode, " "), ref, err)
+		return nil, withDetail(fmt.Errorf("git merge %s %s: %w", strings.Join(mode, " "), ref, err), out)
+	}
+	w.unmarked = map[string]fs.FileInfo{}
+	buf := make([]byte, scanBuffer)
+	for _, p := range paths {
+		name := filepath.Join(w.Dir, p)
+		found, err := scanFileForMarker(name, buf)
+		if fi, statErr := os.Lstat(name); err == nil && !found && statErr == nil {
+			w.unmarked[p] = fi
 		}
-		return nil, fmt.Errorf("git merge %s %s: %w: %s", strings.Join(mode, " "), ref, err, runx.FirstLine(detail))
 	}
 	return paths, nil
 }
@@ -828,6 +835,8 @@ func (w *Worktree) CommitScope(ctx context.Context) ([]string, error) {
 // one.
 const maxScanBytes = 8 << 20
 
+const scanBuffer = 32 << 10
+
 // scanFileForMarker streams one file through buf, looking for a marker, and
 // refuses one past maxScanBytes, whether it was so to begin with or grew.
 //
@@ -868,7 +877,9 @@ func scanFileForMarker(name string, buf []byte) (bool, error) {
 // Unresolved lists which of the given paths still carry conflict markers. It
 // is the check on a resolution: an agent that stopped halfway leaves a file
 // that looks edited and still has `<<<<<<<` in it, and committing that would
-// put markers into the project's history.
+// put markers into the project's history. A conflicted file that never had
+// markers is listed while nobody has written it: committing that would drop
+// one side without a word.
 //
 // A path that is gone is resolved: deleting the file is a valid answer to a
 // delete/modify conflict. A path that cannot be read at all is evidence of
@@ -880,13 +891,20 @@ func (w *Worktree) Unresolved(ctx context.Context, paths []string) ([]string, er
 	if w == nil || w.Dir == "" {
 		return nil, errors.New("nil worktree")
 	}
-	buf := make([]byte, 32<<10)
+	buf := make([]byte, scanBuffer)
 	var left []string
 	for _, p := range paths {
 		if err := ctx.Err(); err != nil {
 			return left, fmt.Errorf("conflict-marker scan stopped early: %w", err)
 		}
-		found, err := scanFileForMarker(filepath.Join(w.Dir, filepath.FromSlash(p)), buf)
+		name := filepath.Join(w.Dir, p)
+		if was := w.unmarked[p]; was != nil {
+			if fi, err := os.Lstat(name); err == nil && os.SameFile(fi, was) && fi.ModTime().Equal(was.ModTime()) {
+				left = append(left, p)
+				continue
+			}
+		}
+		found, err := scanFileForMarker(name, buf)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
