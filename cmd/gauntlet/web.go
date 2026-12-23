@@ -259,7 +259,7 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 		if errors.Is(err, http.ErrServerClosed) {
 			return exitOK
 		}
-		return failExit("failed", fmt.Sprintf("web server: %v", err))
+		return failLast(fmt.Sprintf("web server: %v", err))
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -271,7 +271,7 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 		// would let main os.Exit mid-unwind (journal flush, log sync,
 		// lock cleanup). Give it a bounded window to finish cleanly.
 		if !srv.waitForRunEnd(30 * time.Second) {
-			return failExit("failed", "web server: the launched run did not finish within 30s of shutdown; it was cut off and its journal may be incomplete")
+			return failLast("web server: the launched run did not finish within 30s of shutdown; it was cut off and its journal may be incomplete")
 		}
 		return exitOK
 	}

@@ -93,6 +93,12 @@ func setExitJSON() {
 	exitMu.Unlock()
 }
 
+func exitJSON() bool {
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	return exitState.json
+}
+
 // buildInfo is this binary's recorded build info, read once: both the
 // version stamp and the build mode come from it.
 var buildInfo, _ = debug.ReadBuildInfo()
@@ -475,6 +481,9 @@ func runArgs(argv []string) (code int) {
 	resumed, err := selfupdate.LoadState(&prior)
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("Cannot resume the interrupted run: %v", err))
+	}
+	if prior.ExitJSON {
+		setExitJSON()
 	}
 	if prior.Dirs == nil {
 		prior.Dirs = map[string]dirHandoff{}
@@ -931,7 +940,11 @@ func runArgs(argv []string) (code int) {
 			case cerr != nil:
 				kind, err = "failed", cerr
 			case ctx.Err() == nil:
-				noteExit("confirmation_required", err.Error(), "Pass --yes or --yolo.")
+				hint := "Pass --yes or --yolo."
+				if resumed {
+					hint = "Commit or stash the changes, then resume the run." // resume takes no flags
+				}
+				noteExit("confirmation_required", err.Error(), hint)
 			}
 		}
 		if err != nil {

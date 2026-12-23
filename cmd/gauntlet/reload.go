@@ -59,9 +59,12 @@ type handoff struct {
 	// which its quiet close found and the exec left nobody to report. The
 	// successor seeds its own journal with it, so its Close reports the
 	// whole run's loss.
-	JournalError   string                `json:"journal_error,omitempty"`
-	JournalDropped int                   `json:"journal_dropped,omitempty"`
-	Dirs           map[string]dirHandoff `json:"dirs"`
+	JournalError   string `json:"journal_error,omitempty"`
+	JournalDropped int    `json:"journal_dropped,omitempty"`
+	// ExitJSON keeps the error object of a `pick --json`, whose run has no
+	// --json of its own for the successor to read.
+	ExitJSON bool                  `json:"exit_json,omitempty"`
+	Dirs     map[string]dirHandoff `json:"dirs"`
 }
 
 // handoffKey is the name one directory's progress is filed under: its path,
@@ -278,6 +281,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 func doReload(path, runID string, start time.Time, elapsed time.Duration, runs []*dirRun, prior handoff,
 	seed uint64, argv []string, out io.Writer, journalErr error) {
 	h := buildHandoff(runID, start, elapsed, seed, nextReloads(prior.Reloads), prior.HelperTokens, runs, false)
+	h.ExitJSON = exitJSON()
 	if journalErr != nil {
 		h.JournalError = journalErr.Error()
 	} else {

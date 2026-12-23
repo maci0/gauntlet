@@ -82,13 +82,6 @@ func lastFailExit() string {
 	return exitState.lastWrite
 }
 
-// notedExit returns the noted error's message, "" when none was noted.
-func notedExit() string {
-	exitMu.Lock()
-	defer exitMu.Unlock()
-	return exitState.msg
-}
-
 // failExit prints msg to stderr and records it as the JSON error of kind, so
 // the envelope, the last line of stderr, names the same failure. A kind
 // already noted, which may carry a hint, keeps the envelope. msg can quote
@@ -126,6 +119,21 @@ func replaceExit(kind string) {
 	exitMu.Lock()
 	exitState.kind, exitState.msg, exitState.hint = kind, "", ""
 	exitMu.Unlock()
+}
+
+// runInside is run for a command that goes on after it, as the web server does.
+// It returns the run's own error message and gives the command its record back.
+func runInside(argv []string) (code int, msg string) {
+	exitMu.Lock()
+	outer := exitState
+	// Set for a failure of the command itself while the run is going.
+	exitState = exitRecord{json: outer.json}
+	exitMu.Unlock()
+	code = runArgs(argv)
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	msg, exitState = exitState.msg, outer
+	return code, msg
 }
 
 func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }

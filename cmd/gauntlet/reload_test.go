@@ -150,6 +150,25 @@ func captureStderrFor(t *testing.T, f func() int) (int, string) {
 	return captureFD(t, &os.Stderr, f)
 }
 
+// The run that `pick --json` starts has no --json of its own to read again.
+func TestSuccessorKeepsTheErrorObject(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	path, err := selfupdate.SaveState(gauntlethome.StateDir(), "picked-run",
+		handoff{RunID: "picked-run", ExitJSON: true, Dirs: map[string]dirHandoff{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAUNTLET_STATE", path)
+	t.Setenv("PATH", t.TempDir())
+	t.Cleanup(resetExit)
+	_, errs := captureStderrFor(t, func() int {
+		return run([]string{"--once", "--dir", t.TempDir(), "--agents", "claude"})
+	})
+	if !strings.Contains(errs, `{"error":{`) {
+		t.Errorf("a failing successor of pick --json wrote no error object: %q", errs)
+	}
+}
+
 // The seed has to survive the exec: the journal records the number the run
 // drew from, and a successor that resolved a fresh one would leave that
 // number unable to replay the reviews the successor still had to run.

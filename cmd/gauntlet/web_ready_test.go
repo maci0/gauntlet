@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -35,5 +36,34 @@ func TestWebReadyLineWriteFailureExits(t *testing.T) {
 				t.Fatalf("diagnostic %q does not name the write failure", diagnostic)
 			}
 		})
+	}
+}
+
+// A run the page starts must not take the JSON error object of the server with
+// it, nor name the server's exit after its own failure.
+func TestARunInsideKeepsTheServersExitRecord(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	resetExit()
+	t.Cleanup(resetExit)
+	setExitJSON()
+	var code int
+	var msg string
+	_, errs := captureStderrFor(t, func() int {
+		code, msg = runInside([]string{"--once", "--dir", filepath.Join(t.TempDir(), "gone")})
+		return 0
+	})
+	if code != exitUsage || !strings.Contains(msg, "no such directory") {
+		t.Fatalf("runInside = %d, %q, want a usage error naming the directory", code, msg)
+	}
+	if strings.Contains(errs, `{"error"`) {
+		t.Errorf("the run wrote the server's error object: %q", errs)
+	}
+	_, errs = captureStderrFor(t, func() int {
+		code := failLast("web server: gone")
+		writeExitEnvelope(code)
+		return code
+	})
+	if !strings.Contains(errs, `"message":"web server: gone"`) {
+		t.Errorf("the server's own failure has no error object: %q", errs)
 	}
 }
