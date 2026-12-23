@@ -390,11 +390,12 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 	// only the names this argv defines, and restores them right after. A live
 	// run reads the same registry each time it launches a review.
 	if opts.suggest && opts.suggestAgent != nil && opts.suggestAgent.Tool != evidence.AgentName {
-		if running && len(webAgentCmdValues(argv)) > 0 {
+		cmds := webPairs(st.AgentCmds)
+		if running && len(cmds) > 0 {
 			writeWebError(w, http.StatusConflict, "a run is in progress, and --agent-cmd would change the agents it launches")
 			return
 		}
-		restore, err := s.configureDryRunAgents(argv)
+		restore, err := s.configureDryRunAgents(cmds)
 		if err != nil {
 			writeWebError(w, http.StatusBadRequest, err.Error())
 			return
@@ -660,7 +661,7 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 // (and the file's, idempotently) for a suggester launch, returning a
 // restore that puts back exactly the names it touched. Caller holds
 // s.pipeline.
-func (s *webServer) configureDryRunAgents(argv []string) (func(), error) {
+func (s *webServer) configureDryRunAgents(cmds []string) (func(), error) {
 	type pending struct {
 		name string
 		def  agent.Custom
@@ -683,7 +684,7 @@ func (s *webServer) configureDryRunAgents(argv []string) (func(), error) {
 			}
 		}
 	}
-	for _, raw := range webAgentCmdValues(argv) {
+	for _, raw := range cmds {
 		name, def, err := agent.ParseAgentCmd(raw)
 		if err != nil {
 			return nil, fmt.Errorf("--agent-cmd %s: %w", raw, err)
@@ -708,17 +709,4 @@ func (s *webServer) configureDryRunAgents(argv []string) (func(), error) {
 		}
 	}
 	return restore, nil
-}
-
-func webAgentCmdValues(argv []string) []string {
-	var out []string
-	for i, a := range argv {
-		switch {
-		case a == "--agent-cmd" && i+1 < len(argv):
-			out = append(out, argv[i+1])
-		case strings.HasPrefix(a, "--agent-cmd="):
-			out = append(out, strings.TrimPrefix(a, "--agent-cmd="))
-		}
-	}
-	return out
 }
