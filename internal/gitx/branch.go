@@ -703,20 +703,10 @@ func (r *Repo) resolveReadTarget(ctx context.Context, remote string, fromPush bo
 // RemoteBranchTip reports a remote branch's object id without updating local
 // refs. Missing is a normal answer used by stack resumption.
 func (r *Repo) RemoteBranchTip(ctx context.Context, remote, branch string) (tip string, found bool, err error) {
-	return r.remoteBranchTip(ctx, remote, branch, false)
-}
-
-// RemotePushBranchTip is RemoteBranchTip against remote's push URL, for fork
-// workflows where fetch and push point at different repositories.
-func (r *Repo) RemotePushBranchTip(ctx context.Context, remote, branch string) (tip string, found bool, err error) {
-	return r.remoteBranchTip(ctx, remote, branch, true)
-}
-
-func (r *Repo) remoteBranchTip(ctx context.Context, remote, branch string, fromPush bool) (tip string, found bool, err error) {
 	if err := r.ValidateBranchName(ctx, branch); err != nil {
 		return "", false, err
 	}
-	target, err := r.resolveReadTarget(ctx, remote, fromPush)
+	target, err := r.resolveReadTarget(ctx, remote, false)
 	if err != nil {
 		return "", false, err
 	}
