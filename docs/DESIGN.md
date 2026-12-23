@@ -538,7 +538,9 @@ runner never adds to it and never makes the user wait to see state.
   finds the git that drives it.
 - **Git stats are sampled, not polled per review.** One `git diff --shortstat`
   and one `ls-files -o` per sample, run together, shared by all lanes behind a
-  mutex, with a minimum interval between samples. The file-signal scan stops
+  mutex, with a minimum interval between samples. The one that ends an
+  in-place review also opens the next, unless a commit step or a retry's
+  restore ran in between or the interval passed. The file-signal scan stops
   listing at a hundred thousand paths so a larger tree does not stay in memory.
 - **Output is streamed, never buffered whole.** Each lane reads into a fixed
   ring (64 KiB tail for token parsing) and pushes normalized lines onward.

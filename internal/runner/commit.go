@@ -311,6 +311,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	pr, over := r.boundedLaunch(ctx, &lease, withACP(ctx,
 		r.baseProcOpts(spec.Tool, argv, r.cfg.Dir, timeout, r.outputSink("commit", spec.Label(), 0, noLane)),
 		spec, commitPrompt, false, ""))
+	r.repo.Invalidate() // what this agent edited is no review's work
 
 	status := StatusOK
 	switch {

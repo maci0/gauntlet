@@ -5,9 +5,12 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -308,6 +311,75 @@ func TestDeltaCountsARevertBesideABaselineDeletion(t *testing.T) {
 
 	if ins, del := delta(before, sample()); ins != 0 || del != 6 {
 		t.Errorf("delta = +%d/-%d, want +0/-6", ins, del)
+	}
+}
+
+// One sample ends an in-place review and starts the next, and the edits of a
+// commit step between them are the loop's, not the next review's. The clock
+// stands still, so a sample never expires on its own.
+func TestInPlaceReviewsShareTheSampleBetweenThem(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is required for runner tests")
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in *--shortstat*) echo sample >> "$(dirname "$0")/samples" ;; esac
+exec %q "$@"
+`, realGit)
+	path := os.Getenv("PATH")
+	for _, tc := range []struct {
+		commit           bool
+		samples, loopIns int
+	}{
+		// The loop's own, then one after each review.
+		{samples: 3, loopIns: 2},
+		// A commit step adds three lines, and its launch drops the sample.
+		{commit: true, samples: 5, loopIns: 8},
+	} {
+		t.Run(fmt.Sprintf("commit=%v", tc.commit), func(t *testing.T) {
+			repo := testRepo(t)
+			wrap := t.TempDir()
+			if err := os.WriteFile(filepath.Join(wrap, "git"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", wrap+string(os.PathListSeparator)+path)
+			set, _ := promptSet(t, "a-review", "b-review")
+			bin := fakeAgent(t, t.TempDir(), "claude", `
+case "$*" in *"`+commitStepMarker+`"*)
+  printf '// c\n// c\n// c\n' >> main.go
+  git commit -qam "work"
+  exit 0;;
+esac
+echo "// touched" >> main.go
+echo "RESULT: changed=1"`)
+			cfg := baseConfig(t, repo, set, []string{"a-review", "b-review"}, bin)
+			cfg.Commit = tc.commit
+			bus := NewBus()
+			stamp := time.Now()
+			bus.SetClock(func() time.Time { return stamp })
+			events := bus.Subscribe(256)
+			done := make(chan []Event, 1)
+			go collect(events, done)
+			r := runOn(t, cfg, bus)
+
+			for _, res := range r.Stats().Results() {
+				if !res.HaveLines || res.Ins != 1 || res.Del != 0 {
+					t.Errorf("%s: +%d -%d (measured %v), want +1 -0", res.Review, res.Ins, res.Del, res.HaveLines)
+				}
+			}
+			for _, e := range <-done {
+				if e.Kind == EvLoopEnd && (e.Ins == nil || *e.Ins != tc.loopIns) {
+					t.Errorf("loop_end lines = %v, want +%d", e.Ins, tc.loopIns)
+				}
+			}
+			log, err := os.ReadFile(filepath.Join(wrap, "samples"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(log), "sample\n"); got != tc.samples {
+				t.Errorf("%d samples, want %d", got, tc.samples)
+			}
+		})
 	}
 }
 

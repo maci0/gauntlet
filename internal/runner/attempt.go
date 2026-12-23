@@ -400,7 +400,9 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 
 	before, haveBefore := gitx.Stats{}, false
 	if wt == nil {
-		r.repo.Invalidate()
+		// The sample that ended the previous review, or opened the loop, still
+		// answers while it is fresh: whatever the runner itself writes in
+		// between drops it.
 		before, haveBefore = r.sample(ctx)
 	}
 
