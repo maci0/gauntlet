@@ -513,3 +513,30 @@ func TestResumeDropsTheHandoffWhenItsReplyCannotBeWritten(t *testing.T) {
 		t.Errorf("the refused resume left its handoff behind: %v", left)
 	}
 }
+
+// The command a run was started with is printed for a reader to copy or
+// check, so an argument with a space or a quote in it stays one argument.
+func TestResumePrintsTheCommandQuoted(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const runID = "20261001T015123Z-1a2b"
+	argv := []string{"--append-instruction", "don't stop; go on", "--once"}
+	if err := saveCheckpoint(checkpoint{
+		Handoff: handoff{RunID: runID, Dirs: map[string]dirHandoff{handoffKey(dir): {}}},
+		Argv:    argv, Cwd: dir, Updated: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reexec = func(string, string, []string) error { return nil }
+	t.Cleanup(func() { reexec = selfupdate.Reexec })
+
+	const want = `gauntlet --append-instruction 'don'\''t stop; go on' --once` + "\n"
+	var list, one strings.Builder
+	if code := listCheckpointsAt(&list, report.Palette{}, false); code != exitOK || !strings.Contains(list.String(), want) {
+		t.Errorf("exit code %d, want %d and the command quoted:\n%s", code, exitOK, list.String())
+	}
+	if code := cmdResumeAt(&one, report.Palette{}, runID, false); code != exitOK || !strings.HasSuffix(one.String(), want) {
+		t.Errorf("exit code %d, want %d and the command quoted:\n%s", code, exitOK, one.String())
+	}
+}
