@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -312,5 +313,44 @@ fi`))
 	}
 	if _, err := os.Stat(filepath.Join(repo, "agent.txt")); !os.IsNotExist(err) {
 		t.Errorf("the failed attempt's file survived the retry: %v", err)
+	}
+}
+
+// A run budget that ends while the web pause holds a review ends the run on
+// resume: the held review does not get one launch past it.
+func TestPausePastTheRuntimeBudgetLaunchesNothing(t *testing.T) {
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, testRepo(t), set, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", "exit 0"))
+	cfg.Runtime, cfg.Gate = time.Hour, NewPauseGate()
+	cfg.Gate.Pause()
+	bus := NewBus()
+	var skew atomic.Int64
+	bus.SetClock(func() time.Time { return time.Now().Add(time.Duration(skew.Load())) })
+	recorded := make(chan []Event, 1)
+	go collect(bus.Subscribe(256), recorded)
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); r.Run(t.Context()) }()
+	for deadline := time.Now().Add(20 * time.Second); r.agentRows()[0].Busy == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the review never reached the pause")
+		}
+	}
+	skew.Store(int64(2 * time.Hour))
+	cfg.Gate.Resume()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the run did not end")
+	}
+	bus.Close()
+	if n := countKind(<-recorded, EvReviewStart); n != 0 {
+		t.Errorf("%d reviews launched past the runtime budget", n)
+	}
+	if c := r.Stats().Counts(); c.Total() != 0 {
+		t.Errorf("counts %+v, want nothing recorded", c)
 	}
 }
