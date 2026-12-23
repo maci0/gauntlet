@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -125,56 +124,115 @@ var skipDirs = map[string]bool{
 // skipDir applies equally to git listings and walks. Versioned MSVC installs
 // contain the compiler's headers and examples, not the application's source.
 func skipDir(name string) bool {
-	name = foldKey(name)
-	version, msvc := strings.CutPrefix(name, "msvc")
-	return skipDirs[name] || msvc && version != "" && strings.Trim(version, "0123456789") == ""
+	if skipDirs[name] {
+		return true
+	}
+	hasUpper := false
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 0x80 {
+			folded := foldKey(name)
+			return skipDirs[folded] || isMSVCVersion(folded)
+		}
+		if 'A' <= c && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return isMSVCVersion(name)
+	}
+	if len(name) <= 32 {
+		var buf [32]byte
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		b := buf[:len(name)]
+		return skipDirs[string(b)] || isMSVCVersion(b)
+	}
+	folded := foldKey(name)
+	return skipDirs[folded] || isMSVCVersion(folded)
 }
 
-// inSkippedDir returns the test for a path under a skipped directory. It
-// remembers the last directory it answered for, since a listing names a
-// directory's files in a row.
-func inSkippedDir() func(rel string) bool {
-	last, skipped := "", false
-	return func(rel string) bool {
-		if dir, _ := path.Split(rel); dir != last {
-			last, skipped = dir, false
-			for name := range strings.SplitSeq(dir, "/") {
-				skipped = skipped || skipDir(name)
-			}
+func isMSVCVersion[S ~string | ~[]byte](name S) bool {
+	if len(name) < 5 || name[0] != 'm' || name[1] != 's' || name[2] != 'v' || name[3] != 'c' {
+		return false
+	}
+	for i := 4; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
 		}
-		return skipped
+	}
+	return true
+}
+
+// underSkippedDir reports whether a slash path lies in a skipped directory.
+func underSkippedDir(rel string) bool {
+	for {
+		dir, rest, ok := strings.Cut(rel, "/")
+		if !ok {
+			return false
+		}
+		if skipDir(dir) {
+			return true
+		}
+		rel = rest
 	}
 }
 
-// manifestNames are the package manifests and build files whose heads are read
-// beside the sources.
 var manifestNames = map[string]bool{
 	"package.json": true, "pyproject.toml": true, "cargo.toml": true,
 	"plugin.json": true, "cmakelists.txt": true, "setup.cfg": true,
 	"dockerfile": true, "containerfile": true,
-	// Build files and CI workflows spell the instruction-set level a tree ships
-	// at: `-march=native` in a Makefile, `target-cpu` in .cargo/config.toml,
-	// `GOAMD64: v3` under a workflow's env:.
+	// Build files carry the ISA level a tree ships at (Makefile, .cargo/config.toml):
+	// peek reads their heads for markFound alone, no import or domain scan. A Makefile
+	// with no level flag marks nothing (the needles above require the flag).
 	"makefile": true, "gnumakefile": true, "justfile": true, "config.toml": true,
 	"meson.build": true, "build.ninja": true, "build.gradle": true, "build.gradle.kts": true,
+	// CI workflows carry the shipped level too (`GOAMD64: v3` under env:), so
+	// their heads are peeked for that flag alone; the `.yml` name keeps them
+	// out of the source scan, and a workflow under .github/workflows ships a
+	// tree even when examples/ would not.
 	"ci.yml": true, "ci.yaml": true,
 }
 
-// markEntry is a built-in capability marker: a lowercase ASCII needle and the
-// kind of code it speaks for.
+// markEntry is a capability marker. Built-ins bound identifiers; a review's
+// own `mark:` signal searches literally in a separate mark: namespace.
 type markEntry struct {
 	text, says  string
-	left, right bool // the needle has to start or end an identifier there
+	left, right bool // built-in identifier boundaries; declared marks stay literal
+	// needle is text as bytes, set for ASCII marks so peek can search file
+	// heads without allocating a copy per file per mark. Nil means the
+	// haystack has to be folded for a non-ASCII needle.
+	needle []byte
+	// counted kinds are recorded once per file, up to langMinFiles files, so a
+	// rule can ask how much of the tree spells them.
+	counted bool
+	// kindID is 1..128 for built-in says kinds (assigned at init) so
+	// markFoundBucketed can track satisfied kinds in a [2]uint64 bitset;
+	// 0 for declared or test-constructed marks.
+	kindID uint8
 }
 
 // countedKinds are the mark kinds a rule weighs by how many files spell them:
-// one stray script, or one file of notes, is not the repository's game. A
-// kind is recorded once per file, up to langMinFiles files.
+// one stray script, or one file of notes, is not the repository's game.
 var countedKinds = map[string]bool{"gameengine": true, "unitytype": true}
 
+// mark is one built-in boundary-aware search. ASCII needles are stored as bytes
+// once so peek does not allocate a copy per file per mark. text must be
+// non-empty: every caller in the table below spells a non-empty needle, and
+// text[0] would panic on an empty one.
 func mark(text, says string) markEntry {
-	return markEntry{text: text, says: says,
-		left: identifierByte(text[0]), right: identifierByte(text[len(text)-1]) && !strings.HasSuffix(text, "_")}
+	e := markEntry{text: text, says: says,
+		left: identifierByte(text[0]), right: identifierByte(text[len(text)-1]) && !strings.HasSuffix(text, "_"),
+		counted: countedKinds[says]} // invariant: text != "" (see above)
+	if fuzzy.IsASCII(text) {
+		e.needle = []byte(text)
+	}
+	return e
 }
 
 // prefixMark recognizes API families such as CreateWindowA and psycopg2.
@@ -184,8 +242,9 @@ func prefixMark(text, says string) markEntry {
 	return e
 }
 
-// marks maps a substring found in source, in either case, to what it says about
-// the code.
+// marks maps a substring found in source to what it says about the code. Names
+// on the left are lowercased before the search, so a match is case-insensitive
+// without a regex engine or a second pass over the text.
 var marks = []markEntry{
 	prefixMark("http.listenandserve", "http"), prefixMark("http.serve", "http"), prefixMark("http.handle", "http"),
 	mark("express(", "http"), mark("axum::", "http"), mark("gin.", "http"),
@@ -502,10 +561,50 @@ var marks = []markEntry{
 	mark("hyperfine -", "benchmark"), mark("hyperfine '", "benchmark"), mark("hyperfine \"", "benchmark"),
 }
 
-// clientKinds say something about a user interface, and only a program's own
-// source can: a build file, a test's requests and a mock's routes cannot.
-var clientKinds = map[string]bool{
-	"appui": true, "uipath": true, "uidata": true, "prefetch": true, "powerapi": true, "timerloop": true,
+// Built-in mark metadata and default Aho–Corasick automata computed once at
+// init: assigning each built-in says kind a dense ID (1..128) lets
+// markFoundBucketed track satisfied kinds in a persistent [2]uint64 bitset
+// instead of querying s.mark per needle or rebuilding the mask per file head.
+var (
+	builtinKindID         map[string]uint8
+	builtinKindCounted    [2]uint64
+	clientKinds           [2]uint64
+	defaultWantedBuckets  markBuckets
+	defaultInTestsBuckets markBuckets
+	emptyMarkBuckets      markBuckets
+)
+
+func kindBit(id uint8) (word uint8, bit uint64) {
+	id--
+	return id >> 6, uint64(1) << (id & 63)
+}
+
+func init() {
+	builtinKindID = make(map[string]uint8, 64)
+	var nextID uint8
+	for i := range marks {
+		says := marks[i].says
+		id, ok := builtinKindID[says]
+		if !ok {
+			if nextID >= 128 {
+				panic("evidence: more than 128 built-in mark kinds")
+			}
+			nextID++
+			id = nextID
+			builtinKindID[says] = id
+			w, b := kindBit(id)
+			if countedKinds[says] {
+				builtinKindCounted[w] |= b
+			}
+			switch says {
+			case "appui", "uipath", "uidata", "prefetch", "powerapi", "timerloop":
+				clientKinds[w] |= b
+			}
+		}
+		marks[i].kindID = id
+	}
+	defaultWantedBuckets = compileMarkBuckets(marks)
+	defaultInTestsBuckets = compileMarkBuckets(withoutProgramKinds(marks))
 }
 
 // signals is what one pass over a tree found. Counts, not booleans: how much
@@ -517,7 +616,7 @@ type signals struct {
 	name      map[string]bool
 	path      map[string]bool
 	mark      map[string]int
-	settled   kindSet        // the built-in kinds another file adds nothing to
+	satisfied [2]uint64      // built-in kinds already satisfied (uncounted >0, counted >=langMinFiles)
 	hot       map[string]int // extension to files changed inside the churn window
 	churn     bool           // the repository reported recent commits
 	tests     bool
@@ -547,12 +646,31 @@ type signals struct {
 	rules *ruleCache
 }
 
-// setMark records a presence mark.
+// setMark records a presence mark and keeps s.satisfied in sync for built-in
+// kinds so peek never has to rebuild the bitset from s.mark per file head.
 func (s *signals) setMark(k string) {
 	s.mark[k] = 1
-	t := builtinMarks()
-	if id, ok := t.ids[k]; ok && !t.counted.has(id) {
-		s.settled.add(id)
+	if id := builtinKindID[k]; id != 0 {
+		w, b := kindBit(id)
+		if builtinKindCounted[w]&b == 0 {
+			s.satisfied[w] |= b
+		}
+	}
+}
+
+// syncSatisfied populates s.satisfied from s.mark for callers (tests, fuzzers)
+// that construct s.mark directly before calling markFound.
+func (s *signals) syncSatisfied() {
+	for k, v := range s.mark {
+		if v <= 0 {
+			continue
+		}
+		if id := builtinKindID[k]; id != 0 {
+			w, b := kindBit(id)
+			if builtinKindCounted[w]&b == 0 || v >= langMinFiles {
+				s.satisfied[w] |= b
+			}
+		}
 	}
 }
 
@@ -601,7 +719,17 @@ func (s signals) owned() signals {
 // project the repository carries, unless every source file of the tree sits in
 // carried trees, which makes them the program (a tutorial or game-jam
 // repository of games under examples/).
-func (s *signals) countsProgram(k pathKinds) bool {
+func (s *signals) countsProgram(rel string) bool {
+	return s.countsProgramFolded(rel, foldKey(filepath.ToSlash(rel)))
+}
+
+// countsProgramFolded is countsProgram over an already-folded path, so
+// peek folds the path once instead of once per helper.
+func (s *signals) countsProgramFolded(rel, lower string) bool {
+	return s.countsProgramKinded(classifyPath(rel, lower))
+}
+
+func (s *signals) countsProgramKinded(k pathKinds) bool {
 	return !(k.fixture || k.carried || !k.named && k.inTestDir) || k.carried && s.source > 0 && s.carriedSource == s.source
 }
 
@@ -1289,9 +1417,14 @@ func (s scored) topReasons(n int) string {
 // over. The file evidence stands on its own, so the picks are still worth
 // having; the caller says why the weighting is missing.
 //
-// now is the clock the churn window is measured back from. It is required, and
-// the caller passes the run's: a seeded run replayed later then reads the same
-// churn over the same tree and proposes the same reviews, whatever the date.
+// now is the clock the churn window is measured back from. It is required:
+// a nil clock read wall time here, so a replay that forgot to pass the run's
+// clock judged churn against the calendar instead of the run's seed, and
+// proposed a different set for the same tree on a later date -- a verdict
+// that decided nothing about the tree. The caller passes the run's bus clock,
+// so a seeded run replayed later reads the same churn over the same tree and
+// proposes the same reviews instead of a different set because the calendar
+// moved.
 func Reviews(dir string, pool []string, set prompt.Set, now func() time.Time) ([]prompt.Suggestion, error) {
 	if now == nil {
 		return nil, errors.New("evidence: Reviews needs the run's clock, not wall time")
@@ -1429,16 +1562,14 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	ctx, cancel := context.WithTimeout(context.Background(), churnTimeout)
 	defer cancel()
 	paths, repo, err := listTree(ctx, root)
-	paths = paths[:min(len(paths), scanMaxFiles)]
-	n := len(paths)
+	n := min(len(paths), scanMaxFiles)
 	s := signals{
-		files: n,
-		ext:   make(map[string]int),
-		name:  make(map[string]bool, n),
-		path:  make(map[string]bool, n),
-		mark:  make(map[string]int),
-		hot:   make(map[string]int),
-		own:   make(map[string]int),
+		ext:  make(map[string]int),
+		name: make(map[string]bool, n),
+		path: make(map[string]bool, n),
+		mark: make(map[string]int),
+		hot:  make(map[string]int),
+		own:  make(map[string]int),
 		rules: &ruleCache{
 			ske:         memoBool{set: true},
 			promptFiles: memoBool{set: true},
@@ -1448,6 +1579,10 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 		},
 	}
 	for _, rel := range paths {
+		if s.files >= scanMaxFiles {
+			break
+		}
+		s.files++
 		record(&s, rel)
 	}
 	peekErr := peek(root, paths, &s, declared)
@@ -1457,6 +1592,11 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	// Git listed the tree, so it can also say which part of it is alive.
 	// The same handle already paid for the safe-config overlay on ListFiles;
 	// a second Open would build that overlay again for the same repo.
+	//
+	// The window is measured back from the run's own clock, so a replay of the
+	// same tree on the same seed sees the same churn: git resolving "90 days
+	// ago" against its wall clock would let the calendar, not the seed, decide
+	// which parts of a tree count as alive.
 	cutoff := now().Add(-churnWindow)
 	changed, churnErr := repo.ChangedSince(ctx, cutoff)
 	switch {
@@ -1465,18 +1605,30 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 		// dormant area as live. That is a silent change to the suggestion
 		// set, so it is reported rather than absorbed.
 		//
-		// The date is in UTC, the zone ChangedSince hands the cutoff to git
-		// in, so the message names the day that was read.
+		// The date is rendered in UTC because that is the zone the instant
+		// goes to git in (ChangedSince carries the cutoff as
+		// cutoff.UTC().Format(RFC3339)), and one message must not describe a
+		// window in a second zone than the one the read actually used: the
+		// run clock carries the host's zone, so a cutoff an hour ahead of
+		// UTC in Europe/Warsaw printed 2025-10-17 while git was asked about
+		// 2025-10-16T23:30:00Z, and the operator who ran the suggester to
+		// see which day was read was sent after the wrong one.
 		churnErr = fmt.Errorf("cannot read which files changed since %s: %w",
 			cutoff.UTC().Format(time.DateOnly), churnErr)
 	case len(changed) > 0:
 		s.churn = true
-		// A vendored update says nothing about the files the listing kept.
-		skipped := inSkippedDir()
 		for _, rel := range changed {
-			if !skipped(rel) {
-				s.hot[foldKey(path.Ext(rel))]++
+			// A vendored update says nothing about the files the listing kept.
+			if underSkippedDir(rel) {
+				continue
 			}
+			// Only the extension's bytes are read, off the tail: foldKey
+			// over the whole path (NFC+lower+NFC, or a copy when it holds
+			// an uppercase byte) per changed file bought nothing the tail
+			// fold does not. The extension is ASCII-safe to fold alone:
+			// NFC composes within it, lowercasing cannot cross the '.',
+			// and a non-ASCII suffix folds exactly as the whole path did.
+			s.hot[foldKey(fileExt(nfcPath(rel)))]++
 		}
 	}
 	return s, errors.Join(err, peekErr, churnErr)
@@ -1488,52 +1640,83 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 const churnTimeout = 10 * time.Second
 
 // record files one path into the signal sets.
+//
+// nfcPath first: a tree's filenames arrive in whatever bytes the filesystem
+// and git carry (macOS hands out NFD), while the values a review declares in
+// its Signals: line are author-typed, usually NFC. Both sides store NFC so
+// the two forms meet byte-exactly when matchDeclared compares them.
 func record(s *signals, rel string) {
-	f := fileAt(rel)
-	if !f.fixture {
-		s.goTests = s.goTests || f.name == "go.mod"
-		s.rustTests = s.rustTests || f.name == "cargo.toml"
+	rel = nfcPath(rel)
+	lower := foldKey(rel)
+	base := path.Base(lower)
+	// lower already is this path folded once. One classifyPath walk
+	// serves fixture, carried, test-file and sample below: record
+	// runs over every file in the tree (scanMaxFiles of them).
+	kinds := classifyPath(rel, lower)
+	if !kinds.fixture {
+		s.goTests = s.goTests || base == "go.mod"
+		s.rustTests = s.rustTests || base == "cargo.toml"
 	}
-	s.tests = s.tests || f.named
-	s.name[f.name] = true
-	s.path[f.lower] = true
-	// Every ancestor path and its base, up to the first one already recorded:
-	// all of that one's ancestors were recorded with it.
-	for dir, known := path.Dir(f.lower), false; dir != "." && !known; dir = path.Dir(dir) {
-		known = s.path[dir]
-		s.path[dir], s.path[path.Base(dir)] = true, true
+	if kinds.named {
+		s.tests = true
 	}
-	if r := s.rules; r != nil {
-		r.ske.val = r.ske.val || strings.HasSuffix(f.name, "_ske.json")
-		r.promptFiles.val = r.promptFiles.val || strings.HasSuffix(f.name, "-review.md")
-		r.cfg.val = r.cfg.val || f.ext == ".cfg" && f.name != "setup.cfg"
-		r.benchName.val = r.benchName.val || isBenchFileName(f.name)
-		r.specsName.val = r.specsName.val || isSpecFileName(f.name)
-	}
-	sample := f.fixture || f.testFile || f.carried
-	if f.ext != "" {
-		s.ext[f.ext]++
-		if !sample {
-			s.own[f.ext]++
+	s.name[base] = true
+	s.path[lower] = true
+	// Walking the segments backwards records every ancestor path and
+	// its base in one scan; once an ancestor is already recorded, all
+	// of its ancestors were recorded with it.
+	for rest := lower; ; {
+		i := strings.LastIndexByte(rest, '/')
+		if i < 0 {
+			break
 		}
-		if sourceExts[f.ext] {
+		dir := rest[:i]
+		if dir == "" {
+			dir = "/"
+		}
+		if s.path[dir] {
+			s.path[pathBaseOf(dir)] = true
+			break
+		}
+		s.path[dir] = true
+		s.path[pathBaseOf(dir)] = true
+		if dir == "/" {
+			break
+		}
+		rest = dir
+	}
+	ext := fileExt(base)
+	if r := s.rules; r != nil {
+		r.ske.val = r.ske.val || strings.HasSuffix(base, "_ske.json")
+		r.promptFiles.val = r.promptFiles.val || strings.HasSuffix(base, "-review.md")
+		r.cfg.val = r.cfg.val || ext == ".cfg" && base != "setup.cfg"
+		r.benchName.val = r.benchName.val || isBenchFileName(base)
+		r.specsName.val = r.specsName.val || isSpecFileName(base)
+	}
+	// The sample test is the classifyPath verdicts above, asked
+	// only when one of the two consumers needs it.
+	isSample := func() bool { return kinds.fixture || kinds.testFile || kinds.carried }
+	if ext != "" {
+		s.ext[ext]++
+		if !isSample() {
+			s.own[ext]++
+		}
+		if sourceExts[ext] {
 			s.source++
-			if f.carried {
+			if kinds.carried {
 				s.carriedSource++
 			}
 		}
 	}
-	if sample {
-		return
+	root := base == "project.godot" || base == "game.project" || ext == ".uproject" || ext == ".uplugin" || ext == ".yyp" ||
+		base == "projectversion.txt" && pathBaseOf(dirFolded(lower)) == "projectsettings"
+	content := ext == ".tscn" || ext == ".uasset" || ext == ".umap" || ext == ".unity"
+	if (root || content) && !isSample() {
+		s.engineRoot = s.engineRoot || root
+		if content {
+			s.engineContent++
+		}
 	}
-	switch f.ext {
-	case ".uproject", ".uplugin", ".yyp":
-		s.engineRoot = true
-	case ".tscn", ".uasset", ".umap", ".unity":
-		s.engineContent++
-	}
-	s.engineRoot = s.engineRoot || f.name == "project.godot" || f.name == "game.project" ||
-		strings.HasSuffix("/"+f.lower, "/projectsettings/projectversion.txt")
 }
 
 // listTree returns the tree's files relative to root, and the git handle that
@@ -1555,12 +1738,32 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 	// listing is an answer (a tree with no files in it), not a failure to
 	// answer, and the walk below cannot tell the two apart.
 	if paths, err := repo.ListFilesAtMost(ctx, scanMaxFiles); err == nil {
-		paths = slices.DeleteFunc(paths, inSkippedDir())
-		return paths, repo, nil
+		return slices.DeleteFunc(paths, underSkippedDir), repo, nil
 	}
 	var out []string
-	// root is Clean, so every walked path is root or root+"/"+rel.
-	prefix := strings.TrimSuffix(root, "/") + "/"
+	// root is Clean (scan cleans it), so every walked path is root or
+	// root+"/"+rel: the relative path is a prefix cut, not filepath.Rel
+	// per entry -- Rel Cleans both paths and walks components per call,
+	// paid once per file and directory on a fallback walk that can
+	// reach scanMaxFiles entries. Depth follows the same cut: count
+	// separators in rel and stop counting past the cap, so a deep
+	// branch prunes without scanning the whole tail. rel keeps native
+	// separators; scan's consumers slash it via nfcPath/foldKey where
+	// needed, as they already did for the git listing's '/'-paths (on
+	// the only platforms this tool runs, Linux/macOS, they coincide).
+	prefix := root + "/"
+	if root == "/" {
+		prefix = root
+	}
+	depthOver := func(rel string) bool {
+		depth := 1
+		for i := 0; i < len(rel) && depth <= scanMaxDepth; i++ {
+			if rel[i] == filepath.Separator {
+				depth++
+			}
+		}
+		return depth > scanMaxDepth
+	}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -1576,8 +1779,13 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 		}
 		rel := strings.TrimPrefix(p, prefix)
 		if d.IsDir() {
-			if p != root && (skipDir(d.Name()) || strings.Count(rel, "/") >= scanMaxDepth) {
-				return fs.SkipDir
+			if p != root {
+				if skipDir(d.Name()) {
+					return fs.SkipDir
+				}
+				if depthOver(rel) {
+					return fs.SkipDir
+				}
 			}
 			return nil
 		}
@@ -1611,27 +1819,24 @@ func headText(b []byte) []byte {
 	return b
 }
 
-// firstSorted returns at least the n paths fuzzy.Sort puts first, in its order.
-// Collating a whole listing costs more than reading the heads it is for, so
-// past 2n paths only the candidates for a place among the first n are sorted.
-func firstSorted(paths []string, n int) []string {
-	if len(paths) <= 2*n {
-		fuzzy.Sort(paths)
-		return paths
+// asciiFold appends b lowercased to dst, ASCII-only. Source heads are
+// overwhelmingly ASCII and bytes.ToLower would allocate a fresh buffer per
+// file; folding in place keeps the peek allocation-free after startup.
+func asciiFold(dst, b []byte) []byte {
+	if len(b) == 0 {
+		return dst
 	}
-	compare := fuzzy.Comparator()
-	first := slices.Clone(paths[:n])
-	fuzzy.Sort(first)
-	for _, p := range paths[n:] {
-		if compare(p, first[n-1]) < 0 {
-			if first = append(first, p); len(first) == 2*n {
-				fuzzy.Sort(first)
-				first = first[:n]
-			}
+	off := len(dst)
+	dst = slices.Grow(dst, len(b))[:off+len(b)]
+	out := dst[off:]
+	_ = out[len(b)-1]
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
 		}
+		out[i] = c
 	}
-	fuzzy.Sort(first)
-	return first[:n]
+	return dst
 }
 
 // peek reads source and package/build manifest heads for capability markers.
@@ -1639,10 +1844,21 @@ func firstSorted(paths []string, n int) []string {
 // rooted at the reviewed tree, so a FIFO or escaping path is skipped.
 // Imports and package fields share the same file/head budget as literal marks.
 func peek(root string, paths []string, s *signals, declared []string) error {
+	// Filter to peekable files before sorting: non-peekable files (images,
+	// docs, data, lockfiles) are never opened, so keeping them in paths
+	// paid UCA collation over up to scanMaxFiles entries only to skip them.
 	paths = slices.DeleteFunc(paths, func(rel string) bool {
-		name := foldKey(path.Base(rel))
-		return !sourceExts[path.Ext(name)] && !manifestNames[name] && !testConfig(name)
+		name := foldKey(pathBaseOf(filepath.ToSlash(rel)))
+		return !sourceExts[fileExt(name)] && !manifestNames[name] && !testConfig(name)
 	})
+	// One canonical order for the head budget: the git listing's order
+	// and a walk's order name different first files, and spending
+	// peekMaxFiles in listing order reads different heads for one tree,
+	// so a seeded replay proposed a different set on a second machine.
+	// Collation, as every reader-facing name list orders (fuzzy.Sort).
+	// paths is scan's own listing (listTree builds it), so sorting in
+	// place spends no copy.
+	fuzzy.Sort(paths)
 	dir, err := os.OpenRoot(root)
 	if err != nil {
 		// A root the process cannot open turns every content rule off, so the
@@ -1652,124 +1868,114 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		return fmt.Errorf("cannot open %s to read its files: %w", root, err)
 	}
 	defer dir.Close()
-	h := headScan{
-		s:        s,
-		declared: slices.Clone(declared[:min(len(declared), declaredMarkMax)]),
-		scratch:  make([]byte, peekBytes),
+	// Built-in marks always use the init-compiled Aho–Corasick automata;
+	// declared marks run through the small fallback bucket beside them so
+	// dynamic marks never disable the compiled automaton.
+	wantedBuckets := &defaultWantedBuckets
+	inTestsBuckets := &defaultInTestsBuckets
+	declaredOnlyBuckets := &emptyMarkBuckets
+	if len(declared) > 0 {
+		wanted := markSearch(declared)
+		dob := bucketMarks(wanted[len(marks):])
+		declaredOnlyBuckets = &dob
 	}
 	buf := make([]byte, peekBytes)
+	scratch := make([]byte, peekBytes)
+	maskBuf := make([]byte, peekBytes)
 	read := 0
-	// One canonical order for the head budget: a git listing and a walk name
-	// different first files, and reading different heads of one tree would
-	// propose a different set. Files that cannot be read spend no budget, so
-	// the order covers twice the budget, and all of the tree if that runs out.
-	order := firstSorted(paths, 2*peekMaxFiles)
-	for i := 0; read < peekMaxFiles; i++ {
-		if i == len(order) {
-			if i == len(paths) {
-				break
-			}
-			fuzzy.Sort(paths)
-			order = paths
+	for _, rel := range paths {
+		if read >= peekMaxFiles {
+			return nil
 		}
-		f, err := openPeek(dir, order[i])
+		// One fold serves the name/ext gate below and every consumer
+		// after the read: the gate used to fold the same path again
+		// for `name` before the read and again for `lower` after it.
+		pathLower := foldKey(filepath.ToSlash(rel))
+		name := pathBaseOf(pathLower)
+		config := testConfig(name)
+		legacy := sourceExts[fileExt(name)] || manifestNames[name]
+		if !legacy && !config {
+			continue
+		}
+		f, err := openPeek(dir, rel)
 		if err != nil {
 			continue
 		}
-		n, err := f.Read(buf)
+		n, readErr := f.Read(buf)
 		f.Close()
-		// An empty file says nothing, and a failed read is not the head of the
-		// file: a mark past the failure would read as undeclared.
-		if err != nil || n == 0 {
+		// A read that failed or returned nothing is not the head of the file,
+		// and a partial head is worse than none: a mark past the truncation
+		// reads as undeclared, and one inside the prefix reads as declared by
+		// a file this pass never finished. Either way the signal would be
+		// wrong, so the file is left unscanned.
+		if readErr != nil || n == 0 {
 			continue
 		}
 		read++
-		// Trimmed to the last complete rune, so the head is one well-formed
-		// text value to every scan below.
-		h.scan(fileAt(order[i]), headText(buf[:n]))
+		// A read that filled the buffer may have cut a multi-byte rune at
+		// peekBytes, and every text consumer below decodes that tail
+		// differently (ranging yields U+FFFD, JSON decoding fails, the Go
+		// parser sees a stray byte). Trim to the last complete rune so the
+		// head is one well-formed text value on every path.
+		head := headText(buf[:n])
+		lower := pathLower
+		ext := fileExt(lower)
+		// name is the base already taken above; isTestFile over it is the
+		// same call peek made over pathBaseOf(lower).
+		isTest := isTestFile(name)
+		// One classifyPath walk serves the fixture gate, the test
+		// marks and every program-data verdict below.
+		kinds := classifyPath(rel, lower)
+		// Gate domainPath on eligible non-test source files: manifests,
+		// build files, scripts, fixtures, and test files never enter
+		// domainSignalsFolded, so evaluating domainPath or keeping a mask
+		// for them buys nothing.
+		domEligible := sourceExts[ext] && ext != ".sql" && ext != ".sh" && ext != ".bash" && ext != ".zsh" &&
+			!kinds.fixture && !isTest
+		domPath := false
+		if domEligible {
+			domPath = isDomainPath(lower)
+		}
+		needDomain := domEligible && !domainSettled(s, domPath)
+		code := testSignalsFolded(s, head, maskBuf, name, ext, isTest, kinds, needDomain)
+		scanMarks := func(program bool) {
+			search := wantedBuckets
+			if !program {
+				search = inTestsBuckets
+			}
+			// Named tests can demonstrate engine use, but their requests
+			// and mock routes say nothing about data loaded by the UI.
+			var skip [2]uint64
+			if !program || kinds.testFile || !sourceExts[ext] {
+				skip = clientKinds
+			}
+			folded := asciiFold(scratch[:0], head)
+			markFoundBucketed(s, search, folded, skip)
+			if declaredOnlyBuckets.count > 0 {
+				markFoundBucketed(s, declaredOnlyBuckets, folded, [2]uint64{})
+			}
+		}
+		if !legacy {
+			continue
+		}
+		if name == "package.json" || name == "plugin.json" || name == "pyproject.toml" || name == "cargo.toml" || name == "setup.cfg" {
+			packageMetadataFolded(s, name, kinds.fixture, head)
+			if declaredOnlyBuckets.count > 0 {
+				markFoundBucketed(s, declaredOnlyBuckets, asciiFold(scratch[:0], head), [2]uint64{})
+			}
+		} else {
+			if sourceExts[ext] {
+				sourceImportsFolded(s, rel, head, ext, isTest, kinds.fixture, scratch[:0])
+				if needDomain {
+					domainSignalsFolded(s, rel, head, code, lower, domPath, true)
+				}
+			}
+			// Build files (Makefile, .cargo/config.toml) carry no imports or
+			// domain: only their level flag, at a path that ships it.
+			scanMarks(s.countsProgramKinded(kinds))
+		}
 	}
 	return nil
-}
-
-// headScan runs file heads through every scan their names select.
-type headScan struct {
-	s        *signals
-	declared []string // the literal marks no head has held yet
-	scratch  []byte   // reused by every scan that rewrites a head
-}
-
-func (h *headScan) scan(f file, head []byte) {
-	s := h.s
-	if testConfig(f.name) {
-		testRunner(s, f, head)
-	}
-	testCode, domain := wantsTestCode(s, f), wantsDomain(s, f)
-	if testCode || domain {
-		code := maskNonCode(h.scratch, head)
-		if testCode && len(bytes.TrimSpace(code)) > 0 {
-			markTestCode(s, f)
-		}
-		if domain {
-			domainSignals(s, f, code)
-		}
-	}
-	source := sourceExts[f.ext]
-	if !source && !manifestNames[f.name] {
-		return
-	}
-	if !packageMetadata(s, f, head) {
-		if source {
-			sourceImports(s, f, head, h.scratch)
-		}
-		builtin := builtinMarks()
-		var skip kindSet
-		program := s.countsProgram(f.pathKinds)
-		if !program {
-			skip = builtin.program
-		}
-		// Named tests can demonstrate engine use, but their requests and mock
-		// routes say nothing about data loaded by the UI.
-		if !program || f.testFile || !source {
-			skip = skip.union(builtin.client)
-		}
-		builtin.scan(s, head, skip)
-	}
-	if len(h.declared) > 0 {
-		h.findDeclared(head)
-	}
-}
-
-// findDeclared records the declared literals head holds. Signals stores a
-// value folded by foldKey, so the head is folded before the search.
-func (h *headScan) findDeclared(head []byte) {
-	ascii, unicode := asciiFold(h.scratch[:0], head), ""
-	h.declared = slices.DeleteFunc(h.declared, func(text string) bool {
-		var found bool
-		if fuzzy.IsASCII(text) {
-			found = bytes.Contains(ascii, []byte(text))
-		} else {
-			if unicode == "" {
-				unicode = foldKey(string(head))
-			}
-			found = strings.Contains(unicode, text)
-		}
-		if found {
-			h.s.mark["mark:"+text] = 1
-		}
-		return found
-	})
-}
-
-// asciiFold appends b to dst with its ASCII letters lowercased.
-func asciiFold(dst, b []byte) []byte {
-	off := len(dst)
-	dst = append(dst, b...)
-	for i, c := range dst[off:] {
-		if 'A' <= c && c <= 'Z' {
-			dst[off+i] = c + ('a' - 'A')
-		}
-	}
-	return dst
 }
 
 // programKinds are the game, graphics and machine-level kinds that data a test
@@ -1784,141 +1990,343 @@ var programKinds = map[string]bool{
 	"gamesocket": true, "skeletal": true,
 }
 
-func identifierByte(b byte) bool {
-	return isWordByte(b) || b == '$' || b >= 0x80
+// withoutProgramKinds is the search a file under a test path gets.
+func withoutProgramKinds(wanted []markEntry) []markEntry {
+	return slices.DeleteFunc(slices.Clone(wanted), func(m markEntry) bool { return programKinds[m.says] })
 }
 
-// bounded reports whether the needle ending at end stands on its own there:
-// gin. is not found in plugin., nor redis in rediscover.
-func (m markEntry) bounded(head []byte, end int) bool {
-	start := end - len(m.text)
-	return (!m.left || start == 0 || !identifierByte(head[start-1])) &&
+func identifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
+}
+
+// containsMark skips identifier fragments such as gin. in plugin. and redis
+// in rediscover, but keeps searching for a later standalone occurrence.
+// markFoundBucketed gates each needle on its first two bytes before calling
+// this; the function itself keeps the full boundary walk for its standalone
+// callers and tests.
+func containsMark(head []byte, m markEntry) bool {
+	for offset := 0; offset < len(head); {
+		i := bytes.Index(head[offset:], m.needle)
+		if i < 0 {
+			return false
+		}
+		i += offset
+		end := i + len(m.needle)
+		if markBoundaryOK(head, m, i, end) {
+			return true
+		}
+		offset = i + 1
+	}
+	return false
+}
+
+// markBoundaryOK is containsMark's boundary rule at one occurrence.
+func markBoundaryOK(head []byte, m markEntry, i, end int) bool {
+	return (!m.left || i == 0 || !identifierByte(head[i-1])) &&
 		(!m.right || end == len(head) || !identifierByte(head[end]))
 }
 
-// kindSet is a set of built-in mark kinds, by their number in markTable.ids.
-type kindSet [2]uint64
-
-func (k *kindSet) add(id uint8)           { k[id>>6] |= 1 << (id & 63) }
-func (k kindSet) has(id uint8) bool       { return k[id>>6]&(1<<(id&63)) != 0 }
-func (k kindSet) union(o kindSet) kindSet { return kindSet{k[0] | o[0], k[1] | o[1]} }
-
-// markTable is an immutable Aho-Corasick automaton
-// (https://en.wikipedia.org/wiki/Aho%E2%80%93Corasick_algorithm) over marks.
-type markTable struct {
-	entries []markEntry
-	kinds   []uint8 // the number of each entry's kind
-	ids     map[string]uint8
-
-	counted, client, program kindSet
-
-	class  [256]uint8 // a byte's column, both cases of a letter alike; 0 for a byte no needle holds
-	stride int        // columns per state
-	next   []uint16   // state*stride+class to the next state, shifted left over a bit set when needles end there
-	ends   [][]int32  // the entries whose needles end at a state
+// markAC is an immutable ASCII Aho–Corasick automaton
+// (https://en.wikipedia.org/wiki/Aho%E2%80%93Corasick_algorithm) compiled once
+// at init for built-in ASCII marks. Invariant: alpha, stride, next, out,
+// outPats, and pats never change after compileMarkAC returns, so concurrent
+// scans read it without locking. Dynamic insertion is unsupported; non-ASCII
+// and declared marks take markFoundBucketed's small fallback loop.
+type markAC struct {
+	alpha   [256]uint8  // byte -> 1..stride for bytes appearing in any needle; 0 resets to root
+	stride  int         // distinct ASCII bytes across compiled needles
+	next16  []uint16    // packed (child<<1)|hasOut when len(out) <= 32768 (halves L2 footprint)
+	next32  []uint32    // fallback packed (child<<1)|hasOut for >32768 states
+	out     []int32     // state -> start index in outPats, or -1 if no pattern ends at state
+	outPats []int32     // -1-terminated lists of indices into pats per accepting state
+	pats    []markACPat // metadata for each compiled ASCII needle
 }
 
-// builtinMarks is compiled on the first scan: no other command needs it.
-var builtinMarks = sync.OnceValue(func() *markTable { return compileMarks(marks) })
+type markACPat struct {
+	length int32
+	word   uint8  // index into [2]uint64 satisfied bitset
+	bit    uint64 // precomputed bit for kindID
+	left   bool
+	right  bool
+	says   string
+}
 
-func compileMarks(entries []markEntry) *markTable {
-	t := &markTable{entries: entries, ids: map[string]uint8{}, stride: 1}
+func compileMarkAC(entries []markEntry) *markAC {
+	var alpha [256]uint8
+	var stride int
+	var pats []markACPat
 	for _, m := range entries {
-		id, ok := t.ids[m.says]
-		if !ok {
-			id = uint8(len(t.ids))
-			t.ids[m.says] = id
-			if countedKinds[m.says] {
-				t.counted.add(id)
-			}
-			if clientKinds[m.says] {
-				t.client.add(id)
-			}
-			if programKinds[m.says] {
-				t.program.add(id)
-			}
+		if m.needle == nil || m.kindID == 0 {
+			continue
 		}
-		t.kinds = append(t.kinds, id)
-		for _, b := range []byte(m.text) {
-			if t.class[b] == 0 {
-				t.class[b] = uint8(t.stride)
-				t.stride++
+		w, b := kindBit(m.kindID)
+		pats = append(pats, markACPat{
+			length: int32(len(m.needle)),
+			word:   w,
+			bit:    b,
+			left:   m.left,
+			right:  m.right,
+			says:   m.says,
+		})
+		for _, ch := range m.needle {
+			if alpha[ch] == 0 {
+				stride++
+				alpha[ch] = uint8(stride)
 			}
 		}
 	}
-	for b := byte('a'); b <= 'z'; b++ {
-		t.class[b-('a'-'A')] = t.class[b]
+	if len(pats) == 0 || stride == 0 {
+		return nil
 	}
-
-	// The trie: a state is a row of stride cells, and 0 is no edge.
-	next := make([]int32, t.stride)
-	t.ends = make([][]int32, 1)
-	for i, m := range entries {
-		state := 0
-		for _, b := range []byte(m.text) {
-			cell := state*t.stride + int(t.class[b])
-			if next[cell] == 0 {
-				next[cell] = int32(len(t.ends))
-				next = append(next, make([]int32, t.stride)...)
-				t.ends = append(t.ends, nil)
-			}
-			state = int(next[cell])
+	next := make([]int32, stride)
+	nodeOut := make([][]int32, 1)
+	var pi int32
+	for _, m := range entries {
+		if m.needle == nil || m.kindID == 0 {
+			continue
 		}
-		t.ends[state] = append(t.ends[state], int32(i))
+		cur := 0
+		for _, ch := range m.needle {
+			idx := cur*stride + int(alpha[ch]-1)
+			if next[idx] == 0 {
+				id := len(nodeOut)
+				next = append(next, make([]int32, stride)...)
+				nodeOut = append(nodeOut, nil)
+				next[idx] = int32(id)
+			}
+			cur = int(next[idx])
+		}
+		nodeOut[cur] = append(nodeOut[cur], pi)
+		pi++
 	}
-	// Breadth first, every missing edge becomes the one its state's longest
-	// proper suffix has, and that suffix's needles end here too.
-	fail := make([]int32, len(t.ends))
-	queue := make([]int32, 1, len(t.ends))
-	for at := 0; at < len(queue); at++ {
-		row, suffix := int(queue[at])*t.stride, int(fail[queue[at]])*t.stride
-		for col := 1; col < t.stride; col++ {
-			child := next[row+col]
-			if child == 0 {
-				next[row+col] = next[suffix+col]
-				continue
-			}
-			if row != 0 {
-				fail[child] = next[suffix+col]
-				t.ends[child] = append(t.ends[child], t.ends[fail[child]]...)
-			}
+	fail := make([]int32, len(nodeOut))
+	queue := make([]int32, 0, len(nodeOut))
+	for col := range stride {
+		if child := next[col]; child != 0 {
 			queue = append(queue, child)
 		}
 	}
-	if len(t.ends) > 1<<15 || len(t.ids) > 128 {
-		panic("evidence: the mark table outgrew its state or kind numbers")
-	}
-	t.next = make([]uint16, len(next))
-	for i, state := range next {
-		t.next[i] = uint16(state) << 1
-		if len(t.ends[state]) > 0 {
-			t.next[i] |= 1
+	for qi := 0; qi < len(queue); qi++ {
+		u := int(queue[qi])
+		uRow := u * stride
+		fRow := int(fail[u]) * stride
+		for col := range stride {
+			child := next[uRow+col]
+			if child != 0 {
+				f := next[fRow+col]
+				fail[child] = f
+				nodeOut[child] = append(nodeOut[child], nodeOut[f]...)
+				queue = append(queue, child)
+			} else {
+				next[uRow+col] = next[fRow+col]
+			}
 		}
 	}
-	return t
-}
-
-// scan records the kinds head's needles speak for, each at most once, except
-// those in skip and those already settled.
-func (t *markTable) scan(s *signals, head []byte, skip kindSet) {
-	done := s.settled.union(skip)
-	next, stride := t.next, t.stride
-	state := 0
-	for i, b := range head {
-		cell := next[state*stride+int(t.class[b])]
-		state = int(cell >> 1)
-		if cell&1 == 0 {
+	out := make([]int32, len(nodeOut))
+	var outPats []int32
+	for s, list := range nodeOut {
+		if len(list) == 0 {
+			out[s] = -1
 			continue
 		}
-		for _, at := range t.ends[state] {
-			id, m := t.kinds[at], &t.entries[at]
-			if done.has(id) || !m.bounded(head, i+1) {
+		out[s] = int32(len(outPats))
+		outPats = append(outPats, list...)
+		outPats = append(outPats, -1)
+	}
+	ac := &markAC{
+		alpha:   alpha,
+		stride:  stride,
+		out:     out,
+		outPats: outPats,
+		pats:    pats,
+	}
+	if len(nodeOut) <= 1<<15 {
+		packed := make([]uint16, len(next))
+		for i, child := range next {
+			v := uint16(child) << 1
+			if out[child] >= 0 {
+				v |= 1
+			}
+			packed[i] = v
+		}
+		ac.next16 = packed
+	} else {
+		packed := make([]uint32, len(next))
+		for i, child := range next {
+			v := uint32(child) << 1
+			if out[child] >= 0 {
+				v |= 1
+			}
+			packed[i] = v
+		}
+		ac.next32 = packed
+	}
+	return ac
+}
+
+func (ac *markAC) scan(s *signals, head []byte, satisfied *[2]uint64) {
+	alpha := &ac.alpha
+	stride := ac.stride
+	out := ac.out
+	outPats := ac.outPats
+	pats := ac.pats
+	headLen := len(head)
+	emit := func(state, end int) {
+		for oi := out[state]; ; oi++ {
+			pi := outPats[oi]
+			if pi < 0 {
+				break
+			}
+			p := &pats[pi]
+			if satisfied[p.word]&p.bit != 0 {
 				continue
 			}
-			done.add(id)
+			start := end - int(p.length)
+			if (!p.left || start == 0 || !identifierByte(head[start-1])) &&
+				(!p.right || end == headLen || !identifierByte(head[end])) {
+				s.mark[p.says]++
+				satisfied[p.word] |= p.bit
+				if builtinKindCounted[p.word]&p.bit == 0 || s.mark[p.says] >= langMinFiles {
+					s.satisfied[p.word] |= p.bit
+				}
+			}
+		}
+	}
+	if next := ac.next16; next != nil {
+		state := 0
+		for i, b := range head {
+			cls := alpha[b]
+			if cls == 0 {
+				state = 0
+				continue
+			}
+			t := next[state*stride+int(cls-1)]
+			state = int(t >> 1)
+			if t&1 != 0 {
+				emit(state, i+1)
+			}
+		}
+		return
+	}
+	next := ac.next32
+	state := 0
+	for i, b := range head {
+		cls := alpha[b]
+		if cls == 0 {
+			state = 0
+			continue
+		}
+		t := next[state*stride+int(cls-1)]
+		state = int(t >> 1)
+		if t&1 != 0 {
+			emit(state, i+1)
+		}
+	}
+}
+
+// markBuckets holds an optional init-compiled Aho–Corasick automaton for
+// built-in ASCII marks plus any entries searched by the small fallback loop
+// (non-ASCII needles, and all needles for declared/dynamic tables).
+type markBuckets struct {
+	ac      *markAC
+	entries []markEntry
+	count   int
+}
+
+func compileMarkBuckets(wanted []markEntry) markBuckets {
+	var b markBuckets
+	b.ac = compileMarkAC(wanted)
+	for _, m := range wanted {
+		if b.ac == nil || m.needle == nil || m.kindID == 0 {
+			b.entries = append(b.entries, m)
+		}
+		b.count++
+	}
+	return b
+}
+
+func bucketMarks(wanted []markEntry) markBuckets {
+	return markBuckets{entries: wanted, count: len(wanted)}
+}
+
+// markFound records which of the given searches a file head satisfies. A kind
+// already recorded is left alone, since its consumers treat it as seen or
+// unseen; a counted kind is recorded once per file until it reaches
+// langMinFiles files.
+//
+// Callers on the peek hot path pass init-compiled automata (markFoundBucketed)
+// and maintain s.satisfied incrementally; this wrapper syncs s.satisfied from
+// s.mark so tests and fuzz seeds can construct s.mark directly.
+func markFound(s *signals, wanted []markEntry, head []byte) {
+	s.syncSatisfied()
+	b := bucketMarks(wanted)
+	markFoundBucketed(s, &b, head, [2]uint64{})
+}
+
+func markFoundBucketed(s *signals, buckets *markBuckets, head []byte, skip [2]uint64) {
+	if buckets.count == 0 {
+		return
+	}
+	// Local copy so per-file skip bits (e.g. clientKinds on test files)
+	// suppress matches for this head without mutating s.satisfied.
+	satisfied := [2]uint64{s.satisfied[0] | skip[0], s.satisfied[1] | skip[1]}
+	if buckets.ac != nil {
+		buckets.ac.scan(s, head, &satisfied)
+	}
+	if len(buckets.entries) == 0 {
+		return
+	}
+	var present [256]bool
+	presentReady := false
+	var folded string
+	hasFolded := false
+	var doneBuf [2]string
+	done := doneBuf[:0]
+	for _, m := range buckets.entries {
+		if m.kindID != 0 {
+			w, b := kindBit(m.kindID)
+			if satisfied[w]&b != 0 {
+				continue
+			}
+		} else if m.counted {
+			if s.mark[m.says] >= langMinFiles || slices.Contains(done, m.says) {
+				continue
+			}
+		} else if s.mark[m.says] > 0 {
+			continue
+		}
+		hit := false
+		if m.needle != nil {
+			if !presentReady {
+				for _, b := range head {
+					present[b] = true
+				}
+				presentReady = true
+			}
+			if present[m.needle[0]] {
+				hit = containsMark(head, m)
+			}
+		} else {
+			// Non-ASCII needles are stored by Signals the way foldKey stores a
+			// path: NFC, then lowercased, then NFC again. A macOS file may
+			// hold the NFD spelling, and a capital É survives asciiFold. Fold
+			// the haystack the same way so the two forms meet.
+			if !hasFolded {
+				folded = foldKey(string(head))
+				hasFolded = true
+			}
+			hit = strings.Contains(folded, m.text)
+		}
+		if hit {
 			s.mark[m.says]++
-			if !t.counted.has(id) || s.mark[m.says] >= langMinFiles {
-				s.settled.add(id)
+			if m.kindID != 0 {
+				w, b := kindBit(m.kindID)
+				satisfied[w] |= b
+				if builtinKindCounted[w]&b == 0 || s.mark[m.says] >= langMinFiles {
+					s.satisfied[w] |= b
+				}
+			} else if m.counted {
+				done = append(done, m.says)
 			}
 		}
 	}
@@ -1928,7 +2336,7 @@ func (t *markTable) scan(s *signals, head []byte, skip kindSet) {
 // reviewed tree: a path that escapes it, a last-component symlink, or a
 // planted FIFO or device is skipped rather than followed or waited on.
 func openPeek(root *os.Root, rel string) (*os.File, error) {
-	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := root.OpenFile(filepath.ToSlash(rel), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1990,6 +2398,35 @@ func (s scored) passWeight(h journal.ReviewHistory, complete bool) int {
 // ceiling across all of them, so a tree carrying fifty prompts cannot turn a
 // suggestion into a full-text search.
 const declaredMarkMax = 64
+
+// markSearch is the built-in table plus the substrings reviews declared with
+// `mark:`.
+//
+// Declared substrings use their own namespace, so a category derived from an
+// import or package field cannot satisfy a literal mark: declaration.
+func markSearch(declared []string) []markEntry {
+	if len(declared) == 0 {
+		return marks
+	}
+	// A fresh slice: appending onto the package-level table would write into
+	// it the moment it had spare capacity.
+	out := make([]markEntry, 0, len(marks)+min(len(declared), declaredMarkMax))
+	out = append(out, marks...)
+	seen := make(map[string]bool, len(declared))
+	for _, d := range declared {
+		if d == "" || seen[d] {
+			continue
+		}
+		if len(out)-len(marks) >= declaredMarkMax {
+			break
+		}
+		seen[d] = true
+		e := mark(d, "mark:"+d)
+		e.left, e.right = false, false
+		out = append(out, e)
+	}
+	return out
+}
 
 // declared reads the pool's reviews' `Signals:` lines once and returns them
 // two ways: the `mark:` values in pool order and without repeats, which is

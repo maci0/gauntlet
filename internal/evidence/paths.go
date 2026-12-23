@@ -4,69 +4,80 @@
 package evidence
 
 import (
-	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 )
 
-// file is one path of the tree with everything the scans ask about it, folded
-// and classified once.
-type file struct {
-	rel, lower, name, ext string // lower is rel's foldKey, name its base, ext the name's extension
-	pathKinds
-}
-
-func fileAt(rel string) file {
-	lower := foldKey(rel)
-	name := path.Base(lower)
-	return file{rel: rel, lower: lower, name: name, ext: path.Ext(name), pathKinds: classifyPath(rel, lower)}
-}
-
-// pathKinds says where a path stands in its tree.
-type pathKinds struct {
-	fixture   bool // under a testdata, fixtures or examples directory
-	carried   bool // an example, sample or demo shipped beside a library, a template a tool copies out, or a project under external/
-	named     bool // its folded name follows a test naming convention
-	testFile  bool // named, in a test directory, or named like FooTest or FooSpec
-	inTestDir bool // under a test directory
-}
-
-func classifyPath(rel, lower string) pathKinds {
-	stem := strings.TrimSuffix(path.Base(rel), path.Ext(rel))
-	k := pathKinds{named: isTestFile(path.Base(lower))}
-	k.testFile = k.named || strings.HasSuffix(stem, "Test") || strings.HasSuffix(stem, "Tests") ||
-		strings.HasSuffix(stem, "Spec") || strings.HasSuffix(stem, "Specs")
-	for part, rest, more := strings.Cut(lower, "/"); ; part, rest, more = strings.Cut(rest, "/") {
-		switch part {
-		case "testdata", "fixtures":
-			k.fixture = true
-		case "examples":
-			k.fixture, k.carried = true, true
-		case "sample", "samples", "samples~", "demo", "demos", "template", "templates", "external", "extern":
-			k.carried = true // Samples~ is Unity's package convention
-		case "test", "tests", "spec", "specs", "__tests__":
-			k.testFile = true
-			k.inTestDir = k.inTestDir || more
-		}
-		if !more {
-			return k
-		}
-	}
-}
-
 // isTestFile recognizes the naming conventions test files follow, since a
 // project is as likely to keep them beside the code as in a tests directory.
 func isTestFile(name string) bool {
-	stem := strings.TrimSuffix(name, path.Ext(name))
-	return strings.HasSuffix(stem, "_test") || strings.HasSuffix(stem, "_spec") ||
-		strings.HasSuffix(stem, ".test") || strings.HasSuffix(stem, ".spec") ||
-		strings.HasPrefix(stem, "test_")
+	// filepath.Ext scans back to the last dot; one scan serves both the
+	// extension and the stem it trims.
+	return hasTestStem(strings.TrimSuffix(name, fileExt(name)))
 }
 
-// foldKey is the form every path, name and extension is stored and asked for
-// in: a tree's names arrive in whatever bytes the filesystem and git carry,
-// and a review's Signals: line in whatever its author typed.
+// pathBaseOf is filepath.Base(path) for a slash path, found in the same
+// backward scan fileExt makes.
+func pathBaseOf(path string) string {
+	orig := path
+	for len(path) > 0 && path[len(path)-1] == '/' {
+		path = path[:len(path)-1]
+	}
+	if path == "" {
+		if len(orig) == 0 {
+			return "."
+		}
+		return "/"
+	}
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+// fileExt is filepath.Ext(path) computed once.
+func fileExt(path string) string {
+	for i := len(path) - 1; i >= 0 && path[i] != '/'; i-- {
+		if path[i] == '.' {
+			return path[i:]
+		}
+	}
+	return ""
+}
+
+// dirFolded is path.Dir on an already-folded slash path: "." for a bare
+// name, "/" for a root child, else the prefix before the last slash.
+func dirFolded(p string) string {
+	i := strings.LastIndexByte(p, '/')
+	if i < 0 {
+		return "."
+	}
+	if i == 0 {
+		return "/"
+	}
+	return p[:i]
+}
+
+// hasTestStem reports whether a file name without its extension follows a
+// test naming convention.
+func hasTestStem(base string) bool {
+	return strings.HasSuffix(base, "_test") || strings.HasSuffix(base, "_spec") ||
+		strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".spec") ||
+		strings.HasPrefix(base, "test_")
+}
+
+// nfcPath slashes and NFC-normalizes one path received from outside (git
+// output or a directory walk). ASCII input passes through untouched at
+// no cost; only a path with combining marks pays.
+func nfcPath(p string) string {
+	return fuzzy.NFC(filepath.ToSlash(p))
+}
+
+// foldKey is fuzzy.FoldKey, kept under the name the call sites here
+// read with; see fuzzy.FoldKey for why the second composition is the
+// whole of the function.
 func foldKey(s string) string { return fuzzy.FoldKey(s) }
 
 // sourceExts identify code. Their heads and selected package/build manifests
@@ -83,8 +94,8 @@ var sourceExts = map[string]bool{
 	".zsh": true, ".gd": true,
 }
 
-// IsSource reports whether a path is code by its extension, the test the
+// IsSource reports whether path is code by its extension, the test the
 // suggester applies.
-func IsSource(name string) bool {
-	return sourceExts[foldKey(path.Ext(name))]
+func IsSource(path string) bool {
+	return sourceExts[foldKey(fileExt(path))]
 }

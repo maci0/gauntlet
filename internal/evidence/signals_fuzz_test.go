@@ -18,7 +18,7 @@ import (
 // line-at-a-time declaration recognizer, manifests through encoding/json and
 // a bounded TOML/INI reader. That is the untrusted-input surface of the
 // suggester, and a crash in any of it takes the launcher down rather than one
-// review.
+// review. scanHead mirrors the scanner sequence peek performs over one file.
 
 // builtinMarkKeys is every category the regex mark table records, spelled out
 // rather than derived from marks, so a new mark has to be acknowledged here
@@ -61,13 +61,28 @@ func freshSignals() signals {
 	}
 }
 
-// scanHead records one file's name and head as peek does, without a
-// repository, a git listing, and a journal.
+// scanHead mirrors what peek does with one file: record its name, run the
+// scanner its extension or basename selects, and search its head for the
+// marks the rule table keys on. It stands beside peek so a fuzzer can reach
+// the scanners without a repository, a git listing, and a journal.
 func scanHead(name string, head []byte) signals {
 	s := freshSignals()
 	record(&s, name)
-	h := headScan{s: &s}
-	h.scan(fileAt(name), head)
+	code := testSignals(&s, name, head)
+	switch base := strings.ToLower(filepath.Base(name)); base {
+	case "package.json", "plugin.json", "pyproject.toml", "cargo.toml", "setup.cfg":
+		packageMetadata(&s, name, head)
+	default:
+		if !testConfig(base) {
+			sourceImports(&s, name, head)
+			domainSignalsCode(&s, name, head, code)
+		}
+	}
+	search := markSearch(nil)
+	if !s.countsProgram(name) {
+		search = withoutProgramKinds(search)
+	}
+	markFound(&s, search, asciiFold(nil, head))
 	return s
 }
 
@@ -100,8 +115,8 @@ func knownMark(key string) bool {
 	return strings.HasPrefix(key, "mark:")
 }
 
-// FuzzScanFileSignals drives record and headScan with a file name and a head
-// of bytes a reviewed tree controls.
+// FuzzScanFileSignals drives record, testSignals, sourceImports, packageMetadata, and
+// markFound with a file name and a head of bytes a reviewed tree controls.
 //
 // The fuzzer proves the scanners do not crash; the assertions are what make a
 // wrong answer visible instead. Every assumption the rule table makes about a
@@ -133,6 +148,8 @@ func FuzzScanFileSignals(f *testing.F) {
 		{"server.ts", "import express from 'express';\nimport {redis} from \"ioredis\";\nexport const VERSION = '1.0';"},
 		{"app.js", "const pg = require('pg');\nimport(\"openai\");\n"},
 		{"mod.rs", "use sqlx;\nextern crate rocket;\n"},
+		{"tabbed.rs", "use\tsqlx;\n"},
+		{"spaced.rs", "extern  crate\n\trusqlite;\n"},
 		{"main.rs", "use crate::redis;\nmod redis;\n"},
 		{"setup.py", "from fastapi import FastAPI\nimport redis, openai\n"},
 		{"setup.py", "def f():\n    version = '1.0'\n"},

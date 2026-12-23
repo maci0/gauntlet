@@ -56,55 +56,177 @@ func testConfig(name string) bool {
 	return false
 }
 
-// testRunner reads a test config's head for a runner. A fixture's config runs
-// nothing of the project's own.
-func testRunner(s *signals, f file, head []byte) {
-	if f.fixture {
-		return
+func testFixture(rel string) bool {
+	return testFixtureFolded(foldKey(filepath.ToSlash(rel)))
+}
+
+// testFixtureFolded is testFixture over an already-folded path. record and
+// the peek path classify every file in a tree, and refolding the same path
+// in each helper re-ran NFC+lower+NFC per helper per file.
+func testFixtureFolded(lower string) bool {
+	for part := range strings.SplitSeq(lower, "/") {
+		if part == "testdata" || part == "fixtures" || part == "examples" {
+			return true
+		}
 	}
-	if f.name == "deno.json" {
+	return false
+}
+
+// testDir is a directory name that holds tests.
+func testDir(part string) bool {
+	switch part {
+	case "test", "tests", "spec", "specs", "__tests__":
+		return true
+	}
+	return false
+}
+
+// pathBaseFolded is the last element of an already-folded slash path.
+func pathBaseFolded(lower string) string {
+	if i := strings.LastIndexByte(lower, '/'); i >= 0 {
+		return lower[i+1:]
+	}
+	return lower
+}
+
+// pathKinds is the verdict of classifyPath, in one segment walk over
+// lower so peek and record pay the walk once instead of once per
+// helper per file. Each field is one helper's exact answer:
+// fixture is testFixtureFolded, carried is carriedTreeFolded (an
+// example, sample or demo shipped beside a library, a template a
+// tool copies out, or a project under external/; Samples~ is
+// Unity's package convention), testFile is testFileFolded, named is
+// isTestFile over the folded base alone (the program-data name
+// test, which ignores the stem suffixes testFile also accepts), and
+// inTestDir is a testDir word among the directory segments.
+type pathKinds struct {
+	fixture   bool
+	carried   bool
+	named     bool
+	testFile  bool
+	inTestDir bool
+}
+
+func classifyPath(rel, lower string) pathKinds {
+	var k pathKinds
+	k.named = isTestFile(pathBaseFolded(lower))
+	k.testFile = k.named
+	if !k.testFile {
+		base := strings.TrimSuffix(pathBaseOf(rel), fileExt(rel))
+		k.testFile = strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") ||
+			strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs")
+	}
+	segTest := false
+	for start := 0; ; {
+		i := strings.IndexByte(lower[start:], '/')
+		var part string
+		last := i < 0
+		if last {
+			part = lower[start:]
+		} else {
+			part = lower[start : start+i]
+		}
+		switch part {
+		case "testdata", "fixtures", "examples":
+			k.fixture = true
+			k.carried = part == "examples" || k.carried
+		case "sample", "samples", "samples~", "demo", "demos", "template", "templates", "external", "extern":
+			k.carried = true
+		}
+		if testDir(part) {
+			segTest = true
+			k.inTestDir = k.inTestDir || !last
+		}
+		if last {
+			break
+		}
+		start += i + 1
+	}
+	k.testFile = k.testFile || segTest
+	return k
+}
+
+// testSignals shares the bounded head scan. Comments, quoted examples, test
+// fixtures, and empty files cannot establish a production path. Config-only
+// heads do not enter the other marker scans. It returns the masked code it
+// built (comments and quoted text blanked) so the caller can reuse it for
+// the domain scan instead of masking the same head a second time; nil means
+// no mask was built.
+func testSignals(s *signals, rel string, head []byte) []byte {
+	// One fold of the path serves lower, name and classifyPath: the
+	// previous form folded the full path twice (lower and again for
+	// classifyPath) and folded the base again for name, paying NFC/lower
+	// per head over the same string. name is the tail of lower after its
+	// last '/', exactly filepath.Base of the folded slash path; ext is
+	// its suffix from the last '.' in that tail, which is fileExt of the
+	// same tail (peek derives both from lower the same way).
+	lower := foldKey(filepath.ToSlash(rel))
+	name := pathBaseFolded(lower)
+	return testSignalsFolded(s, head, nil, name, fileExt(name), isTestFile(filepath.Base(rel)), classifyPath(rel, lower), true)
+}
+
+// testSignalsFolded is testSignals over the folds peek already made for
+// this head: name and ext the folded base and extension, isTest
+// isTestFile over the base. maskBuf is a reusable scratch buffer for
+// maskNonCodeInto (nil allocates per call); keepMask reports whether the
+// caller will reuse the returned masked slice.
+func testSignalsFolded(s *signals, head, maskBuf []byte, name, ext string, isTest bool, kinds pathKinds, keepMask bool) []byte {
+	if kinds.fixture {
+		return nil
+	}
+	if name == "deno.json" {
 		var config struct{ Tasks map[string]string }
 		if json.Unmarshal(head, &config) == nil && testCommand(config.Tasks["test"]) {
 			s.mark["test_runner"] = 1
 		}
-		return
+		return nil
 	}
-	ini := f.name == "pytest.ini" || f.name == "tox.ini"
-	for line := range bytes.SplitSeq(head, impNewline) {
-		trim := bytes.TrimSpace(line)
-		if ini && bytes.Equal(trim, impPytestSect) ||
-			!ini && len(line) > 0 && (line[0] == '\t' || line[0] == ' ') && testCommand(string(trim)) {
-			s.mark["test_runner"] = 1
+	if testConfig(name) {
+		for line := range bytes.SplitSeq(head, []byte{'\n'}) {
+			trim := bytes.TrimSpace(line)
+			if (name == "pytest.ini" || name == "tox.ini") && bytes.Equal(trim, impPytestSect) ||
+				(name == "makefile" || name == "justfile") && len(line) > 0 && (line[0] == '\t' || line[0] == ' ') && testCommand(string(trim)) {
+				s.mark["test_runner"] = 1
+			}
+		}
+		return nil
+	}
+	if !sourceExts[ext] || ext == ".sql" || ext == ".h" || ext == ".hpp" || strings.HasSuffix(name, ".d.ts") {
+		return nil
+	}
+	return markTestCode(s, head, maskBuf, ext, isTest, kinds, keepMask)
+}
+
+// markTestCode sets the test marks a masked source-file head earns and
+// returns the mask when keepMask holds (the domain scan reuses it);
+// peek's settled-domain branch needs only whether any code survived
+// masking, so it passes false and gets nil. When !keepMask and every test
+// mark this file can set is already non-zero, masking is skipped entirely.
+func markTestCode(s *signals, head, maskBuf []byte, ext string, isTest bool, kinds pathKinds, keepMask bool) []byte {
+	if !keepMask {
+		if isTest || kinds.testFile {
+			if s.mark["test_contract"] > 0 {
+				return nil
+			}
+		} else if s.mark["test_production"] > 0 && (!(ext == ".go" && s.goTests || ext == ".rs" && s.rustTests) || s.mark["test_runner"] > 0) {
+			return nil
 		}
 	}
-}
-
-// wantsTestCode reports whether code in f can still set a test mark. Headers,
-// declarations, SQL and fixtures establish no production path.
-func wantsTestCode(s *signals, f file) bool {
-	if f.fixture || !sourceExts[f.ext] || f.ext == ".sql" || f.ext == ".h" || f.ext == ".hpp" || strings.HasSuffix(f.name, ".d.ts") {
-		return false
+	code := maskNonCodeInto(maskBuf, head)
+	var out []byte
+	if keepMask {
+		out = code
 	}
-	if f.testFile {
-		return s.mark["test_contract"] == 0
+	if len(bytes.TrimSpace(code)) == 0 {
+		return out
 	}
-	return s.mark["test_production"] == 0 || nativeRunner(s, f.ext) && s.mark["test_runner"] == 0
-}
-
-// nativeRunner reports whether the language runs its own tests here.
-func nativeRunner(s *signals, ext string) bool {
-	return ext == ".go" && s.goTests || ext == ".rs" && s.rustTests
-}
-
-// markTestCode sets the marks f earns by holding code: comments, quoted
-// examples and empty files are masked out before the caller asks.
-func markTestCode(s *signals, f file) {
-	if f.testFile {
+	if isTest || kinds.testFile {
 		s.mark["test_contract"] = 1
-		return
+		return out
 	}
 	s.mark["test_production"] = 1
-	if nativeRunner(s, f.ext) {
+	if ext == ".go" && s.goTests || ext == ".rs" && s.rustTests {
 		s.mark["test_runner"] = 1
 	}
+	return out
 }
