@@ -2410,30 +2410,14 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 		t.Error("scripts/shots.sh must not set TAGS: make test-fast inherits the Makefile default, and an ambient assignment would move the shipped tag set")
 	}
 
-	// The build environment is the other half of that. shots.sh compiles the
-	// frames itself rather than linking a binary, so every toolchain setting
-	// the Makefile closes is ambient there unless the script closes it too.
-	// GOEXPERIMENT is recorded in every binary `go version -m` prints and
-	// `dist` checks it against the toolchain's own default set, so a
-	// `go env -w GOEXPERIMENT=...` left on a maintainer's machine drew the
-	// checked-in PNGs from a binary no release ships; GOFIPS140 is recorded
-	// by nothing at all, which is why the Makefile closes it rather than
-	// checking it. The values are read from the Makefile, so a pin moved
-	// there is held to the script as well.
-	makefile := makefileText(t)
-	for _, name := range []string{"GOENV", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GOVCS"} {
-		pin, ok := makefileExportedPin(makefile, name)
-		if !ok {
-			t.Errorf("Makefile does not export %s with := , so there is no pin to hold shots.sh to", name)
-			continue
-		}
-		if strings.Contains(pin, "*") {
-			pin = "'" + pin + "'"
-		}
-		if want := "export " + name + "=" + pin; !strings.Contains(shots, want) {
-			t.Errorf("scripts/shots.sh must set %q, the pin the Makefile closes the ambient `go env` file with", want)
-		}
+	// The Makefile closes every toolchain setting that would otherwise follow
+	// the maintainer's environment or `go env` file, for its own recipes only. A
+	// go command of the script's own would draw the checked-in PNGs from a
+	// build no release ships.
+	if direct := regexp.MustCompile(`(?m)^[^#\n]*\bgo (build|env|install|list|run|test)\b.*$`).FindString(shots); direct != "" {
+		t.Errorf("scripts/shots.sh must reach go through make alone, got: %q", direct)
 	}
+	makefile := makefileText(t)
 	// The sbom inventory test's nested build is a second copy of the same
 	// recipe: it inherits the test binary's environment, which carries none
 	// of the Makefile's exports when the test is run outside `make test`, so

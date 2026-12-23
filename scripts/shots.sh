@@ -7,130 +7,52 @@
 #         box-drawing, braille, and geometric glyphs need
 #
 # Needs bash, uv, a Chromium-based browser, ImageMagick, ffmpeg, and
-# fontconfig (fc-match). This is a
-# maintainer task, not part of the build: the checked-in PNGs are what the
-# README uses. Bash is named as a prerequisite rather than left to the
-# shebang: `sh scripts/shots.sh` also reaches this file, and under dash the
-# first bashism is `set -o pipefail`, which exits with no usable message
-# before any preflight can name the missing shell.
+# fontconfig (fc-match). This is a maintainer task, not part of the build: the
+# checked-in PNGs are what the README uses.
+#
+# `sh scripts/shots.sh` reaches this file too, and dash rejects
+# `set -o pipefail` without saying which shell is missing.
 if [ -z "${BASH_VERSION:-}" ]; then
 	echo "scripts/shots.sh needs bash (try: bash scripts/shots.sh)" >&2
 	exit 1
 fi
 set -euo pipefail
-export GOFLAGS="-mod=readonly"
-export GOWORK=off
-export GOTOOLCHAIN=local
-# The two the Makefile resolves the same way: GO111MODULE=on keeps an
-# ambient GO111MODULE=off from dropping go.mod into GOPATH mode, and a
-# GOROOT derived from the go binary itself closes an ambient GOROOT that
-# would relocate the standard library. The probe clears both in its own
-# environment first, because `go env GOROOT` echoes a set GOROOT verbatim.
-export GO111MODULE=on
-GOROOT="$(env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 GOENV=off go env GOROOT 2>/dev/null)"; export GOROOT
-if [ -z "$GOROOT" ]; then
-	echo "scripts/shots.sh cannot resolve GOROOT from the go binary on PATH" >&2
-	exit 1
-fi
-# GOENV=off closes the ambient `go env` file for the same reason the
-# Makefile sets it: the file outranks an exported variable, so the exports
-# below would still lose to a GOEXPERIMENT=loopvar or GOAMD64=v3 written
-# there by an earlier `go env -w`, and the frames would be drawn from a
-# build no release ships.
-export GOENV=off
-# The proxy and checksum pins follow the same rule: with GOENV=off they fall
-# back to the defaults, but naming them here closes an ambient GOPRIVATE=*
-# (or GOPROXY=off) in this process's environment, which GOENV does not
-# reach. The frames must be built from the same verified graph `make dist`
-# builds from, not from whatever proxy or privacy setting the shell carries.
-export GOPROXY=https://proxy.golang.org
-export GOSUMDB=sum.golang.org
-export GOPRIVATE=
-export GONOPROXY=
-export GONOSUMDB=
-export GOINSECURE=
-export GOVCS='*:off'
-export CGO_ENABLED=0
-# The baseline the shots are built from, named here as the Makefile names it:
-# both are the go defaults, so pinning them only closes the ambient `go env`
-# file, where a GOAMD64=v3 set once would otherwise compile the same source
-# into a different binary than the one the README's picture stands for.
-export GOAMD64=v1
-export GOARM64=v8.0
-# The other two toolchain settings the Makefile closes for the same reason.
-# GOEXPERIMENT is recorded in every binary `go version -m` prints, so an
-# ambient `go env -w GOEXPERIMENT=loopvar` compiles the same source into
-# different bytes than the one `make dist` ships, and `dist` checks that
-# field. GOFIPS140 selects a FIPS module for the standard library; a
-# non-off selection is recorded and named by the version line, but `off`
-# records no line, which is why the Makefile closes it rather than
-# checking it. Empty GOEXPERIMENT is the toolchain's own default set, not
-# "no experiments".
-export GOEXPERIMENT=
-export GOFIPS140=off
-# The test binary must run on this host, so an inherited cross target would
-# either fail to exec or draw frames from a foreign build.
-unset GOOS GOARCH
 # The PNGs are checked in, so they must not follow the host the maintainer
-# happens to be on. LC_ALL fixes collation, TZ fixes any date the renderer
-# prints. The Makefile pins the same two for everything it runs.
+# happens to be on. The Makefile closes the ambient Go settings for the one
+# compile, `make test-fast` below; the renderer, the browser, and the encoders
+# run outside it.
 export LC_ALL=C
 export TZ=UTC
 export SOURCE_DATE_EPOCH=0
-# The interpreter that renders the frames is pinned too: `uv run` otherwise
-# resolves the newest patch at or above .python-version, or the runner
-# image's system Python where uv has no managed one, so the same commit
-# screenshots under a different interpreter after a patch release.
-# SCRIPT_DIR is set before root is walked below; it names the repo root.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UV_PYTHON="$(awk '{print; exit}' "$SCRIPT_DIR/.python-version" 2>/dev/null)"
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ -f "$root/go.mod" ] || { echo "cannot find the module root from ${BASH_SOURCE[0]}" >&2; exit 1; }
+# The interpreter is pinned to the patch: `uv run` otherwise takes the newest
+# one at or above .python-version, or the host's own Python.
+UV_PYTHON="$(awk '{print; exit}' "$root/.python-version" 2>/dev/null || true)"
 [ -n "$UV_PYTHON" ] || { echo "scripts/shots.sh cannot read .python-version at the repo root" >&2; exit 1; }
 export UV_PYTHON
-# The render's one fetch (`uv run` installing rich==15.0.0 from the PEP 723
-# header) resolves from the named index only, the way the Makefile pins
-# UV_INDEX_URL for its uvx fetches: an ambient UV_INDEX_URL, UV_DEFAULT_INDEX,
-# or PIP_INDEX_URL in the maintainer's shell would serve a different build of
-# the pinned rich under the pin's name, and the checked-in PNGs would carry
-# bytes no other run of this script reproduces. UV_CONFIG_FILE points at an
-# empty file this script creates in its work directory, so a uv.toml index
-# entry loses the same way; uv refuses a config path that does not exist, so
-# the file is created before the export is relied on (the work directory is
-# made below, so the export is spelled after it).
+# `uv run` installs the rich pinned in render.py, from the named index only, as
+# the Makefile's uvx fetches do. uv parses an empty UV_INDEX_STRATEGY as an
+# error, so that one names its default.
 export UV_INDEX_URL="https://pypi.org/simple"
 export UV_DEFAULT_INDEX=""
 export PIP_INDEX_URL=""
-# The same two closes the Makefile makes for its uvx fetches: an ambient
-# UV_EXTRA_INDEX_URL adds a second index beside the pinned one where the
-# pinned rich could resolve from either, and UV_INDEX_STRATEGY picks which
-# index wins. Empty is uv's own no-extra-index spelling; first-index is its
-# default strategy (uv parses an empty value as an error, so there is no
-# empty close).
 export UV_EXTRA_INDEX_URL=""
 export UV_INDEX_STRATEGY="first-index"
 
-# Walk up to the module root rather than assuming where this script sits.
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-while [ ! -f "$root/go.mod" ] && [ "$root" != "/" ]; do
-	root="$(dirname "$root")"
-done
-[ -f "$root/go.mod" ] || { echo "cannot find the module root from ${BASH_SOURCE[0]}" >&2; exit 1; }
 # Disk, not the system temp dir: a shot is a few megabytes of PNG and /tmp is
 # RAM here. .scratch is gitignored and is where this project's scratch lives.
 work="$root/.scratch/shots"
 rm -rf "$work"
 mkdir -p "$work"
-# The empty uv config the UV_INDEX_URL block above points at: created here,
-# in the work directory this script already deletes and recreates, so no
-# maintainer path is named and a stale file from an earlier run cannot
-# survive into this one.
+# An empty config closes uv.toml the same way; uv refuses a path that does not
+# exist.
 : >"$work/uv-empty.toml"
 export UV_CONFIG_FILE="$work/uv-empty.toml"
-# `go test` needs a work directory of its own, and the system temp dir is a
-# tmpfs on the machines that run this. Same path the Makefile hands its tests,
-# and assigned rather than defaulted: an ambient TMPDIR is exported by most
-# Linux shells and by launchd on macOS, so `${TMPDIR:-...}` kept pointing at
-# the tmpfs this line exists to avoid.
-[ -n "${HOME:-}" ] || { echo "scripts/shots.sh cannot resolve the test scratch directory: HOME is unset; set HOME or run under make (make test sets TMPDIR)" >&2; exit 1; }
+# Assigned rather than defaulted: most Linux shells and macOS's launchd export a
+# TMPDIR, usually the tmpfs this exists to avoid.
+[ -n "${HOME:-}" ] || { echo "scripts/shots.sh needs HOME for its scratch directory, ~/.cache/gauntlet/test" >&2; exit 1; }
 export TMPDIR="$HOME/.cache/gauntlet/test"
 mkdir -p "$TMPDIR"
 
@@ -167,22 +89,17 @@ else
 	exit 1
 fi
 
-# ffmpeg writes the lossless WebP twins beside every PNG. Optional here it
-# was a warning and an exit 0: a fresh PNG beside a stale WebP, green until
-# the next `make test` compares the pair. Refuse up front instead.
+# Without ffmpeg a fresh PNG would sit beside a stale WebP until `make test`
+# compares the pair.
 if ! command -v ffmpeg >/dev/null 2>&1; then
 	echo "ffmpeg is required (it writes the lossless WebP twins)" >&2
 	exit 1
 fi
 
-# The faces render.py names have to be the ones the browser drew with.
 # Chromium substitutes a fallback at another advance width when a family
-# is missing (macOS ships neither), and the result is a valid PNG that is
-# not the checked-in picture; the script could not tell, so a maintainer
-# had to run fc-match by hand first. Refuse here instead, before the test
-# that renders the frames, and name the family that is absent. fc-match
-# prints the family it resolved to, so a substitute reads as a mismatch
-# rather than a silent pass.
+# render.py names is missing (macOS ships neither), and writes a valid PNG that
+# is not the checked-in picture. fc-match prints the family it resolved to, so a
+# substitute is refused by name here.
 if ! command -v fc-match >/dev/null 2>&1; then
 	echo "fontconfig (fc-match) is required to preflight the fonts this script names" >&2
 	exit 1
@@ -198,18 +115,9 @@ for face in 'DejaVu Sans Mono' 'MesloLGS Nerd Font Mono'; do
 	esac
 done
 
-# The screenshots come from the build configuration `make build` ships, the
-# Makefile's default TAGS. The two agree today; the tag is here so a future
-# tag-gated code path cannot quietly change a picture out from under the
-# checked-in PNGs, which nothing else would notice. The render goes through
-# `make test-fast` rather than a bare `go test`: a bare run exits 0 when the
-# -run pattern selects nothing (or the test skips), so a renamed or
-# constrained-away TestWriteShots left the script rasterizing stale frames
-# from an earlier run; the Makefile's RUN_TESTS refuses a run that selected
-# nothing anywhere, and names what to run instead. test-fast rather than
-# test-pkg: the render writes pictures, not figures, and the race
-# detector's compile is the slow part of regenerating them while changing
-# nothing it draws.
+# The Makefile owns the build configuration the frames come from, and its test
+# runner refuses a pattern that selected nothing, which a bare `go test` passes
+# and this script would then rasterize an earlier run's frames.
 CLICOLOR_FORCE=1 SHOT_DIR="$work" make -C "$root" --no-print-directory test-fast PKG=./internal/ui RUN=TestWriteShots >/dev/null
 
 encode_webp() {
@@ -238,18 +146,12 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 	name="${shot%%:*}"
 	title="${shot#*:}"
 
-	# A process substitution masks the renderer's exit status, so a failed
-	# render used to leave w and h empty and rasterize an empty page. Take
-	# the output as a value instead and stop on a non-zero status.
 	if ! size="$(uv run --isolated --quiet "$root/scripts/shots/render.py" \
 		"$work/$name.ansi" "$work/$name.svg" "$title")"; then
 		echo "$name: render failed" >&2
 		exit 1
 	fi
 	read -r w h <<<"$size"
-	# Spelled as an if, not `A && B || C`: shellcheck's SC2015 is right that the
-	# `||` branch also runs when the left side fails for another reason, and the
-	# runner image carries an older shellcheck than the pin that reports it.
 	if [ -z "$w" ] || [ -z "$h" ]; then
 		echo "$name: renderer printed no size" >&2
 		exit 1
@@ -257,11 +159,8 @@ for shot in 'dashboard:gauntlet --tui' 'launcher:gauntlet pick'; do
 
 	printf '<html><body style="margin:0;background:#1e1e2e"><img src="%s.svg" width="%s" height="%s"></body></html>' \
 		"$name" "$w" "$h" > "$work/$name.html"
-	# A unique user-data-dir keeps headless Chrome on macOS from failing
-	# on a locked default profile. Its output and status are both discarded
-	# so nothing lands in the terminal, which means a browser that exits
-	# non-zero without a screenshot used to be reported as an ImageMagick
-	# failure on a file that was never written.
+	# A user-data-dir of its own keeps headless Chrome on macOS from failing
+	# on a locked default profile.
 	if ! "$browser" --headless --disable-gpu --hide-scrollbars \
 		--user-data-dir="$work/chrome-$name" \
 		--force-device-scale-factor=2 --window-size="$w,$h" \
