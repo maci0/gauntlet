@@ -124,7 +124,7 @@ echo 'RESULT: changed=1'`)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GAUNTLET_GH_FAIL_CREATE", tc.failCreate)
 			if tc.name == "published" {
-				for _, name := range strings.Fields(gitOut(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/review")) {
+				for name := range strings.FieldsSeq(gitOut(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/review")) {
 					gitOut(t, repo, "branch", "-D", name)
 					gitOut(t, repo, "push", "origin", "--delete", name)
 				}
