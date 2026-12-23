@@ -9,8 +9,6 @@
 
 package runner
 
-import "regexp"
-
 // terminalAgentRe matches the provider conditions a retry cannot clear: a
 // spent or exhausted quota, a rejected key, a model the account cannot reach.
 //
@@ -22,7 +20,7 @@ import "regexp"
 // attempt; the cost of a false positive is a review that is not retried on the
 // agent that just failed it. Narrow errs the second way only when a phrase
 // this narrow really is an error line.
-var terminalAgentRe = regexp.MustCompile(`(?i)` +
+var terminalAgentRe = lazyRegexp(`(?i)` +
 	// The window is spent, or the account has nothing left to spend.
 	`\busage limit reached\b` +
 	`|\busage limit\b[^\n]{0,40}\b(?:exceeded|reached)\b` +
@@ -53,5 +51,5 @@ var terminalAgentRe = regexp.MustCompile(`(?i)` +
 // Transient conditions are absent on purpose: a 429, an overloaded region, and
 // a dropped connection clear in seconds, which is what the backoff is for.
 func terminalAgentFailure(note string) bool {
-	return note != "" && terminalAgentRe.MatchString(note)
+	return note != "" && terminalAgentRe().MatchString(note)
 }

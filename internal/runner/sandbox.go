@@ -76,22 +76,24 @@ func commonDirFor(cwd string) (string, error) {
 	return common, nil
 }
 
-// sandboxStateDirs is each tool's writable state under HOME. Package state,
-// not a per-launch map literal: sandboxRoots runs on every agent launch.
-var sandboxStateDirs = map[string][]string{
-	"claude": {".claude"}, "codex": {".codex"}, "gemini": {".gemini"},
-	"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
-	"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
-	"microagent": {".microagent"}, "dsh": {".dsh"},
-	"zcode":       {".zcode"},
-	"copilot":     {".copilot"},
-	"pi":          {".pi/agent"},
-	"prime-agent": {".prime/agent"},
-	"feynman":     {".feynman"},
-	"omp":         {".omp/agent"},
-	"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
-	"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
-}
+// sandboxStateDirs is each tool's writable state under HOME, built once by the
+// first launch.
+var sandboxStateDirs = sync.OnceValue(func() map[string][]string {
+	return map[string][]string{
+		"claude": {".claude"}, "codex": {".codex"}, "gemini": {".gemini"},
+		"qwen": {".qwen"}, "grok": {".grok"}, "agy": {".gemini/antigravity-cli"},
+		"cursor-agent": {".cursor"}, "kimi": {".kimi-code"},
+		"microagent": {".microagent"}, "dsh": {".dsh"},
+		"zcode":       {".zcode"},
+		"copilot":     {".copilot"},
+		"pi":          {".pi/agent"},
+		"prime-agent": {".prime/agent"},
+		"feynman":     {".feynman"},
+		"omp":         {".omp/agent"},
+		"opencode":    {".local/share/opencode", ".local/state/opencode", ".cache/opencode"},
+		"crush":       {".local/share/crush", ".local/state/crush", ".cache/crush"},
+	}
+})
 
 // Re-exec confines only the agent, never the scheduler. Lock the thread before
 // applying Landlock: its policy is per-thread and exec must inherit that thread.
@@ -200,7 +202,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	var state []string
 	home, _ := os.UserHomeDir()
 	if filepath.IsAbs(home) {
-		for _, name := range sandboxStateDirs[o.Tool] {
+		for _, name := range sandboxStateDirs()[o.Tool] {
 			state = append(state, filepath.Join(home, name))
 		}
 	}

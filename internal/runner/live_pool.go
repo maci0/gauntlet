@@ -518,8 +518,14 @@ func (p *livePool) choose(seed uint64, now time.Time, name string, exclude map[s
 	return "", wait, until
 }
 
+// lazyRegexp compiles expr on first use: only a run that needs it pays, not
+// every start of the binary.
+func lazyRegexp(expr string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
+}
+
 // Rate-limit answers are read only from a failed launch's error or last line.
-var rateLimitAnswer = regexp.MustCompile(`(?i)\b(?:429\s+too many requests|(?:http|status(?: code)?)\s*[:=]?\s*429|rate[ _-]limit[ _-]exceeded|rate_limit_error|too many requests)\b`)
+var rateLimitAnswer = lazyRegexp(`(?i)\b(?:429\s+too many requests|(?:http|status(?: code)?)\s*[:=]?\s*429|rate[ _-]limit[ _-]exceeded|rate_limit_error|too many requests)\b`)
 
 // Bound delays from untrusted output independently of the retry backoff cap.
 const maxProviderCooldown = 24 * time.Hour
@@ -527,18 +533,18 @@ const maxProviderCooldown = 24 * time.Hour
 const retryAfterPrefix = `(?i)\bretry(?:[ _-]?after|[ _-]?delay| in)["']?(?:\s*[:=]\s*|\s+)["']?`
 
 var (
-	retryAfterAnswer = regexp.MustCompile(retryAfterPrefix + `([0-9.]+(?:[a-zµμ]+[0-9.]*)*)(?:\s+(milliseconds?|seconds?|minutes?|hours?|ms|s|m|h))?\b`)
-	retryAfterDate   = regexp.MustCompile(retryAfterPrefix + `([a-z]+, [0-9]{2}(?: [a-z]{3} [0-9]{4}|-[a-z]{3}-[0-9]{2}) [0-9:]{8} GMT|[a-z]{3} [a-z]{3} [ 0-9][0-9] [0-9:]{8} [0-9]{4})\b`)
-	providerDuration = regexp.MustCompile(`^(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|[uµμ]s|ms|s|m|h))+$`)
+	retryAfterAnswer = lazyRegexp(retryAfterPrefix + `([0-9.]+(?:[a-zµμ]+[0-9.]*)*)(?:\s+(milliseconds?|seconds?|minutes?|hours?|ms|s|m|h))?\b`)
+	retryAfterDate   = lazyRegexp(retryAfterPrefix + `([a-z]+, [0-9]{2}(?: [a-z]{3} [0-9]{4}|-[a-z]{3}-[0-9]{2}) [0-9:]{8} GMT|[a-z]{3} [a-z]{3} [ 0-9][0-9] [0-9:]{8} [0-9]{4})\b`)
+	providerDuration = lazyRegexp(`^(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|[uµμ]s|ms|s|m|h))+$`)
 )
 
 func explicitRetryDelay(answer string, now time.Time) (time.Duration, bool) {
-	if match := retryAfterDate.FindStringSubmatch(answer); match != nil {
+	if match := retryAfterDate().FindStringSubmatch(answer); match != nil {
 		if until, err := http.ParseTime(match[1]); err == nil {
 			return min(max(until.Sub(now), 0), maxProviderCooldown), true
 		}
 	}
-	match := retryAfterAnswer.FindStringSubmatch(answer)
+	match := retryAfterAnswer().FindStringSubmatch(answer)
 	if match == nil {
 		return 0, false
 	}
@@ -555,7 +561,7 @@ func explicitRetryDelay(answer string, now time.Time) (time.Duration, bool) {
 			value += "s"
 		}
 	}
-	if !providerDuration.MatchString(value) {
+	if !providerDuration().MatchString(value) {
 		return 0, false
 	}
 	delay, err := time.ParseDuration(value)
@@ -580,7 +586,7 @@ func (r *Runner) agentCooldown(pr procResult, route string, now time.Time) (time
 		if d, ok := explicitRetryDelay(answer, now); ok {
 			delay, explicit = max(delay, d), true
 		}
-		rateLimited = rateLimited || rateLimitAnswer.MatchString(answer)
+		rateLimited = rateLimited || rateLimitAnswer().MatchString(answer)
 	}
 	if explicit {
 		return delay, true
