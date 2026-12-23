@@ -1087,56 +1087,6 @@ func isBranchNotFound(err error) bool {
 	return strings.Contains(msg, "branch") && strings.Contains(msg, "not found")
 }
 
-// DeleteBranchesMatching deletes every branch matching a glob pattern. It
-// sweeps the review branches a cancelled lane may have left behind.
-// Prunes stale worktree registrations first so a branch is not rejected as
-// "checked out" in a worktree that was already removed from disk.
-//
-// A sweep that cannot list its own pattern has deleted nothing and says so.
-// One that lists branches but fails to delete some still deletes the rest, and
-// reports every branch that survived: a partial sweep reported as a clean one
-// is how a run leaves a pile of review branches behind with nothing to show
-// for it.
-func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error {
-	names, pruneErr, err := r.prepareBranchSweep(ctx, pattern)
-	if err != nil {
-		return err
-	}
-	if len(names) == 0 {
-		return pruneErr
-	}
-	// One process for the whole sweep: a cancelled `--jobs` run leaves a branch
-	// per lane, and a fork and an exec per branch is the dominant cost of
-	// tidying up after it. `git branch -D` takes every name and deletes all it
-	// can.
-	r.wtMu.Lock()
-	_, err = r.run(ctx, gitNormal, append([]string{"branch", "-D", "--"}, names...)...)
-	r.wtMu.Unlock()
-	if err == nil {
-		return pruneErr
-	}
-	// A batch that failed does not say which branch, or which of them are still
-	// there: `git branch -D` deletes the branches it can and exits nonzero on
-	// the rest. Re-listing is what separates a held branch from one the batch
-	// already removed, so the report names every survivor and only the
-	// survivors. A listing that fails leaves every name a candidate, which is
-	// the walk this was before.
-	pending := names
-	if still, lErr := r.listBranchesMatching(ctx, pattern); lErr == nil {
-		pending = survivingBranches(names, still)
-	}
-	var failed []error
-	for _, name := range pending {
-		if err := r.DeleteBranch(ctx, name); err != nil {
-			failed = append(failed, err)
-		}
-	}
-	if pruneErr != nil {
-		failed = append([]error{pruneErr}, failed...)
-	}
-	return errors.Join(failed...)
-}
-
 // DeleteMergedBranchesMatching deletes the branches matching pattern that
 // HEAD already contains and keeps every other one, returning how many it
 // deleted. It is the sweep for branches a killed process left: one still at
@@ -1158,9 +1108,14 @@ func (r *Repo) DeleteBranchesMatching(ctx context.Context, pattern string) error
 // survive every sweep the run makes of it. `branch --list` treats the
 // pattern as a path glob and matches through the separator.
 func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string) (int, error) {
-	names, pruneErr, err := r.prepareBranchSweep(ctx, pattern)
+	if r == nil || !Available() {
+		return 0, nil
+	}
+	// A registration whose directory is gone still holds its branch.
+	pruneErr := r.PruneWorktrees(ctx)
+	names, err := r.listBranchesMatching(ctx, pattern)
 	if err != nil {
-		return 0, err
+		return 0, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
 	}
 	if len(names) == 0 {
 		return 0, pruneErr
@@ -1175,40 +1130,15 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 	if err != nil {
 		return 0, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
 	}
-	// The re-list is not a subset of names: a branch matching the pattern
-	// created between the two listings (another process cutting its own
-	// lane branch) makes len(left) exceed len(names), and a bare
-	// subtraction would report a negative deletion count. Count only
-	// names this sweep actually removed.
-	return len(names) - len(survivingBranches(names, left)), pruneErr
-}
-
-func (r *Repo) prepareBranchSweep(ctx context.Context, pattern string) (names []string, pruneErr, err error) {
-	if r == nil || !Available() {
-		return nil, nil, nil
-	}
-	pruneErr = r.PruneWorktrees(ctx)
-	names, err = r.listBranchesMatching(ctx, pattern)
-	if err != nil {
-		return nil, pruneErr, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
-	}
-	return names, pruneErr, nil
-}
-
-// survivingBranches returns the names from before that are still present in
-// after, using a set to avoid O(len(before)*len(after)) scans.
-func survivingBranches(before, after []string) []string {
-	alive := make(map[string]bool, len(after))
-	for _, name := range after {
-		alive[name] = true
-	}
-	var kept []string
-	for _, name := range before {
-		if alive[name] {
-			kept = append(kept, name)
+	// Another process can have cut a matching branch between the two listings,
+	// so the names are looked up rather than the lengths subtracted.
+	deleted := 0
+	for _, name := range names {
+		if !slices.Contains(left, name) {
+			deleted++
 		}
 	}
-	return kept
+	return deleted, pruneErr
 }
 
 // listBranchesMatching is `branch --list` over the pattern, one name per
@@ -1250,8 +1180,8 @@ func (r *Repo) PruneWorktrees(ctx context.Context) error {
 // The root is this package's own scratch, and the caller must hold the run lock
 // on this directory: a second run in the same clone takes that lock before it
 // cuts a checkout, so nothing under the root is in use here. Call it at
-// startup only. DeleteBranchesMatching also prunes, mid-run, while the lanes
-// are live, and sweeping there would delete the checkouts in flight.
+// startup only: later the lanes are live, and it would delete the checkouts in
+// flight.
 //
 // What it could not remove is returned rather than dropped. Every entry here is
 // a full copy of the reviewed tree, which may be private, and the sweep runs

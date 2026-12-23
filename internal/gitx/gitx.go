@@ -31,27 +31,7 @@ func RealPath(p string) string {
 	return p
 }
 
-// gitPath resolves git once per PATH. The memo is keyed by the PATH it was
-// built from for the same reason the agent resolver's is: a cache that
-// outlives its input answers for a machine that no longer exists, and a cache
-// filled from a PATH other than its key answers for one that never was.
-var (
-	gitMu       sync.Mutex
-	gitPathSeen string
-	gitPathFor  string
-	gitPathOnce bool
-)
-
-func gitPath() string {
-	path := runx.AbsPATH()
-	gitMu.Lock()
-	defer gitMu.Unlock()
-	if gitPathOnce && gitPathSeen == path {
-		return gitPathFor
-	}
-	gitPathSeen, gitPathFor, gitPathOnce = path, runx.LookPathIn(path, "git"), true
-	return gitPathFor
-}
+var gitBin = runx.Tool{Name: "git"}
 
 // Available reports whether git itself was found. Found is not the whole
 // question: the calls that take a ref or path the reviewed repository supplied
@@ -59,7 +39,7 @@ func gitPath() string {
 // branches are created with `git switch` (2.23), so git older than 2.24
 // answers "unknown option" where a broken repository would have answered
 // something else. README states that floor.
-func Available() bool { return gitPath() != "" }
+func Available() bool { return gitBin.Path() != "" }
 
 // errGitUnavailable is what every entry point returns when git is missing, so
 // a caller can tell "no git" from "git refused" with errors.Is.

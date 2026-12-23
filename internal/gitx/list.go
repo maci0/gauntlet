@@ -53,6 +53,10 @@ func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]
 	return splitNUL(out), nil
 }
 
+// changedSinceMax bounds the paths ChangedSince returns and the commits it asks
+// for.
+const changedSinceMax = 100_000
+
 // ChangedSince returns the files touched by commits at or after cutoff. It
 // says which parts of a tree are alive: a directory nobody has edited in a
 // quarter is not where the next review should look.
@@ -76,9 +80,6 @@ func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]
 // window into that bound and the read fails outright instead of returning
 // the prefix the caller would have kept. It returns nil, without running
 // git, when the receiver is nil or git is unavailable.
-const changedSinceMax = 100_000
-
-// ChangedSince returns the files touched by commits at or after cutoff.
 func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, error) {
 	if r == nil || !Available() {
 		return nil, errGitUnavailable

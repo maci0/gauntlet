@@ -1615,6 +1615,28 @@ func LookPathIn(path, name string) string {
 	return ""
 }
 
+// Tool is a program resolved once per PATH: a process that spawns it often
+// would otherwise stat every entry of PATH each time. The answer is kept under
+// the PATH it was read from, so a changed PATH is looked up again.
+type Tool struct {
+	Name string
+
+	mu          sync.Mutex
+	known       bool
+	path, found string
+}
+
+// Path is LookPath(t.Name).
+func (t *Tool) Path() string {
+	path := AbsPATH()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.known || t.path != path {
+		t.known, t.path, t.found = true, path, LookPathIn(path, t.Name)
+	}
+	return t.found
+}
+
 // ShQuote returns a shell-escaped representation of s suitable for use as a single
 // argument in POSIX shells (sh, bash, zsh), enclosed in single quotes with interior
 // single quotes escaped.

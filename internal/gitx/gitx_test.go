@@ -55,6 +55,11 @@ func TestBranchSlug(t *testing.T) {
 	}
 }
 
+func countOf(r *Repo, path string) int {
+	n, _ := r.countLines(path, nil)
+	return n
+}
+
 func TestCountLines(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
@@ -79,28 +84,26 @@ func TestCountLines(t *testing.T) {
 	for name, c := range cases {
 		r := &Repo{Dir: dir}
 		path := write(strings.NewReplacer(" ", "_").Replace(name)+".txt", c.body)
-		if got := r.countLinesCached(path); got != c.want {
-			t.Errorf("%s: countLinesCached = %d, want %d", name, got, c.want)
+		if got := countOf(r, path); got != c.want {
+			t.Errorf("%s: countLines = %d, want %d", name, got, c.want)
 		}
 		// And again from the cache: the same file must count the same.
-		if got := r.countLinesCached(path); got != c.want {
+		if got := countOf(r, path); got != c.want {
 			t.Errorf("%s: cached read = %d, want %d", name, got, c.want)
 		}
 	}
 
-	// A symlink must not be followed: O_NOFOLLOW refuses it at open time. Its
-	// own subtest, so a link that cannot be planted cannot be read as a pass.
-	t.Run("symlink is refused", func(t *testing.T) {
+	t.Run("symlink is not followed", func(t *testing.T) {
 		target := filepath.Join(dir, "target.txt")
-		if err := os.WriteFile(target, []byte("line\n"), 0o644); err != nil {
+		if err := os.WriteFile(target, []byte("one\ntwo\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		link := filepath.Join(dir, "link.txt")
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatalf("cannot plant a symlink at %s: %v", link, err)
 		}
-		if got := (&Repo{Dir: dir}).countLinesCached(link); got != 0 {
-			t.Errorf("a symlink counted %d lines; it must be refused outright", got)
+		if got := countOf(&Repo{Dir: dir}, link); got != 1 {
+			t.Errorf("a symlink counted %d lines, want the 1 git stores for it", got)
 		}
 	})
 }
@@ -390,19 +393,19 @@ func TestCountLinesCachedRecountsChangedFiles(t *testing.T) {
 	if err := os.WriteFile(p, []byte("a\nb\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(p); n != 2 {
+	if n := countOf(r, p); n != 2 {
 		t.Fatalf("first count = %d, want 2", n)
 	}
-	if n := r.countLinesCached(p); n != 2 {
+	if n := countOf(r, p); n != 2 {
 		t.Fatalf("cached count = %d, want 2", n)
 	}
 	if err := os.WriteFile(p, []byte("a\nb\nc\nd\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(p); n != 4 {
+	if n := countOf(r, p); n != 4 {
 		t.Fatalf("count after edit = %d, want 4 (stale cache entry?)", n)
 	}
-	if n := r.countLinesCached(filepath.Join(r.Dir, "absent.txt")); n != 0 {
+	if n := countOf(r, filepath.Join(r.Dir, "absent.txt")); n != 0 {
 		t.Fatalf("missing file counted %d lines", n)
 	}
 }
@@ -426,12 +429,12 @@ func TestCountLinesCachedKeepsWorkingSetAtCap(t *testing.T) {
 	}
 
 	hot := write("hot.txt", "one\n")
-	if n := r.countLinesCached(hot); n != 1 {
+	if n := countOf(r, hot); n != 1 {
 		t.Fatalf("hot count = %d, want 1", n)
 	}
 	for i := range 8 {
 		p := write(fmt.Sprintf("n%d.txt", i), "x\n")
-		if n := r.countLinesCached(p); n != 1 {
+		if n := countOf(r, p); n != 1 {
 			t.Fatalf("%s count = %d, want 1", p, n)
 		}
 	}
@@ -447,7 +450,7 @@ func TestCountLinesCachedKeepsWorkingSetAtCap(t *testing.T) {
 	if err := os.WriteFile(hot, []byte("one\ntwo\nthree\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(hot); n != 3 {
+	if n := countOf(r, hot); n != 3 {
 		t.Fatalf("count after edit at cap = %d, want 3", n)
 	}
 	if e, ok := r.lineCounts[hot]; !ok || e.lines != 3 {
@@ -464,13 +467,13 @@ func TestCountLinesCachedDropsVanishedFiles(t *testing.T) {
 	if err := os.WriteFile(p, []byte("a\nb\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(p); n != 2 {
+	if n := countOf(r, p); n != 2 {
 		t.Fatalf("first count = %d, want 2", n)
 	}
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(p); n != 0 {
+	if n := countOf(r, p); n != 0 {
 		t.Fatalf("removed file counted %d lines", n)
 	}
 	if _, ok := r.lineCounts[p]; ok {
@@ -614,6 +617,10 @@ func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
 	if err := r.ExcludeOwnArtifacts(ctx); err != nil {
 		t.Fatal(err)
 	}
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	put(t, "held\n", dir, LockName)
 	put(t, "x\n", dir, worktreeRoot, "lane", "file")
 	own := map[string]bool{RealPath(filepath.Join(dir, "report.log")): true}
@@ -623,6 +630,32 @@ func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
 	put(t, "x\n", dir, "work.go")
 	if got, err := r.DirtyPaths(ctx, own); err != nil || !slices.Equal(got, []string{"odd [ab]*?\\/sub/work.go"}) {
 		t.Fatalf("DirtyPaths = %q, %v; want work.go alone", got, err)
+	}
+	// What the review left elsewhere in the tree is its work too.
+	outside := filepath.Join(filepath.Dir(filepath.Dir(dir)), "outside.go")
+	put(t, "x\ny\n", outside)
+	if st, ok := r.Sample(ctx, own); !ok || st.Ins != 3 {
+		t.Fatalf("Sample = %+v, %v; want 3 insertions", st, ok)
+	}
+	if err := r.Restore(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(outside); err == nil {
+		t.Fatal("Restore kept a file the attempt created outside the launch directory")
+	}
+	if _, err := os.Stat(filepath.Join(dir, LockName)); err != nil {
+		t.Fatalf("Restore deleted the run lock: %v", err)
+	}
+}
+
+// An untracked symlink is one inserted line, not a sample nobody can take.
+func TestSampleCountsAnUntrackedSymlink(t *testing.T) {
+	r := newRepo(t)
+	if err := os.Symlink("main.go", filepath.Join(r.Dir, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := r.Sample(context.Background(), nil); !ok || st.Ins != 1 {
+		t.Fatalf("Sample = %+v, %v; want 1 insertion", st, ok)
 	}
 }
 
@@ -1771,18 +1804,16 @@ func TestRemoteBranchPrefixKeepsNonASCIISpaces(t *testing.T) {
 	}
 }
 
-// A sweep that trims a refname collapses the names it listed onto one, so
-// git branch -D is handed the same ref twice and the branch it did list is
-// left behind: a successful sweep that stranded a review branch, which is
-// the outcome DeleteBranchesMatching documents as unacceptable.
-func TestDeleteBranchesMatchingSweepsNonASCIISpaces(t *testing.T) {
+// A sweep that trims a refname collapses the names it listed onto one, so git
+// is handed the same ref twice and the branch it did list is left behind.
+func TestDeleteMergedBranchesMatchingKeepsNonASCIISpaces(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
 	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-0 ")
 	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-0")
 
-	if err := r.DeleteBranchesMatching(ctx, "gauntlet/run-lane-0*"); err != nil {
-		t.Fatal(err)
+	if n, err := r.DeleteMergedBranchesMatching(ctx, "gauntlet/run-lane-0*"); err != nil || n != 2 {
+		t.Fatalf("deleted %d branches, %v; want 2", n, err)
 	}
 	branches := gitOut(t, r.Dir, "branch", "--list", "--format=%(refname:short)")
 	if strings.Contains(branches, "gauntlet/") {

@@ -4,7 +4,6 @@
 package gitx
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -69,7 +68,8 @@ func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 // the same tree: the retry path restores before every attempt.
 //
 // Files the attempt created that were not in the snapshot are removed
-// (`git clean -fd`); ignored files stay, matching ResetToBase.
+// (`git clean -fd`, over the whole tree wherever the run started); ignored
+// files stay, matching ResetToBase.
 //
 // The snapshot's objects are verified before the first destructive step, not
 // after: a snapshot's trees are unreferenced, so a gc that pruned them leaves
@@ -92,7 +92,7 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 	if _, err := r.run(ctx, gitNormal, "read-tree", "-u", "--reset", s.fullTree); err != nil {
 		return fmt.Errorf("git read-tree: %w", err)
 	}
-	if _, err := r.run(ctx, gitNormal, "clean", "-fd"); err != nil {
+	if _, err := r.run(ctx, gitNormal, "clean", "-fd", "--", ":/"); err != nil {
 		return fmt.Errorf("git clean -fd: %w", err)
 	}
 	if _, err := r.run(ctx, gitNormal, "read-tree", s.indexTree); err != nil {
@@ -109,14 +109,9 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 // and the check is three quick lookups, which is the price of not finding out
 // halfway through a restore.
 func (r *Repo) verifySnapshot(ctx context.Context, s Snapshot) error {
-	// One batched lookup for all three objects, not one subprocess per
-	// object: Restore runs before every retry attempt, and each rev-parse
-	// pays full git startup. cat-file --batch-check answers one line per
-	// input line, in order, with the object's type or "missing", and the
-	// kind check below is the ^{kind} peel rev-parse used to do. A git
-	// failure of its own surfaces as a run error rather than a short
-	// answer, since a store that cannot be searched is not evidence an
-	// object is gone.
+	// One process for all three. A store that cannot be searched is not
+	// evidence that an object is gone, so a failure of git's own is an error
+	// of its own.
 	objects := []struct{ sha, kind string }{
 		{s.head, "commit"},
 		{s.indexTree, "tree"},
@@ -124,37 +119,21 @@ func (r *Repo) verifySnapshot(ctx context.Context, s Snapshot) error {
 	}
 	var stdin strings.Builder
 	for _, o := range objects {
-		if !isHex(o.sha) {
-			return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
-		}
-		stdin.WriteString(o.sha)
-		stdin.WriteByte('\n')
+		stdin.WriteString(o.sha + "\n")
 	}
 	out, err := r.runIn(ctx, strings.NewReader(stdin.String()), gitQuick, "cat-file", "--batch-check=%(objecttype)")
 	if err != nil {
 		return fmt.Errorf("cannot read snapshot objects: %w", err)
 	}
-	// One answer line per input, in order: the bare type for a hit, and
-	// "<sha> missing" for a miss (the format is ignored on a miss), so a
-	// miss is told by its suffix, not by counting fields. Walk the bytes
-	// directly: TrimSpace+Split built a string and a slice per Restore.
-	n, bad := 0, -1
-	eachLine(out, func(line []byte) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			return
-		}
-		if n < len(objects) && string(line) != objects[n].kind && bad < 0 {
-			bad = n
-		}
-		n++
-	})
-	if n != len(objects) {
-		return fmt.Errorf("cannot read snapshot objects: git cat-file answered %d of %d lookups", n, len(objects))
+	// One answer line per input, in order: the type, or "<sha> missing".
+	answers := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(answers) != len(objects) {
+		return fmt.Errorf("cannot read snapshot objects: git cat-file answered %d of %d lookups", len(answers), len(objects))
 	}
-	if bad >= 0 {
-		o := objects[bad]
-		return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
+	for i, o := range objects {
+		if answers[i] != o.kind {
+			return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
+		}
 	}
 	return nil
 }
@@ -198,46 +177,25 @@ func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, erro
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	// One snapshot is taken per review of an in-place run, and the descriptor
-	// outlives the unlink above on any exit that skips its close, so a run over
-	// a tree whose index cannot be opened spends one file descriptor per
-	// review until the process ends. The guard releases whatever the explicit
-	// closes below have not, and is a no-op once one of them has, so their own
-	// results are still what those branches report.
-	closed := false
-	closeTmp := func() error {
-		if closed {
-			return nil
-		}
-		closed = true
-		return tmp.Close()
-	}
-	defer func() { _ = closeTmp() }()
 	// The real index is copied through the descriptor CreateTemp already
 	// holds, and read through O_NOFOLLOW. Reopening tmpName by name after a
 	// close would throw the O_EXCL away and follow a symlink swapped into
 	// the name, and a planted `.git/index` link would be read out of tree.
-	if src, _, err := safefile.OpenRead(filepath.Join(gitDir, "index")); err == nil {
+	src, _, openErr := safefile.OpenRead(filepath.Join(gitDir, "index"))
+	if openErr == nil {
 		_, err = io.Copy(tmp, src)
-		if cerr := src.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return "", err
-		}
-		if err := closeTmp(); err != nil {
-			return "", err
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+		err = errors.Join(err, src.Close())
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
 		return "", err
-	} else {
-		if err := closeTmp(); err != nil {
-			return "", err
-		}
-		// An empty file is not a valid index; git add will create one.
+	}
+	if errors.Is(openErr, fs.ErrNotExist) {
+		// An empty file is not a valid index; git add creates one.
 		if err := os.Remove(tmpName); err != nil {
 			return "", err
 		}
+	} else if openErr != nil {
+		return "", openErr
 	}
 	if _, err := r.runIndex(ctx, tmpName, gitNormal, "add", "-A"); err != nil {
 		return "", fmt.Errorf("cannot snapshot the worktree: %w", err)

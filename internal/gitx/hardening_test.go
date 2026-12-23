@@ -667,10 +667,10 @@ func TestBranchOperationsSeparateOptionsWithDashes(t *testing.T) {
 	}
 
 	// Deleting branches matching a pattern with dashed prefix. The pattern
-	// matches nothing, so the sweep must come back clean; a `git branch -D
-	// --pattern*` that reached git as an option would fail instead.
-	if err := r.DeleteBranchesMatching(ctx, "--pattern*"); err != nil {
-		t.Fatalf("DeleteBranchesMatching on an option-shaped pattern: %v", err)
+	// matches nothing, so the sweep must come back clean; one that reached git
+	// as an option would fail instead.
+	if _, err := r.DeleteMergedBranchesMatching(ctx, "--pattern*"); err != nil {
+		t.Fatalf("DeleteMergedBranchesMatching on an option-shaped pattern: %v", err)
 	}
 
 	// An empty branch name is a no-op, not a git invocation that always fails.

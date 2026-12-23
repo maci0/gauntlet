@@ -629,76 +629,35 @@ func TestHasCommitRefusesAnythingThatIsNotASha(t *testing.T) {
 	}
 }
 
-func TestDeleteBranchesMatching(t *testing.T) {
+// The sweep deletes what HEAD contains and counts what it deleted: an unrelated
+// branch, one with a commit of its own, and one checked out in a worktree stay.
+func TestDeleteMergedBranchesMatchingKeepsWork(t *testing.T) {
 	r := newRepo(t)
-	ctx := context.Background()
 	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-0")
 	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-1")
 	gitIn(t, r.Dir, "branch", "other-branch")
-
-	if err := r.DeleteBranchesMatching(ctx, "gauntlet/run-lane*"); err != nil {
-		t.Fatalf("a sweep of two matching branches: %v", err)
-	}
-
-	branches := gitOut(t, r.Dir, "branch", "--list", "--format=%(refname:short)")
-	if strings.Contains(branches, "gauntlet/run-lane") {
-		t.Fatalf("matching branches should be deleted, got:\n%s", branches)
-	}
-	if !strings.Contains(branches, "other-branch") {
-		t.Fatalf("unrelated branch should remain, got:\n%s", branches)
-	}
-}
-
-// A sweep that deletes everything it listed reports success; one whose
-// listing failed reports the failure instead of reporting a clean sweep that
-// deleted nothing.
-func TestDeleteBranchesMatchingReportsFailure(t *testing.T) {
-	r := newRepo(t)
-	ctx := context.Background()
-	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-0")
-
-	if err := r.DeleteBranchesMatching(ctx, "gauntlet/run-lane*"); err != nil {
-		t.Fatalf("a sweep that deleted every match must not report an error: %v", err)
-	}
-
-	// A directory that is not a repository cannot list its branches at all, so
-	// the sweep deleted nothing: that has to reach the caller rather than
-	// reading as a sweep that found nothing to do.
-	notRepo := Open(filepath.Join(t.TempDir(), "not-a-repo"))
-	err := notRepo.DeleteBranchesMatching(ctx, "gauntlet/run-lane*")
-	if err == nil {
-		t.Fatal("a sweep that could not list its pattern must report the failure")
-	}
-	if msg := err.Error(); !strings.Contains(msg, "list branches matching") {
-		t.Fatalf("the failure must name the operation, got: %s", msg)
-	}
-}
-
-// A batch that deletes most of its names exits nonzero, and the names it
-// already removed are not names anyone can delete again. The report has to
-// name the branch that survived and stay silent about the ones the batch took,
-// or a clean sweep reads as a pile left behind.
-func TestDeleteBranchesMatchingNamesOnlyTheSurvivor(t *testing.T) {
-	r := newRepo(t)
-	ctx := context.Background()
-	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-0")
-	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-1")
 	gitIn(t, r.Dir, "worktree", "add", "-q", "-b", "gauntlet/run-lane-2", t.TempDir())
+	gitIn(t, r.Dir, "switch", "-qc", "gauntlet/run-lane-3")
+	gitIn(t, r.Dir, "commit", "-q", "--allow-empty", "-m", "work")
+	gitIn(t, r.Dir, "switch", "-q", "main")
 
-	err := r.DeleteBranchesMatching(ctx, "gauntlet/run-lane*")
-	if err == nil {
-		t.Fatal("a sweep that could not delete every match must report the survivor")
+	n, err := r.DeleteMergedBranchesMatching(context.Background(), "gauntlet/run-lane*")
+	if err != nil || n != 2 {
+		t.Errorf("deleted %d branches, %v; want 2", n, err)
 	}
-	msg := err.Error()
-	if !strings.Contains(msg, "gauntlet/run-lane-2") {
-		t.Fatalf("the report must name the branch that survived, got: %s", msg)
+	want := "gauntlet/run-lane-2\ngauntlet/run-lane-3\nmain\nother-branch"
+	if got := gitOut(t, r.Dir, "branch", "--list", "--format=%(refname:short)"); got != want {
+		t.Errorf("branches left:\n%s\nwant:\n%s", got, want)
 	}
-	if strings.Contains(msg, "run-lane-0") || strings.Contains(msg, "run-lane-1") {
-		t.Fatalf("the report names branches the sweep deleted, got: %s", msg)
-	}
-	branches := gitOut(t, r.Dir, "branch", "--list", "--format=%(refname:short)")
-	if strings.Contains(branches, "run-lane-0") || strings.Contains(branches, "run-lane-1") {
-		t.Fatalf("the branches the batch could delete are still there, got:\n%s", branches)
+}
+
+// A directory that is not a repository cannot list its branches, which is not
+// a sweep that found nothing to do.
+func TestDeleteMergedBranchesMatchingReportsFailure(t *testing.T) {
+	notRepo := Open(t.TempDir())
+	_, err := notRepo.DeleteMergedBranchesMatching(context.Background(), "gauntlet/run-lane*")
+	if err == nil || !strings.Contains(err.Error(), "list branches matching") {
+		t.Fatalf("a sweep that could not list its pattern: %v", err)
 	}
 }
 
@@ -931,7 +890,7 @@ func TestSweepWorktreeRootReclaimsKilledRun(t *testing.T) {
 		t.Fatalf("SweepWorktreeRoot left the %s parent behind: %v", filepath.Dir(root), err)
 	}
 	// The branches the checkouts were on are swept separately, by
-	// DeleteBranchesMatching; the sweep only owns the disk.
+	// DeleteMergedBranchesMatching; the sweep only owns the disk.
 	if out, err := r.run(ctx, gitNormal, "worktree", "list"); err != nil {
 		t.Fatal(err)
 	} else if strings.Contains(string(out), worktreeRoot) {

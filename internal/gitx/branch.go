@@ -535,7 +535,7 @@ func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
 	}, "--set-upstream")
 }
 
-// pushRefspecUsable reports whether ref may occupy one side of a push
+// pushRefspecSideUsable reports whether ref may occupy one side of a push
 // refspec (src:dst). A refspec is parsed on ':' and a leading '+' forces
 // the update, so either character in a caller-supplied side lets that
 // side name a second ref or turn a fast-forward-only publish into a

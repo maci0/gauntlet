@@ -34,6 +34,8 @@ func TestBelowFloor(t *testing.T) {
 		{"", false, false},
 		{"git version unknown", false, false},
 		{"git version 2.x", false, false},
+		{"git version 99999999999999999999.1", false, false},
+		{"git version 2.99999999999999999999", false, false},
 	}
 	for _, c := range cases {
 		below, known := BelowFloor(c.line)

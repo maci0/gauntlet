@@ -134,7 +134,7 @@ func (r *Repo) commitDateEnv(args []string) []string {
 // execGitEnv runs git with exactly args. Its standard output goes to stdout
 // when that is set, and is returned otherwise.
 func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer, extraEnv []string, timeout time.Duration, args ...string) ([]byte, error) {
-	g := gitPath()
+	g := gitBin.Path()
 	if g == "" {
 		return nil, exec.ErrNotFound
 	}

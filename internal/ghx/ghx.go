@@ -115,33 +115,12 @@ func validRemotePart(s string) bool {
 	return !strings.ContainsAny(s, " \t\r\n\x00%/?#\\")
 }
 
-// ghPath resolves gh once per PATH. Preflight walks PATH for Available and
-// again inside each of its two concurrent runs, and every Find/Create walks
-// it again; each walk splits PATH and stats every entry until the hit. The
-// memo is keyed by the PATH it was built from, the way gitx's gitPath is: a
-// cache that outlives its input answers for a machine that no longer exists.
-var (
-	ghMu       sync.Mutex
-	ghPathSeen string
-	ghPathFor  string
-	ghPathOnce bool
-)
-
-func ghPath() string {
-	path := runx.AbsPATH()
-	ghMu.Lock()
-	defer ghMu.Unlock()
-	if ghPathOnce && ghPathSeen == path {
-		return ghPathFor
-	}
-	ghPathSeen, ghPathFor, ghPathOnce = path, runx.LookPathIn(path, "gh"), true
-	return ghPathFor
-}
+var ghBin = runx.Tool{Name: "gh"}
 
 // Available reports whether gh resolves from an absolute PATH entry. An empty
 // PATH component never means cwd: a reviewed repository may contain a planted
 // executable named gh.
-func Available() bool { return ghPath() != "" }
+func Available() bool { return ghBin.Path() != "" }
 
 // Preflight proves gh is authenticated and can see the selected repository.
 func (c Client) Preflight(ctx context.Context) error {
@@ -316,7 +295,7 @@ func (c Client) validateURL(raw string) (string, error) {
 }
 
 func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
-	bin := ghPath()
+	bin := ghBin.Path()
 	if bin == "" {
 		return nil, exec.ErrNotFound
 	}
