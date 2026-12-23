@@ -20,149 +20,6 @@ import (
 	"unicode"
 )
 
-func TestPorcelainPath(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{" M main.go", "main.go"},
-		{"M  main.go", "main.go"},
-		{"?? untracked.go", "untracked.go"},
-		{"R  old.txt -> new.txt", "new.txt"},
-		{"C  orig.txt -> copy.txt", "copy.txt"},
-		// A rename's source may hold the arrow itself; git quotes it, and
-		// taking the first arrow then reports a path that names nothing.
-		{`R  "a -> b.txt" -> c.txt`, "c.txt"},
-		{`R  "plain space.txt" -> "renamed space.txt"`, "renamed space.txt"},
-		{`R  "a -> b" -> "c -> d"`, "c -> d"},
-		{`R  "quo\"te -> x" -> y.txt`, "y.txt"},
-		// An untracked file may legitimately contain the arrow in its name.
-		{"?? a -> b", "a -> b"},
-		// Porcelain quotes paths containing special characters.
-		{`?? "sp ace.go"`, "sp ace.go"},
-		// With core.quotePath off, non-ASCII arrives raw inside the quotes
-		// when something else forced quoting.
-		{`?? "café.md"`, "café.md"},
-		// Octal escapes are how git encodes non-ASCII bytes when quoting is
-		// on; decoding them is what keeps é from arriving as \303\251.
-		{`?? "caf\303\251.md"`, "café.md"},
-		// A literal backslash in a filename arrives doubled inside quotes.
-		{` M "naïve\\dir\\file"`, `naïve\dir\file`},
-		{`?? "quo\"te.go"`, `quo"te.go`},
-		{`?? "tab\there.md"`, "tab\there.md"},
-		// A lone trailing backslash inside quotes stays verbatim.
-		{`?? "trail\"`, `trail\`},
-		{`?? "weird\qescape"`, `weird\qescape`},
-		{"?? café.md", "café.md"},
-		{" M report.md\u00a0", "report.md\u00a0"},
-		{"?? file.go\r", "file.go"},
-		{" M file.go\r", "file.go"},
-		{"", ""},
-		{" M", ""},
-	}
-	for _, c := range cases {
-		if got := porcelainPath(c.in); got != c.want {
-			t.Errorf("porcelainPath(%q) = %q, want %q", c.in, got, c.want)
-		}
-	}
-}
-
-// quoteGitPath encodes a path the way git quotes it inside porcelain output
-// when the path needs quoting: wrapped in double quotes, backslash and double
-// quote doubled, control bytes as three-digit octal, everything else raw.
-// It is the encoder half of the round-trip property FuzzPorcelainPath pins.
-func quoteGitPath(p string) string {
-	var b strings.Builder
-	b.Grow(len(p) + 2)
-	b.WriteByte('"')
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		switch {
-		case c == '\\' || c == '"':
-			b.WriteByte('\\')
-			b.WriteByte(c)
-		case c == '\a':
-			b.WriteString(`\a`)
-		case c == '\b':
-			b.WriteString(`\b`)
-		case c == '\f':
-			b.WriteString(`\f`)
-		case c == '\n':
-			b.WriteString(`\n`)
-		case c == '\r':
-			b.WriteString(`\r`)
-		case c == '\t':
-			b.WriteString(`\t`)
-		case c == '\v':
-			b.WriteString(`\v`)
-		case c < 0x20 || c == 0x7f:
-			fmt.Fprintf(&b, "\\%03o", c)
-		default:
-			b.WriteByte(c)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
-// FuzzPorcelainPath drives the git status line parser with arbitrary hostile
-// repository output. The C-unquote is hand-rolled and its result decides
-// whether a run sees the tree as dirty (which blocks worktree isolation) and
-// which paths are reported, so it is pinned two ways per iteration: every raw
-// line must parse deterministically and never yield anything on a line too
-// short to carry a path, and decoding must invert exactly what git produces,
-// checked by re-encoding an arbitrary byte string into git's quoted form and
-// requiring unquoteC to restore it verbatim.
-func FuzzPorcelainPath(f *testing.F) {
-	seeds := []string{
-		" M main.go",
-		"M  main.go",
-		"?? untracked.go",
-		"R  old.txt -> new.txt",
-		"C  orig.txt -> copy.txt",
-		"?? a -> b",
-		`?? "sp ace.go"`,
-		`?? "caf\303\251.md"`,
-		` M "naïve\\dir\\file"`,
-		`?? "quo\"te.go"`,
-		`?? "tab\there.md"`,
-		`?? "trail\"`,
-		`?? "weird\qescape"`,
-		`?? "\000\037\177.md"`,
-		`R  "a\001b" -> `,
-		"",
-		" M",
-		"ab",
-	}
-	for _, s := range seeds {
-		f.Add(s, s)
-	}
-	f.Fuzz(func(t *testing.T, line, path string) {
-		got := porcelainPath(line)
-		if again := porcelainPath(line); again != got {
-			t.Fatalf("porcelainPath(%q) is not deterministic: %q vs %q", line, got, again)
-		}
-		if len(line) <= 3 && got != "" {
-			t.Fatalf("short line %q yielded a path %q", line, got)
-		}
-		if decoded := unquoteC(quoteGitPath(path)); decoded != path {
-			t.Fatalf("round trip lost %q: got %q", path, decoded)
-		}
-	})
-}
-
-func TestUnquoteCOctalRange(t *testing.T) {
-	// Octal escapes in C/git byte streams are 000..377. Escapes with first
-	// digit >= 4 would exceed 255 and silently truncate if decoded as bytes;
-	// they must be preserved verbatim.
-	for _, in := range []string{`"\400"`, `"\777"`, `"\500a"`} {
-		got := unquoteC(in)
-		if strings.Contains(got, "\x00") {
-			t.Fatalf("unquoteC(%q) produced NUL byte from out-of-range octal", in)
-		}
-		if got != in[1:len(in)-1] {
-			t.Fatalf("unquoteC(%q) = %q, want escape preserved verbatim %q", in, got, in[1:len(in)-1])
-		}
-	}
-}
-
 func TestBranchSlug(t *testing.T) {
 	cases := map[string]string{
 		"sec-review": "sec-review",
@@ -198,6 +55,11 @@ func TestBranchSlug(t *testing.T) {
 	}
 }
 
+func countOf(r *Repo, path string) int {
+	n, _ := r.countLines(path, nil)
+	return n
+}
+
 func TestCountLines(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
@@ -222,28 +84,26 @@ func TestCountLines(t *testing.T) {
 	for name, c := range cases {
 		r := &Repo{Dir: dir}
 		path := write(strings.NewReplacer(" ", "_").Replace(name)+".txt", c.body)
-		if got := r.countLinesCached(path); got != c.want {
-			t.Errorf("%s: countLinesCached = %d, want %d", name, got, c.want)
+		if got := countOf(r, path); got != c.want {
+			t.Errorf("%s: countLines = %d, want %d", name, got, c.want)
 		}
 		// And again from the cache: the same file must count the same.
-		if got := r.countLinesCached(path); got != c.want {
+		if got := countOf(r, path); got != c.want {
 			t.Errorf("%s: cached read = %d, want %d", name, got, c.want)
 		}
 	}
 
-	// A symlink must not be followed: O_NOFOLLOW refuses it at open time. Its
-	// own subtest, so a link that cannot be planted cannot be read as a pass.
-	t.Run("symlink is refused", func(t *testing.T) {
+	t.Run("symlink is not followed", func(t *testing.T) {
 		target := filepath.Join(dir, "target.txt")
-		if err := os.WriteFile(target, []byte("line\n"), 0o644); err != nil {
+		if err := os.WriteFile(target, []byte("one\ntwo\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		link := filepath.Join(dir, "link.txt")
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatalf("cannot plant a symlink at %s: %v", link, err)
 		}
-		if got := (&Repo{Dir: dir}).countLinesCached(link); got != 0 {
-			t.Errorf("a symlink counted %d lines; it must be refused outright", got)
+		if got := countOf(&Repo{Dir: dir}, link); got != 1 {
+			t.Errorf("a symlink counted %d lines, want the 1 git stores for it", got)
 		}
 	})
 }
@@ -533,19 +393,19 @@ func TestCountLinesCachedRecountsChangedFiles(t *testing.T) {
 	if err := os.WriteFile(p, []byte("a\nb\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(p); n != 2 {
+	if n := countOf(r, p); n != 2 {
 		t.Fatalf("first count = %d, want 2", n)
 	}
-	if n := r.countLinesCached(p); n != 2 {
+	if n := countOf(r, p); n != 2 {
 		t.Fatalf("cached count = %d, want 2", n)
 	}
 	if err := os.WriteFile(p, []byte("a\nb\nc\nd\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(p); n != 4 {
+	if n := countOf(r, p); n != 4 {
 		t.Fatalf("count after edit = %d, want 4 (stale cache entry?)", n)
 	}
-	if n := r.countLinesCached(filepath.Join(r.Dir, "absent.txt")); n != 0 {
+	if n := countOf(r, filepath.Join(r.Dir, "absent.txt")); n != 0 {
 		t.Fatalf("missing file counted %d lines", n)
 	}
 }
@@ -569,12 +429,12 @@ func TestCountLinesCachedKeepsWorkingSetAtCap(t *testing.T) {
 	}
 
 	hot := write("hot.txt", "one\n")
-	if n := r.countLinesCached(hot); n != 1 {
+	if n := countOf(r, hot); n != 1 {
 		t.Fatalf("hot count = %d, want 1", n)
 	}
 	for i := range 8 {
 		p := write(fmt.Sprintf("n%d.txt", i), "x\n")
-		if n := r.countLinesCached(p); n != 1 {
+		if n := countOf(r, p); n != 1 {
 			t.Fatalf("%s count = %d, want 1", p, n)
 		}
 	}
@@ -590,7 +450,7 @@ func TestCountLinesCachedKeepsWorkingSetAtCap(t *testing.T) {
 	if err := os.WriteFile(hot, []byte("one\ntwo\nthree\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(hot); n != 3 {
+	if n := countOf(r, hot); n != 3 {
 		t.Fatalf("count after edit at cap = %d, want 3", n)
 	}
 	if e, ok := r.lineCounts[hot]; !ok || e.lines != 3 {
@@ -607,13 +467,13 @@ func TestCountLinesCachedDropsVanishedFiles(t *testing.T) {
 	if err := os.WriteFile(p, []byte("a\nb\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(p); n != 2 {
+	if n := countOf(r, p); n != 2 {
 		t.Fatalf("first count = %d, want 2", n)
 	}
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
-	if n := r.countLinesCached(p); n != 0 {
+	if n := countOf(r, p); n != 0 {
 		t.Fatalf("removed file counted %d lines", n)
 	}
 	if _, ok := r.lineCounts[p]; ok {
@@ -710,27 +570,114 @@ func TestDirtyPathsHonorsOwnArtifacts(t *testing.T) {
 	}
 }
 
-func TestDirtyPathsNonASCIIFilename(t *testing.T) {
+// A name can hold any byte but NUL and a slash, and the arrow git draws
+// between the two names of a rename.
+func TestDirtyPathsKeepsEveryByteOfAName(t *testing.T) {
 	r := newRepo(t)
-	ctx := context.Background()
-
-	name := "café-review-notes.md"
-	if err := os.WriteFile(filepath.Join(r.Dir, name),
-		[]byte("notes\n"), 0o644); err != nil {
-		t.Fatal(err)
+	gitIn(t, r.Dir, "config", "status.renames", "copies")
+	put(t, "a file long enough for a rename to be recognized\n", r.Dir, "a -> b.txt")
+	put(t, "a source is only looked for among the files that changed\n", r.Dir, "source")
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "add")
+	gitIn(t, r.Dir, "mv", "a -> b.txt", "c -> \"d\".txt")
+	put(t, "a source is only looked for among the files that changed\n", r.Dir, "copy")
+	put(t, "a source is only looked for among the files that changed\nmore\n", r.Dir, "source")
+	gitIn(t, r.Dir, "add", "-A")
+	if got := gitOut(t, r.Dir, "status", "--porcelain"); !strings.Contains(got, "C  source -> copy") {
+		t.Fatalf("git reports no copy to parse: %q", got)
 	}
-	dirty, err := r.DirtyPaths(ctx, nil)
+	want := []string{"c -> \"d\".txt", "copy", "source"}
+	for _, name := range []string{
+		"e -> f", "caf\u00e9.md", "line\nbreak", "tab\there", "quo\"te", `back\slash`,
+		" leading", "trailing ", "return\r", "-dash", "nbsp\u00a0",
+	} {
+		put(t, "x\n", r.Dir, name)
+		want = append(want, name)
+	}
+	got, err := r.DirtyPaths(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dirty) != 1 || dirty[0] != name {
-		t.Fatalf("non-ASCII path must survive git status verbatim, got %q", dirty)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("DirtyPaths = %q, want %q", got, want)
+	}
+}
+
+func TestStatusReportsUntrackedFilesWhateverTheConfigSays(t *testing.T) {
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "status.showUntrackedFiles", "no")
+	put(t, "x\n", r.Dir, "new.go")
+	ch, err := r.Status(context.Background(), nil)
+	if err != nil || !slices.Equal(ch.Untracked, []string{"new.go"}) {
+		t.Fatalf("Status = %+v, %v; want new.go untracked", ch, err)
+	}
+}
+
+// A run started below the root of the working tree owns the files it writes
+// there, and git names every path from the root.
+func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
+	ctx := context.Background()
+	top := newRepo(t).Dir
+	gitIn(t, top, "config", "diff.relative", "true")
+	dir := filepath.Join(top, "odd [ab]*?\\", "sub")
+	// Git names an untracked directory instead of the files in it.
+	put(t, "x\n", dir, "tracked.go")
+	gitIn(t, dir, "add", "tracked.go")
+	gitIn(t, dir, "commit", "-qm", "sub")
+	put(t, "x\n", dir, "report.log")
+	r := Open(dir)
+	if err := r.ExcludeOwnArtifacts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "held\n", dir, LockName)
+	put(t, "x\n", dir, worktreeRoot, "lane", "file")
+	own := map[string]bool{RealPath(filepath.Join(dir, "report.log")): true}
+	if got, err := r.DirtyPaths(ctx, own); err != nil || len(got) > 0 {
+		t.Fatalf("DirtyPaths = %q, %v; want none", got, err)
+	}
+	put(t, "x\n", dir, "work.go")
+	if got, err := r.DirtyPaths(ctx, own); err != nil || !slices.Equal(got, []string{"odd [ab]*?\\/sub/work.go"}) {
+		t.Fatalf("DirtyPaths = %q, %v; want work.go alone", got, err)
+	}
+	// What the review left elsewhere in the tree is its work too.
+	outside := filepath.Join(top, "outside.go")
+	put(t, "x\ny\n", outside)
+	put(t, "package main\n\nfunc main() {}\n\n// more\n", top, "main.go")
+	if st, ok := r.Sample(ctx, own); !ok || st.Ins != 5 {
+		t.Fatalf("Sample = %+v, %v; want 5 insertions", st, ok)
+	}
+	if err := r.Restore(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(outside); err == nil {
+		t.Fatal("Restore kept a file the attempt created outside the launch directory")
+	}
+	if _, err := os.Stat(filepath.Join(dir, LockName)); err != nil {
+		t.Fatalf("Restore deleted the run lock: %v", err)
+	}
+}
+
+// An untracked symlink is one inserted line, not a sample nobody can take.
+func TestSampleCountsAnUntrackedSymlink(t *testing.T) {
+	r := newRepo(t)
+	if err := os.Symlink("main.go", filepath.Join(r.Dir, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := r.Sample(context.Background(), nil); !ok || st.Ins != 1 {
+		t.Fatalf("Sample = %+v, %v; want 1 insertion", st, ok)
 	}
 }
 
 // An entry that only looks present does not count as one: git reads one
-// pattern per line, so a commented-out entry and a longer pattern containing
-// one are not the entry. Reading the file for substrings took both for it and
+// pattern per line and knows no trailing comment, so a commented-out entry, a
+// longer pattern containing one, and one with a remark behind it are not the
+// entry. Reading the file for substrings took both for it and
 // wrote nothing, and no later run makes a different answer, so the scratch
 // directory stayed untracked in the reviewed tree for good.
 func TestExcludeOwnArtifactsAddsEntriesALookalikeDoesNotCover(t *testing.T) {
@@ -741,7 +688,7 @@ func TestExcludeOwnArtifactsAddsEntriesALookalikeDoesNotCover(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(exclude,
-		[]byte("# /.gauntlet/worktrees/\n/.gauntlet/worktrees-old/\n"), 0o644); err != nil {
+		[]byte("# /.gauntlet/worktrees/\n/.gauntlet/worktrees-old/\n/.gauntlet/worktrees/ # mine\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.ExcludeOwnArtifacts(ctx); err != nil {
@@ -751,13 +698,6 @@ func TestExcludeOwnArtifactsAddsEntriesALookalikeDoesNotCover(t *testing.T) {
 	body, err := os.ReadFile(exclude)
 	if err != nil {
 		t.Fatal(err)
-	}
-	present, _, err := excludedInTail(strings.NewReader(string(body)), wantedEntries())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !present["/"+worktreeRoot+"/"] {
-		t.Fatalf("the lookalike lines were taken for the entry:\n%s", body)
 	}
 	if n := strings.Count(string(body), "\n/"+worktreeRoot+"/\n"); n != 1 {
 		t.Fatalf("the entry was written %d times:\n%s", n, body)
@@ -955,7 +895,7 @@ func processAlive(pid int) bool {
 // keep the test quick also loses a race the test is not about. On macOS the
 // first exec of a freshly written hook script pays a one-time security check,
 // and under a loaded suite a one-second deadline landed before the hook had
-// backgrounded anything -- no grandchild, no pid file, and a failure that
+// backgrounded anything: no grandchild, no pid file, and a failure that
 // reads as the hook never running.
 func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 	r := newRepo(t)
@@ -1879,18 +1819,16 @@ func TestRemoteBranchPrefixKeepsNonASCIISpaces(t *testing.T) {
 	}
 }
 
-// A sweep that trims a refname collapses the names it listed onto one, so
-// git branch -D is handed the same ref twice and the branch it did list is
-// left behind: a successful sweep that stranded a review branch, which is
-// the outcome DeleteBranchesMatching documents as unacceptable.
-func TestDeleteBranchesMatchingSweepsNonASCIISpaces(t *testing.T) {
+// A sweep that trims a refname collapses the names it listed onto one, so git
+// is handed the same ref twice and the branch it did list is left behind.
+func TestDeleteMergedBranchesMatchingKeepsNonASCIISpaces(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
 	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-0 ")
 	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-0")
 
-	if err := r.DeleteBranchesMatching(ctx, "gauntlet/run-lane-0*"); err != nil {
-		t.Fatal(err)
+	if n, err := r.DeleteMergedBranchesMatching(ctx, "gauntlet/run-lane-0*"); err != nil || n != 2 {
+		t.Fatalf("deleted %d branches, %v; want 2", n, err)
 	}
 	branches := gitOut(t, r.Dir, "branch", "--list", "--format=%(refname:short)")
 	if strings.Contains(branches, "gauntlet/") {

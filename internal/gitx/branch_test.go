@@ -60,6 +60,91 @@ func TestMergeTwiceIsIdempotent(t *testing.T) {
 	}
 }
 
+// Git refuses --squash beside --no-ff, which two settings can ask for.
+func TestSquashUnderAConfiguredMergeCommit(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "merge.ff", "false")
+	gitIn(t, r.Dir, "config", "branch.main.mergeoptions", "--no-ff")
+	gitIn(t, r.Dir, "switch", "-qc", "review")
+	put(t, "x\n", r.Dir, "new.txt")
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "work")
+	gitIn(t, r.Dir, "switch", "-q", "main")
+	base, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := r.AddWorktree(ctx, "lane-0", "run-l1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conflicts, err := wt.SquashIn(ctx, "review"); err != nil || len(conflicts) > 0 {
+		t.Errorf("SquashIn = %q, %v", conflicts, err)
+	}
+	if got := r.Merge(ctx, "review", "test: land"); !got.Merged {
+		t.Errorf("Merge = %+v", got)
+	}
+}
+
+// A branch that only moves a submodule set to be ignored lands like any other.
+// Read as a branch with nothing in it, its change stayed staged for whatever
+// was committed next.
+func TestMergeLandsAnIgnoredSubmodule(t *testing.T) {
+	r := newRepo(t)
+	moved := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	submoduleOf(t, r.Dir)
+	gitIn(t, r.Dir, "config", "-f", ".gitmodules", "submodule.sub.ignore", "all")
+	gitIn(t, r.Dir, "commit", "-qam", "ignore sub")
+	gitIn(t, r.Dir, "switch", "-qc", "review")
+	gitIn(t, r.Dir, "update-index", "--cacheinfo", "160000,"+moved+",sub")
+	gitIn(t, r.Dir, "commit", "-qm", "move sub")
+	gitIn(t, r.Dir, "switch", "-q", "main")
+	if got := r.Merge(context.Background(), "review", "test: land"); !got.Merged {
+		t.Fatalf("Merge = %+v", got)
+	}
+	if got := gitOut(t, r.Dir, "log", "-1", "--format=%s"); got != "test: land" {
+		t.Errorf("HEAD is %q, want the landed review", got)
+	}
+	if got := gitOut(t, r.Dir, "rev-parse", "HEAD:sub"); got != moved {
+		t.Errorf("HEAD holds sub at %s, want %s", got, moved)
+	}
+}
+
+// What a commit message is encoded in is the repository's to configure for its
+// own commits. One written here is UTF-8, and has to say so.
+func TestCommitMessagesAreUTF8(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "i18n.commitEncoding", "ISO-8859-1")
+	gitIn(t, r.Dir, "config", "i18n.logOutputEncoding", "ISO-8859-1")
+	subject := func(dir string) string {
+		return gitOut(t, dir, "-c", "i18n.logOutputEncoding=UTF-8", "log", "-1", "--format=%s")
+	}
+	const want = "fix: caf\u00e9"
+	wt, err := r.AddWorktree(ctx, "lane-0", "run-l1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "x\n", wt.Dir, "new.txt")
+	if ok, err := wt.CommitAll(ctx, want); err != nil || !ok {
+		t.Fatalf("CommitAll = %v, %v", ok, err)
+	}
+	if got := subject(wt.Dir); got != want {
+		t.Errorf("the commit reads %q, want %q", got, want)
+	}
+	gitIn(t, r.Dir, "-c", "i18n.commitEncoding=UTF-8", "commit", "-q", "--allow-empty", "-m", want+"\n\nMade-with: Cursor")
+	if got, err := r.CommitSubject(ctx, "HEAD"); err != nil || got != want {
+		t.Errorf("CommitSubject = %q, %v, want %q", got, err, want)
+	}
+	if ok, err := r.StripAITrailers(ctx, ""); err != nil || !ok {
+		t.Fatalf("StripAITrailers = %v, %v", ok, err)
+	}
+	if got := subject(r.Dir); got != want {
+		t.Errorf("the amended commit reads %q, want %q", got, want)
+	}
+}
+
 func TestMergeConflictDetailNamesTheConflict(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()

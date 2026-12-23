@@ -223,7 +223,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	// else, and a caller that forgot Invalidate would attribute the merged
 	// review's lines to whichever review sampled next.
 	r.Invalidate()
-	out, err := r.run(ctx, gitSlow, "merge", "--squash", "--no-verify", "--", branch)
+	out, err := r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--", branch)
 	if err != nil {
 		// A conflicted merge narrates on stdout and leaves unmerged entries in
 		// the index; other failures explain on stderr and leave the index
@@ -439,13 +439,13 @@ func (r *Repo) Push(ctx context.Context) error {
 // runs only while git still holds rebase state.
 func (r *Repo) abortRebase(ctx context.Context) error {
 	cleanCtx := context.WithoutCancel(ctx)
-	gitDir, err := r.gitDir(cleanCtx)
+	at, err := r.place()
 	if err != nil {
 		return fmt.Errorf("cannot abort the failed rebase: %w", err)
 	}
 	inRebase := false
 	for _, state := range []string{"rebase-merge", "rebase-apply"} {
-		if _, err := os.Stat(filepath.Join(gitDir, state)); err == nil {
+		if _, err := os.Stat(filepath.Join(at.gitDir, state)); err == nil {
 			inRebase = true
 			break
 		}
@@ -535,7 +535,7 @@ func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
 	}, "--set-upstream")
 }
 
-// pushRefspecUsable reports whether ref may occupy one side of a push
+// pushRefspecSideUsable reports whether ref may occupy one side of a push
 // refspec (src:dst). A refspec is parsed on ':' and a leading '+' forces
 // the update, so either character in a caller-supplied side lets that
 // side name a second ref or turn a fast-forward-only publish into a

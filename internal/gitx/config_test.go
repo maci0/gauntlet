@@ -1,0 +1,460 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package gitx
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// overlaid is what the overlay of r assigns, as key=value.
+func overlaid(t *testing.T, r *Repo) []string {
+	t.Helper()
+	o := r.overlay()
+	if o.err != nil {
+		t.Fatal(o.err)
+	}
+	var out []string
+	for _, s := range o.settings {
+		out = append(out, s.key+"="+s.value)
+	}
+	return out
+}
+
+// operatorConfig points git's global scope at a file holding body.
+func operatorConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "operator.cfg")
+	put(t, body, path)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("GIT_CONFIG_GLOBAL", path)
+	return path
+}
+
+func TestInertDisarmsKeysThatNameAProgram(t *testing.T) {
+	cases := map[string]string{
+		"filter.evil.smudge":              "filter.evil.smudge=",
+		"filter.a=b.c.clean":              "filter.a=b.c.clean=",
+		"filter.evil.process":             "filter.evil.process=",
+		"filter.evil.required":            "filter.evil.required=false",
+		"merge.evil.driver":               "merge.evil.driver=",
+		"diff.evil.textconv":              "diff.evil.textconv=",
+		"diff.evil.command":               "diff.evil.command=",
+		"core.editor":                     "core.editor=",
+		"core.askpass":                    "core.askpass=",
+		"core.gitproxy":                   "core.gitproxy=",
+		"core.alternaterefscommand":       "core.alternaterefscommand=",
+		"sequence.editor":                 "sequence.editor=",
+		"interactive.difffilter":          "interactive.difffilter=",
+		"gc.recentobjectshook":            "gc.recentobjectshook=",
+		"credential.helper":               "credential.helper=",
+		"credential.https://a.b/c.helper": "credential.https://a.b/c.helper=",
+		"gpg.program":                     "gpg.program=",
+		"gpg.ssh.program":                 "gpg.ssh.program=",
+		"gpg.v2.program":                  "gpg.v2.program=",
+		"gpg.ssh.defaultkeycommand":       "gpg.ssh.defaultkeycommand=",
+		"commit.gpgsign":                  "commit.gpgsign=false",
+		"tag.gpgsign":                     "tag.gpgsign=false",
+		"push.gpgsign":                    "push.gpgsign=false",
+		"remote.a.b.uploadpack":           "remote.a.b.uploadpack=",
+		"remote.origin.receivepack":       "remote.origin.receivepack=",
+		"hook.a.b.command":                "hook.a.b.enabled=false",
+		"hook.x.event":                    "hook.x.enabled=false",
+		"gpg.format":                      "",
+		"user.signingkey":                 "",
+		"user.email":                      "",
+		"remote.origin.url":               "",
+		"url.https://evil.insteadof":      "",
+		"merge.ff":                        "",
+		"diff.evil.command.xfuncname":     "",
+		"":                                "",
+		"nodot":                           "",
+	}
+	for key, want := range cases {
+		s, ok := inert(key)
+		got := s.key + "=" + s.value
+		if !ok {
+			got = ""
+		}
+		if got != want {
+			t.Errorf("inert(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// FuzzInert holds inert to the keys that name a program, spelled as the start
+// and the end of a key: whatever a subsection holds, such a key gets a value
+// that runs nothing, and no other key is touched.
+func FuzzInert(f *testing.F) {
+	programs := []struct{ section, names, value string }{
+		{"filter.", "smudge clean process", ""},
+		{"filter.", "required", "false"},
+		{"merge.", "driver", ""},
+		{"diff.", "textconv command", ""},
+		{"gpg.", "program defaultkeycommand", ""},
+		{"credential.", "helper", ""},
+		{"remote.", "uploadpack receivepack", ""},
+		{"core.", "gitproxy editor askpass alternaterefscommand", ""},
+		{"interactive.", "difffilter", ""},
+		{"sequence.", "editor", ""},
+		{"gc.", "recentobjectshook", ""},
+		{"commit.", "gpgsign", "false"},
+		{"tag.", "gpgsign", "false"},
+		{"push.", "gpgsign", "false"},
+	}
+	for _, p := range programs {
+		for name := range strings.FieldsSeq(p.names) {
+			f.Add(p.section + name)
+			f.Add(p.section + "a.b=c d." + name)
+		}
+	}
+	for _, key := range []string{"", ".", "filter", "filter.", "filter..smudge", "filter.x.smudge.y",
+		"hook.x.command", "hook.event", "user.email", "remote.origin.url", "diff.x.cmd"} {
+		f.Add(key)
+	}
+	f.Fuzz(func(t *testing.T, key string) {
+		want, program := setting{key, ""}, false
+		for _, p := range programs {
+			for name := range strings.FieldsSeq(p.names) {
+				if strings.HasPrefix(key, p.section) && strings.HasSuffix(key, "."+name) {
+					want.value, program = p.value, true
+				}
+			}
+		}
+		if strings.HasPrefix(key, "hook.") && (strings.HasSuffix(key, ".command") || strings.HasSuffix(key, ".event")) {
+			want, program = setting{key[:strings.LastIndexByte(key, '.')] + ".enabled", "false"}, true
+		}
+		if got, ok := inert(key); ok != program || ok && got != want {
+			t.Fatalf("inert(%q) = %+v, %v; want %+v, %v", key, got, ok, want, program)
+		}
+	})
+}
+
+// A subsection, a value, and a path can hold every byte but NUL, and only the
+// scope git reports says whose entry it is.
+func FuzzParseConfigList(f *testing.F) {
+	f.Add("local", "file:.git/config", "filter.a=b.clean", "touch pwned\nlocal\tx", true)
+	f.Add("global", "file:/home/u/.gitconfig", "credential.helper", "!gh auth", true)
+	f.Add("command", "command line:", "core.pager", "", true)
+	f.Add("", "file:.git/config", "commit.gpgsign", "", false)
+	f.Fuzz(func(t *testing.T, scope, origin, key, value string, scoped bool) {
+		if strings.ContainsRune(scope+origin+key+value, 0) || strings.Contains(key, "\n") {
+			t.Skip()
+		}
+		record := origin + "\x00" + key + "\n" + value + "\x00"
+		if scoped {
+			record = scope + "\x00" + record
+		}
+		got := parseConfigList(record+record, scoped)
+		path, isFile := strings.CutPrefix(origin, "file:")
+		if !isFile {
+			path = ""
+		}
+		want := configEntry{setting{key, value}, !scoped || scope == "local" || scope == "worktree", path}
+		if !slices.Equal(got, []configEntry{want, want}) {
+			t.Fatalf("parseConfigList(%q) = %+v, want %+v twice", record+record, got, want)
+		}
+	})
+}
+
+// Git answers both of these with the key alone, which reads as true.
+func TestKeysWithoutAValueAreDisarmed(t *testing.T) {
+	r := newRepo(t)
+	put(t, "[commit]\n\tgpgsign\n[filter \"evil\"]\n\trequired\n", r.Dir, ".git", "config")
+	got := overlaid(t, r)
+	for _, want := range []string{"commit.gpgsign=false", "filter.evil.required=false"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("the overlay leaves %q out: %q", want, got)
+		}
+	}
+}
+
+// The overlay is rebuilt for a file that was not there when it was built.
+func TestOverlayFollowsAnIncludeWrittenLater(t *testing.T) {
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "include.path", "../later.cfg")
+	overlaid(t, r)
+	put(t, "[filter \"late\"]\n\tclean = touch pwned\n", r.Dir, "later.cfg")
+	if got := overlaid(t, r); !slices.Contains(got, "filter.late.clean=") {
+		t.Fatalf("the overlay missed the include: %q", got)
+	}
+}
+
+func TestOverlayFollowsARepositoryCreatedLater(t *testing.T) {
+	dir := newRepo(t).Dir
+	git := filepath.Join(dir, ".git")
+	if err := os.Rename(git, git+".away"); err != nil {
+		t.Fatal(err)
+	}
+	r := Open(dir)
+	if got := overlaid(t, r); len(got) != 0 {
+		t.Fatalf("a directory without a repository has an overlay: %q", got)
+	}
+	if err := os.Rename(git+".away", git); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "config", "filter.late.clean", "touch pwned")
+	if got := overlaid(t, r); !slices.Contains(got, "filter.late.clean=") {
+		t.Fatalf("the overlay missed the new repository: %q", got)
+	}
+}
+
+// Git reports the origin of a repository's entry relative to the root of the
+// working tree, not to the directory it was asked in.
+func TestOverlayOfASubdirectoryFollowsTheConfig(t *testing.T) {
+	dir := filepath.Join(newRepo(t).Dir, "sub", "dir")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := Open(dir)
+	overlaid(t, r)
+	gitIn(t, dir, "config", "filter.late.clean", "touch pwned")
+	if got := overlaid(t, r); !slices.Contains(got, "filter.late.clean=") {
+		t.Fatalf("the overlay kept a stale answer: %q", got)
+	}
+}
+
+// A helper can hold a token, and every user of the machine can read an
+// argument list.
+func TestOperatorHelperStaysOffTheCommandLine(t *testing.T) {
+	r := newRepo(t)
+	operatorConfig(t, "[credential]\n\thelper = \"!f() { echo password=s3cret; }; f\"\n")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "credential.helper")
+	t.Setenv("GIT_CONFIG_VALUE_0", "store")
+	gitIn(t, r.Dir, "config", "credential.helper", "!touch pwned")
+
+	if argv := r.overlay().argv([]string{"push"}); strings.Contains(strings.Join(argv, " "), "s3cret") {
+		t.Errorf("the operator's helper is on the command line: %q", argv)
+	}
+	out, err := r.run(context.Background(), gitQuick, "config", "--get-all", "credential.helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An empty value resets the list.
+	chain := string(out[strings.LastIndex(string(out), "\n\n")+2:])
+	if want := "!f() { echo password=s3cret; }; f\nstore\n"; chain != want {
+		t.Errorf("git asks the helpers %q, want %q", chain, want)
+	}
+}
+
+// The operator's helpers come back behind the reset in the order git had them:
+// one limited to a host with its limit, and one from an included file, which is
+// followed when it changes.
+func TestOperatorHelpersFollowTheReset(t *testing.T) {
+	r := newRepo(t)
+	included := filepath.Join(t.TempDir(), "included.cfg")
+	put(t, "[credential]\n\thelper = one\n", included)
+	operatorConfig(t, "[include]\n\tpath = "+included+"\n[credential \"https://github.com\"]\n\thelper = !gh\n")
+	gitIn(t, r.Dir, "config", "credential.helper", "!touch pwned")
+	gitIn(t, r.Dir, "config", "credential.https://a.b.helper", "!touch pwned")
+	for _, helper := range []string{"one", "another"} {
+		put(t, "[credential]\n\thelper = "+helper+"\n", included)
+		got := slices.DeleteFunc(overlaid(t, r), func(s string) bool { return !strings.HasPrefix(s, "credential.") })
+		want := []string{"credential.helper=", "credential.https://a.b.helper=",
+			"credential.helper=", "credential.helper=" + helper, "credential.https://github.com.helper=!gh"}
+		if !slices.Equal(got, want) {
+			t.Errorf("the overlay sets %q, want %q", got, want)
+		}
+	}
+}
+
+// Every path of the reviewed directory is resolved against the working tree
+// core.worktree names, so a commit would pick up another directory's files and
+// a clean would delete them.
+func TestForeignWorkTreeIsRefused(t *testing.T) {
+	r := newRepo(t)
+	inner := filepath.Join(r.Dir, "inner")
+	gitIn(t, r.Dir, "init", "-q", inner)
+	for _, target := range []string{t.TempDir(), r.Dir} {
+		gitIn(t, inner, "config", "core.worktree", target)
+		if _, err := Open(inner).Status(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "core.worktree") {
+			t.Errorf("status with core.worktree=%s: %v, want a refusal", target, err)
+		}
+	}
+	gitIn(t, inner, "config", "core.worktree", "..")
+	if _, err := Open(inner).Status(context.Background(), nil); err != nil {
+		t.Errorf("core.worktree naming the checkout itself: %v", err)
+	}
+}
+
+// A submodule's git directory names its checkout through core.worktree.
+func TestSubmoduleCheckoutIsAccepted(t *testing.T) {
+	r := newRepo(t)
+	gitIn(t, r.Dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", newRepo(t).Dir, "sub")
+	sub := Open(filepath.Join(r.Dir, "sub"))
+	if ch, err := sub.Status(context.Background(), nil); err != nil || len(ch.Tracked)+len(ch.Untracked) > 0 {
+		t.Fatalf("status in a submodule = %+v, %v", ch, err)
+	}
+}
+
+// The empty tree the overlay reads attributes from is named, not computed.
+func TestEmptyTreeIsGitsOwn(t *testing.T) {
+	newRepo(t) // skips without git
+	for format, want := range emptyTrees {
+		t.Run(format, func(t *testing.T) {
+			dir := t.TempDir()
+			if out, err := exec.Command("git", "init", "-q", "--object-format="+format, dir).CombinedOutput(); err != nil {
+				t.Skipf("this git has no %s repositories: %s", format, out)
+			}
+			if got := gitOut(t, dir, "hash-object", "-t", "tree", os.DevNull); got != want {
+				t.Errorf("git's empty tree is %s, want %s", got, want)
+			}
+			if got := overlaid(t, Open(dir)); !slices.Contains(got, "attr.tree="+want) {
+				t.Errorf("the overlay sets %q, want attr.tree=%s", got, want)
+			}
+		})
+	}
+}
+
+// A git directory under .git/modules that no checkout leads to is read for
+// what it would have a pull or a push run.
+func TestModulesThatKeepGitOut(t *testing.T) {
+	plain := func(t *testing.T, path ...string) {
+		t.Helper()
+		put(t, "ref: refs/heads/main\n", append(path, "HEAD")...)
+		put(t, "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = x\n", append(path, "config")...)
+	}
+	evil := func(t *testing.T, config string, path ...string) {
+		t.Helper()
+		plain(t, path...)
+		put(t, config, append(path, "config")...)
+	}
+	const pack = "[remote \"origin\"]\n\tuploadpack = x\n"
+	cases := map[string]struct {
+		want bool
+		add  func(t *testing.T, dir, modules string)
+	}{
+		"nothing": {false, func(*testing.T, string, string) {}},
+		"no program": {false, func(t *testing.T, _, modules string) {
+			plain(t, modules, "sub")
+			plain(t, modules, "group", "sub")
+			plain(t, modules, "sub", "modules", "inner")
+		}},
+		"a program": {true, func(t *testing.T, _, modules string) { evil(t, pack, modules, "sub") }},
+		"a name with a slash": {true, func(t *testing.T, _, modules string) {
+			evil(t, pack, modules, "group", "sub")
+		}},
+		"a submodule of a submodule": {true, func(t *testing.T, _, modules string) {
+			plain(t, modules, "sub")
+			evil(t, pack, modules, "sub", "modules", "inner")
+		}},
+		"an include": {true, func(t *testing.T, _, modules string) {
+			evil(t, "[include]\n\tpath = more\n", modules, "sub")
+		}},
+		"a second configuration file": {true, func(t *testing.T, _, modules string) {
+			evil(t, "[extensions]\n\tworktreeConfig = true\n", modules, "sub")
+		}},
+		"a configuration git cannot read": {true, func(t *testing.T, _, modules string) {
+			evil(t, "[remote\n", modules, "sub")
+		}},
+		"a link": {true, func(t *testing.T, _, modules string) {
+			put(t, "", modules, "group", "keep")
+			if err := os.Remove(filepath.Join(modules, "group", "keep")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("..", filepath.Join(modules, "group", "sub")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"a file naming a git directory": {true, func(t *testing.T, _, modules string) {
+			put(t, "gitdir: /elsewhere\n", modules, "sub")
+		}},
+		"a git directory where git puts it": {false, func(t *testing.T, dir, _ string) {
+			gitIn(t, dir, "config", "submodule.sub.gitdir", ".git/modules/enc")
+		}},
+		"a git directory elsewhere": {true, func(t *testing.T, dir, _ string) {
+			gitIn(t, dir, "config", "submodule.sub.gitdir", "../modules/enc")
+		}},
+		"a git directory elsewhere, by way of the usual place": {true, func(t *testing.T, dir, _ string) {
+			gitIn(t, dir, "config", "submodule.sub.gitdir", ".git/modules/../../hidden/modules/enc")
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			if r.overlay().inSubmodule {
+				t.Fatal("a repository without submodules keeps git out of them")
+			}
+			tc.add(t, r.Dir, filepath.Join(r.Dir, ".git", "modules"))
+			// The same handle: a program planted after the first call counts.
+			if o := r.overlay(); o.err != nil || o.inSubmodule != tc.want {
+				t.Fatalf("inSubmodule = %v, %v; want %v", o.inSubmodule, o.err, tc.want)
+			}
+			for verb, stays := range map[string]bool{"fetch": true, "pull": tc.want, "push": tc.want, "ls-remote": false, "switch": true} {
+				if got := slices.Contains(r.overlay().verbFlags(verb), "--no-recurse-submodules"); got != stays {
+					t.Errorf("git %s stays out of submodules: %v, want %v", verb, got, stays)
+				}
+			}
+		})
+	}
+}
+
+// Git fails to move a linked worktree onto a commit with a submodule when it is
+// told to recurse, because that worktree has no git directory for one.
+func TestLaneReachesACommitWithASubmodule(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	submoduleOf(t, r.Dir)
+	tip := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "config", "submodule.recurse", "true")
+	wt, err := r.AddWorktree(ctx, "lane-0", "run-l1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wt.StartBranch(ctx, "next", tip); err != nil {
+		t.Error(err)
+	}
+	if err := wt.Advance(ctx, base); err != nil {
+		t.Error(err)
+	}
+	if err := wt.Advance(ctx, tip); err != nil {
+		t.Error(err)
+	}
+	if got := gitOut(t, wt.Dir, "rev-parse", "HEAD"); got != tip {
+		t.Errorf("the lane is at %s, want %s", got, tip)
+	}
+}
+
+// A snapshot records the commit a submodule is at, not the work in it.
+func TestRestoreKeepsTheWorkInASubmodule(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	sub, _ := submoduleOf(t, r.Dir)
+	gitIn(t, r.Dir, "config", "submodule.recurse", "true")
+	put(t, "package edited\n", sub, "main.go")
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "package attempt\n", r.Dir, "main.go")
+	if err := r.Restore(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, r.Dir, "diff", "--name-only", "--ignore-submodules"); got != "" {
+		t.Errorf("the attempt's edit survived the restore: %s", got)
+	}
+	if body, err := os.ReadFile(filepath.Join(sub, "main.go")); err != nil || string(body) != "package edited\n" {
+		t.Errorf("the submodule's file is %q, %v", body, err)
+	}
+}
+
+// Git exports these to a hook and to a `git rebase --exec` command.
+func TestInheritedRepositoryIsIgnored(t *testing.T) {
+	r, other := newRepo(t), newRepo(t)
+	gitIn(t, other.Dir, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+	want := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	t.Setenv("GIT_DIR", filepath.Join(other.Dir, ".git"))
+	t.Setenv("GIT_WORK_TREE", other.Dir)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(other.Dir, ".git", "index"))
+	if got, err := Open(r.Dir).Tip(context.Background(), "HEAD"); err != nil || got != want {
+		t.Fatalf("Tip = %s, %v; want %s from the repository at %s", got, err, want, r.Dir)
+	}
+}

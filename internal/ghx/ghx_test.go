@@ -50,6 +50,8 @@ func TestParseRemote(t *testing.T) {
 		"https://github.com/owner/project%0Aevil", "https://github.com/owner%20x/project",
 		"https://github.com/owner/project%3Fq", "https://github.com/owner/project%23frag",
 		"https://github.com/owner/pro ject", "git@github.com:owner/pro%2Fject",
+		// The error that names the repository goes to a terminal.
+		"git@github.com:owner/pro\x1b[2Kject", "git@github.com:own\u202eer/project",
 		// "." and ".." are path segments, not names: the selector handed to
 		// gh would resolve them against the host root rather than naming a
 		// repository under it.

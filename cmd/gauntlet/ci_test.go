@@ -224,12 +224,12 @@ func effectiveLevelPins(text string) levelPins {
 // ambient flag can move it. GOFLAGS is exported as -mod=readonly, but a
 // compiler flag rides in GOFLAGS in the wild (d=checkptr builds do), and
 // one naming a microarchitecture would build and test at a different
-// level than the release ships — or fault on older CPUs — with the env
+// level than the release ships, or fault on older CPUs, with the env
 // pin still reading v1 to every recipe-env check below. So the exported
 // GOFLAGS value itself must be exactly -mod=readonly, and the level pins
 // must stay exported beside it. Each effective assignment must also carry
 // `override`: without override a command-line assignment replaces it, and
-// without the export the ambient value reaches recipes instead — either
+// without the export the ambient value reaches recipes instead: either
 // way the value read here is not the value every build carries. The
 // effective value is the last winning assignment, not the first pin line:
 // a later override assignment, a widened GOFLAGS value behind the same
@@ -394,7 +394,7 @@ func workflowLevelName(line string) string {
 // The shipped microarchitecture level (GOAMD64=v1, GOARM64=v8.0) is pinned
 // once, in the Makefile, and every workflow build reaches it through a make
 // target. A workflow that set GOAMD64 or GOARM64 itself would build or test
-// at a different level than the release ships — or fault on older CPUs —
+// at a different level than the release ships, or fault on older CPUs,
 // with nothing red: make dist verifies the level in the assets it builds,
 // not in a benchmark or test binary a workflow compiled beside it. Read
 // over every workflow, so the next one added is covered; a mention in a
@@ -429,7 +429,7 @@ func TestWorkflowsDoNotOverrideTheShippedMicroarchitectureLevel(t *testing.T) {
 
 // An action step is spelled two ways: `- uses:` on its own line, or a bare
 // `uses:` under a `- name:` step. The pin check must read both, or the bare
-// spelling — the release job's attestation step, running with id-token —
+// spelling (the release job's attestation step, running with id-token)
 // escapes the SHA pin and a tag there passes unnoticed.
 func TestWorkflowUsesReaderCoversEveryUsesLine(t *testing.T) {
 	readRef := func(line string) string {
@@ -899,16 +899,23 @@ func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
 		offMain   = "a tag newer than what is published, on a commit main lacks"
 		candidate = "a release candidate, which sorts below its final"
 	)
+	const published = "v1.3.0\nv1.2.0"
 	cases := []struct {
-		name    string
-		tag     string
-		side    bool
-		wantErr string
+		name      string
+		tag       string
+		published string // "" makes the listing fail
+		side      bool
+		wantErr   string
 	}{
-		{onMain, "v1.4.0", false, ""},
-		{stale, "v1.2.0", false, "older than the published v1.3.0"},
-		{offMain, "v1.4.0", true, "origin/main does not carry"},
-		{candidate, "v1.4.0-rc.1", false, ""},
+		{onMain, "v1.4.0", published, false, ""},
+		{stale, "v1.2.0", published, false, "older than the published v1.3.0"},
+		{offMain, "v1.4.0", published, true, "origin/main does not carry"},
+		{candidate, "v1.4.0-rc.1", published, false, ""},
+		{"a second candidate", "v1.4.0-rc.2", "v1.4.0-rc.1\n" + published, false, ""},
+		{"the tenth candidate", "v1.4.0-rc.10", "v1.4.0-rc.9\n" + published, false, ""},
+		{"a candidate older than the last", "v1.4.0-rc.9", "v1.4.0-rc.10\n" + published, false, "older than the published v1.4.0-rc.10"},
+		{"a candidate of a published release", "v1.3.0-rc.1", published, false, "older than the published v1.3.0"},
+		{"a listing that fails", "v1.2.0", "", false, "cannot read the published releases"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -917,7 +924,7 @@ func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
 			// the answer it would give is the whole question: it prints the
 			// published tags the way the real --jq filter does.
 			var script strings.Builder
-			script.WriteString("gh() { printf '%s\\n' \"$PUBLISHED\"; }\n")
+			script.WriteString("gh() { [ -n \"$PUBLISHED\" ] && printf '%s\\n' \"$PUBLISHED\"; }\n")
 			script.WriteString(guard.String())
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
@@ -926,7 +933,7 @@ func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"GITHUB_REF_NAME="+tc.tag,
 				"GITHUB_SHA="+sha,
-				"PUBLISHED=v1.3.0\nv1.2.0",
+				"PUBLISHED="+tc.published,
 			)
 			out, err := cmd.CombinedOutput()
 			if tc.wantErr == "" {
@@ -1350,19 +1357,15 @@ func evalWorkflowCondition(expr string, cell map[string]string) (bool, error) {
 	// into three fields, so it goes before the expression is split.
 	expr = strings.Join(strings.Fields(expr), "")
 	for or := range strings.SplitSeq(expr, "||") {
-		any := false
-		for and := range strings.SplitSeq(or, "&&") {
-			all := true
-			for factor := range strings.FieldsSeq(and) {
-				v, err := evalWorkflowFactor(factor, cell)
-				if err != nil {
-					return false, err
-				}
-				all = all && v
+		all := true
+		for factor := range strings.SplitSeq(or, "&&") {
+			v, err := evalWorkflowFactor(factor, cell)
+			if err != nil {
+				return false, err
 			}
-			any = any || all
+			all = all && v
 		}
-		if any {
+		if all {
 			return true, nil
 		}
 	}
@@ -1443,7 +1446,7 @@ func workflowOperand(operand string) (func(map[string]string) string, bool) {
 // what the workflow's own condition compares against.
 func runnerOS(image string) string {
 	if strings.HasPrefix(image, "macos") {
-		return "Darwin"
+		return "macOS"
 	}
 	return "Linux"
 }
@@ -1467,6 +1470,10 @@ func TestWorkflowConditionReader(t *testing.T) {
 		{`matrix.tags != 'sqlite' || runner.os != 'Linux'`, linux, false},
 		{`matrix.tags != 'sqlite' && runner.os != 'Linux'`, mac, true},
 		{`matrix.tags == 'sqlite' && runner.os == 'Linux'`, linux, true},
+		{`matrix.tags == 'sqlite' && runner.os == 'Linux'`, empty, false},
+		{`matrix.tags == 'sqlite' && runner.os == 'Linux'`, mac, false},
+		{`runner.os == 'macOS'`, mac, true},
+		{`runner.os == 'macOS'`, linux, false},
 		{`matrix.tags == 'sqlite'`, empty, false},
 		{`!matrix.tags`, empty, true},
 		{`matrix.tags == "sqlite"`, linux, true},
@@ -1590,12 +1597,12 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 	}
 	// The gate steps are block bodies (`started=$(date +%s)` around the make
 	// line) so each prints its wall time beside the make target's own
-	// elapsed stamp in the kept log: without one, `check` — the step with no
-	// kept log at all — leaves no start/elapsed a later run can compare.
+	// elapsed stamp in the kept log: without one, `check` (the step with no
+	// kept log at all) leaves no start/elapsed a later run can compare.
 	// The make line must capture its status (`|| rc=$?`) and the body exit
 	// it after the echo: GitHub runs the body under `bash -e`, so a bare
 	// `make ...` line stops the body on failure and the elapsed lines
-	// below it never print — the failed run, whose time matters most,
+	// below it never print, and the failed run, whose time matters most,
 	// keeps no record. Pinned for every stamped step, ci.yml and
 	// vulnscan.yml alike (TestDistJobCrossCompilesEveryPlatformOnce counts
 	// the wall lines; this holds the failure path beside them).
@@ -1645,8 +1652,8 @@ func TestCoverLogIsUploadedFromTheLegThatRunsCover(t *testing.T) {
 // than per file: a multi-command body (the shell script lint) captures once
 // per command and guards each later command on the status so far, which is
 // the same fail-closed shape with more captures than stamps. A capture
-// outside a stamped block is the counted asymmetry the other way — an
-// unstamped step that set rc but never printed its elapsed — so the guard
+// outside a stamped block is the counted asymmetry the other way (an
+// unstamped step that set rc but never printed its elapsed), so the guard
 // requires each block to capture at least once and no capture to sit
 // outside a block, which holds however many jobs a future edit stamps.
 func testStampedStepsFailClosed(t *testing.T, name, text string) {

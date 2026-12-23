@@ -50,7 +50,7 @@ func TestPruneAndRestoreRefuseAPartialWalk(t *testing.T) {
 		t.Fatalf("Prune = %+v, %v; want a refusal that moved nothing", res, err)
 	}
 	// The refusal must name the walk; a bare walk error here would be the
-	// listJournals failure prune already had, not the copies walk.
+	// allJournals failure prune already had, not the copies walk.
 	if res.Moved != 0 {
 		t.Fatalf("refused Prune still moved %d runs; a partial walk must move nothing", res.Moved)
 	}

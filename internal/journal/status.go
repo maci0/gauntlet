@@ -10,11 +10,7 @@
 
 package journal
 
-import (
-	"encoding/json"
-
-	"github.com/maci0/gauntlet/internal/safefile"
-)
+import "github.com/maci0/gauntlet/internal/safefile"
 
 // Status is the state tree read as a whole: the journals, the index built
 // from them, and the pruned journals still recoverable.
@@ -32,13 +28,9 @@ type Status struct {
 	// no listing can show one.
 	Rows int
 	// Disagreed is how many runs the two copies tell apart: a journal the
-	// index does not name (a crash between the last Flush and Close, or a
-	// listing that has not repaired it yet) plus a row whose journal is gone.
-	// The index tail repair appends a journal left at the end of the file;
-	// a hole behind a later Close is filled for the listing only and never
-	// appended (appending it would make it the newest index row and hide
-	// the later Close and its Args), and nothing reconstructs a row whose
-	// journal is gone, which is why that counts.
+	// index does not name (a run in progress, or one that died before Close,
+	// until a listing that shows it appends its row) plus a row whose journal
+	// is gone, which nothing can reconstruct.
 	Disagreed int
 	// Pruned is how many journals the retention bound moved to pruned/ and
 	// can still restore.
@@ -58,54 +50,31 @@ type Status struct {
 // with it. A walk error is returned, since a tree that cannot be read is a
 // finding in itself.
 func Inspect() (Status, error) {
-	journals, err := listJournals()
+	journals, err := allJournals()
 	if err != nil {
 		return Status{}, err
 	}
-	// Inspect needs only run ids, so it decodes only run_id per line instead
-	// of unmarshaling full Summary structs, slices, top-level keys, and counts.
-	var namedIDs []string
-	if err := scanIndexIDs(func(id string) bool {
-		namedIDs = append(namedIDs, id)
-		return true
-	}); err != nil {
+	named, err := indexedRuns()
+	if err != nil {
 		return Status{}, err
-	}
-	// A scan parks its ids in the same cache a full read would, so the
-	// listing after an Inspect does not rescan for the duplicate check.
-	if len(namedIDs) > 0 {
-		cacheIndexIDs(namedIDs)
 	}
 	held, err := listQuarantined()
 	if err != nil {
 		return Status{}, err
 	}
 
-	// One map serves both sides of the disagreement check: a journal id is
-	// present, an index id is named. Building both and a third for the
-	// orphans paid two allocations and a second walk over the ids the first
-	// walk had just inserted, on a report doctor and runs share.
-	present := make(map[string]struct{}, len(journals))
+	agreed := 0
 	for _, j := range journals {
-		present[j.id] = struct{}{}
-	}
-	var st Status
-	named := make(map[string]struct{}, len(namedIDs))
-	for _, id := range namedIDs {
-		if _, dup := named[id]; dup {
-			continue
-		}
-		named[id] = struct{}{}
-		if _, ok := present[id]; !ok {
-			st.Disagreed++
+		if named[j.id] {
+			agreed++
 		}
 	}
-	for _, j := range journals {
-		if _, ok := named[j.id]; !ok {
-			st.Disagreed++
-		}
+	st := Status{
+		Journals:  len(journals),
+		Rows:      len(named),
+		Disagreed: len(journals) + len(named) - 2*agreed,
+		Pruned:    len(held),
 	}
-	st.Journals, st.Pruned, st.Rows = len(journals), len(held), len(named)
 	for _, list := range [][]namedJournal{journals, held} {
 		for _, j := range list {
 			if truncated(j.path) {
@@ -149,21 +118,4 @@ func truncated(path string) bool {
 		return false
 	}
 	return last[0] != '\n'
-}
-
-// scanIndexIDs streams only the run_id of every decodable row in index.jsonl,
-// oldest first, skipping malformed JSON and empty-id rows without unmarshaling
-// full Summary structs, allocating Dirs/Agents/Args slices, scanning for
-// top-level keys, or clamping counts.
-func scanIndexIDs(visit func(string) bool) error {
-	type rowID struct {
-		RunID string `json:"run_id"`
-	}
-	return scanIndexLines(func(line []byte) bool {
-		var r rowID
-		if err := json.Unmarshal(line, &r); err != nil || r.RunID == "" {
-			return true
-		}
-		return visit(r.RunID)
-	})
 }

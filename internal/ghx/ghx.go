@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/maci0/gauntlet/internal/runx"
 )
@@ -69,8 +70,8 @@ func ParseRemote(raw string) (repo, host string, err error) {
 		}
 		host, repo = u.Hostname(), strings.TrimPrefix(u.Path, "/")
 	}
-	// A trailing slash is a legal spelling of the same remote -- it is what a
-	// browser address bar copies -- and it reaches remote.<name>.url exactly
+	// A trailing slash is a legal spelling of the same remote (it is what a
+	// browser address bar copies), and it reaches remote.<name>.url exactly
 	// as it was typed, since RemoteURL deliberately reports the raw value.
 	// Cut it before .git so both orders parse: left in place it makes an
 	// empty last path segment, the OWNER/REPO shape check counts two slashes,
@@ -104,44 +105,22 @@ func ParseRemote(raw string) (repo, host string, err error) {
 }
 
 // validRemotePart reports whether s can appear in a remote's host, owner, or
-// repo name: no control or space byte, and none of the bytes that change how
-// a URL or a selector reads them. A literal `%` is refused too: the https
+// repo name: only characters with a glyph, and none of the ones that change
+// how a URL or a selector reads them. A literal `%` is refused too: the https
 // form percent-decodes before this check, so a surviving `%` came from the
 // ssh form spelling an encoded byte, which is not a name GitHub mints.
 func validRemotePart(s string) bool {
-	if s == "" {
-		return false
-	}
-	return !strings.ContainsAny(s, " \t\r\n\x00%/?#\\")
+	return !strings.ContainsFunc(s, func(c rune) bool {
+		return !unicode.IsGraphic(c) || unicode.IsSpace(c) || strings.ContainsRune(`%/?#\`, c)
+	})
 }
 
-// ghPath resolves gh once per PATH. Preflight walks PATH for Available and
-// again inside each of its two concurrent runs, and every Find/Create walks
-// it again; each walk splits PATH and stats every entry until the hit. The
-// memo is keyed by the PATH it was built from, the way gitx's gitPath is: a
-// cache that outlives its input answers for a machine that no longer exists.
-var (
-	ghMu       sync.Mutex
-	ghPathSeen string
-	ghPathFor  string
-	ghPathOnce bool
-)
-
-func ghPath() string {
-	path := runx.AbsPATH()
-	ghMu.Lock()
-	defer ghMu.Unlock()
-	if ghPathOnce && ghPathSeen == path {
-		return ghPathFor
-	}
-	ghPathSeen, ghPathFor, ghPathOnce = path, runx.LookPathIn(path, "gh"), true
-	return ghPathFor
-}
+var ghBin = runx.Tool{Name: "gh"}
 
 // Available reports whether gh resolves from an absolute PATH entry. An empty
 // PATH component never means cwd: a reviewed repository may contain a planted
 // executable named gh.
-func Available() bool { return ghPath() != "" }
+func Available() bool { return ghBin.Path() != "" }
 
 // Preflight proves gh is authenticated and can see the selected repository.
 func (c Client) Preflight(ctx context.Context) error {
@@ -154,15 +133,8 @@ func (c Client) Preflight(ctx context.Context) error {
 	// precedence is unchanged: auth is reported first.
 	var authErr, repoErr error
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, authErr = c.run(ctx, "auth", "status", "--hostname", c.host())
-	}()
-	go func() {
-		defer wg.Done()
-		_, repoErr = c.run(ctx, "repo", "view", c.selector(), "--json", "nameWithOwner")
-	}()
+	wg.Go(func() { _, authErr = c.run(ctx, "auth", "status", "--hostname", c.host()) })
+	wg.Go(func() { _, repoErr = c.run(ctx, "repo", "view", c.selector(), "--json", "nameWithOwner") })
 	wg.Wait()
 	if authErr != nil {
 		return fmt.Errorf("gh is not authenticated for %s: %w", c.host(), authErr)
@@ -282,15 +254,8 @@ func (c Client) Create(ctx context.Context, head, base, title, body string) (str
 // then failed. Anything that is not a valid URL for this host is ignored so
 // an error page or usage text cannot be taken for a successful create.
 func (c Client) createdURL(out []byte) (string, bool) {
-	raw := runx.FirstLine(strings.TrimSpace(string(out)))
-	if raw == "" {
-		return "", false
-	}
-	u, err := c.validateURL(raw)
-	if err != nil {
-		return "", false
-	}
-	return u, true
+	url, err := c.validateURL(runx.FirstLine(strings.TrimSpace(string(out))))
+	return url, err == nil
 }
 
 func (c Client) host() string {
@@ -316,7 +281,7 @@ func (c Client) validateURL(raw string) (string, error) {
 }
 
 func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
-	bin := ghPath()
+	bin := ghBin.Path()
 	if bin == "" {
 		return nil, exec.ErrNotFound
 	}
@@ -324,7 +289,7 @@ func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = c.Dir
-	cmd.Env = runx.AbsPATHEnv()
+	cmd.Env = runx.EnvIn(c.Dir)
 	cmd.Stdin = nil
 	// Like gitx: a child that escapes the process group must not keep Run
 	// blocked on the output pipes past the kill.

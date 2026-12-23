@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,27 +31,7 @@ func RealPath(p string) string {
 	return p
 }
 
-// gitPath resolves git once per PATH. The memo is keyed by the PATH it was
-// built from for the same reason the agent resolver's is: a cache that
-// outlives its input answers for a machine that no longer exists, and a cache
-// filled from a PATH other than its key answers for one that never was.
-var (
-	gitMu       sync.Mutex
-	gitPathSeen string
-	gitPathFor  string
-	gitPathOnce bool
-)
-
-func gitPath() string {
-	path := runx.AbsPATH()
-	gitMu.Lock()
-	defer gitMu.Unlock()
-	if gitPathOnce && gitPathSeen == path {
-		return gitPathFor
-	}
-	gitPathSeen, gitPathFor, gitPathOnce = path, runx.LookPathIn(path, "git"), true
-	return gitPathFor
-}
+var gitBin = runx.Tool{Name: "git"}
 
 // Available reports whether git itself was found. Found is not the whole
 // question: the calls that take a ref or path the reviewed repository supplied
@@ -60,7 +39,7 @@ func gitPath() string {
 // branches are created with `git switch` (2.23), so git older than 2.24
 // answers "unknown option" where a broken repository would have answered
 // something else. README states that floor.
-func Available() bool { return gitPath() != "" }
+func Available() bool { return gitBin.Path() != "" }
 
 // errGitUnavailable is what every entry point returns when git is missing, so
 // a caller can tell "no git" from "git refused" with errors.Is.
@@ -68,8 +47,8 @@ var errGitUnavailable = errors.New("git is not available")
 
 // ErrNotRepository is what a call against a directory git does not manage
 // reports, so a caller can tell "this tree has no branch" from "git broke
-// here" with errors.Is. The two look identical from the outside — no branch
-// name, no merge targets, nothing staged — and a caller that renders them
+// here" with errors.Is. The two look identical from the outside (no branch
+// name, no merge targets, nothing staged), and a caller that renders them
 // alike tells an operator their repository is clean when nothing was read.
 var ErrNotRepository = errors.New("not a git repository")
 
@@ -149,32 +128,13 @@ type Repo struct {
 	// lineCountCacheMax rather than dropping that set.
 	lineCounts map[string]lineCount
 
-	// extraSafe is the per-repo -c overlay on top of safeConfig: attr.tree
-	// pointed at the empty tree (so in-tree .gitattributes cannot select a
-	// smudge filter or merge driver) and local filter/merge/diff commands
-	// blanked, for git versions that ignore attr.tree.
-	//
-	// safeConfig names the local config file the overlay was derived from and
-	// safeStamp is that file's size and mtime when it was. A review runs with
-	// its permissions bypassed and can write .git/config itself, so a hostile
-	// config is not only a property of the clone as unpacked: a driver planted
-	// after the first git call would be executed by the next checkout or merge
-	// with nothing blanking it. The overlay is therefore rebuilt when the file
-	// it was read from changes, which is a stat per git call rather than the
-	// two subprocesses a rebuild costs.
-	//
-	// safeWatched is the same check for the config files outside the
-	// repository the overlay copied values from (the operator's own credential
-	// helpers, read at system and global scope). The local config alone does
-	// not cover them, and a helper the operator removed has to stop being
-	// asserted rather than pinned into every later git call.
-	safeMu      sync.Mutex
-	extraSafe   []string
-	safeReady   bool
-	safeConfig  string
-	safeStamp   configStamp
-	safeWatched []watchedConfig
-	emptyTree   string
+	// safeMu guards safe, the overlay every git call runs under (config.go),
+	// at, where git found this checkout, and swept, when leftover snapshot
+	// indexes were last removed from it.
+	safeMu sync.Mutex
+	safe   *overlay
+	at     place
+	swept  time.Time
 
 	// Now is the clock Sample debounces its cache against and stamps it
 	// with, and the clock commit-creating verbs stamp their author and
@@ -221,21 +181,14 @@ func getLineCountCacheMax() int { return int(lineCountCacheMax.Load()) }
 
 func setLineCountCacheMax(n int) { lineCountCacheMax.Store(int64(n)) }
 
-// configStamp identifies one reading of a config file, local or watched. Size
-// and mtime are the same pair countLinesCached trusts, and for the same reason: a
+// configStamp identifies one reading of a config file. Size and mtime are the
+// same pair an entry of lineCounts is trusted on, and for the same reason: a
 // rewrite inside one filesystem timestamp tick reads as unchanged, and the
 // consequence there is one stale line count on a display number rather than a
 // driver git executes.
 type configStamp struct {
 	size    int64
 	modTime time.Time
-}
-
-// watchedConfig is one config file outside the repository that the cached
-// overlay was derived from, and that file's identity when it was.
-type watchedConfig struct {
-	path  string
-	stamp configStamp
 }
 
 // stampConfig reads a config file's identity. A file that cannot be read
@@ -308,9 +261,8 @@ func (r *Repo) baselineSHA() string {
 	return r.baseline
 }
 
-// SubRepo returns a handle rooted at dir that inherits this repo's clock and
-// cached safe-config overlay, avoiding redundant git bootstrap calls when dir
-// is a worktree or subdirectory of the same repository.
+// SubRepo returns a handle on dir, a worktree or subdirectory of the same
+// repository, that inherits this one's clock and overlay.
 func (r *Repo) SubRepo(dir string) *Repo {
 	return r.subRepo(dir)
 }
@@ -322,29 +274,11 @@ func (r *Repo) subRepo(dir string) *Repo {
 		// scratch checkout must stamp the same instant the parent would,
 		// or a merge-back SHAs differently from the run that replayed it.
 		sub.Now = r.Now
-		// Adopt the parent's overlay rather than rebuilding it, and with it
-		// the config paths and stamps that make the adoption
-		// self-invalidating: a sub-repo of the same repository reads the same
-		// config files, so sharing all four keeps one rebuild per change,
-		// not one per handle.
-		sub.adoptSafeConfig(r)
+		// One repository reads one configuration, unless each worktree has
+		// a file of its own.
+		if o := r.overlay(); o.err == nil && !o.perWorktree && len(o.settings) > 0 {
+			sub.safe = o
+		}
 	}
 	return sub
-}
-
-// adoptSafeConfig copies an already-computed overlay and the config identity it
-// was derived from, so a handle that inherits the answer also inherits the
-// check that retires it.
-func (r *Repo) adoptSafeConfig(parent *Repo) {
-	parent.safeMu.Lock()
-	defer parent.safeMu.Unlock()
-	// The parent's own validation happens in extraSafeConfig, which the
-	// callers reach through this; take the same path so an inherited overlay
-	// is never one generation staler than a computed one.
-	r.extraSafe = slices.Clone(parent.extraSafeConfigLocked())
-	r.safeReady = true
-	r.safeConfig = parent.safeConfig
-	r.safeStamp = parent.safeStamp
-	r.safeWatched = slices.Clone(parent.safeWatched)
-	r.emptyTree = parent.emptyTree
 }

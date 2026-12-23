@@ -4,10 +4,12 @@
 package journal
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -127,12 +129,11 @@ func TestPruneRewriteDropsIdlessRows(t *testing.T) {
 	}
 }
 
-// A row naming a run whose journal is gone is an orphan: no listing can
-// show it (summariesFor emits rows only for wanted journals), and Inspect
-// counts it as a disagreement forever. The prune rewrite retires it —
-// including on a within-bound prune that moves no journal — because nothing
-// else drops it: recoverIndexFrom appends reconstructed rows at the tail,
-// and a journal deleted by hand leaves its row behind with no other owner.
+// A row naming a run whose journal is gone is an orphan: no listing can show
+// it, and Inspect counts it as a disagreement forever. The prune rewrite
+// retires it, even on a within-bound prune that moves no journal, because
+// nothing else drops it: a listing appends the rows the index lacks, and a
+// journal deleted by hand leaves its row behind with no other owner.
 func TestPruneDropsRowsNamingNoJournal(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
@@ -403,53 +404,49 @@ func TestJournalUnopenableIsNotIdle(t *testing.T) {
 	}
 }
 
-// The probe takes an exclusive lock and the close is what releases it. A close
-// that fails leaves the probe unable to say the journal was free, and calling
-// it idle then is how a live run's journal gets renamed out from under the
-// process still appending to it. The failure has to keep the journal and be
-// reported, the same as a journal that could not be opened.
-func TestJournalWhoseCloseFailsIsNotIdle(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("GAUNTLET_HOME", home)
-	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+// A probe that runs out of descriptors knows nothing about a writer. Calling
+// the journal idle there is how a live run's journal gets renamed out from
+// under the process still appending to it, so the failure is reported and the
+// journal stays.
+func TestJournalProbedWithoutDescriptorsIsNotIdle(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	record(t, "20260825T090000Z-0003", time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC))
+	path := journalPath("20260825T090000Z-0003")
+	exhaustDescriptors(t)
 
-	j, err := Open("20260825T090000Z-0003", base)
+	idle, err := journalIdle(path)
+	if !errors.Is(err, syscall.EMFILE) {
+		t.Fatalf("the probe reported %v, want the open that failed", err)
+	}
+	if idle {
+		t.Error("a journal the probe could not open reads as idle")
+	}
+}
+
+// A history can hold more runs past the bound than the process may open files:
+// an install that ran with no bound for a year and then sets one. The prune
+// holds each journal's lock only while it moves that run, so it moves them all.
+func TestPruneMovesMoreRunsThanItHasDescriptors(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	const runs = 200
+	for i := range runs {
+		id := runIDFor(base.Add(time.Duration(i)*time.Second), 1)
+		path := journalPath(id)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limitDescriptors(t, 100)
+	res, err := Prune(1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	j.Write(map[string]string{"ev": "run_start"})
-	j.Flush()
-	if err := j.Close(Summary{Version: "test", Start: base, End: base}); err != nil {
-		t.Fatal(err)
-	}
-	path := journalPath("20260825T090000Z-0003")
-
-	// Filling the descriptor table makes the close the one syscall that fails:
-	// the open and the lock both succeed, which is the shape a probe that
-	// drops its close error would call idle.
-	var held []*os.File
-	t.Cleanup(func() {
-		for _, f := range held {
-			f.Close()
-		}
-	})
-	for {
-		f, err := os.Open(path)
-		if err != nil {
-			break
-		}
-		held = append(held, f)
-	}
-	if len(held) == 0 {
-		t.Fatal("the descriptor table never filled")
-	}
-
-	idle, err := journalIdle(path)
-	if err == nil {
-		t.Fatal("a probe that cannot release the journal reports nothing")
-	}
-	if idle {
-		t.Error("a journal whose probe could not close it reads as idle")
+	if res.Moved != runs-1 || res.Evicted != runs-2 {
+		t.Fatalf("prune = %+v, want %d moved and all but the newest of them evicted", res, runs-1)
 	}
 }
 

@@ -121,7 +121,6 @@ func TestPlantedPackProgramNeverExecutes(t *testing.T) {
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("repository-local pack program executed during a remote operation")
 	}
-	overlay := r.extraSafeConfig()
 	cases := []struct {
 		argv []string
 		want string
@@ -133,7 +132,7 @@ func TestPlantedPackProgramNeverExecutes(t *testing.T) {
 		{[]string{"status"}, ""},
 	}
 	for _, c := range cases {
-		got := r.argv(c.argv)
+		got := r.overlay().argv(c.argv)
 		vi := slices.Index(got, c.argv[0])
 		if vi < 0 {
 			t.Fatalf("argv %q lost its verb: %q", c.argv, got)
@@ -151,16 +150,10 @@ func TestPlantedPackProgramNeverExecutes(t *testing.T) {
 			t.Fatalf("argv %q does not pin the pack program behind the verb: %q", c.argv, got)
 		}
 	}
-	if got := packFlags([]string{"log", "-1"}, overlay); got != nil {
-		t.Fatalf("packFlags pinned a non-transport verb: %q", got)
-	}
-	if got := packFlags([]string{"fetch"}, nil); got != nil {
-		t.Fatalf("packFlags pinned a fetch with no planted key: %q", got)
-	}
-	for _, want := range []string{"remote.planted.uploadpack=", "remote.planted.receivepack="} {
-		if !slices.Contains(overlay, want) {
-			t.Fatalf("overlay left planted pack key %q in place: %q", want, overlay)
-		}
+	if got := newRepo(t).overlay().verbFlags("fetch"); slices.ContainsFunc(got, func(flag string) bool {
+		return strings.HasPrefix(flag, "--upload-pack")
+	}) {
+		t.Fatalf("a fetch was pinned with no planted key: %q", got)
 	}
 }
 
@@ -180,7 +173,7 @@ func TestWorktreeScopeDriversAreBlanked(t *testing.T) {
 	}
 	r = Open(r.Dir)
 
-	overlay := r.extraSafeConfig()
+	overlay := overlaid(t, r)
 	for _, want := range []string{"credential.helper=", "filter.evil.smudge="} {
 		if !slices.Contains(overlay, want) {
 			t.Fatalf("overlay left worktree-scoped driver %q in place: %q", want, overlay)
@@ -201,7 +194,7 @@ func TestWorktreeScopeDriversAreBlanked(t *testing.T) {
 	if err := os.WriteFile(wtCfg, []byte(cfg+"[filter \"late\"]\n\tsmudge = touch "+marker+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.extraSafeConfig(); !slices.Contains(got, "filter.late.smudge=") {
+	if got := overlaid(t, r); !slices.Contains(got, "filter.late.smudge=") {
 		t.Fatalf("overlay kept a stale answer after config.worktree changed: %q", got)
 	}
 }
@@ -380,7 +373,7 @@ func TestPlantedSSHOnRelativePATHDoesNotRun(t *testing.T) {
 func TestEmptyGitSSHCommandDefaultsToSSH(t *testing.T) {
 	for _, val := range []string{"", "   "} {
 		t.Setenv("GIT_SSH_COMMAND", val)
-		env := gitEnv()
+		env := gitEnv(nil)
 		found := false
 		for _, kv := range env {
 			if kv == "GIT_SSH_COMMAND=ssh" {
@@ -403,7 +396,7 @@ func TestEmptyGitSSHCommandDefaultsToSSH(t *testing.T) {
 func TestGitLocaleIsPinnedToC(t *testing.T) {
 	for _, val := range []string{"", "de_DE.UTF-8"} {
 		t.Setenv("LC_ALL", val)
-		env := gitEnv()
+		env := gitEnv(nil)
 		found := false
 		for _, kv := range env {
 			// "LC_ALL=C" rather than the gitLocale constant: this asserts the
@@ -420,110 +413,6 @@ func TestGitLocaleIsPinnedToC(t *testing.T) {
 	}
 }
 
-func TestDisableLocalDriversBlanksExecutableKeys(t *testing.T) {
-	listing := strings.Join([]string{
-		"filter.evil.smudge=touch pwned",
-		"filter.evil.clean=cat",
-		"filter.evil.required=true",
-		"merge.evil.driver=touch pwned",
-		"diff.evil.textconv=cat",
-		"core.editor=vim",
-		"credential.helper=!touch pwned",
-		"user.email=test@example.invalid",
-		"remote.origin.url=https://github.com/o/r.git",
-		"url.https://evil.insteadOf=https://github.com/",
-	}, "\n")
-	got := disableLocalDrivers(listing)
-	want := []string{
-		"-c", "filter.evil.smudge=",
-		"-c", "filter.evil.clean=",
-		"-c", "filter.evil.required=false",
-		"-c", "merge.evil.driver=",
-		"-c", "diff.evil.textconv=",
-		"-c", "core.editor=",
-		"-c", "credential.helper=",
-	}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("disableLocalDrivers =\n%q\nwant\n%q", got, want)
-	}
-}
-
-// FuzzDisableLocalDrivers drives the local-config blanker with arbitrary
-// `git config --list` text. That listing is the reviewed repository's own
-// config, and the result is spliced into every later git argv as `-c key=`.
-// Whatever it emits must be paired `-c` assignments that neutralize a driver
-// key from the listing, never invent a value, and stay deterministic.
-func FuzzDisableLocalDrivers(f *testing.F) {
-	seeds := []string{
-		strings.Join([]string{
-			"filter.evil.smudge=touch pwned",
-			"filter.evil.clean=cat",
-			"filter.evil.required=true",
-			"merge.evil.driver=touch pwned",
-			"diff.evil.textconv=cat",
-			"core.editor=vim",
-			"user.email=test@example.invalid",
-			"remote.origin.url=https://github.com/o/r.git",
-		}, "\n"),
-		"filter.x.process=foo\ndiff.x.command=bar\ndiff.x.cmd=baz\n",
-		"core.gitproxy=x\ninteractive.difffilter=y\nsequence.editor=z\ncore.askpass=w\n",
-		"filter.x.required=\n=novalue\nnocolon\n\n\t\n",
-		"FILTER.X.SMUDGE=x\nfilter..smudge=x\nmerge..driver=x\n",
-		strings.Repeat("filter.x.smudge=y\n", 20),
-		"filter.x.smudge=" + strings.Repeat("a", 4096),
-		"diff.x.textconv=\ncore.editor=\n",
-		"filter.x.smudge=one\nfilter.x.smudge=two\n",
-	}
-	for _, s := range seeds {
-		f.Add(s)
-	}
-	f.Fuzz(func(t *testing.T, listing string) {
-		got := disableLocalDrivers(listing)
-		if again := disableLocalDrivers(listing); !slices.Equal(got, again) {
-			t.Fatalf("disableLocalDrivers(%q) is not deterministic: %q vs %q", listing, got, again)
-		}
-		if len(got)%2 != 0 {
-			t.Fatalf("disableLocalDrivers(%q) = %q, not -c pairs", listing, got)
-		}
-		want := 0
-		for line := range strings.SplitSeq(listing, "\n") {
-			key, _, ok := strings.Cut(strings.TrimSpace(line), "=")
-			if !ok || key == "" {
-				continue
-			}
-			if driverKey(key) {
-				want++
-			}
-		}
-		if len(got)/2 != want {
-			t.Fatalf("disableLocalDrivers(%q) neutralized %d keys, listing had %d driver keys",
-				listing, len(got)/2, want)
-		}
-		for i := 0; i < len(got); i += 2 {
-			if got[i] != "-c" {
-				t.Fatalf("argv %d is %q, want -c (from %q)", i, got[i], listing)
-			}
-			val := got[i+1]
-			key, rhs, ok := strings.Cut(val, "=")
-			if !ok || key == "" || !driverKey(key) {
-				t.Fatalf("neutralized %q, which is not a driver key (from %q)", val, listing)
-			}
-			switch rhs {
-			case "":
-				if strings.HasPrefix(key, "filter.") && strings.HasSuffix(key, ".required") {
-					t.Fatalf("blanked required-filter key %q, want false", key)
-				}
-			case "false":
-				if !(strings.HasPrefix(key, "filter.") && strings.HasSuffix(key, ".required")) && !isSignToggle(key) {
-					t.Fatalf("set false on %q", key)
-				}
-			default:
-				t.Fatalf("left a value on %q", val)
-			}
-		}
-	})
-}
-
 // A credential helper whose value starts with "!" is a shell command git runs
 // itself the first time it needs a credential, so a reviewed repository that
 // plants one in .git/config would execute code in this process at the next
@@ -535,7 +424,7 @@ func TestPlantedCredentialHelperIsBlanked(t *testing.T) {
 	gitIn(t, r.Dir, "config", "credential.helper", "!touch "+filepath.Join(t.TempDir(), "pwned"))
 	r = Open(r.Dir)
 
-	overlay := r.extraSafeConfig()
+	overlay := overlaid(t, r)
 	reset := slices.Index(overlay, "credential.helper=")
 	if reset < 0 {
 		t.Fatalf("overlay left the planted credential.helper in place: %q", overlay)
@@ -545,13 +434,9 @@ func TestPlantedCredentialHelperIsBlanked(t *testing.T) {
 			t.Fatalf("overlay carries the planted helper: %q", v)
 		}
 	}
-	for i := reset + 1; i < len(overlay); i++ {
-		if overlay[i] == "-c" {
-			i++
-			continue
-		}
-		if !strings.HasPrefix(overlay[i], "credential.helper=") {
-			t.Fatalf("%q follows the credential.helper reset, so it is not part of the helper chain", overlay[i])
+	for _, s := range overlay[reset+1:] {
+		if !strings.HasPrefix(s, "credential.") && !strings.HasPrefix(s, "attr.tree=") {
+			t.Fatalf("%q follows the credential.helper reset, so it is not part of the helper chain", s)
 		}
 	}
 }
@@ -559,10 +444,10 @@ func TestPlantedCredentialHelperIsBlanked(t *testing.T) {
 // Without a helper in the local config there is nothing to reset, and a reset
 // would drop the operator's own chain for nothing.
 func TestNoLocalCredentialHelperMeansNoReset(t *testing.T) {
-	r := newRepo(t)
-	r = Open(r.Dir)
-	if got := r.operatorCredentialHelpers("core.editor=vim\nuser.name=x\n"); got != nil {
-		t.Fatalf("operatorCredentialHelpers reset a helper list nobody set: %q", got)
+	for _, s := range overlaid(t, newRepo(t)) {
+		if strings.HasPrefix(s, "credential.") {
+			t.Fatalf("the overlay reset a helper list nobody set: %q", s)
+		}
 	}
 }
 
@@ -585,7 +470,7 @@ func TestIncludedLocalConfigDriversAreBlanked(t *testing.T) {
 	gitIn(t, r.Dir, "config", "include.path", inc)
 	r = Open(r.Dir)
 
-	overlay := r.extraSafeConfig()
+	overlay := overlaid(t, r)
 	for _, want := range []string{
 		"credential.helper=", "filter.evil.smudge=", "gpg.ssh.program=", "commit.gpgsign=false",
 	} {
@@ -593,14 +478,14 @@ func TestIncludedLocalConfigDriversAreBlanked(t *testing.T) {
 			t.Fatalf("overlay left included driver %q in place: %q", want, overlay)
 		}
 	}
-	if strings.Join(overlay, "\x00") != strings.Join(r.extraSafeConfig(), "\x00") {
+	if strings.Join(overlay, "\x00") != strings.Join(overlaid(t, r), "\x00") {
 		t.Fatal("overlay is not stable for an unchanged included config")
 	}
 	// Editing only the included file (not .git/config) must rebuild it.
 	if err := os.WriteFile(inc, []byte(cfg+"[filter \"late\"]\n\tsmudge = touch "+marker+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.extraSafeConfig(); !slices.Contains(got, "filter.late.smudge=") {
+	if got := overlaid(t, r); !slices.Contains(got, "filter.late.smudge=") {
 		t.Fatalf("overlay kept a stale answer after the included file changed: %q", got)
 	}
 }
@@ -613,7 +498,7 @@ func TestScopedLocalCredentialHelperIsBlanked(t *testing.T) {
 	gitIn(t, r.Dir, "config", "credential.https://127.0.0.1:1.helper", "!touch "+filepath.Join(t.TempDir(), "pwned"))
 	r = Open(r.Dir)
 
-	overlay := r.extraSafeConfig()
+	overlay := overlaid(t, r)
 	if !slices.Contains(overlay, "credential.helper=") {
 		t.Fatalf("overlay left the scoped-only helper chain in place (no reset): %q", overlay)
 	}
@@ -655,8 +540,8 @@ func TestWorktreeDirSlugItsLeaf(t *testing.T) {
 }
 
 // Signing is the one program a reviewed config reaches without an attribute
-// file, so a repo carrying both halves of it -- a gpg.program and the toggle
-// that makes git run it -- got arbitrary code execution on the first commit a
+// file, so a repo carrying both halves of it (a gpg.program and the toggle
+// that makes git run it) got arbitrary code execution on the first commit a
 // review made. Drive the real commit path: the planted program writes a file,
 // and the assertion is that the file is never there.
 func TestPlantedSigningProgramDoesNotRunOnCommit(t *testing.T) {
@@ -693,35 +578,6 @@ func TestPlantedSigningProgramDoesNotRunOnCommit(t *testing.T) {
 	}
 }
 
-// The blanking is derived from the reviewed repository's own config listing,
-// so it must cover the signing keys and leave an operator's untouched
-// configuration alone.
-func TestDisableLocalDriversCoversSigningKeys(t *testing.T) {
-	got := disableLocalDrivers(strings.Join([]string{
-		"gpg.program=!touch pwned",
-		"gpg.ssh.program=!touch pwned",
-		"gpg.v2.program=!touch pwned",
-		"commit.gpgsign=true",
-		"Commit.gpgSign=true",
-		"tag.gpgsign=true",
-		"push.gpgsign=true",
-		"gpg.format=openpgp",
-		"user.signingkey=ABCDEF",
-	}, "\n"))
-	want := []string{
-		"-c", "gpg.program=",
-		"-c", "gpg.ssh.program=",
-		"-c", "gpg.v2.program=",
-		"-c", "commit.gpgsign=false",
-		"-c", "Commit.gpgSign=false",
-		"-c", "tag.gpgsign=false",
-		"-c", "push.gpgsign=false",
-	}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("disableLocalDrivers =\n%q\nwant\n%q", got, want)
-	}
-}
-
 // A URL-scoped helper in the reviewed repository is the same planted shell
 // command as the unscoped one, under the spelling git matches by URL prefix.
 // The overlay must blank it too, and must do so through the production run
@@ -752,7 +608,7 @@ func TestPlantedScopedCredentialHelperNeverExecutes(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatalf("scoped credential helper executed: marker %s present", marker)
 	}
-	overlay := r.extraSafeConfig()
+	overlay := overlaid(t, r)
 	found := false
 	for _, v := range overlay {
 		if v == "credential.http://127.0.0.1.helper=" {
@@ -765,71 +621,6 @@ func TestPlantedScopedCredentialHelperNeverExecutes(t *testing.T) {
 	if !found {
 		t.Fatalf("overlay did not blank the scoped helper key: %q", overlay)
 	}
-}
-
-// An operator's scoped helper (the `gh auth setup-git` spelling) is
-// re-asserted under its own scoped key behind the reset, with its context
-// kept as written.
-func TestCredentialHelperValuesKeepsScopedContext(t *testing.T) {
-	listing := "credential.https://github.com.helper=!/usr/bin/gh auth git-credential\n"
-	got, _ := credentialHelperValues(listing)
-	want := []string{"-c", "credential.https://github.com.helper=!/usr/bin/gh auth git-credential"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("credentialHelperValues = %q, want %q", got, want)
-	}
-}
-
-func TestCredentialHelperValuesKeepsOrderAndFoldsCase(t *testing.T) {
-	listing := "user.name=x\ncredential.helper=osxkeychain\nCredential.Helper=cache\n"
-	got, files := credentialHelperValues(listing)
-	want := []string{"-c", "credential.helper=osxkeychain", "-c", "credential.helper=cache"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("credentialHelperValues = %q, want %q", got, want)
-	}
-	if len(files) != 0 {
-		t.Fatalf("a listing with no origins named files to watch: %q", files)
-	}
-}
-
-// A --show-origin listing carries the file each line came from, an included
-// file's own origin included, and that file is what the overlay has to watch.
-func TestCredentialHelperValuesNamesItsOriginFiles(t *testing.T) {
-	listing := strings.Join([]string{
-		"file:/home/u/.gitconfig\tuser.name=x",
-		"file:/home/u/.gitconfig\tcredential.helper=osxkeychain",
-		"file:/home/u/.config/git/helpers\tcredential.helper=store",
-		"file:/home/u/.config/git/helpers\tcredential.helper=cache",
-		"command line:\tcredential.helper=osxkeychain",
-	}, "\n")
-	// A line from a scope that is not a file is still a value git reads, so it
-	// is re-asserted; it names no file, so there is nothing to watch.
-	got, files := credentialHelperValues(listing)
-	want := []string{"-c", "credential.helper=osxkeychain", "-c", "credential.helper=store",
-		"-c", "credential.helper=cache", "-c", "credential.helper=osxkeychain"}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("credentialHelperValues = %q, want %q", got, want)
-	}
-	wantFiles := []string{"/home/u/.gitconfig", "/home/u/.config/git/helpers"}
-	if strings.Join(files, "\x00") != strings.Join(wantFiles, "\x00") {
-		t.Fatalf("credentialHelperValues files = %q, want %q", files, wantFiles)
-	}
-}
-
-func driverKey(key string) bool {
-	switch {
-	case isFilterCommand(key), isMergeDriver(key), isDiffHelper(key),
-		isSignProgram(key), isSignToggle(key), isPackProgram(key),
-		isCredentialHelper(key),
-		strings.EqualFold(key, "core.gitproxy"),
-		strings.EqualFold(key, "interactive.difffilter"),
-		strings.EqualFold(key, "core.editor"),
-		strings.EqualFold(key, "sequence.editor"),
-		strings.EqualFold(key, "core.askpass"):
-		return true
-	case strings.HasPrefix(key, "filter.") && strings.HasSuffix(key, ".required"):
-		return true
-	}
-	return false
 }
 
 // The snapshot worktree is a checkout of one commit: uncommitted files in the
@@ -878,10 +669,10 @@ func TestBranchOperationsSeparateOptionsWithDashes(t *testing.T) {
 	}
 
 	// Deleting branches matching a pattern with dashed prefix. The pattern
-	// matches nothing, so the sweep must come back clean; a `git branch -D
-	// --pattern*` that reached git as an option would fail instead.
-	if err := r.DeleteBranchesMatching(ctx, "--pattern*"); err != nil {
-		t.Fatalf("DeleteBranchesMatching on an option-shaped pattern: %v", err)
+	// matches nothing, so the sweep must come back clean; one that reached git
+	// as an option would fail instead.
+	if _, err := r.DeleteMergedBranchesMatching(ctx, "--pattern*"); err != nil {
+		t.Fatalf("DeleteMergedBranchesMatching on an option-shaped pattern: %v", err)
 	}
 
 	// An empty branch name is a no-op, not a git invocation that always fails.
@@ -1216,20 +1007,17 @@ func closeErr(f *os.File, err error) error {
 // derived from that file, so an overlay computed once and never rechecked
 // would hand the next checkout a driver the review planted after the first
 // git call, with nothing blanking it.
-func TestExtraSafeConfigRebuildsAfterConfigChanges(t *testing.T) {
+func TestOverlayRebuildsAfterConfigChanges(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
-	first := r.extraSafeConfig()
-	if r.safeConfig == "" {
-		t.Fatal("no local config path was recorded for the overlay")
-	}
+	first := overlaid(t, r)
 	if slices.Contains(first, "filter.late.smudge=") {
 		t.Fatalf("overlay blanks a driver that is not configured yet: %q", first)
 	}
 
 	// The config grows, so size alone tells the stamp it changed.
 	gitIn(t, r.Dir, "config", "filter.late.smudge", "touch pwned")
-	second := r.extraSafeConfig()
+	second := overlaid(t, r)
 	if !slices.Contains(second, "filter.late.smudge=") {
 		t.Fatalf("overlay kept a stale answer after .git/config changed: %q", second)
 	}
@@ -1237,12 +1025,12 @@ func TestExtraSafeConfigRebuildsAfterConfigChanges(t *testing.T) {
 	// And it is still correct when nothing changed: a second call must not
 	// rebuild into a different answer, and must not lose the blank either.
 	gitIn(t, r.Dir, "config", "filter.later.smudge", "touch pwned")
-	third := r.extraSafeConfig()
+	third := overlaid(t, r)
 	if !slices.Contains(third, "filter.late.smudge=") ||
 		!slices.Contains(third, "filter.later.smudge=") {
 		t.Fatalf("overlay lost a blank on rebuild: %q", third)
 	}
-	if again := r.extraSafeConfig(); strings.Join(again, "\x00") != strings.Join(third, "\x00") {
+	if again := overlaid(t, r); strings.Join(again, "\x00") != strings.Join(third, "\x00") {
 		t.Fatalf("an unchanged config produced a different overlay: %q vs %q", again, third)
 	}
 	if _, err := r.Status(ctx, nil); err != nil {
@@ -1254,7 +1042,7 @@ func TestExtraSafeConfigRebuildsAfterConfigChanges(t *testing.T) {
 // reset, and those values come from the system and global config, not from
 // .git/config. Watching only the local one would keep asserting a helper the
 // operator has since removed, for every git call left in the run.
-func TestExtraSafeConfigRebuildsAfterGlobalConfigChanges(t *testing.T) {
+func TestOverlayRebuildsAfterGlobalConfigChanges(t *testing.T) {
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	if !Available() {
 		if os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("CI") == "true" {
@@ -1278,17 +1066,14 @@ func TestExtraSafeConfigRebuildsAfterGlobalConfigChanges(t *testing.T) {
 	// The reset only runs when the local config names a helper, which is the
 	// case the operator's own chain is re-asserted behind.
 	gitIn(t, r.Dir, "config", "credential.helper", "!touch "+filepath.Join(t.TempDir(), "pwned"))
-	first := r.extraSafeConfig()
+	first := overlaid(t, r)
 	if !slices.Contains(first, "credential.helper=osxkeychain") {
 		t.Fatalf("overlay dropped the operator's helper: %q", first)
-	}
-	if len(r.safeWatched) == 0 {
-		t.Fatal("the global config the overlay read is not in its stamp")
 	}
 
 	// A different helper, and a different file size, so the stamp sees it.
 	write("cache--password-stored")
-	second := r.extraSafeConfig()
+	second := overlaid(t, r)
 	if slices.Contains(second, "credential.helper=osxkeychain") {
 		t.Fatalf("overlay kept a helper the operator removed: %q", second)
 	}

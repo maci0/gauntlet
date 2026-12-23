@@ -14,10 +14,9 @@ import (
 )
 
 // A second copy of a stale run, opened by a still-running writer in
-// another shard, must not be unlinked by Prune. allJournals dedupes by id
-// and picks the preferred copy; pruneLocked checks only that copy for
-// idleness and unlinks every stray copy unchecked, so the run stays whole
-// while any copy of it is still open.
+// another shard, must not be unlinked by Prune. The listing dedupes by id and
+// picks the preferred copy, so an idle check on that copy alone would unlink a
+// stray one still being written.
 func TestPruneKeepsARunsOpenStrayCopy(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
@@ -97,7 +96,7 @@ func TestPruneRefusesAPlantedQuarantineDestination(t *testing.T) {
 
 // A planted FIFO at an existing journal's path must not hang Open.
 // The O_EXCL create finds the FIFO already there, so the exists path
-// goes through openNoFollow, which blocks on a FIFO with no writer
+// goes through a plain open, which blocks on a FIFO with no writer
 // unless the open itself is nonblocking and refuses non-regular files.
 func TestOpenRefusesAPlantedJournalFIFO(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
@@ -138,9 +137,9 @@ func TestProbeJournalHoldsItsLockUntilReleased(t *testing.T) {
 	record(t, "20260825T090000Z-0001", base)
 	path := journalPath("20260825T090000Z-0001")
 
-	h, err := probeJournal(path)
-	if err != nil || !h.idle {
-		t.Fatalf("probeJournal = idle=%v err=%v, want an idle hold", h.idle, err)
+	h, idle, err := probeJournal(path)
+	if err != nil || !idle || h == nil {
+		t.Fatalf("probeJournal = %v, idle=%v err=%v, want an idle hold", h, idle, err)
 	}
 	other, _, err := safefile.OpenRead(path)
 	if err != nil {
@@ -153,7 +152,7 @@ func TestProbeJournalHoldsItsLockUntilReleased(t *testing.T) {
 	if err := other.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.close(); err != nil {
+	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
 	again, _, err := safefile.OpenRead(path)

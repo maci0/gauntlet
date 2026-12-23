@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -767,27 +768,83 @@ func TestMakefileCheckAlwaysAnalyzesShippedTags(t *testing.T) {
 	}
 }
 
+// A failed `make check` leg says how long the run took, counted from a stamp
+// the first recipe line wrote. A stamp that is gone by then must be named, not
+// read as zero, which reported a run as old as the epoch.
+func TestMakefileCheckTimesAFailedLeg(t *testing.T) {
+	for _, tc := range []struct {
+		name, onVet string
+		unreadable  bool
+	}{
+		{name: "stamp present", onVet: "true"},
+		{name: "stamp gone", onVet: "rm -f", unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scratch := t.TempDir()
+			// Stands in for both go and gofmt: every command passes until vet.
+			tool := filepath.Join(t.TempDir(), "go")
+			script := "#!/bin/sh\ncase \"$1\" in\nenv) exec go \"$@\" ;;\nvet) " + tc.onVet + " '" + scratch + "'/check-started-*; exit 1 ;;\nesac\n"
+			if err := os.WriteFile(tool, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "check",
+				"GO="+tool, "GOFMT="+tool, "GOFILES=.", "TMPDIR="+scratch)
+			cmd.Dir = moduleRoot(t)
+			cmd.Env = cleanMakeEnv()
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make check passed over a failing vet:\n%s", out)
+			}
+			m := regexp.MustCompile(`failed during vet \(sqlite\) after (\d+)s started (\d+)`).FindSubmatch(out)
+			if m == nil {
+				t.Fatalf("make check did not name the failed leg:\n%s", out)
+			}
+			if elapsed, err := strconv.Atoi(string(m[1])); err != nil || elapsed > 600 {
+				t.Errorf("the leg reports %ss since %s, want this run's own time:\n%s", m[1], m[2], out)
+			}
+			if got := strings.Contains(string(out), "start stamp unreadable"); got != tc.unreadable {
+				t.Errorf("unreadable stamp named = %v, want %v:\n%s", got, tc.unreadable, out)
+			}
+		})
+	}
+}
+
+// Two clones share the scratch directory. A target that removes and refills a
+// directory of its own there takes it from the clone still linting or building
+// in it, unless the path names the checkout.
+func TestMakefileScratchPathsNameTheCheckout(t *testing.T) {
+	for _, target := range []string{"check-workflow-shell", "check-readme-shell", "repro"} {
+		t.Run(target, func(t *testing.T) {
+			recipes := map[string]bool{}
+			for range 2 {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefileText(t)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "-n", target)
+				cmd.Dir = dir
+				cmd.Env = cleanMakeEnv()
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("make %s dry run: %v\n%s", target, err, out)
+				}
+				recipes[string(out)] = true
+			}
+			if len(recipes) != 2 {
+				t.Errorf("make %s uses the same paths in two checkouts:\n%v", target, recipes)
+			}
+		})
+	}
+}
+
 // A require nobody imports is still downloaded, still hashed, and still in
 // the module graph, and -mod=readonly stops a build from noticing. `make
 // check` asks the module graph itself, with -diff so the check cannot become
 // the edit it is checking for.
-
-// A `make check` leg that fails prints its elapsed line from the stamp
-// the first recipe line wrote. When that stamp is missing or unreadable,
-// the legs used to fall back to `echo 0` and print `started 0` with an
-// elapsed of ~1.8e9s beside a real failure, so the kept record claimed
-// the leg ran since the epoch. Each leg now names an unreadable stamp
-// and resets the start to now (elapsed reads 0s), keeping the failure.
-func TestMakefileCheckStampFallbackNamesAnUnreadableStamp(t *testing.T) {
-	text := makefileText(t)
-	if n := strings.Count(text, "start stamp unreadable, so elapsed below reads 0s"); n != 13 {
-		t.Errorf("Makefile has %d unreadable-stamp guards, want 13 (12 failure legs and the success line)", n)
-	}
-	if strings.Contains(text, "|| echo 0); echo \"check:") {
-		t.Error("a check leg still falls back to `echo 0` for its start stamp, printing an epoch elapsed beside its verdict")
-	}
-}
-
 func TestMakefileCheckVerifiesModuleManifests(t *testing.T) {
 	text := makefileText(t)
 	if !strings.Contains(text, "check: tidy\n") {
@@ -1329,41 +1386,64 @@ func TestSmokeTargetRunsTheHostArtifact(t *testing.T) {
 // The target has to pass on a binary that reports the stamped version and
 // fail on one that does not, or the workflows run a check that decides
 // nothing. DIST points the recipe at a stand-in, so no cross-compilation is
-// needed to drive the real target.
+// needed to drive the real target. A second stand-in answers for the
+// toolchain's default experiments: distributions build Go with a non-empty
+// set (nodwarf5), which every binary it links then records.
 func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 	const version = "1.2.3"
+	for _, experiments := range []string{"", "nodwarf5"} {
+		t.Run("experiments="+experiments, func(t *testing.T) {
+			goTool := filepath.Join(t.TempDir(), "go")
+			script := "#!/bin/sh\n[ \"$*\" = \"env GOEXPERIMENT\" ] && { echo '" + experiments + "'; exit 0; }\nexec go \"$@\"\n"
+			if err := os.WriteFile(goTool, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			smokeStampCases(t, version, experiments, goTool)
+		})
+	}
+}
+
+// smokeStampCases drives make smoke over stand-in assets under goTool, whose
+// `go env GOEXPERIMENT` answers experiments.
+func smokeStampCases(t *testing.T, version, experiments, goTool string) {
 	// What a shipped binary built on this host reports: the default tags,
-	// the platform, cgo off, and the pinned instruction-set level.
-	mode := "plain+tags=sqlite+" + runtime.GOOS + "/" + runtime.GOARCH + "+cgo=0"
+	// the platform, cgo off, the pinned instruction-set level, the link mode,
+	// and the toolchain's default experiments.
+	base := "plain+tags=sqlite+" + runtime.GOOS + "/" + runtime.GOARCH + "+cgo=0"
 	switch runtime.GOARCH {
 	case "amd64":
-		mode += "+amd64=v1"
+		base += "+amd64=v1"
 	case "arm64":
-		mode += "+arm64=v8.0"
+		base += "+arm64=v8.0"
 	}
+	link, otherLink := "+buildmode=pie", "+buildmode=exe"
 	if runtime.GOOS == "linux" {
-		mode += "+buildmode=exe"
-	} else {
-		mode += "+buildmode=pie"
+		link, otherLink = otherLink, link
 	}
+	exp, otherExp := "", "+experiments=simd"
+	if experiments != "" {
+		exp, otherExp = "+experiments="+experiments, ""
+	}
+	stamped := func(mode string) string { return "gauntlet " + version + " (" + mode + ")" }
 	for _, tc := range []struct {
 		name    string
 		reports string
 		wantErr bool
 	}{
-		{name: "stamped plain", reports: "gauntlet " + version + " (" + mode + ")"},
+		{name: "stamped plain", reports: stamped(base + link + exp)},
 		// A bare "(plain)" names none of the build inputs a shipped binary
 		// records, so it is not the asset dist built.
-		{name: "stamped plain without inputs", reports: "gauntlet " + version + " (plain)", wantErr: true},
-		{name: "stamped plain at another level", reports: "gauntlet " + version + " (" + mode + "+gcflags=all=-N)", wantErr: true},
-		{name: "stamped plain at the wrong link mode", reports: "gauntlet " + version + " (" + strings.NewReplacer("buildmode=exe", "buildmode=pie", "buildmode=pie", "buildmode=exe").Replace(mode) + ")", wantErr: true},
-		{name: "stamped plain without its link mode", reports: "gauntlet " + version + " (" + strings.TrimSuffix(strings.TrimSuffix(mode, "+buildmode=exe"), "+buildmode=pie") + ")", wantErr: true},
+		{name: "stamped plain without inputs", reports: stamped("plain"), wantErr: true},
+		{name: "stamped plain with other gcflags", reports: stamped(base + link + exp + "+gcflags=all=-N"), wantErr: true},
+		{name: "stamped plain at the wrong link mode", reports: stamped(base + otherLink + exp), wantErr: true},
+		{name: "stamped plain without its link mode", reports: stamped(base + exp), wantErr: true},
+		{name: "stamped plain at another experiment set", reports: stamped(base + link + otherExp), wantErr: true},
 		// A release asset reporting an instrumented mode is not the plain
 		// build its name claims, even at the right version: smoke refuses
 		// it so a race/cover binary never stands in for a shipped figure.
-		{name: "stamped but race", reports: "gauntlet " + version + " (race)", wantErr: true},
+		{name: "stamped but race", reports: stamped("race"), wantErr: true},
 		{name: "stamped with no mode", reports: "gauntlet " + version, wantErr: true},
-		{name: "wrong version", reports: "gauntlet 0.0.1 (plain+x)", wantErr: true},
+		{name: "wrong version", reports: "gauntlet 0.0.1 (" + base + link + exp + ")", wantErr: true},
 		{name: "not the binary", reports: "segfault", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1375,7 +1455,7 @@ func TestSmokePassesAndFailsOnWhatTheBinaryReports(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "smoke",
-				"VERSION="+version, "DIST="+dist)
+				"VERSION="+version, "DIST="+dist, "GO="+goTool)
 			cmd.Dir = moduleRoot(t)
 			cmd.Env = cleanMakeEnv()
 			out, err := cmd.CombinedOutput()
@@ -2109,7 +2189,7 @@ func TestToolchainPreflightsDoNotRequireTheTestScratchDirectory(t *testing.T) {
 // make repro must preflight REPRO_DIR so an unset HOME does not wipe root directories.
 func TestMakefileReproPreflight(t *testing.T) {
 	text := makefileText(t)
-	if !strings.Contains(text, `test "$(REPRO_DIR)" != "/.cache/gauntlet/repro"`) {
+	if !strings.Contains(text, `test "$(REPRO_DIR)" != "/.cache/gauntlet/repro-$(CHECKOUT)"`) {
 		t.Fatal(`make repro must verify REPRO_DIR is not unset`)
 	}
 }
@@ -2146,7 +2226,7 @@ func TestAmbientTMPDIRDoesNotReachARecipe(t *testing.T) {
 		want   string
 	}{
 		{target: "test-tmpdir", want: `mkdir -p "` + filepath.Join(home, ".cache/gauntlet/test") + `"`},
-		{target: "repro", want: `rm -rf "` + filepath.Join(home, ".cache/gauntlet/repro") + `"`},
+		{target: "repro", want: `rm -rf "` + filepath.Join(home, ".cache/gauntlet/repro-")},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -2155,8 +2235,8 @@ func TestAmbientTMPDIRDoesNotReachARecipe(t *testing.T) {
 			cmd.Dir = moduleRoot(t)
 			// The outer make hands its command-line variables to this process
 			// in MAKEFLAGS, and make reads them back in preference to the
-			// environment: with `make test TMPDIR=...` — the override
-			// CONTRIBUTING and every test target's error message document —
+			// environment: with `make test TMPDIR=...` (the override
+			// CONTRIBUTING and every test target's error message document)
 			// the dry run below would print the outer TMPDIR and this test,
 			// the one that checks an exported TMPDIR is ignored, would fail.
 			env := without(os.Environ(), "MAKEFLAGS=")
@@ -2330,30 +2410,14 @@ func TestMaintainerScriptsBuildThroughTheMakefile(t *testing.T) {
 		t.Error("scripts/shots.sh must not set TAGS: make test-fast inherits the Makefile default, and an ambient assignment would move the shipped tag set")
 	}
 
-	// The build environment is the other half of that. shots.sh compiles the
-	// frames itself rather than linking a binary, so every toolchain setting
-	// the Makefile closes is ambient there unless the script closes it too.
-	// GOEXPERIMENT is recorded in every binary `go version -m` prints and
-	// `dist` checks it against the toolchain's own default set, so a
-	// `go env -w GOEXPERIMENT=...` left on a maintainer's machine drew the
-	// checked-in PNGs from a binary no release ships; GOFIPS140 is recorded
-	// by nothing at all, which is why the Makefile closes it rather than
-	// checking it. The values are read from the Makefile, so a pin moved
-	// there is held to the script as well.
-	makefile := makefileText(t)
-	for _, name := range []string{"GOENV", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GOVCS"} {
-		pin, ok := makefileExportedPin(makefile, name)
-		if !ok {
-			t.Errorf("Makefile does not export %s with := , so there is no pin to hold shots.sh to", name)
-			continue
-		}
-		if strings.Contains(pin, "*") {
-			pin = "'" + pin + "'"
-		}
-		if want := "export " + name + "=" + pin; !strings.Contains(shots, want) {
-			t.Errorf("scripts/shots.sh must set %q, the pin the Makefile closes the ambient `go env` file with", want)
-		}
+	// The Makefile closes every toolchain setting that would otherwise follow
+	// the maintainer's environment or `go env` file, for its own recipes only. A
+	// go command of the script's own would draw the checked-in PNGs from a
+	// build no release ships.
+	if direct := regexp.MustCompile(`(?m)^[^#\n]*\bgo (build|env|install|list|run|test)\b.*$`).FindString(shots); direct != "" {
+		t.Errorf("scripts/shots.sh must reach go through make alone, got: %q", direct)
 	}
+	makefile := makefileText(t)
 	// The sbom inventory test's nested build is a second copy of the same
 	// recipe: it inherits the test binary's environment, which carries none
 	// of the Makefile's exports when the test is run outside `make test`, so

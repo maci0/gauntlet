@@ -6,8 +6,6 @@ package journal
 import (
 	"errors"
 	"math"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +65,31 @@ func TestSeedErrorKeepsFirstFailure(t *testing.T) {
 	}
 }
 
+// A seeded loss is the predecessor's: the successor's own stream is healthy,
+// so its events must reach the journal, or one refused event before a hot
+// reload costs the record of every review after it.
+func TestSeededErrorKeepsRecordingEvents(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	now := time.Now()
+	j, err := Open("seed-then-write-run", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.SeedError(errors.New("predecessor lost"), 1)
+	j.Write(map[string]any{"ev": "review_end", "ts": now, "dir": "/repo", "review": "fix-review", "status": "ok"})
+	if closeErr := j.Close(Summary{Version: "test", Start: now, End: now}); closeErr == nil ||
+		!strings.Contains(closeErr.Error(), "1 further events were not recorded") {
+		t.Fatalf("Close = %v, want only the predecessor's loss counted", closeErr)
+	}
+	s, err := summarizeFile("seed-then-write-run", j.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reviews != 1 {
+		t.Fatalf("the journal holds %d reviews, want the one written after the seed", s.Reviews)
+	}
+}
+
 // A negative dropped count is no count: the handoff is a file, and adding
 // one would hide dropped events behind a smaller total.
 func TestSeedErrorRefusesANegativeDroppedCount(t *testing.T) {
@@ -117,27 +140,6 @@ func TestSeedErrorSaturatesDroppedCount(t *testing.T) {
 // A Write racing CloseQuiet must not vanish silently: the first
 // post-close event is counted dropped and named, and a Flush after
 // close neither reopens the error nor appends to the closed file.
-// A generation counter planted at MaxUint64 must saturate, not wrap to 0:
-// 0 is the value a missing index.gen reads as, so wrapping would collide
-// with a cache seeded before any rewrite and let a stale id survive it.
-func TestIndexGenerationSaturatesAtMaxUint64(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("GAUNTLET_HOME", home)
-	if err := os.WriteFile(indexGenPath(), []byte(strconv.FormatUint(math.MaxUint64, 10)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeIndex([]Summary{{RunID: "gen-max-run"}}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := indexGeneration()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != math.MaxUint64 {
-		t.Fatalf("generation after rewrite at ceiling = %d, want %d (wrapped to missing)", got, uint64(math.MaxUint64))
-	}
-}
-
 func TestWriteAfterCloseQuietIsCountedAndNamed(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	now := time.Now()

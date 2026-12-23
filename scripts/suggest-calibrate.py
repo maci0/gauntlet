@@ -27,6 +27,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -167,7 +168,8 @@ def agent_picks() -> dict[str, set[str]]:
                 continue
             if not isinstance(summary, dict):
                 continue
-            if not any(a in {"--suggest", "-s"} for a in summary.get("args") or []):
+            args = summary.get("args")
+            if not isinstance(args, list) or not ("--suggest" in args or "-s" in args):
                 continue
             # A non-string path cannot name a journal: skip the row rather
             # than crash the scoring on a corrupt index line.
@@ -223,16 +225,10 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
         SystemExit: If the suggester run times out or exits nonzero.
 
     """
-    # The binary writes UTF-8; text=True alone would decode with the locale
-    # encoding, which under a C/POSIX locale is ASCII and raises on the first
-    # non-ASCII review name instead of scoring it.
-    # A run that failed proposed nothing, and an empty proposal set reads as a
-    # complete miss: the directory keeps its place in the recall denominator
-    # while nothing was actually compared. Refuse it instead of scoring it,
-    # naming the tree and what the binary said. A timed-out run refuses the
-    # same way: subprocess.TimeoutExpired carries no returncode, so without
-    # this branch the kill propagates as an uncaught traceback naming the
-    # harness instead of the tree, and no score is printed either way.
+    # A run that failed or timed out proposed nothing, and scoring that as a
+    # complete miss would keep the directory in the recall denominator while
+    # nothing was compared, so it is refused by name. The encoding is named
+    # because the locale's may be ASCII.
     try:
         proc = subprocess.run(
             [
@@ -259,15 +255,9 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
         msg = f"--suggest-agent gauntlet failed in {directory} (exit {proc.returncode}): {said}"
         raise SystemExit(msg)
     claimed, listed = parse_suggest_output(proc.stdout)
-    # The header states how many reviews were picked; any other count
-    # listed means the output was truncated or the format moved, and
-    # scoring what survived reads a partial run as a complete miss (or a
-    # complete agreement), while extra listed names score picks the
-    # header never claimed. Refuse the run whole, the way a failed run
-    # is refused above, naming the tree. A missing header is the format
-    # move itself: None must refuse too, because len(listed) < None
-    # cannot hold and a partial listing would score.
-    if claimed is None or len(listed) != claimed:
+    # Any other count than the header's, or no header, means the output was
+    # truncated or the format moved, and what survived is not comparable.
+    if len(listed) != claimed:
         msg = (
             f"--suggest-agent gauntlet listed {len(listed)} of {claimed} "
             f"claimed reviews in {directory}: nothing was compared"
@@ -276,35 +266,9 @@ def fast_picks(binary: pathlib.Path, directory: str) -> set[str]:
     return listed
 
 
-def claimed_count(line: str) -> int | None:
-    """Read the claimed pick count from one `--suggest` header line.
-
-    Returns:
-        The count after `suggests`, or None when the line is not a header
-        or the count does not parse as a non-negative integer.
-
-    """
-    if " suggests " not in line or " of " not in line:
-        return None
-    parts = line.split()
-    for i, word in enumerate(parts[:-1]):
-        if word != "suggests":
-            continue
-        # int() alone accepts spellings the %d header never prints (1_0,
-        # +5): read as a count of 10, 1_0 refuses a listing that printed
-        # every pick, scoring nothing either way.
-        token = parts[i + 1]
-        if not token.isascii() or not token.isdigit():
-            return None
-        try:
-            claimed = int(token)
-        except ValueError:
-            return None
-        # A negative count is a format move, not a claim: len(listed) <
-        # claimed can never hold for one, so the truncation check would
-        # silently pass and score a partial listing as a complete miss.
-        return claimed if claimed >= 0 else None
-    return None
+# The header modes.go prints: "NAME suggests 3 of 40 reviews:". Bounded digits,
+# so a count int() would refuse to convert is no header.
+HEADER = re.compile(r" suggests ([0-9]{1,6}) of [0-9]+ reviews")
 
 
 def parse_suggest_output(stdout: str) -> tuple[int | None, set[str]]:
@@ -318,16 +282,13 @@ def parse_suggest_output(stdout: str) -> tuple[int | None, set[str]]:
     claimed: int | None = None
     listed: set[str] = set()
     for line in stdout.splitlines():
-        # Only the first header counts: the writer prints one unindented
-        # header (modes.go prints "%s suggests %d of %d reviews") and every
-        # later line is a pick whose reason is free text, so a reason
-        # carrying " suggests <n> of " must not overwrite the count and
-        # let a truncated listing pass len(listed) < claimed. Indented
-        # lines are picks, never headers.
-        if claimed is None and not line.startswith("  "):
-            claimed = claimed_count(line)
-        if line.startswith("  ") and "-review" in line:
-            listed.add(line.strip().split()[0])
+        # One unindented header, then one indented line per pick, whose
+        # reason is free text and may read like a header.
+        if not line.startswith("  "):
+            if claimed is None and (header := HEADER.search(line)):
+                claimed = int(header[1])
+        elif "-review" in line:
+            listed.add(line.split()[0])
     return claimed, listed
 
 

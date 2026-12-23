@@ -27,9 +27,10 @@ import (
 // envInternalNames are read by the code and deliberately not part of the
 // consumer contract. Each entry says why.
 var envInternalNames = map[string]string{
-	"PATH":           "where executables are resolved from; a security control (absolute-only PATH), not a setting",
-	"HOME":           "not read by name here; os.UserHomeDir supplies the default state root, and GAUNTLET_HOME is the documented knob",
-	"GAUNTLET_STATE": "names the handoff file across one hot reload; docs/CLI.md says so, and it is set by the process itself",
+	"PATH":             "where executables are resolved from; a security control (absolute-only PATH), not a setting",
+	"HOME":             "not read by name here; os.UserHomeDir supplies the default state root, and GAUNTLET_HOME is the documented knob",
+	"GIT_CONFIG_COUNT": "git's own count of settings passed through the environment; the config overlay appends its entries after the operator's",
+	"GAUNTLET_STATE":   "names the handoff file across one hot reload; docs/CLI.md says so, and it is set by the process itself",
 }
 
 func TestEveryEnvVarReadIsDocumented(t *testing.T) {

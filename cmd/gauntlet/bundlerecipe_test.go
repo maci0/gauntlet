@@ -215,58 +215,101 @@ func TestBundleRecipeRunsTwiceOverTheSamePaths(t *testing.T) {
 	}
 }
 
-// TestBundleRecipeCapturesUncommittedWork pins the capture the bundle
-// otherwise cannot name. An in-place review cut off before its commit step
-// leaves the agent's edits only in the working tree — no ref holds them, so
-// `bundle create --all` writing a verified, synced copy reported a backup
-// that held none of the work. The recipe now parks a stash commit
-// on `gauntlet/wip` before bundling (tracked and untracked changes; ignored
-// files yield none), and the fetch mapping restores it as a local branch the
-// normal `gauntlet/*` mapping already covers. This runs the documented
-// block against a dirty tree, requires the text edited and the file added
-// to ride along, and requires the source tree left exactly as it was —
-// tracked edits still dirty, the new file still untracked, never staged or
-// stashed away — because a backup job that cleaned up after itself would
-// take the work it exists to save.
+// TestBundleRecipeCapturesUncommittedWork pins the half `bundle create --all`
+// cannot name: edits an agent cut off before its commit step left only in the
+// working tree. Capturing them with a pushed stash failed on an intent-to-add
+// entry and on an unfinished merge, and the job then reported a verified backup
+// holding none of the work. The source tree must come through as it was.
 func TestBundleRecipeCapturesUncommittedWork(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Fatal("git is required: a skipped gate reads as a passed archive drill")
+	const edited, added = "package main\n\n// in-flight edit\n", "package main\n\n// never committed\n"
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
+	for name, prepare := range map[string]func(t *testing.T, repo string, run func(...string)){
+		"edits": func(*testing.T, string, func(...string)) {},
+		"intent to add": func(_ *testing.T, _ string, run func(...string)) {
+			run("add", "-N", "wip.go")
+		},
+		"unfinished merge": func(t *testing.T, repo string, run func(...string)) {
+			run("add", "-A")
+			run("commit", "-qm", "ours")
+			run("checkout", "-qb", "theirs", "HEAD~1")
+			write(t, filepath.Join(repo, "main.go"), "package theirs\n")
+			run("commit", "-qam", "theirs")
+			run("checkout", "-q", "main")
+			if out, err := exec.CommandContext(t.Context(), "git", "-C", repo, "merge", "theirs").CombinedOutput(); err == nil {
+				t.Fatalf("the merge did not conflict: %s", out)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			repo, run := gitRepo(t, "package main\n")
+			main, wip := filepath.Join(repo, "main.go"), filepath.Join(repo, "wip.go")
+			write(t, main, edited)
+			write(t, wip, added)
+			prepare(t, repo, run)
+			want := map[string]string{}
+			for _, path := range []string{main, wip} {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want[filepath.Base(path)] = string(data)
+			}
+			before := runGitIn(t, repo, "status", "--porcelain")
+
+			bundle, restored := filepath.Join(dir, "repo.bundle"), filepath.Join(dir, "restored-repo")
+			recipe := bundleRecipeFor(t, repo, bundle, restored)
+			if out, err := exec.CommandContext(t.Context(), "sh", "-c", recipe).CombinedOutput(); err != nil {
+				t.Fatalf("the documented bundle recipe failed: %v\n%s%s", err, out, recipe)
+			}
+			if after := runGitIn(t, repo, "status", "--porcelain"); after != before {
+				t.Errorf("the capture changed the source tree from\n%sto\n%s", before, after)
+			}
+			if left := partialsBeside(t, bundle, ".*"); len(left) != 0 {
+				t.Errorf("the job left %v beside the bundle", left)
+			}
+			runGitIn(t, restored, "cherry-pick", "--no-commit", "gauntlet/wip")
+			for file, content := range want {
+				if data, err := os.ReadFile(filepath.Join(restored, file)); err != nil || string(data) != content {
+					t.Errorf("%s was restored as %q (%v), want %q", file, data, err, content)
+				}
+			}
+		})
+	}
+}
+
+// TestBundleRecipeLeavesTheStashAlone runs the block over a clean tree whose
+// owner has a stash. `git stash push` saves nothing there and still exits 0, so
+// a recipe that took `stash@{0}` for its own capture applied that stash to the
+// tree and dropped it.
+func TestBundleRecipeLeavesTheStashAlone(t *testing.T) {
 	dir := t.TempDir()
-	repo, _ := gitRepo(t, "package main\n")
-	if err := os.WriteFile(filepath.Join(repo, "main.go"),
-		[]byte("package main\n\n// in-flight edit\n"), 0o644); err != nil {
+	repo, run := gitRepo(t, "package main\n")
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\n// set aside\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "wip.go"),
-		[]byte("package main\n\n// never committed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	run("stash", "push", "-q")
+	run("update-ref", "refs/heads/gauntlet/wip", "HEAD")
+	stash := runGitIn(t, repo, "stash", "list")
+
 	bundle := filepath.Join(dir, "repo.bundle")
-	restored := filepath.Join(dir, "restored-repo")
-	recipe := bundleRecipeFor(t, repo, bundle, restored)
+	recipe := bundleRecipeFor(t, repo, bundle, filepath.Join(dir, "restored-repo"))
 	if out, err := exec.CommandContext(t.Context(), "sh", "-c", recipe).CombinedOutput(); err != nil {
-		t.Fatalf("the documented bundle recipe failed on a dirty tree: %v\n%s%s", err, out, recipe)
+		t.Fatalf("the documented bundle recipe failed: %v\n%s%s", err, out, recipe)
 	}
-	if heads := runGitIn(t, dir, "bundle", "list-heads", bundle); !strings.Contains(heads, "refs/heads/gauntlet/wip") {
-		t.Fatalf("the bundle does not hold refs/heads/gauntlet/wip:\n%s", heads)
+	if after := runGitIn(t, repo, "stash", "list"); after != stash {
+		t.Errorf("the stash went from %q to %q", stash, after)
 	}
-	if names := runGitIn(t, restored, "for-each-ref", "--format=%(refname)", "refs/heads/gauntlet/wip"); !strings.Contains(names, "refs/heads/gauntlet/wip") {
-		t.Fatalf("the restored repository has no local gauntlet/wip branch:\n%s", names)
+	if status := runGitIn(t, repo, "status", "--porcelain"); status != "" {
+		t.Errorf("the job changed a clean tree:\n%s", status)
 	}
-	wipTip := strings.TrimSpace(runGitIn(t, restored, "rev-parse", "refs/heads/gauntlet/wip"))
-	if !strings.Contains(runGitIn(t, restored, "cat-file", "-p", wipTip+":main.go"), "in-flight edit") {
-		t.Errorf("the parked wip commit does not carry the tracked edit")
-	}
-	untrackedParent := strings.TrimSpace(runGitIn(t, restored, "rev-parse", wipTip+"^3"))
-	if !strings.Contains(runGitIn(t, restored, "cat-file", "-p", untrackedParent+":wip.go"), "never committed") {
-		t.Errorf("the parked wip commit's untracked parent does not carry the new file")
-	}
-	if out := runGitIn(t, restored, "stash", "apply", "gauntlet/wip"); !strings.Contains(out, "wip.go") {
-		t.Errorf("applying the restored wip did not restore the working tree:\n%s", out)
-	}
-	if status := runGitIn(t, repo, "status", "--porcelain"); !strings.Contains(status, " M main.go") || !strings.Contains(status, "?? wip.go") {
-		t.Errorf("the capture changed the source working tree:\n%s", status)
+	if heads := runGitIn(t, dir, "bundle", "list-heads", bundle); strings.Contains(heads, "refs/heads/gauntlet/wip") {
+		t.Errorf("a clean tree's bundle carries a stale capture:\n%s", heads)
 	}
 }
 

@@ -338,12 +338,9 @@ jobs:
           elapsed=$(( $(date +%s) - started ))
           echo "scripts yamllint: wall ${elapsed}s started ${started}"
           exit "$rc"
-      # A `run:` body is shell too, and four of the five in this repository
-      # decide what a tagged release publishes: the release notes, the tag
-      # guard, the smoke test, and the publish step. yamllint reads the YAML
-      # around a body and nothing read the shell inside it, so the same
-      # shellcheck that covers shots.sh covers each of them, through the
-      # Makefile that `make check-scripts` runs the same way.
+      # A `run:` body is shell too, and those in release.yml decide what a tag
+      # publishes. yamllint reads the YAML around a body, not the shell in it,
+      # so the shellcheck that covers shots.sh covers each of them.
       - run: |
           started=$(date +%s)
           rc=0; make check-workflow-shell || rc=$?

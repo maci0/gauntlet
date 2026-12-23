@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ func TestWriterKeepsThenDiscards(t *testing.T) {
 
 // Concurrent Write with Bytes/String reads is the interleaving exec's
 // copying goroutine allows; before the mutex this raced on the buffer.
-// The cap is crossed under the same concurrency, so a direct Hit read
+// The cap is crossed under the same concurrency, so a direct hit read
 // (the pre-Capped spelling) would race the Write that sets it: every
 // read here goes through Capped/String/Bytes, which take mu.
 func TestWriterConcurrentWriteAndRead(t *testing.T) {
@@ -54,14 +55,14 @@ func TestWriterConcurrentWriteAndRead(t *testing.T) {
 	}
 	wg.Wait()
 	if w.Capped() {
-		t.Fatal("Hit set under the limit")
+		t.Fatal("capped under the limit")
 	}
 	if got := len(w.Bytes()); got != 4*500*len("hello\n") {
 		t.Fatalf("len = %d, want %d", got, 4*500*len("hello\n"))
 	}
 
-	// Over the cap concurrently: writers keep setting Hit while readers
-	// poll Capped. Under -race a direct Hit read here would report the
+	// Over the cap concurrently: writers keep setting hit while readers
+	// poll Capped. Under -race a direct hit read here would report the
 	// race the Capped spelling exists to avoid.
 	w = &Writer{Limit: 16}
 	for range 4 {
@@ -227,6 +228,28 @@ func TestRedactSecrets(t *testing.T) {
 		// line is returned with its credential standing.
 		{"TO\u212aEN=abcdefgh12345678", "TO\u212aEN=" + Redacted},
 		{"PA\u017fSWORD=abcdefgh12345678", "PA\u017fSWORD=" + Redacted},
+		// A value of secretValueMin bytes goes, a shorter one stays.
+		{"API_KEY=12345678", "API_KEY=" + Redacted},
+		{"API_KEY=1234567", "API_KEY=1234567"},
+		{"myagent --api-key 12345678", "myagent --api-key " + Redacted},
+		{"myagent --api-key 1234567", "myagent --api-key 1234567"},
+		{"Authorization: Bearer 12345678", "Authorization: Bearer " + Redacted},
+		{"Authorization: Bearer 1234567", "Authorization: Bearer 1234567"},
+		{"API_KEY='abcd1234efgh'", "API_KEY='abcd1234efgh'"},
+		// Every fixed prefix, at the shortest length its issuer uses.
+		{"sk-a1b2c3d4e5f6g7h8", Redacted},
+		{"ghp_0123456789abcdef", Redacted},
+		{"gho_0123456789abcdef", Redacted},
+		{"ghu_0123456789abcdef", Redacted},
+		{"ghs_0123456789abcdef", Redacted},
+		{"ghr_0123456789abcdef", Redacted},
+		{"github_pat_0123456789abcdefghij", Redacted},
+		{"glpat-a1b2c3d4e5f6g7h8", Redacted},
+		{"xoxb-a1b2c3d4e5f6g7h8", Redacted},
+		{"xoxp-a1b2c3d4e5f6g7h8", Redacted},
+		{"AKIA0123456789ABCDEF", Redacted},
+		{"AKIA0123456789ABCDEFG", "AKIA0123456789ABCDEFG"},
+		{"xsk-a1b2c3d4e5f6g7h8", "xsk-a1b2c3d4e5f6g7h8"},
 	}
 	for _, c := range cases {
 		if got := RedactSecrets(c.in); got != c.want {
@@ -238,19 +261,51 @@ func TestRedactSecrets(t *testing.T) {
 	}
 }
 
-// TestRedactSecretsFastPathMatchesScalarReference pins the hints-gated
-// dispatch to running every pass unconditionally: a prefilter miss that
-// skips a pass the regexes would match leaks the credential, so both
-// forms must agree byte-for-byte, including near-boundary and joined
-// cases an earlier pass rewrite can create for a later pass.
-func TestRedactSecretsFastPathMatchesScalarReference(t *testing.T) {
-	refRedact := func(s string) string {
-		s = userinfoRe.ReplaceAllString(s, "$1")
-		s = replaceSubmatch(s, secretFlagRe)
-		s = replaceAssign(s)
-		s = replaceSubmatch(s, secretAuthRe)
-		return secretPrefixRe.ReplaceAllString(s, Redacted)
+// A line reaches a pass only when the scan finds a name on it, so every name a
+// pattern lists is tried alone: one the scan does not know is a leak.
+func TestRedactSecretsKnowsEveryName(t *testing.T) {
+	for _, name := range []string{"API_KEY", "APIKEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS"} {
+		for _, name := range []string{name, strings.ToLower(name), "MY_" + name + "_2"} {
+			for _, sep := range []string{"=", ": ", "\": \""} {
+				if got, want := RedactSecrets(name+sep+"A1b2C3d4"), name+sep+Redacted; got != want {
+					t.Errorf("RedactSecrets(%q) = %q, want %q", name+sep+"A1b2C3d4", got, want)
+				}
+			}
+		}
 	}
+	for _, flag := range []string{
+		"api-key", "api_key", "apikey", "auth-token", "auth_token", "authtoken", "access-token", "bearer-token",
+		"bot-token", "auth", "credential", "credentials", "password", "passwd", "secret", "token",
+	} {
+		for _, flag := range []string{"-" + flag, "--" + flag, "--" + strings.ToUpper(flag)} {
+			if got, want := RedactSecrets("run "+flag+" A1b2C3d4 -p x"), "run "+flag+" "+Redacted+" -p x"; got != want {
+				t.Errorf("RedactSecrets(%q) = %q, want %q", "run "+flag+" A1b2C3d4 -p x", got, want)
+			}
+		}
+	}
+	for _, scheme := range []string{"http", "https", "ssh", "git", "ftp", "ftps", "HTTPS"} {
+		if got, want := RedactSecrets(scheme+"://u:p@h/x"), scheme+"://h/x"; got != want {
+			t.Errorf("RedactSecrets keeps the userinfo of a %s URL: %q", scheme, got)
+		}
+	}
+}
+
+// secretPrefixRe is tokenForms as a pattern.
+var secretPrefixRe = regexp.MustCompile(
+	`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}` +
+		`|glpat-[A-Za-z0-9_-]{16,}|xox[bp]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16})\b`)
+
+// redactByPattern runs every pattern on every line: what RedactSecrets has to
+// answer whichever passes it skips.
+func redactByPattern(s string) string {
+	s = userinfoRe().ReplaceAllString(s, "$1")
+	s = replaceValue(s, secretFlagRe())
+	s = replaceValue(s, secretAssignRe())
+	s = replaceValue(s, secretAuthRe())
+	return secretPrefixRe.ReplaceAllString(s, Redacted)
+}
+
+func TestRedactSecretsMatchesThePatterns(t *testing.T) {
 	for _, in := range []string{
 		"toke=12345678",
 		"token=x password=y",
@@ -283,8 +338,8 @@ func TestRedactSecretsFastPathMatchesScalarReference(t *testing.T) {
 		"TO\u212aEN=abcd1234efgh https://u:p@h/x",
 		"https://alice:hunter2secret@example.com/repo.git héllo",
 	} {
-		if got, want := RedactSecrets(in), refRedact(in); got != want {
-			t.Errorf("RedactSecrets(%q)=%q, scalar reference %q", in, got, want)
+		if got, want := RedactSecrets(in), redactByPattern(in); got != want {
+			t.Errorf("RedactSecrets(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -518,6 +573,23 @@ func TestEnvInNamesTheChildDirectory(t *testing.T) {
 	}
 	if !slices.Equal(kept, []string{stale}) {
 		t.Fatalf("EnvIn(\"\") PWD entries = %q, want the inherited %s", kept, stale)
+	}
+}
+
+// Git exports these to a hook, and an agent sent to a worktree with them still
+// set edits the index and commits to the branch of the operator's checkout.
+func TestEnvInNamesNoRepository(t *testing.T) {
+	t.Setenv("GIT_DIR", "/elsewhere/.git")
+	t.Setenv("GIT_INDEX_FILE", "/elsewhere/.git/index")
+	t.Setenv("GIT_AUTHOR_NAME", "someone")
+	env := EnvIn(t.TempDir())
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_DIR=") || strings.HasPrefix(kv, "GIT_INDEX_FILE=") {
+			t.Errorf("EnvIn passes %s on", kv)
+		}
+	}
+	if !slices.Contains(env, "GIT_AUTHOR_NAME=someone") {
+		t.Error("EnvIn dropped the author's name")
 	}
 }
 

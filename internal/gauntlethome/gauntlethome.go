@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,141 +24,48 @@ import (
 	"github.com/maci0/gauntlet/internal/safefile"
 )
 
-// Dir returns the state root and whether that root is usable.
+// Dir returns the absolute state root and whether that root is usable.
 //
-// Precedence: GAUNTLET_HOME when set to anything non-empty, else the XDG state
-// directory: $XDG_STATE_HOME/gauntlet when that variable is absolute (the spec
-// says to ignore a relative one), else $HOME/.local/state/gauntlet. A tree
-// still at $HOME/.gauntlet, where the root lived before, is the root for as
-// long as the new one is not there, so a move Migrate could not make leaves
-// the history in use rather than hidden.
-// A GAUNTLET_HOME that is not already absolute is resolved against the
-// working directory once, here, so every later read of the root agrees no
-// matter where in the process it happens.
+// GAUNTLET_HOME names it when set to anything but whitespace. Otherwise it is
+// $XDG_STATE_HOME/gauntlet, or $HOME/.local/state/gauntlet when that variable
+// is not absolute (the XDG spec says to ignore a relative one). A tree still at
+// $HOME/.gauntlet, where the root lived before, is the root for as long as the
+// new one is not there, so a move Migrate could not make leaves the history in
+// use rather than hidden.
 //
-// The boolean is false whenever the source it took yields no usable root, with
-// no fallback to the other one: a GAUNTLET_HOME naming something that is not a
-// directory is refused rather than quietly answered from $HOME, because a
-// mistyped variable should not look like a working setup. Only an unset or
-// whitespace-only GAUNTLET_HOME falls through to HOME, and there the false
-// answer means HOME itself yielded nothing. A root that does not exist yet is
-// still a usable root: the journal creates it on first write. A root that
-// exists but cannot be stat-ed, behind a permission this process does not hold
-// or a symlink loop, is not: it is neither absent nor a directory, and a
-// definitions file read from there would let the reviewed tree define its own
-// agents, which is what the boolean exists to refuse. Dir then degrades to
-// ".gauntlet" beside the working directory, acceptable for the journal (nothing
-// it writes is load-bearing) and refused for anything carrying executable argv.
-//
-// The answer is memoized on its three environment inputs (GAUNTLET_HOME,
-// XDG_STATE_HOME, HOME) plus the working directory, which a relative
-// GAUNTLET_HOME resolves against. Dir is taken for every state read: the
-// journal resolves the root per index commit, per quarantine move, and per
-// lock path, and the resolution is a stat (GAUNTLET_HOME), two Lstats
-// (legacy-root probe), an env expansion, and an absolute-path clean. Memoizing
-// on the inputs keeps a run's common case to three Getenv calls and compares —
-// no stat, no expansion, no allocation — while any input change re-resolves
-// exactly as before. Two inputs a key cannot see are handled explicitly:
-// a GAUNTLET_HOME naming another variable ($BASE/root) resolves through that
-// variable, so the memo is bypassed whenever GAUNTLET_HOME names one — an
-// env-only key would answer a changed $BASE with the old root — and the
-// filesystem itself (a legacy tree appearing, or the root being removed,
-// mid-process) is the one the process creates at startup: Migrate runs
-// before any first read in main, and clears the memo when it moves the tree,
-// so the next read re-resolves. A root created by another process after this
-// one's first Dir read is not picked up until restart, whereas the journal's
-// next write creates the chain under the already-resolved root either way, so
-// no write lands somewhere else.
-var dirMemo struct {
-	mu       sync.Mutex
-	warm     bool
-	gauntlet string
-	xdg      string
-	home     string
-	cwd      string
-	result   string
-	ok       bool
-}
-
-// Dir resolves the state root. See the dirMemo comment below for the precedence, refusal, and memoization rules. (The memo comment sits above the var it describes.)
+// The two sources never stand in for each other: a GAUNTLET_HOME naming
+// something that is not a directory is refused rather than answered from $HOME,
+// because a mistyped variable should not look like a working setup. A root that
+// does not exist yet is usable, since the journal creates it on first write.
+// One that cannot be stat-ed (a permission, a symlink loop) is not, because an
+// agents.json read from there would let the reviewed tree define its own
+// agents. An unusable root is ".gauntlet" beside the working directory:
+// acceptable for the journal, refused for anything carrying executable argv.
 func Dir() (string, bool) {
-	gauntletHome := os.Getenv("GAUNTLET_HOME")
-	if strings.Contains(gauntletHome, "$") {
-		return resolveDir()
-	}
-	xdg := os.Getenv("XDG_STATE_HOME")
-	home, _ := os.UserHomeDir()
-	// Getwd is a syscall on every memoized read, and it only feeds the key
-	// when a relative GAUNTLET_HOME resolves against it: an absolute one,
-	// a ~ one (expanded from HOME), and no GAUNTLET_HOME at all (XDG/HOME)
-	// resolve cwd-independently, so "" stands in for the key there and a
-	// chdir between such reads still hits. A key stored under "" never
-	// matches a needed cwd, and vice versa, so the miss re-resolves.
-	cwd := ""
-	if t := strings.TrimSpace(gauntletHome); t != "" && !filepath.IsAbs(t) && !strings.HasPrefix(t, "~") {
-		// A failed Getwd leaves cwd empty, which strings share with the
-		// cwd-independent resolutions: a memo stored under "" would then
-		// answer a later relative-GAUNTLET_HOME read from a different
-		// (unknown) directory as that earlier one. Skip the memo read and
-		// the store on that failure; resolveDir still resolves the value
-		// against whatever Getwd does inside filepath.Abs.
-		if c, err := os.Getwd(); err == nil {
-			cwd = c
-		} else {
-			return resolveDir()
-		}
-	}
-	dirMemo.mu.Lock()
-	if dirMemo.warm && gauntletHome == dirMemo.gauntlet && xdg == dirMemo.xdg &&
-		home == dirMemo.home && cwd == dirMemo.cwd {
-		result, ok := dirMemo.result, dirMemo.ok
-		dirMemo.mu.Unlock()
-		return result, ok
-	}
-	dirMemo.mu.Unlock()
-	result, ok := resolveDir()
-	dirMemo.mu.Lock()
-	dirMemo.warm = true
-	dirMemo.gauntlet, dirMemo.xdg, dirMemo.home, dirMemo.cwd = gauntletHome, xdg, home, cwd
-	dirMemo.result, dirMemo.ok = result, ok
-	dirMemo.mu.Unlock()
-	return result, ok
-}
-
-func resolveDir() (string, bool) {
+	const unusable = ".gauntlet"
 	if h := strings.TrimSpace(os.Getenv("GAUNTLET_HOME")); h != "" {
-		if exp, err := ExpandPath(h); err == nil && strings.TrimSpace(exp) != "" {
-			// A bare "~" is a value ExpandPath deliberately leaves alone,
-			// because for a flag that names a file it might be a directory
-			// actually called "~". For the state root it cannot be: the
-			// absolute() below would turn it into a literal directory named
-			// "~" beside the working directory, and a run journals, takes
-			// locks and drops handoff files there while `gauntlet doctor`
-			// reports a working setup. The one spelling that means HOME is
-			// GAUNTLET_HOME=~/..., which ExpandPath resolves; "~user" names
-			// another account's home and is refused with it rather than
-			// becoming a directory called that.
-			if strings.HasPrefix(exp, "~") {
-				return ".gauntlet", false
-			}
-			switch fi, err := os.Stat(exp); {
-			case err != nil && !os.IsNotExist(err):
-				return ".gauntlet", false
-			case err == nil && !fi.IsDir():
-				return ".gauntlet", false
-			}
-			return absolute(exp), true
+		// ExpandPath leaves "~" and "~user" alone, since a flag may name a file
+		// called that. As the root either would become a directory of that name
+		// in the reviewed tree, journaled into while doctor reports it working.
+		exp, err := ExpandPath(h)
+		if err != nil || strings.TrimSpace(exp) == "" || strings.HasPrefix(exp, "~") {
+			return unusable, false
 		}
-		return ".gauntlet", false
+		fi, err := os.Stat(exp)
+		if err != nil && !os.IsNotExist(err) || err == nil && !fi.IsDir() {
+			return unusable, false
+		}
+		return absolute(exp), true
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ".gauntlet", false
+		return unusable, false
 	}
 	root := xdgRoot(home)
-	if fi, err := os.Lstat(filepath.Join(home, legacyDir)); err == nil && fi.IsDir() {
+	legacy := filepath.Join(home, legacyDir)
+	if fi, err := os.Lstat(legacy); err == nil && fi.IsDir() {
 		if _, err := os.Lstat(root); err != nil {
-			return filepath.Join(home, legacyDir), true
+			return legacy, true
 		}
 	}
 	return root, true
@@ -180,30 +88,7 @@ func StateDir() string {
 	return filepath.Join(root, "state")
 }
 
-// MkdirAllPrivate is os.MkdirAll at 0700 that refuses to create through a
-// symlink.
-//
-// os.MkdirAll follows a link at any component, and the state root can sit
-// inside the reviewed tree: Dir degrades to ".gauntlet" beside the working
-// directory when GAUNTLET_HOME names nothing usable and there is no usable
-// HOME. A repository that ships .gauntlet/runs or .gauntlet/pruned as a
-// symlink therefore decides where the journal's quarantine rename moves files
-// to, and the 0700 below applies only to components this call creates, so a
-// planted directory also keeps whatever mode it was given. Every existing
-// component must be a real directory, checked on the directory the walk
-// already holds open (see walkChain), so a component swapped for a symlink
-// after the check is not created through either.
-func MkdirAllPrivate(dir string) error {
-	return mkdirAllPrivateOnly(dir)
-}
-
-// mkdirAllPrivateOnly is the unexported form of MkdirAllPrivate.
-func mkdirAllPrivateOnly(dir string) error {
-	_, err := mkdirAllPrivate(dir)
-	return err
-}
-
-// CheckChain reports why mkdirAllPrivateOnly could not create dir, without
+// CheckChain reports why MkdirAllPrivateDurable could not create dir, without
 // creating any part of it.
 //
 // The state root being writable says nothing about the chain below it, and
@@ -223,179 +108,111 @@ func CheckChain(dir string) error {
 	return err
 }
 
-// walkChain walks dir's components from the filesystem root down, holding
-// each directory open before moving to the next. The held os.Root anchors
-// the walk: the next component is statted, created, and opened relative to
-// the directory already verified, never by its full path, so a concurrent
-// rename of a verified component cannot redirect the creation below it —
-// the path-based Lstat-then-Mkdir this replaces could be slipped between
-// the check and the create. A component that is not a real directory — a
-// symlink included, since Root.Lstat does not follow one — refuses the
-// walk. With create false the first missing component ends the walk;
-// with create true missing components are made at 0700 under the held
-// parent and reported outermost first.
+// walkChain walks dir from the filesystem root down, making what is missing at
+// 0700 when create is set and reporting it outermost first; otherwise the first
+// missing component ends the walk.
+//
+// Every component must be a real directory. os.MkdirAll follows a symlink, and
+// the root can sit inside the reviewed tree (see Dir), so a repository shipping
+// .gauntlet/runs as a link would decide where journals go. Each component is
+// checked, made, and opened relative to its parent, which is held open, so
+// swapping a checked one for a link redirects nothing. Below a directory that
+// can be searched but not read (a 0711 /home) there is nothing to hold, and the
+// rest of the walk goes by path.
 func walkChain(dir string, create bool) (made []string, err error) {
-	abs := absolute(filepath.Clean(dir))
-	vol := filepath.VolumeName(abs)
-	if vol != "" {
-		return nil, fmt.Errorf("%s is not a real directory", abs)
+	abs := absolute(dir)
+	if !filepath.IsAbs(abs) {
+		return nil, fmt.Errorf("%s: the working directory is unknown", abs)
 	}
-	rel, rerr := filepath.Rel(string(filepath.Separator), abs)
-	if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("%s is not a real directory", abs)
+	const sep = string(filepath.Separator)
+	prefix := sep
+	parent, err := os.OpenRoot(sep)
+	if err != nil && !errors.Is(err, fs.ErrPermission) {
+		return nil, err
 	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	root, err := os.OpenRoot(string(filepath.Separator))
-	if err != nil {
-		return walkChainByPath(abs, create)
-	}
-	// The loop below closes each superseded root itself and defers only
-	// the final one, so an explicit close per descent, not a defer per
-	// iteration, keeps one handle held however deep the chain runs.
-	defer func() { root.Close() }()
-	prefix := string(filepath.Separator)
-	for _, name := range parts {
-		if name == "" || name == "." {
+	defer func() {
+		if parent != nil {
+			parent.Close()
+		}
+	}()
+	for name := range strings.SplitSeq(abs, sep) {
+		if name == "" {
 			continue
 		}
-		prefix = filepath.Join(prefix, name)
-		fi, serr := root.Lstat(name)
-		switch {
-		case serr != nil && !errors.Is(serr, fs.ErrNotExist):
-			return made, fmt.Errorf("%s: %w", prefix, serr)
-		case serr == nil && !fi.IsDir():
-			return made, fmt.Errorf("%s is not a real directory", prefix)
-		case serr != nil:
-			// Missing under the held parent: checked callers stop
-			// here, creating callers make it under the same parent.
+		path := filepath.Join(prefix, name)
+		at, lstat, mkdir := path, os.Lstat, os.Mkdir
+		if parent != nil {
+			at, lstat, mkdir = name, parent.Lstat, parent.Mkdir
+		}
+		fi, err := lstat(at)
+		if errors.Is(err, fs.ErrNotExist) {
 			if !create {
 				return made, nil
 			}
-			if merr := root.Mkdir(name, 0o700); merr != nil {
-				if !errors.Is(merr, fs.ErrExist) {
-					return made, fmt.Errorf("%s: %w", prefix, merr)
-				}
-				// A concurrent creator won the mkdir: the name is
-				// re-statted below like any existing component,
-				// and creation by another gauntlet process is
-				// this call's parent chain, not an attack.
-				fi, serr = root.Lstat(name)
-				if serr != nil {
-					return made, fmt.Errorf("%s: %w", prefix, serr)
-				}
-				if !fi.IsDir() {
-					return made, fmt.Errorf("%s is not a real directory", prefix)
-				}
-			} else {
-				// Mkdir succeeding under the held parent proves the
-				// new component is a directory this call made: no
-				// second stat can say more, and the common case
-				// (a fresh state tree, or Open's per-run shard)
-				// pays one syscall per created component, not two.
-				made = append(made, prefix)
+			if err = mkdir(at, 0o700); err == nil {
+				made = append(made, path)
+			}
+			// A concurrent run may have made it first.
+			if err == nil || errors.Is(err, fs.ErrExist) {
+				fi, err = lstat(at)
 			}
 		}
-		next, oerr := root.OpenRoot(name)
-		if oerr != nil {
-			return made, fmt.Errorf("%s: %w", prefix, oerr)
+		if err != nil {
+			return made, fmt.Errorf("%s: %w", path, err)
 		}
-		root.Close()
-		root = next
-	}
-	return made, nil
-}
-
-// walkChainByPath is walkChain for a platform whose os.Root cannot be
-// opened at the filesystem root. It keeps the lstat-before-mkdir refusal
-// and gives up the held-directory anchor, so the check-then-create window
-// it leaves is the documented cost of a platform with no fd-relative
-// walk; Linux and macOS, the only platforms this tool runs on, take the
-// anchored walk.
-func walkChainByPath(abs string, create bool) ([]string, error) {
-	var made []string
-	for _, p := range chainComponents(abs) {
-		fi, err := os.Lstat(p)
-		switch {
-		case err == nil:
-			if !fi.IsDir() {
-				return made, fmt.Errorf("%s is not a real directory", p)
-			}
+		if !fi.IsDir() {
+			return made, fmt.Errorf("%s is not a real directory", path)
+		}
+		prefix = path
+		if parent == nil {
 			continue
-		case !errors.Is(err, fs.ErrNotExist):
-			return made, err
 		}
-		if !create {
-			return made, nil
+		next, err := parent.OpenRoot(name)
+		if err != nil && !errors.Is(err, fs.ErrPermission) {
+			return made, fmt.Errorf("%s: %w", path, err)
 		}
-		if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return made, err
-		}
-		made = append(made, p)
+		parent.Close()
+		parent = next
 	}
 	return made, nil
 }
 
-// chainComponents is the components of dir from the filesystem root down to
-// dir itself, which is the order both the creation and the check walk them
-// in: a component is checked before anything below it is made.
-func chainComponents(dir string) []string {
-	dir = filepath.Clean(dir)
-	var stack []string
-	for p := dir; ; p = filepath.Dir(p) {
-		stack = append(stack, p)
-		if parent := filepath.Dir(p); parent == p {
-			break
-		}
-	}
-	slices.Reverse(stack)
-	return stack
-}
-
-// mkdirAllPrivate creates dir's chain, reporting the components it made
-// outermost first, which is what MkdirAllPrivateDurable syncs.
-func mkdirAllPrivate(dir string) ([]string, error) {
-	return walkChain(dir, true)
-}
-
-// MkdirAllPrivateDurable is mkdirAllPrivateOnly plus a sync of every directory this
-// call created.
+// MkdirAllPrivateDurable is os.MkdirAll at 0700 that refuses to create through
+// a symlink and syncs what it made.
 //
-// A synced file is only half of a durable write: the entries naming it live in
-// the parent directory, and a power cut between the two loses what the caller
-// was told is on disk. mkdirAllPrivateOnly returns having created the components
-// without recording any of them, so a caller that syncs the leaf alone has
-// synced a directory its parent does not yet name: runs/<shard>/ holds a
-// journal whose ancestors a reboot may not know about. The components are
-// synced outermost last, so the chain is recorded from the top down and a cut
-// leaves directories a later run recreates rather than an entry nothing can
-// reach.
-//
-// The sync failures join rather than stopping at the first, so one unwritable
-// component reports instead of the next taking over as the error. A component
-// that already existed is not synced: recording it says nothing about this
-// write, and a state root holding a year of runs would pay a syscall per
-// existing directory on every append.
+// A synced file is half of a durable write: a power cut can still lose the
+// entries that lead to it, so each new directory is synced along with the
+// directory that names it. A chain already on disk costs no sync. Failures are
+// joined, so every directory that could not be recorded is named.
 func MkdirAllPrivateDurable(dir string) error {
-	made, err := mkdirAllPrivate(dir)
+	made, err := walkChain(dir, true)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	for _, p := range made {
-		if err := SyncDir(p); err != nil {
+	for _, p := range unrecorded(made) {
+		err := safefile.SyncDir(p)
+		// A directory this call did not make may allow creating in it but not
+		// opening it, and then there is no way to sync it.
+		if err != nil && (slices.Contains(made, p) || !errors.Is(err, fs.ErrPermission)) {
 			errs = append(errs, fmt.Errorf("%s: cannot record the directory: %w", p, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// absolute resolves p against the working directory. If the working directory
-// cannot be determined, p passes through unchanged rather than failing a path
-// that may well be fine: filepath.Abs only fails when Getwd fails, and the
-// callers that treat the result as a state root (resolveDir, walkChain) then
-// re-resolve per call rather than memoizing under an empty cwd (Dir above),
-// so a deleted cwd misresolves for that call alone instead of pinning a
-// wrong root for the process.
+// unrecorded lists the directories to sync, outermost first, once made has been
+// created: the parent holding each new entry, and each new directory.
+func unrecorded(made []string) []string {
+	var dirs []string
+	for _, p := range made {
+		dirs = append(dirs, filepath.Dir(p), p)
+	}
+	return slices.Compact(dirs)
+}
+
+// absolute resolves p against the working directory, or returns it as given
+// when that is unknown.
 func absolute(p string) string {
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -418,18 +235,10 @@ func absolute(p string) string {
 // class of miss: the path would otherwise be taken relative to cwd.
 func ExpandPath(p string) (string, error) {
 	var missing []string
-	// seen stays nil until the first miss: most expansions name no missing
-	// variable (many name none at all), and an empty map per call is one
-	// allocation on a path gauntlethome.Dir takes for every state read.
-	var seen map[string]bool
 	expanded := os.Expand(p, func(key string) string {
 		v, ok := os.LookupEnv(key)
 		if !ok || v == "" {
-			if seen == nil {
-				seen = map[string]bool{}
-			}
-			if !seen[key] {
-				seen[key] = true
+			if !slices.Contains(missing, key) {
 				missing = append(missing, key)
 			}
 			return ""
@@ -452,12 +261,6 @@ func ExpandPath(p string) (string, error) {
 	}
 	return filepath.Join(home, after), nil
 }
-
-// SyncDir flushes a directory entry change to stable storage; it is
-// safefile.SyncDir, kept here so state-tree callers name the home package
-// they already resolve through. Other packages sync via safefile directly,
-// so gitx (which excludes its own artifacts) needs no edge to this package.
-func SyncDir(dir string) error { return safefile.SyncDir(dir) }
 
 // StaleTempAge is how old a leftover temp file beside a rename-based write
 // must be before the next write removes it. The window that creates one
@@ -515,7 +318,7 @@ func WriteStreamAtomic(dir, prefix, path string, perm os.FileMode, write func(io
 	if err := os.Rename(name, path); err != nil {
 		return err
 	}
-	return SyncDir(dir)
+	return safefile.SyncDir(dir)
 }
 
 // NewTempFile creates a temp file in dir whose name starts with prefix, after
@@ -543,16 +346,10 @@ func NewTempFile(dir, prefix string, now func() time.Time) (*os.File, error) {
 }
 
 // sweepMinInterval bounds how often NewTempFile rescans a directory for one
-// prefix. Entries per distinct dir+prefix are few in production (the state
-// root and a handful of prefixes).
+// prefix.
 const sweepMinInterval = time.Minute
 
-// sweepSeenMax bounds sweepSeen.last: dir+prefix pairs are few in
-// production, but a caller handing distinct dirs per write would grow the
-// throttle map without bound for the life of the process. Past the cap the
-// oldest marker is dropped; losing it only re-arms that pair's throttle.
-const sweepSeenMax = 64
-
+// sweepSeen holds the last sweep of each directory and prefix.
 var sweepSeen = struct {
 	sync.Mutex
 	last map[string]time.Time
@@ -570,16 +367,10 @@ func sweepDue(dir, prefix string, now time.Time) bool {
 	if t, ok := sweepSeen.last[key]; ok && now.Sub(t) < sweepMinInterval {
 		return false
 	}
-	if _, ok := sweepSeen.last[key]; !ok && len(sweepSeen.last) >= sweepSeenMax {
-		var oldest string
-		var oldestT time.Time
-		for k, t := range sweepSeen.last {
-			if oldest == "" || t.Before(oldestT) {
-				oldest, oldestT = k, t
-			}
-		}
-		delete(sweepSeen.last, oldest)
-	}
+	// A marker past the interval says what no marker says. Dropping those keeps
+	// a long-lived process, whose checkpoint prefixes each name a run, from
+	// holding one per run.
+	maps.DeleteFunc(sweepSeen.last, func(_ string, t time.Time) bool { return now.Sub(t) >= sweepMinInterval })
 	sweepSeen.last[key] = now
 	return true
 }
@@ -694,14 +485,6 @@ func Migrate() string {
 	if strings.TrimSpace(os.Getenv("GAUNTLET_HOME")) != "" {
 		return ""
 	}
-	// The move below changes what Dir answers (its legacy probe keys on the
-	// filesystem, which the memo cannot see), so a memo warmed before the
-	// move is dropped here: the next Dir re-resolves from the moved tree.
-	defer func() {
-		dirMemo.mu.Lock()
-		dirMemo.warm = false
-		dirMemo.mu.Unlock()
-	}()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
@@ -714,7 +497,7 @@ func Migrate() string {
 		err = os.Rename(from, to)
 	}
 	if err == nil {
-		err = errors.Join(SyncDir(filepath.Dir(to)), SyncDir(home))
+		err = errors.Join(safefile.SyncDir(filepath.Dir(to)), safefile.SyncDir(home))
 		if err == nil {
 			return fmt.Sprintf("the state tree moved from %s to %s, its XDG location; "+
 				"set GAUNTLET_HOME to keep it somewhere else", from, to)

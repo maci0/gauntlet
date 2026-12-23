@@ -6,7 +6,9 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"os"
@@ -186,10 +188,8 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 		}
 	}
 
-	// The two queries are independent reads of the same tree: running them
-	// together cuts sample latency in half, and they only hold r.mu because
-	// the cached result they fill is shared. extraSafeConfig and gitPath
-	// serialize themselves.
+	// Two independent reads of one tree, so they run together. git diff covers
+	// all of it from any directory; ls-files has to be told to.
 	var diff, untracked []byte
 	var diffErr, lsErr error
 	var wg sync.WaitGroup
@@ -197,7 +197,7 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 		diff, diffErr = r.run(ctx, gitQuick, "diff", "--shortstat", base, "--")
 	})
 	wg.Go(func() {
-		untracked, lsErr = r.run(ctx, gitQuick, "ls-files", "--others", "--exclude-standard", "-z")
+		untracked, lsErr = r.run(ctx, gitQuick, "ls-files", "--others", "--exclude-standard", "-z", "--", ":/")
 	})
 	wg.Wait()
 	if diffErr != nil || lsErr != nil {
@@ -242,14 +242,9 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 		}
 	}
 	for _, e := range live {
-		n, ok := r.countLinesMeasuredWithInfo(e.path, e.fi)
+		n, ok := r.countLines(e.path, e.fi)
 		if !ok {
-			// A file git listed but this sample could not read (a symlink
-			// it refuses to follow, a permission error, a race past
-			// ls-files) measured nothing: counting it as zero would pass
-			// a tree that grew, and caching that zero would pin the
-			// pass. Report the sample unavailable, as a failed git call
-			// does, and leave the last good cache untouched.
+			// Counting an unread file as zero would pass a tree that grew.
 			return Stats{}, false
 		}
 		st.Ins = addLinesSaturating(st.Ins, n)
@@ -279,85 +274,45 @@ func (r *Repo) Invalidate() {
 	r.mu.Unlock()
 }
 
-// countLinesCached counts the newlines in a regular file through the repo's
-// sample cache: an unchanged file (same size and mtime) returns its
-// remembered count instead of being read again. Sample calls this for every
-// untracked file every sample, so the cache is what keeps repeated sampling
-// at stat cost. A file that cannot be opened counts 0 here; Sample does not
-// use this form, because a zero it cannot tell from a measured empty file
-// would pass as one. The discarded verdict is the point of the split: a
-// caller that must tell unmeasured from empty uses countLinesMeasured and
-// refuses, rather than summing this zero as a measured one.
-func (r *Repo) countLinesCached(path string) int {
-	// Sample holds r.mu; this form is also reached without it (tests, and
-	// any future caller), so take the same lock rather than racing the map.
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	n, _ := r.countLinesMeasuredWithInfo(path, nil)
-	return n
-}
-
-// countLinesMeasuredWithInfo is countLinesCached with the verdict Sample owes
-// its caller: a file that vanished between ls-files and the open is decided
-// absent (0, true, cache dropped), while a file still present but unreadable
-// — a symlink OpenRead refuses to follow, a permission error — is not
-// measured at all (0, false). When li is non-nil (from ownArtifactChecker's
-// Lstat), the initial Lstat is skipped.
-func (r *Repo) countLinesMeasuredWithInfo(path string, li os.FileInfo) (int, bool) {
-	// Answer from the cache off an Lstat, before opening. A cached file is one
-	// the previous sample already read, so this is the whole cost of it: the
-	// open is not skipped for a hit, and a no-follow open of an unchanged tree
-	// spends three times the syscalls to learn what one stat says. A symlink
-	// carries the link's own size and mtime, which never match a cached regular
-	// file, so it falls through to the open that refuses it.
+// countLines counts an untracked file the way git will once it is tracked. An
+// unchanged file, by size and mtime, answers from the cache without being
+// opened: Sample asks about every untracked file each time. ok is false for a
+// file that is there but cannot be read; one that vanished since it was listed
+// counts 0. li is its Lstat when the caller has one. r.mu is held.
+func (r *Repo) countLines(path string, li os.FileInfo) (n int, ok bool) {
+	var err error
 	if li == nil {
-		var err error
 		li, err = os.Lstat(path)
-		if err != nil && os.IsNotExist(err) {
-			delete(r.lineCounts, path)
-			return 0, true // vanished between ls-files and here: absent, not unmeasured
-		}
 	}
-	if li != nil {
+	var f *os.File
+	if err == nil {
+		if li.Mode()&fs.ModeSymlink != 0 {
+			return 1, true // what git stores is the target, on one line
+		}
 		if e, ok := r.lineCounts[path]; ok && li.Mode().IsRegular() &&
 			e.size == li.Size() && e.modTime.Equal(li.ModTime()) {
 			return e.lines, true
 		}
+		f, li, err = safefile.OpenRead(path)
 	}
-	f, fi, err := safefile.OpenRead(path)
 	if err != nil {
-		if _, lerr := os.Lstat(path); lerr != nil && os.IsNotExist(lerr) {
-			delete(r.lineCounts, path)
-			return 0, true
-		}
 		delete(r.lineCounts, path)
-		return 0, false
+		_, err = os.Lstat(path)
+		return 0, errors.Is(err, fs.ErrNotExist)
 	}
 	defer f.Close()
-	size, mod := fi.Size(), fi.ModTime()
-	if e, ok := r.lineCounts[path]; ok && e.size == size && e.modTime.Equal(mod) {
-		return e.lines, true
-	}
-	n := countLinesFrom(f)
+	n = countLinesFrom(f)
 	if r.lineCounts == nil {
 		r.lineCounts = make(map[string]lineCount)
 	}
 	if _, exists := r.lineCounts[path]; exists || len(r.lineCounts) < getLineCountCacheMax() {
-		r.lineCounts[path] = lineCount{size: size, modTime: mod, lines: n}
+		r.lineCounts[path] = lineCount{size: li.Size(), modTime: li.ModTime(), lines: n}
 	}
 	return n, true
 }
 
-// countLinesFrom counts newlines on an open regular file.
-func countLinesFrom(f *os.File) int {
-	return countLinesRead(f)
-}
-
-// countLinesRead is countLinesFrom over any reader, so a test can drive
-// the shipped loop with short reads — the pipe shape a regular file's
-// Read does not produce on demand — instead of a copy of the loop that
-// could drift from it.
-func countLinesRead(f io.Reader) int {
+// countLinesFrom counts the lines of f, 0 for a binary file.
+func countLinesFrom(f io.Reader) int {
 	bp := lineBufs.Get().(*[]byte)
 	defer lineBufs.Put(bp)
 	buf := *bp

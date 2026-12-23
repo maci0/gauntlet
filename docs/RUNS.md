@@ -448,7 +448,6 @@ release is moved there by the first command that reads it; see
   index.jsonl                                    one summary line per run
   pruned/2026-08-25/                             journals the keep bound moved out
   .index.lock                                    serializes index rebuilds and Close
-  index.gen                                      index rewrite generation; rebuilt with the index
   state/                                         hot-reload handoff files
   state/checkpoints/                             crash checkpoints, one per run in progress
   agents.json                                    custom agent definitions, not written by the CLI
@@ -525,15 +524,14 @@ review that never launched, which is told apart by its missing
 `prompt_sha256`.
 
 The journals under `runs/` are the durable copy. `index.jsonl` is derived
-from them, except for the fields only Close records below:
-`gauntlet runs` and the file-signal suggester rebuild it when the file is
-missing or empty, and append every newer unindexed journal when it is stale,
-which is how a process that flushed events then died before writing the
-summary row still lists. Several such runs in a row are all appended, oldest
-first. A crash that is not at the tail, because a later run Closed, is still
-listed: the n newest journals are the listing, and a hole in that window is
-filled from the event stream without rewriting Close rows. `gauntlet show
-<run-id>` reads the journal file directly and does not need the index. A
+from them, except for the fields only Close records below. When `gauntlet
+runs` or the file-signal suggester lists a journal the index does not name, it
+appends a row for every such journal in the tree, oldest first, and leaves the
+rows Close wrote alone. A missing index is rebuilt that way, and a process that
+flushed events then died before writing the summary row still lists. The row of
+a run that was still going carries `journal_size`, and is recounted from the
+journal by every listing after the journal has grown. `gauntlet show <run-id>`
+reads the journal file directly and does not need the index. A
 reconstructed summary has no `args`, `exit_code`, or `elapsed_s`; only a
 clean close records those. A zero exit is therefore never invented for a run
 that died before closing, which is what `exit_code` being a pointer buys: a
@@ -599,9 +597,9 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `index.jsonl` | listing cache carrying `args`, `exit_code`, and `elapsed_s` only Close records | rebuilt from `runs/`; those three fields are absent in the rebuild, so back the file up beside the journals |
 | `pruned/YYYY-MM-DD/<id>.jsonl` | runs the retention bound moved out of the listing | kept until `--keep-runs` newer runs replace them; `gauntlet runs --restore <id>` moves one back |
 | `.index.lock` | serializes index rebuilds and Close | ephemeral |
-| `index.gen` | index rewrite generation the in-process id cache checks | ephemeral; a missing counter reads as generation 0 |
+| `index.gen` | written by releases up to 1.69.0, no longer read | safe to delete |
 | `agents.json` | custom agent definitions | not written by gauntlet; copy it yourself if you need it after a disk loss |
-| `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals — a restore without it starts fresh runs only by rebuilding each preset by hand; `history.presets` counts them |
+| `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals: a restore without it means rebuilding each preset by hand; `history.presets` counts them |
 | `state/<id>.json` | hot-reload handoff | ephemeral, deleted and the deletion synced after pickup, so a power cut cannot bring a handoff back and resume a run that already finished; a lost one aborts the successor (see [Updating and hot reload](#updating-and-hot-reload)) |
 | `state/checkpoints/<id>.json` | crash checkpoint | rewritten after every recorded result and finished loop, deleted when the run ends on its own; one still on disk is a run `gauntlet resume` can continue |
 | `<repo>/.gauntlet.lock` | directory lock | persistent inode; holder note cleared on release; do not remove while runs can start |
@@ -691,30 +689,27 @@ bundle=/path/on/other-storage/repo.bundle
 # temporary has the same shape: this job's own lock clears with this job,
 # and a killed job's lock is a different name no later job has to clear.
 partial=$bundle.$$.partial
-trap 'rm -f "$partial" "$partial.lock"' EXIT HUP INT TERM
-# Uncommitted work exists in no ref `bundle create --all` can name: an
-# in-place review cut off before its commit step leaves the agent's edits
-# only in the working tree, and this bundle would report a verified, synced
-# backup holding none of them. A stash folds tracked and untracked changes
-# into a commit (an ignored-file change yields none, as `git status` reads
-# it clean too; `--all` would also sweep ignored build output in, which a
-# backup should not do); parking its tip on `gauntlet/wip` puts that commit
-# inside `--all`. `stash create` does not keep the untracked parent on
-# every git, so this pushes, applies the entry straight back, and drops
-# it: the tree ends where it started, with nothing staged. A job killed in
-# that gap leaves the tree stashed and the bundle unwritten; recover with
-# `git -C /path/to/repo stash apply` before rerunning. A clean tree pushes
-# nothing (`No local changes to save`), outputs no sha, and the ref is
-# cleared so a later run never bundles a stale capture.
-if git -C /path/to/repo stash push --include-untracked -m gauntlet-wip-capture >/dev/null &&
-   git -C /path/to/repo rev-parse --verify -q 'stash@{0}' >/dev/null; then
-  wip=$(git -C /path/to/repo rev-parse 'stash@{0}')
-  git -C /path/to/repo update-ref refs/heads/gauntlet/wip "$wip" || exit 1
-  git -C /path/to/repo stash apply 'stash@{0}' >/dev/null || exit 1
-  git -C /path/to/repo stash drop 'stash@{0}' >/dev/null || exit 1
+index=$partial.index
+trap 'rm -f "$partial" "$partial.lock" "$index" "$index.lock"' EXIT HUP INT TERM
+# Uncommitted work is in no ref `bundle create --all` can name: an in-place
+# review cut off before its commit step leaves the agent's edits only in the
+# working tree. This commits the tree as it is on disk, untracked files
+# included and ignored ones not, to `gauntlet/wip`. It stages into a copy of
+# the index, so the working tree, the real index and the stash are never
+# written, a review running meanwhile keeps its edits, and a job killed here
+# leaves nothing to put back. A clean tree clears the ref, so no later bundle
+# carries a stale capture.
+cp "$(git -C /path/to/repo rev-parse --absolute-git-dir)/index" "$index"
+GIT_INDEX_FILE=$index git -C /path/to/repo add -A
+tree=$(GIT_INDEX_FILE=$index git -C /path/to/repo write-tree)
+if [ "$tree" != "$(git -C /path/to/repo rev-parse 'HEAD^{tree}')" ]; then
+  wip=$(git -C /path/to/repo -c user.name=backup -c user.email=backup@localhost \
+    commit-tree -p HEAD -m 'uncommitted work' "$tree")
+  git -C /path/to/repo update-ref refs/heads/gauntlet/wip "$wip"
 else
-  git -C /path/to/repo update-ref -d refs/heads/gauntlet/wip 2>/dev/null || true
+  git -C /path/to/repo update-ref -d refs/heads/gauntlet/wip
 fi
+rm -f "$index"
 git -C /path/to/repo bundle create "$partial" --all
 git bundle verify "$partial" >/dev/null
 # The bundle's bytes are recorded before its name is, as the state-tree
@@ -748,14 +743,14 @@ git -C /path/to/restored-repo fetch origin \
 ```
 
 The bundle includes all refs (`--all`), including unmerged reviews, parked
-`--jobs-target` landings, and `refs/heads/gauntlet/wip`, the stash commit
-holding whatever was uncommitted when the job ran. That ref restores
-through the same fetch mapping below (`gauntlet/*` covers it); apply it with
-`git -C /path/to/restored-repo stash apply gauntlet/wip` to put the edits
-back in the working tree — applying a stash commit recreates tracked edits
-and, when untracked files were captured, the untracked parent they sit in
-as well. Cloning normally leaves those review branches under
-`refs/remotes/origin/`; the fetch restores them as local branches, where
+`--jobs-target` landings, and `refs/heads/gauntlet/wip`, a commit holding
+whatever was uncommitted when the job ran. The fetch restores that ref with the
+rest of `gauntlet/*`;
+`git -C /path/to/restored-repo cherry-pick --no-commit gauntlet/wip` puts the
+edits back in the working tree. In a bundle taken with the recipe of 1.69.0 or
+earlier the ref is a stash commit, which `stash apply gauntlet/wip` restores.
+Cloning normally leaves the review branches under `refs/remotes/origin/`; the
+fetch restores them as local branches, where
 `gauntlet doctor` can find the `gauntlet/` namespace. It also restores each
 `refs/gauntlet/jobs-target/<branch>`: while the launch checkout still has the
 target branch checked out, landed commits sit only on that ref, so without it
@@ -790,10 +785,9 @@ git -C /path/to/repo for-each-ref refs/heads/gauntlet refs/heads/review refs/gau
 Stop running CLI processes before taking the copy so the archive cannot catch
 a journal line halfway through a write. Back up `runs/`, `pruned/`,
 `index.jsonl` when it is there, `agents.json`, and `presets/` when it is
-there to a different failure domain. Locks, worktrees, and hot-reload state
-are intentionally excluded
-because they are ephemeral. `index.jsonl` is mostly derived — a listing
-rebuilds its counts from `runs/` — but three fields live on its rows alone:
+there to a different failure domain. Locks, worktrees, and hot-reload state are
+excluded because they are ephemeral. `index.jsonl` is mostly derived (a listing
+rebuilds its counts from `runs/`), but three fields live on its rows alone:
 `args`, `exit_code`, and `elapsed_s`, which `summarizeFile` cannot recover
 from a journal and only a clean Close records. A restore from journals alone
 therefore lists every run and loses the command line and exit code of each
@@ -820,7 +814,7 @@ machine it was written on.
 # absolute against the working directory, then refuses a bare ~, a ~user,
 # or a value naming something that is not a directory, falling back to
 # ./.gauntlet beside that directory. A backup job runs from wherever its
-# scheduler starts it, so it resolves the value the way Dir does — and names
+# scheduler starts it, so it resolves the value the way Dir does, and names
 # a value Dir would refuse rather than archiving some other tree and
 # calling it a backup. A value naming nothing yet is not refused: an
 # install that has recorded nothing is the empty-tree case below.
@@ -928,8 +922,8 @@ Each recipe first copies the previous destination to `<destination>.prev`
 beside it, so a verified-but-wrong capture (the wrong tree, the wrong
 repository) leaves one generation to restore from; that copy shares the
 destination's credential and failure domain, so it covers a fat finger and
-a mistargeted job, never instance loss or malicious deletion — the
-separate copy above still carries those.
+a mistargeted job, never instance loss or malicious deletion: the separate
+copy above still carries those.
 Back up the `--log` file beside the state tree when its retention matters: the
 recipes above cover `GAUNTLET_HOME` and the repository, not an operator-chosen
 log path. The `dsh` cache under `$XDG_CACHE_HOME/gauntlet/dsh/` needs no copy;
@@ -956,8 +950,8 @@ is complete without files from an earlier restore.
 
 The restore directory has to be writable: the first command rebuilds the
 derived `index.jsonl` there, and the `rows` and `disagreed` counts below are
-read from it. It may sit under a symlinked path — `/tmp` on macOS, a home
-directory that is a link — because the index is written wherever the state root
+read from it. It may sit under a symlinked path (`/tmp` on macOS, a home
+directory that is a link), because the index is written wherever the state root
 is itself a real directory, which is what lets an archive be verified on a
 machine whose scratch space is spelled that way. Recording new runs is the
 stricter question: `gauntlet doctor` still calls such a root unusable, because
@@ -983,9 +977,9 @@ Compare `history` with the source tree:
 | `agents` | same number of custom definitions; losing `agents.json` need not affect journal counts |
 | `presets` | same number of saved dashboard presets; losing `presets/` need not affect journal counts |
 
-An existing index can retain older crash holes even when a listing reconstructs
-those rows for display. Use a fresh restore directory to check the rebuilt
-index rather than expecting every listing to repair the persisted cache.
+A listing repairs the index only when a run it shows has no row. Use a fresh
+restore directory to check the rebuilt index rather than expecting every
+listing to repair the persisted cache.
 
 An unreadable tree exits nonzero rather than printing zero counts. Doctor shows
 these counts in text and in its `history` object except `rows`, and names an

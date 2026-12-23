@@ -4,7 +4,6 @@
 package gitx
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/safefile"
@@ -70,7 +68,8 @@ func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 // the same tree: the retry path restores before every attempt.
 //
 // Files the attempt created that were not in the snapshot are removed
-// (`git clean -fd`); ignored files stay, matching ResetToBase.
+// (`git clean -fd`, over the whole tree wherever the run started); ignored
+// files stay, matching ResetToBase.
 //
 // The snapshot's objects are verified before the first destructive step, not
 // after: a snapshot's trees are unreferenced, so a gc that pruned them leaves
@@ -93,7 +92,7 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 	if _, err := r.run(ctx, gitNormal, "read-tree", "-u", "--reset", s.fullTree); err != nil {
 		return fmt.Errorf("git read-tree: %w", err)
 	}
-	if _, err := r.run(ctx, gitNormal, "clean", "-fd"); err != nil {
+	if _, err := r.run(ctx, gitNormal, "clean", "-fd", "--", ":/"); err != nil {
 		return fmt.Errorf("git clean -fd: %w", err)
 	}
 	if _, err := r.run(ctx, gitNormal, "read-tree", s.indexTree); err != nil {
@@ -110,14 +109,9 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 // and the check is three quick lookups, which is the price of not finding out
 // halfway through a restore.
 func (r *Repo) verifySnapshot(ctx context.Context, s Snapshot) error {
-	// One batched lookup for all three objects, not one subprocess per
-	// object: Restore runs before every retry attempt, and each rev-parse
-	// pays full git startup. cat-file --batch-check answers one line per
-	// input line, in order, with the object's type or "missing", and the
-	// kind check below is the ^{kind} peel rev-parse used to do. A git
-	// failure of its own surfaces as a run error rather than a short
-	// answer, since a store that cannot be searched is not evidence an
-	// object is gone.
+	// One process for all three. A store that cannot be searched is not
+	// evidence that an object is gone, so a failure of git's own is an error
+	// of its own.
 	objects := []struct{ sha, kind string }{
 		{s.head, "commit"},
 		{s.indexTree, "tree"},
@@ -125,37 +119,21 @@ func (r *Repo) verifySnapshot(ctx context.Context, s Snapshot) error {
 	}
 	var stdin strings.Builder
 	for _, o := range objects {
-		if !isHex(o.sha) {
-			return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
-		}
-		stdin.WriteString(o.sha)
-		stdin.WriteByte('\n')
+		stdin.WriteString(o.sha + "\n")
 	}
 	out, err := r.runIn(ctx, strings.NewReader(stdin.String()), gitQuick, "cat-file", "--batch-check=%(objecttype)")
 	if err != nil {
 		return fmt.Errorf("cannot read snapshot objects: %w", err)
 	}
-	// One answer line per input, in order: the bare type for a hit, and
-	// "<sha> missing" for a miss (the format is ignored on a miss), so a
-	// miss is told by its suffix, not by counting fields. Walk the bytes
-	// directly: TrimSpace+Split built a string and a slice per Restore.
-	n, bad := 0, -1
-	eachLine(out, func(line []byte) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			return
-		}
-		if n < len(objects) && string(line) != objects[n].kind && bad < 0 {
-			bad = n
-		}
-		n++
-	})
-	if n != len(objects) {
-		return fmt.Errorf("cannot read snapshot objects: git cat-file answered %d of %d lookups", n, len(objects))
+	// One answer line per input, in order: the type, or "<sha> missing".
+	answers := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(answers) != len(objects) {
+		return fmt.Errorf("cannot read snapshot objects: git cat-file answered %d of %d lookups", len(answers), len(objects))
 	}
-	if bad >= 0 {
-		o := objects[bad]
-		return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
+	for i, o := range objects {
+		if answers[i] != o.kind {
+			return fmt.Errorf("snapshot %s %s is no longer in the object store", o.kind, o.sha)
+		}
 	}
 	return nil
 }
@@ -179,10 +157,11 @@ func (r *Repo) LaunchTree(ctx context.Context) (string, error) {
 // dropScratch removes .gauntlet and .gauntlet.lock from the private index
 // before the tree is written.
 func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, error) {
-	gitDir, err := r.gitDir(ctx)
+	at, err := r.place()
 	if err != nil {
 		return "", err
 	}
+	gitDir := at.gitDir
 	// The reviewed repository picks gitDir: `.git` can be a symlink or a
 	// gitfile whose path lands elsewhere, and `.git/info` can be planted
 	// outright. Every write below lands in it, so it is proven to be a real
@@ -191,53 +170,32 @@ func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, erro
 	if !realDir(gitDir) {
 		return "", fmt.Errorf("git directory %s is not a real directory", gitDir)
 	}
-	sweepStaleSnapshots(gitDir, r.now())
+	r.sweepStaleSnapshots(gitDir)
 	tmp, err := os.CreateTemp(gitDir, "gauntlet-snap-")
 	if err != nil {
 		return "", fmt.Errorf("cannot create a snapshot index: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	// One snapshot is taken per review of an in-place run, and the descriptor
-	// outlives the unlink above on any exit that skips its close, so a run over
-	// a tree whose index cannot be opened spends one file descriptor per
-	// review until the process ends. The guard releases whatever the explicit
-	// closes below have not, and is a no-op once one of them has, so their own
-	// results are still what those branches report.
-	closed := false
-	closeTmp := func() error {
-		if closed {
-			return nil
-		}
-		closed = true
-		return tmp.Close()
-	}
-	defer func() { _ = closeTmp() }()
 	// The real index is copied through the descriptor CreateTemp already
 	// holds, and read through O_NOFOLLOW. Reopening tmpName by name after a
 	// close would throw the O_EXCL away and follow a symlink swapped into
 	// the name, and a planted `.git/index` link would be read out of tree.
-	if src, _, err := safefile.OpenRead(filepath.Join(gitDir, "index")); err == nil {
+	src, _, openErr := safefile.OpenRead(filepath.Join(gitDir, "index"))
+	if openErr == nil {
 		_, err = io.Copy(tmp, src)
-		if cerr := src.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return "", err
-		}
-		if err := closeTmp(); err != nil {
-			return "", err
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+		err = errors.Join(err, src.Close())
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
 		return "", err
-	} else {
-		if err := closeTmp(); err != nil {
-			return "", err
-		}
-		// An empty file is not a valid index; git add will create one.
+	}
+	if errors.Is(openErr, fs.ErrNotExist) {
+		// An empty file is not a valid index; git add creates one.
 		if err := os.Remove(tmpName); err != nil {
 			return "", err
 		}
+	} else if openErr != nil {
+		return "", openErr
 	}
 	if _, err := r.runIndex(ctx, tmpName, gitNormal, "add", "-A"); err != nil {
 		return "", fmt.Errorf("cannot snapshot the worktree: %w", err)
@@ -262,64 +220,8 @@ func (r *Repo) snapshotTree(ctx context.Context, dropScratch bool) (string, erro
 	return tree, nil
 }
 
-// gitDirMemo caches each checkout's git directory by its absolute Dir: a
-// snapshot pays one rev-parse per review (LaunchTree twice per stacked
-// review), and the answer cannot move while Dir stands — a replaced .git
-// still resolves through the same joined path, which snapshotTree's realDir
-// check re-proves on every call. Failures are not cached, so a checkout
-// whose gitdir appears mid-run is seen by the next call. The map holds one
-// entry per repository a process snapshots, keyed like sweepStaleDone.
-var (
-	gitDirMu   sync.Mutex
-	gitDirMemo map[string]string
-)
-
-// gitDirMemoMax bounds gitDirMemo and sweepStaleDone: a long-lived
-// process (the web server) addressing many trees would otherwise grow
-// both one entry per tree for its life. Past the cap the memo drops
-// whole, the acpProbes rule; losing a git-dir only costs one rev-parse.
-const gitDirMemoMax = 256
-
-func (r *Repo) gitDir(ctx context.Context) (string, error) {
-	key := r.Dir
-	if abs, err := filepath.Abs(key); err == nil {
-		key = abs
-	}
-	gitDirMu.Lock()
-	dir, ok := gitDirMemo[key]
-	gitDirMu.Unlock()
-	if ok {
-		return dir, nil
-	}
-	out, err := r.run(ctx, gitQuick, "rev-parse", "--git-dir")
-	if err != nil {
-		return "", err
-	}
-	dir = strings.TrimSpace(string(out))
-	if dir == "" {
-		return "", errors.New("git rev-parse --git-dir returned nothing")
-	}
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(r.Dir, dir)
-	}
-	gitDirMu.Lock()
-	putBoundedMap(&gitDirMemo, key, dir)
-	gitDirMu.Unlock()
-	return dir, nil
-}
-
-func putBoundedMap[V any](m *map[string]V, key string, val V) {
-	if *m == nil {
-		*m = map[string]V{}
-	}
-	if _, dup := (*m)[key]; !dup && len(*m) >= gitDirMemoMax {
-		clear(*m)
-	}
-	(*m)[key] = val
-}
-
 func (r *Repo) runIndex(ctx context.Context, index string, timeout time.Duration, args ...string) ([]byte, error) {
-	return r.execGitEnv(ctx, nil, []string{"GIT_INDEX_FILE=" + index}, timeout, r.argv(args)...)
+	return r.runEnv(ctx, nil, []string{"GIT_INDEX_FILE=" + index}, timeout, args...)
 }
 
 // staleSnapshotAge is how old a leftover snapshot index must be before the
@@ -329,18 +231,19 @@ func (r *Repo) runIndex(ctx context.Context, index string, timeout time.Duration
 // gauntlethome.StaleTempAge follows.
 const staleSnapshotAge = time.Hour
 
-// sweepStaleSnapshots removes leftover gauntlet-snap-* index files from gitDir
-// that were left behind by a killed or crashed process. now is the repo clock:
-// the sweep runs only where a snapshot is taken, which is the in-place path,
-// so a run under a pinned clock leaves the same git directory a live run does.
-func sweepStaleSnapshots(gitDir string, now time.Time) {
-	// The sweep is cheap insurance against a killed process, not work a
-	// snapshot needs: a full listing of the git directory on every
-	// per-review snapshot charged each review for the last crash's cleanup.
-	// A process-wide instant bounds it to once per process; a crash leaves
-	// no process behind, so the next process sweeps again. The clock is the
-	// repo's, so a run under a pinned clock still sweeps once per process.
-	if !sweepStaleSnapshotsOnce(gitDir, now) {
+// sweepStaleSnapshots removes the gauntlet-snap-* index files a killed process
+// left in gitDir. A handle takes a snapshot per review, so it lists the
+// directory once per staleSnapshotAge of the repo clock, which is what a run
+// under a pinned clock sweeps by too.
+func (r *Repo) sweepStaleSnapshots(gitDir string) {
+	now := r.now()
+	r.safeMu.Lock()
+	due := r.swept.IsZero() || !now.Before(r.swept.Add(staleSnapshotAge))
+	if due {
+		r.swept = now
+	}
+	r.safeMu.Unlock()
+	if !due {
 		return
 	}
 	entries, err := os.ReadDir(gitDir)
@@ -365,29 +268,4 @@ func sweepStaleSnapshots(gitDir string, now time.Time) {
 		}
 		_ = os.Remove(filepath.Join(gitDir, name))
 	}
-}
-
-// sweepStaleDone records, per git directory, the instant its stale
-// snapshot indexes were last swept, process-wide. Keyed by directory
-// so a second repository in the same process still gets its first
-// sweep; the map holds one entry per repository a process snapshots,
-// which for this CLI is a handful.
-var (
-	sweepStaleDoneMu sync.Mutex
-	sweepStaleDone   map[string]time.Time
-)
-
-// sweepStaleInterval spaces sweeps a process performs per repository:
-// often enough that a leftover never outlives a run by much, rare
-// enough that a snapshot does not pay a directory listing for it.
-const sweepStaleInterval = staleSnapshotAge
-
-func sweepStaleSnapshotsOnce(gitDir string, now time.Time) bool {
-	sweepStaleDoneMu.Lock()
-	defer sweepStaleDoneMu.Unlock()
-	if last, ok := sweepStaleDone[gitDir]; ok && now.Before(last.Add(sweepStaleInterval)) {
-		return false
-	}
-	putBoundedMap(&sweepStaleDone, gitDir, now)
-	return true
 }

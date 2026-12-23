@@ -561,8 +561,8 @@ func TestWriteAndReplay(t *testing.T) {
 
 // Journal's contract is concurrent writers: parallel review lanes publish
 // from their own goroutines while the loop end flushes from the consumer.
-// Under that interleave every event must still land whole — one JSON object
-// per line, none torn or interleaved mid-line by a racing encoder — and the
+// Under that interleave every event must still land whole (one JSON object
+// per line, none torn or interleaved mid-line by a racing encoder) and the
 // close must write exactly one index row.
 func TestJournalSurvivesConcurrentWriters(t *testing.T) {
 	home := t.TempDir()
@@ -838,8 +838,8 @@ func TestListingSkipsADirectoryNamedAfterARun(t *testing.T) {
 	if len(found) != 1 || found[0].id != real {
 		t.Fatalf("listing is %+v, want only %s", found, real)
 	}
-	if id, _, ok, err := newestJournal(); err != nil || !ok || id != real {
-		t.Fatalf("newestJournal = %q ok=%v err=%v, want %s", id, ok, err, real)
+	if top, err := newestFirstN(runsDir(), 1); err != nil || len(top) != 1 || top[0].id != real {
+		t.Fatalf("newestFirstN(1) = %+v (%v), want only %s", top, err, real)
 	}
 	if top, err := newestFirstN(runsDir(), 10); err != nil || len(top) != 1 || top[0].id != real {
 		t.Fatalf("newestFirstN(10) = %+v (%v), want only %s", top, err, real)
@@ -1006,22 +1006,25 @@ func FuzzParseTail(f *testing.F) {
 	})
 }
 
-// n is a listing limit with no upper bound, so parseTail reserves a hint rather
-// than n slots: `runs --limit 100000000` on a small index used to reserve
-// gigabytes before reading a line. The hint must still grow into the full list.
-func TestParseTailReservesAHintNotTheLimit(t *testing.T) {
-	data := []byte(`{"run_id":"20260105T000001Z-1","reviews":1}` + "\n" +
-		`{"run_id":"20260105T000002Z-2","reviews":1}` + "\n")
-
-	got, _ := parseTail(data, false, 1<<30)
-	if cap(got) > maxTailHint {
-		t.Fatalf("cap = %d for a two-line index, want at most %d", cap(got), maxTailHint)
+// n is a listing limit with no upper bound, so nothing may be sized by it:
+// `runs --limit 100000000` on a small index used to reserve gigabytes before
+// reading a line.
+func TestReadIndexIsNotSizedByTheLimit(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	data := `{"run_id":"20260105T000001Z-1","reviews":1}` + "\n" +
+		`{"run_id":"20260105T000002Z-2","reviews":1}` + "\n"
+	if err := os.WriteFile(indexPath(), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("got %d summaries, want both rows back", len(got))
+	got, err := readIndex(math.MaxInt)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got[0].RunID != "20260105T000002Z-2" || got[1].RunID != "20260105T000001Z-1" {
-		t.Fatalf("newest first broken at a capped hint: %q then %q", got[0].RunID, got[1].RunID)
+	if cap(got) > 1024 {
+		t.Fatalf("cap = %d for a two-line index", cap(got))
+	}
+	if len(got) != 2 || got[0].RunID != "20260105T000002Z-2" || got[1].RunID != "20260105T000001Z-1" {
+		t.Fatalf("readIndex = %+v, want both rows, newest first", got)
 	}
 }
 
@@ -1747,110 +1750,6 @@ func TestRecentRebuildsMissingIndex(t *testing.T) {
 	}
 }
 
-// A rebuild that cannot read a journal must not spend the row it already
-// has: Args, ExitCode, and Elapsed are on the index alone, and no later
-// rebuild puts them back.
-func TestRebuildKeepsRowsForJournalsItCannotRead(t *testing.T) {
-	t.Setenv("GAUNTLET_HOME", t.TempDir())
-	now := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
-	readable := runIDFor(now, 1)
-	unreadable := runIDFor(now.Add(time.Minute), 2)
-	for _, id := range []string{readable, unreadable} {
-		j, err := Open(id, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		j.Write(map[string]any{"ev": "run_start", "ts": now, "version": "test"})
-		if err := j.Close(Summary{
-			Version: "test", Start: now, End: now.Add(time.Minute),
-			Args: []string{"--once", id}, ExitCode: new(int), Reviews: 1, OK: 1,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The journal the rebuild cannot open, with the row that outlives it.
-	broken := journalPath(unreadable)
-	if err := os.Remove(broken); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(Home(), "gone"), broken); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := rebuildIndex(); err != nil {
-		t.Fatalf("rebuildIndex: %v", err)
-	}
-	rows, err := readAllIndex()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 2 {
-		t.Fatalf("rebuild left %d rows, want 2: %+v", len(rows), rows)
-	}
-	for _, s := range rows {
-		if s.RunID == unreadable {
-			if !slices.Equal(s.Args, []string{"--once", unreadable}) {
-				t.Errorf("the unread run lost its args: %+v", s)
-			}
-			if s.ExitCode == nil {
-				t.Errorf("the unread run lost its exit code: %+v", s)
-			}
-		}
-	}
-}
-
-// A journal the rebuild cannot read, and that the index has no row for, is a
-// run the rewritten index simply does not contain. The rows that did read are
-// still written, and the error names the run that is missing from them: a
-// rebuild that returns only the count reads as complete.
-func TestRebuildReportsAJournalItCannotReadAndHasNoRowFor(t *testing.T) {
-	t.Setenv("GAUNTLET_HOME", t.TempDir())
-	now := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
-	kept := runIDFor(now, 1)
-	lost := runIDFor(now.Add(time.Minute), 2)
-	for _, id := range []string{kept, lost} {
-		j, err := Open(id, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		j.Write(map[string]any{"ev": "run_start", "ts": now, "version": "test"})
-		if err := j.Close(Summary{
-			Version: "test", Start: now, End: now.Add(time.Minute),
-			ExitCode: new(int), Reviews: 1, OK: 1,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Remove(indexPath()); err != nil {
-		t.Fatal(err)
-	}
-	broken := journalPath(lost)
-	if err := os.Remove(broken); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(Home(), "gone"), broken); err != nil {
-		t.Fatal(err)
-	}
-
-	n, err := rebuildIndex()
-	if err == nil {
-		t.Fatal("rebuildIndex reported success with a journal it could not read")
-	}
-	if !strings.Contains(err.Error(), lost) {
-		t.Errorf("rebuildIndex error %v does not name the unread run", err)
-	}
-	if n != 1 {
-		t.Errorf("rebuildIndex wrote %d rows, want the one journal it could read", n)
-	}
-	rows, err := readAllIndex()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].RunID != kept {
-		t.Fatalf("index holds %+v, want only %s", rows, kept)
-	}
-}
-
 // Close writes Args onto the index only. Rebuilding a healthy index would
 // drop them, so Recent must leave a matching index alone.
 func TestRecentPreservesSummariesWhenRunsCloseOutOfOrder(t *testing.T) {
@@ -2556,8 +2455,8 @@ func TestSummarizeFileTakesIsolatedLinesFromPullRequest(t *testing.T) {
 // merge (or pull_request) that landed it, both under the same
 // {dir, review, branch, loop} key: publishReviewEnd and publishMerge (and
 // publishPullRequest) attach the same res.Ins/res.Del. The two are separate
-// tallies in summarizeFile — the review case adds unconditionally, the
-// publication case adds under its own `counted` map — so the same diff is
+// tallies in summarizeFile (the review case adds unconditionally, the
+// publication case adds under its own `counted` map), so the same diff is
 // summed once per event and a --jobs run reports twice the lines it changed.
 // The publications exist for the sequential shape, where review_end carries
 // none, so the fix is to let review_end's own figures claim the key and a
@@ -2670,7 +2569,7 @@ func TestRecentIndexesTheWholeUnindexedTail(t *testing.T) {
 }
 
 // A crash that is not at the tail, because a later run Closed, used to stay
-// off the listing: recoverIndex compared only the newest journal to the
+// off the listing: the repair compared only the newest journal to the
 // newest index row, and that later Close made them match.
 func TestRecentIndexesAHoleBehindALaterClose(t *testing.T) {
 	home := t.TempDir()
@@ -3493,6 +3392,68 @@ func TestAppendIndexTerminatesAPartialTail(t *testing.T) {
 	}
 	if rows[1].RunID != "20260825T100000Z-0002" || rows[1].ExitCode == nil {
 		t.Errorf("the row after a partial tail is not the Close row: %+v", rows[1])
+	}
+}
+
+// A run whose journal was cut mid-line by a power cut or a full disk can be
+// resumed. Its next event must not be welded onto the fragment: that event is
+// the run_start, and without it the review the resumed run replays counts as a
+// second one.
+func TestResumedJournalTerminatesAPartialTail(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
+	const id = "20260825T090000Z-0001"
+	process := func(at time.Time) string {
+		t.Helper()
+		j, err := Open(id, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.Write(map[string]any{"ev": "run_start", "ts": at, "dir": "/repo"})
+		j.Write(map[string]any{
+			"ev": "review_end", "ts": at.Add(time.Minute), "dir": "/repo",
+			"review": "bug", "loop": 1, "status": "ok",
+		})
+		if err := j.CloseQuiet(); err != nil {
+			t.Fatal(err)
+		}
+		return j.path
+	}
+	path := process(base)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"ev":"log","te`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	process(base.Add(time.Hour))
+	process(base.Add(2 * time.Hour))
+
+	var kinds []string
+	if err := Events(id, func(e map[string]any) { kinds = append(kinds, e["ev"].(string)) }); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"run_start", "review_end", "run_start", "review_end", "run_start", "review_end"}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("events = %q, want %q", kinds, want)
+	}
+	s, err := summarizeFile(id, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reviews != 1 {
+		t.Errorf("one review replayed by a resumed run counts as %d", s.Reviews)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("\n\n")) {
+		t.Errorf("a journal that ended on a whole line was given a blank one:\n%s", data)
 	}
 }
 

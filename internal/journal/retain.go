@@ -14,7 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/maci0/gauntlet/internal/safefile"
@@ -66,351 +66,114 @@ func Prune(keep int) (PruneResult, error) {
 	return res, err
 }
 
-// journalIdle reports whether a journal can be moved out of the listing now,
-// which is the same question as whether anyone still has it open for writing.
-// A writer holds a shared lock on the stream it appends to (lockWriter in
-// index.go), so an exclusive lock that cannot be taken names another
-// process's run in progress. holdsStream covers this process's own writers,
-// whose shared lock flock would not report on every platform.
+// probeJournal reports whether a journal can leave the listing now, which is
+// whether nobody has it open for writing. A writer holds a shared lock on the
+// stream it appends to (lockWriter in index.go), so an exclusive lock that
+// cannot be taken names another process's run in progress. holdsStream covers
+// this process's own writers, whose shared lock flock would not report on
+// every platform.
 //
-// A journal that cannot be opened is not evidence of anything except a
-// failure to open it. A run another gauntlet is appending to is exactly what
-// an EACCES or an exhausted descriptor table looks like here, and moving it
-// out from under that writer costs a run. Only a journal that is already gone
-// is idle, because then there is nothing left to disturb; every other open
-// failure keeps the journal and is reported.
-// probeJournal is journalIdle's probe with the lock kept: it returns the
-// handle still holding the exclusive lock when the journal is idle, so
-// pruneLocked can move the file while holding it. Probing, closing, and
-// then moving is check-then-act across processes: a writer that opens the
-// journal in the window between the probe's close and quarantine's
-// link/unlink takes its shared lock on the inode prune is about to move,
-// and its appends land under pruned/ while the run reads as gone from the
-// listing. Holding the exclusive lock through the move closes that window
-// for the listed copy and every stray alike.
-type probeHeld struct {
-	f    *os.File
-	idle bool
-}
-
-func probeJournal(path string) (probeHeld, error) {
+// An idle journal comes back as the handle holding that exclusive lock, for
+// the caller to keep until the move is done: a writer that opened the journal
+// after a released probe would append to a file already filed under pruned/.
+// A journal that is already gone is idle, with no handle. Every other open
+// failure (EACCES, EMFILE) says nothing about a writer and is returned.
+func probeJournal(path string) (held *os.File, idle bool, err error) {
 	if holdsStream(path) {
-		return probeHeld{}, nil
+		return nil, false, nil
 	}
 	f, _, err := safefile.OpenRead(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, true, nil
+	}
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return probeHeld{idle: true}, nil
-		}
-		return probeHeld{}, err
+		return nil, false, err
 	}
-	held := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
-	if !held {
-		if cerr := f.Close(); cerr != nil {
-			return probeHeld{}, fmt.Errorf("cannot release %s after checking it: %w", path, cerr)
-		}
-		return probeHeld{}, nil
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return nil, false, f.Close()
 	}
-	return probeHeld{f: f, idle: true}, nil
-}
-
-func (h probeHeld) close() error {
-	if h.f == nil {
-		return nil
-	}
-	// The close releases the lock this probe took. A close that fails
-	// leaves the answer untrustworthy: the probe cannot say the journal was
-	// idle and then fail to put it back, and treating that as idle is how a
-	// live run's journal gets moved out from under its writer.
-	if err := h.f.Close(); err != nil {
-		return fmt.Errorf("cannot release journal after checking it: %w", err)
-	}
-	return nil
-}
-
-func journalIdle(path string) (bool, error) {
-	h, err := probeJournal(path)
-	if err != nil {
-		return false, err
-	}
-	if cerr := h.close(); cerr != nil {
-		return false, cerr
-	}
-	return h.idle, nil
+	return f, true, nil
 }
 
 // pruneLocked does the work under the index lock, so a concurrent Close cannot
 // append a row between the read that decides what to keep and the write that
 // keeps it. The caller holds the lock.
+//
+// Every failure is kept, not just the first: the count returned is what moved
+// and the error is everything that did not, since a journal that could not be
+// opened and a journal whose move failed are both runs the operator has to
+// hear about.
 func pruneLocked(keep int) (PruneResult, error) {
-	// One walk serves both the newest-first keep window and the stray lookup
-	// below: a partial walk names fewer copies than the tree holds, so refuse
-	// the pass rather than prune over a tree it did not fully read.
-	raw, walkErr := walkJournals(runsDir())
-	if walkErr != nil {
-		return PruneResult{}, fmt.Errorf("cannot walk %s to prune it: %w", runsDir(), walkErr)
+	// A partial walk names fewer copies than the tree holds, so refuse the
+	// pass rather than prune over a tree it did not fully read.
+	raw, err := walkJournals(runsDir())
+	if err != nil {
+		return PruneResult{}, fmt.Errorf("cannot walk %s to prune it: %w", runsDir(), err)
 	}
-	all := sortNewestFirst(raw)
-	// all is newest first, so everything past the window is the tail.
-	// A history already inside the bound moves no journal, but it still
-	// compacts the index below: recoverIndexFrom appends a reconstructed row
-	// for a run that died before Close, and nothing else drops a row whose
-	// journal is gone. Without the rewrite such a row outlives its journal
-	// forever (Inspect counts it, no listing can show it, and Recent never
-	// drops it), and a hand-written id-less row is copied forward by every
-	// later rewrite that happens to occur.
-	var stale []namedJournal
-	if keep < len(all) {
-		stale = all[keep:]
-	}
-	// A run another gauntlet still has open is not stale, whatever the keep
-	// window says: it is not movable, so it moves nothing and keeps its row
-	// with its journal below.
-	//
-	// Every failure the probe meets is kept, not just the first, so the count
-	// returned below is what moved and the error is everything that did not:
-	// a journal kept because it could not be opened, and a journal kept
-	// because the move failed, are both a run the operator has to hear about.
-	var errs []error
-	note := func(err error) {
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
-	// holds keeps the probe's exclusive lock on every copy prune decides
-	// to move, released only after that copy's move below: releasing it
-	// at probe time is what let a writer opening the journal in between
-	// be moved out from under its own appends (see probeJournal). The
-	// deferred release covers the early returns between probing and
-	// moving; the move loop releases each copy as it goes.
-	holds := map[string]probeHeld{}
-	releaseHold := func(path string) {
-		if h, ok := holds[path]; ok {
-			delete(holds, path)
-			note(h.close())
-		}
-	}
-	defer func() {
-		for path := range holds {
-			releaseHold(path)
-		}
-	}()
-	movable := make([]namedJournal, 0, len(stale))
-	for _, j := range stale {
-		h, err := probeJournal(j.path)
-		if err != nil {
-			note(fmt.Errorf("cannot tell whether %s is in use: %w", j.id, err))
-			continue
-		}
-		if !h.idle {
-			continue
-		}
-		holds[j.path] = h
-		movable = append(movable, j)
-	}
-
-	// Build straysByID only when journals are actually moving and raw held
-	// duplicate copies (len(raw) > len(all)): when nothing moves or every id
-	// appeared once, no stray exists to probe or unlink.
-	var straysByID map[string][]namedJournal
-	if len(movable) > 0 && len(raw) > len(all) {
-		straysByID = groupByID(raw)
-	}
-	releaseRun := func(j namedJournal) {
-		releaseHold(j.path)
-		for _, stray := range straysByID[j.id] {
-			releaseHold(stray.path)
-		}
-	}
-	filterMovable := func(isBusy func(namedJournal) bool) {
-		kept := movable[:0]
-		for _, j := range movable {
-			if !isBusy(j) {
-				kept = append(kept, j)
-			} else {
-				releaseRun(j)
-			}
-		}
-		movable = kept
-	}
-	// A run is movable only when every copy of it is idle: a still-open
-	// stray would be unlinked below while its writer appends to the
-	// unlinked inode, losing the tail of that run's stream with no error
-	// anywhere. One open copy keeps the whole run: its listed copy, its
-	// strays, and its index row all stay, the same answer the listed-copy
-	// probe already gives for the copy it names.
-	if len(movable) > 0 && len(straysByID) > 0 {
-		filterMovable(func(j namedJournal) bool {
-			for _, stray := range straysByID[j.id] {
-				if stray.path == j.path {
-					continue
-				}
-				h, err := probeJournal(stray.path)
-				if err != nil {
-					note(fmt.Errorf("cannot tell whether %s is in use: %w", j.id, err))
-					return true
-				}
-				if !h.idle {
-					return true
-				}
-				// Held through the unlink below, like the listed copy:
-				// a stray probed idle and released here could be
-				// reopened by its writer before prune unlinks it.
-				holds[stray.path] = h
-			}
-			return false
-		})
-	}
-	// Re-ask the in-process question at move time: flock cannot report
-	// this process's own writers on every platform (macOS converts the
-	// probe's lock over its own shared lock), so a stream this process
-	// opened after probing — or one whose probe raced its open — must
-	// still keep its whole run. The holds for a run this drops are
-	// released with the rest.
-	if len(movable) > 0 {
-		filterMovable(func(j namedJournal) bool {
-			if holdsStream(j.path) {
-				return true
-			}
-			for _, stray := range straysByID[j.id] {
-				if holdsStream(stray.path) {
-					return true
-				}
-			}
-			return false
-		})
-	}
-
-	// The index rows are read now, before anything moves, and rewritten
-	// after: a row naming a journal that has left runs/ would outlive the
-	// file it points at. Reading first keeps the compaction from failing on
-	// a read after the moves, but only runs that actually moved lose their
-	// row below: a journal whose rename failed is still listed, and dropping
-	// its row here would lose the Close-only fields (Args, ExitCode,
-	// Elapsed) that no rebuild from the journal can restore.
+	all := sortRuns(slices.Clone(raw))
+	stale := all[min(keep, len(all)):]
+	// The rows are read before anything moves, so an index that cannot be read
+	// refuses the pass instead of leaving rows that name moved journals.
 	rows, err := readAllIndex()
 	if err != nil {
 		return PruneResult{}, err
 	}
-	movedIDs := make(map[string]struct{}, len(movable))
+	// The listing holds one entry per run, so the other copies of a stale run
+	// are looked up only when the walk met any.
+	var copies map[string][]namedJournal
+	if len(stale) > 0 && len(raw) > len(all) {
+		copies = groupByID(raw)
+	}
 
-	touched := make(map[string]struct{}, 4)
-	createdDstDirs := make(map[string]struct{}, 4)
-	syncDstDirs := make(map[string]struct{}, 4)
-	syncSrcDirs := make(map[string]struct{}, 4)
-	res := PruneResult{}
-	for _, j := range movable {
-		// Held until this run's copies have moved: the exclusive lock
-		// is what keeps a writer opening the journal here from being
-		// moved out from under its own appends.
-		// The journal is renamed into pruned/ rather than unlinked, so a
-		// keep the user got wrong is a move and not a loss. A journal that
-		// is already gone is the outcome the rename wanted, so it is not
-		// an error; anything else leaves the run where it was and is
-		// reported with the rest.
-		if err := quarantineDeferred(j.id, j.path, createdDstDirs, syncDstDirs, syncSrcDirs); err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				note(err)
+	var res PruneResult
+	var errs []error
+	moved := make(map[string]bool, len(stale))
+	q := newQuarantiner()
+	for _, j := range stale {
+		run := []namedJournal{j}
+		for _, c := range copies[j.id] {
+			if c != j {
+				run = append(run, c)
 			}
-			releaseRun(j)
-			continue
 		}
-		res.Moved++
-		movedIDs[j.id] = struct{}{}
-		touched[filepath.Dir(j.path)] = struct{}{}
-		// Every other copy of the same run under runs/ goes too:
-		// allJournals dedupes by id, so the listed copy is the only one
-		// quarantine saw, and a stray copy would stay in the listing tree
-		// past the bound, resurrecting the run at the next listing.
-		// quarantineDeferred already refused to clobber an existing copy, so a
-		// stray is dropped, never renamed over the kept one.
-		for _, stray := range straysByID[j.id] {
-			if stray.path == j.path {
-				continue
-			}
-			// Unlinked here and synced once per directory after the loop:
-			// syncing per stray repeats the same directory sync for every
-			// copy a shard holds.
-			if err := os.Remove(stray.path); err != nil {
-				if !errors.Is(err, fs.ErrNotExist) {
-					note(err)
-				}
-				continue
-			}
-			touched[filepath.Dir(stray.path)] = struct{}{}
-			syncSrcDirs[filepath.Dir(stray.path)] = struct{}{}
+		ok, err := q.moveRun(run)
+		errs = append(errs, err)
+		if ok {
+			res.Moved++
+			moved[j.id] = true
 		}
-		releaseRun(j)
 	}
-	// Sync every destination shard first (durably recording the new links in
-	// pruned/) and then every source shard (durably recording the unlinks from
-	// runs/), once per unique directory before rewriting the index or removing
-	// emptied shards.
-	_ = syncDirs(syncDstDirs, note)
-	_ = syncDirs(syncSrcDirs, note)
-	// Drop the index rows of the runs that actually moved, now that their
-	// journals have left runs/: a row that outlived the file it points at
-	// would be an orphan, counted as a disagreement. A run whose rename
-	// failed above keeps its row, so its Close-only fields survive.
-	//
-	// The same rewrite drops every row naming no journal still under runs/:
-	// a journal deleted by hand, or reconstructed into the index by a
-	// listing and then pruned, leaves its row behind, and nothing else
-	// retires it. The check is against `all`, the walk taken under this
-	// lock before anything moved, so a run that failed to move still counts
-	// as present by its file. A retained run the walk could not read still
-	// appears in `all` (the walk reports the failure beside the list), so
-	// its row survives with it.
-	present := make(map[string]struct{}, len(all))
+	errs = append(errs, q.sync())
+
+	// A row goes when its run moved, when no journal under runs/ backs it (one
+	// deleted by hand, or reconstructed by a listing and then pruned), and when
+	// a later row names the same run: rows are oldest first, and the last one
+	// is the Close row readers prefer. A run that stayed keeps its row, whose
+	// Args, ExitCode, and Elapsed no rebuild can restore. The pass runs even
+	// when nothing moved, because nothing else retires an orphan row.
+	listed := make(map[string]bool, len(all))
 	for _, j := range all {
-		present[j.id] = struct{}{}
+		listed[j.id] = !moved[j.id]
 	}
-	kept := rows[:0:0]
-	changed := false
-	// rows is oldest-first (readAllIndex), so the last row for an id is
-	// the Close row readers prefer; pre-mark every id's last position
-	// and drop each earlier twin as the walk reaches it.
-	lastPos := lastRunPos(rows)
-	for pos, s := range rows {
-		// Drop rows with no run id (cannot be matched to a journal and no
-		// listing shows them), runs that moved, rows naming no journal still
-		// under runs/, and earlier duplicate rows (one run, one row).
-		_, moved := movedIDs[s.RunID]
-		_, ok := present[s.RunID]
-		if s.RunID == "" || moved || !ok || lastPos[s.RunID] != pos {
-			changed = true
-			continue
+	last := lastRunPos(rows)
+	kept := make([]Summary, 0, len(rows))
+	for i, s := range rows {
+		if listed[s.RunID] && last[s.RunID] == i {
+			kept = append(kept, s)
 		}
-		kept = append(kept, s)
 	}
-	if changed {
-		note(writeIndex(kept))
+	if len(kept) < len(rows) {
+		errs = append(errs, writeIndex(kept))
 	}
-	// Moving the journals is what empties a shard, and os.Remove on a
-	// directory succeeds only when nothing is left in it, so a shard a
-	// retained run or a running one still writes into is left where it is
-	// rather than named for deletion. A run filed straight into runs/ (an id
-	// naming no shard) makes the root itself the emptied directory; the shared
-	// helper stops there rather than syncing a parent that still holds it.
-	note(removeEmptyDirs(touched, runsDir()))
+	// A shard a retained or running run still writes into is not empty, so it
+	// stays.
+	errs = append(errs, removeEmptyDirs(q.left, runsDir()))
 	// The quarantine is bounded by the same keep, so a run stays recoverable
 	// until keep newer runs have pushed it out, and the state tree does not
 	// grow a second unbounded history beside the one Prune exists to bound.
-	// What falls outside it is unlinked, so the count is carried out with the
-	// rest: an evicted journal is the one run no rename put aside.
 	evicted, err := trimQuarantine(keep)
 	res.Evicted = evicted
-	note(err)
-	if len(errs) > 0 {
-		// The runs that did move are gone from runs/ whatever else failed,
-		// so the count is what moved and the error is what did not.
-		return res, errors.Join(errs...)
-	}
-	// Every movable run is out of runs/ on the way out of here: a journal that
-	// was already gone is the outcome the rename wanted, and one whose rename
-	// failed is an error the caller already gets. A run left behind for still
-	// being written is not a removal and is not counted as one.
-	return res, nil
+	return res, errors.Join(append(errs, err)...)
 }
 
 // readAllIndex parses the whole index, oldest first, skipping the lines it
@@ -420,49 +183,28 @@ func pruneLocked(keep int) (PruneResult, error) {
 // rows in between.
 func readAllIndex() ([]Summary, error) {
 	var rows []Summary
-	err := scanIndex(func(s Summary) bool {
-		rows = append(rows, s)
+	err := scanIndexLines(func(line []byte) bool {
+		if s, ok := decodeSummary(line); ok {
+			rows = append(rows, s)
+		}
 		return true
 	})
-	if err != nil {
-		return nil, err
-	}
-	cacheIndexSummaries(rows)
-	return rows, nil
+	return rows, err
 }
 
-// scanIndexLines opens index.jsonl safely (treating a missing file as empty)
-// and streams each non-empty line to visit.
+// scanIndexLines hands visit each line of the index, oldest first, until it
+// returns false. A missing index has none.
 func scanIndexLines(visit func([]byte) bool) error {
-	// safefile.OpenRead, not os.Open, for the reason indexNamesRun and summarizeFile
-	// use it: a planted FIFO at this path blocks every reader forever, and a
-	// planted symlink is followed.
+	// safefile.OpenRead, not os.Open, for the reason indexNamesRun uses it.
 	f, _, err := safefile.OpenRead(indexPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
 		return err
 	}
 	defer f.Close()
-	// indexLines, not a Scanner: a row past indexLineMax is skipped whole
-	// rather than ending the scan with token-too-long, which would refuse
-	// every later Close, Prune, and Inspect on one corrupt row.
-	return indexLines(f, visit)
-}
-
-// scanIndex streams the whole index through visit, oldest first. It stops
-// when visit returns false; the caller decides what to park, so an audit that
-// needs only run ids never materializes every Summary (Dirs, Agents, Args
-// slices included) the way readAllIndex does.
-func scanIndex(visit func(Summary) bool) error {
-	return scanIndexLines(func(line []byte) bool {
-		s, ok := decodeSummary(line)
-		if !ok {
-			return true
-		}
-		return visit(s)
-	})
+	return scanLines(f, indexLineMax, visit)
 }
 
 // indexLineMax bounds one index line. A row carries the argv that produced the

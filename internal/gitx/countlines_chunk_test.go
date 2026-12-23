@@ -31,16 +31,6 @@ func (r *shortReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// countLinesShort drives the shipped loop (countLinesRead, reached
-// through countLinesFrom) over a reader that returns short reads, so a
-// fault in the production loop — a sniff window that stops at the first
-// chunk, a cap peek that drops the final line — fails here instead of
-// passing behind a copy of the loop that never drifted because nothing
-// ran it in production.
-func countLinesShort(r io.Reader) int {
-	return countLinesRead(r)
-}
-
 // TestCountLinesFromChunkBoundaries pins the chunked scan countLinesFrom
 // shares with the cached path: a count that drops or doubles a chunk, or a
 // sniff window that stops at the first chunk, passes every small-file test
@@ -112,7 +102,7 @@ func TestCountLinesFromChunkBoundaries(t *testing.T) {
 			"binary late": append(bytes.Repeat([]byte("x"), binarySniffBytes-1), 0),
 		} {
 			short := &shortReader{data: body, max: 7}
-			got := countLinesShort(short)
+			got := countLinesFrom(short)
 			if want := chunkOracle(body); got != want {
 				t.Errorf("%s via 7-byte reads: count = %d, want %d (whole-bytes oracle)", name, got, want)
 			}

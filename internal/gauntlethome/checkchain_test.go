@@ -6,12 +6,13 @@ package gauntlethome
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 )
 
-// CheckChain is the no-create twin of mkdirAllPrivateOnly: it answers whether the
+// CheckChain is the no-create twin of MkdirAllPrivateDurable: it answers whether the
 // call would succeed, which is what a diagnostic needs. Creating the
 // directories to find out would make doctor a writer of the state tree it is
 // reporting on.
@@ -32,7 +33,7 @@ func TestCheckChainAnswersWithoutCreating(t *testing.T) {
 		}
 	}
 
-	// What mkdirAllPrivateOnly refuses, it refuses: the two have to agree, or a
+	// What MkdirAllPrivateDurable refuses, it refuses: the two have to agree, or a
 	// diagnostic blesses a root every journal write is turned away from.
 	outside := filepath.Join(root, "outside")
 	if err := os.Mkdir(outside, 0o700); err != nil {
@@ -47,8 +48,8 @@ func TestCheckChainAnswersWithoutCreating(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "is not a real directory") {
 		t.Fatalf("a symlinked component reported %v, want the refusal", err)
 	}
-	if err := mkdirAllPrivateOnly(chain); err == nil {
-		t.Fatal("mkdirAllPrivateOnly created through a component CheckChain refused")
+	if err := MkdirAllPrivateDurable(chain); err == nil {
+		t.Fatal("MkdirAllPrivateDurable created through a component CheckChain refused")
 	}
 
 	// A component that is a file rather than a link is refused the same way.
@@ -105,8 +106,8 @@ func TestMkdirAllPrivateCannotBeSlippedThroughASwappedComponent(t *testing.T) {
 	})
 
 	for range 200 {
-		_ = MkdirAllPrivate(filepath.Join(real, "state", "runs"))
-		_ = MkdirAllPrivate(child)
+		_, _ = walkChain(filepath.Join(real, "state", "runs"), true)
+		_, _ = walkChain(child, true)
 	}
 	close(stop)
 	wg.Wait()
@@ -117,119 +118,73 @@ func TestMkdirAllPrivateCannotBeSlippedThroughASwappedComponent(t *testing.T) {
 		t.Fatalf("recreating the link after the swap loop: %v", err)
 	}
 
-	if err := MkdirAllPrivate(child); err == nil {
-		t.Fatal("MkdirAllPrivate created through a symlinked component")
+	if _, err := walkChain(child, true); err == nil {
+		t.Fatal("walkChain created through a symlinked component")
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
 		t.Fatalf("directory was created through a symlinked component: %v entries, %v", entries, err)
 	}
 }
 
-// walkChainByPath is the fallback for a platform whose os.Root cannot be
-// opened at the filesystem root; neither Linux nor macOS takes it, so the
-// only way it is ever exercised is by calling it directly. Its contract is
-// the refusal the anchored walk exists for, minus the held-directory
-// anchor: components outermost first, a non-directory (a symlink included,
-// since Lstat does not follow one) refuses before anything below it is
-// made, and with create false the first missing component ends the walk
-// and creates nothing. A bug here is a state chain created through a
-// planted link on the platform that falls back to it.
-func TestWalkChainByPathRefusesLinksAndCreatesNothingWhenChecking(t *testing.T) {
+// An ancestor may allow passing through it but not opening it, as a shared
+// host's 0711 /home does. The chain below it is still built, and still only
+// out of real directories.
+func TestWalkChainPassesAnAncestorItCannotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
 	root := t.TempDir()
 	if err := CheckChain(root); err != nil {
 		t.Skipf("the scratch directory's own chain is not creatable: %v", err)
 	}
-	// Components run from the filesystem root down to dir itself.
-	comps := chainComponents(filepath.Join(root, "a", "b"))
-	requireRealComponents(t, comps)
-	if comps[0] != string(filepath.Separator) {
-		t.Fatalf("chainComponents starts at %q, want the filesystem root", comps[0])
-	}
-	if got, want := comps[len(comps)-1], filepath.Join(root, "a", "b"); got != want {
-		t.Fatalf("chainComponents ends at %q, want %q", got, want)
-	}
-	// A trailing slash or a dot component must not add a phantom level.
-	comps = chainComponents(filepath.Join(root, "a") + string(filepath.Separator))
-	if got, want := comps[len(comps)-1], filepath.Join(root, "a"); got != want {
-		t.Fatalf("chainComponents with trailing slash ends at %q, want %q", got, want)
-	}
-
-	missing := filepath.Join(root, "state", "runs", "shard")
-	made, err := walkChainByPath(missing, false)
-	if err != nil {
-		t.Fatalf("walkChainByPath(check) on a missing chain: %v", err)
-	}
-	if len(made) != 0 {
-		t.Fatalf("a checking walk reported creating %v", made)
-	}
-	if _, err := os.Stat(filepath.Join(root, "state")); !os.IsNotExist(err) {
-		t.Fatalf("a checking walk created a component: %v", err)
-	}
-
-	made, err = walkChainByPath(missing, true)
-	if err != nil {
-		t.Fatalf("walkChainByPath(create): %v", err)
-	}
-	wantMade := []string{
-		filepath.Join(root, "state"),
-		filepath.Join(root, "state", "runs"),
-		filepath.Join(root, "state", "runs", "shard"),
-	}
-	if len(made) != len(wantMade) {
-		t.Fatalf("created %v, want %v outermost first", made, wantMade)
-	}
-	for i := range wantMade {
-		if made[i] != wantMade[i] {
-			t.Fatalf("created %v, want %v outermost first", made, wantMade)
-		}
-		fi, err := os.Lstat(wantMade[i])
-		if err != nil {
-			t.Fatalf("created component %s: %v", wantMade[i], err)
-		}
-		if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
-			t.Fatalf("created %s as %v, want a directory at 0700", wantMade[i], fi.Mode().Perm())
-		}
-	}
-	// A second creating walk over an existing chain makes nothing.
-	made, err = walkChainByPath(missing, true)
-	if err != nil || len(made) != 0 {
-		t.Fatalf("second walk = %v, %v; want nothing made", made, err)
-	}
-
+	home := filepath.Join(root, "home")
 	outside := filepath.Join(root, "outside")
-	if err := os.Mkdir(outside, 0o700); err != nil {
+	for _, dir := range []string{home, outside} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(home, "link")); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(root, "linked")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
+	if err := os.WriteFile(filepath.Join(home, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for _, create := range []bool{false, true} {
-		if _, err := walkChainByPath(filepath.Join(link, "runs"), create); err == nil {
-			t.Fatalf("create=%v: walkChainByPath accepted a symlinked component", create)
+	if err := os.Chmod(home, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(home, 0o700) })
+
+	state := filepath.Join(home, "state")
+	runs := filepath.Join(state, "runs")
+	if err := CheckChain(runs); err != nil {
+		t.Fatalf("CheckChain: %v", err)
+	}
+	if _, err := os.Lstat(state); !os.IsNotExist(err) {
+		t.Fatalf("CheckChain created %s: %v", state, err)
+	}
+	for _, want := range [][]string{{state, runs}, nil} {
+		if made, err := walkChain(runs, true); err != nil || !slices.Equal(made, want) {
+			t.Fatalf("walkChain made %q, %v, want %q", made, err, want)
+		}
+	}
+	other := filepath.Join(home, "other", "runs")
+	if err := MkdirAllPrivateDurable(other); err != nil {
+		t.Fatalf("MkdirAllPrivateDurable: %v", err)
+	}
+	for _, dir := range []string{state, runs, other} {
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v, %v, want a directory at 0700", dir, fi, err)
+		}
+	}
+	for _, planted := range []string{"link", "file"} {
+		for _, create := range []bool{false, true} {
+			if _, err := walkChain(filepath.Join(home, planted, "runs"), create); err == nil {
+				t.Errorf("create=%v: accepted a component that is a %s", create, planted)
+			}
 		}
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Fatalf("directory was created through a symlinked component: %v entries, %v", entries, err)
-	}
-
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := walkChainByPath(filepath.Join(file, "runs"), true); err == nil {
-		t.Fatal("walkChainByPath accepted a regular file where a directory belongs")
-	}
-	if _, err := os.Lstat(filepath.Join(file, "runs")); err == nil {
-		t.Fatal("walk created below a file component")
-	}
-}
-
-func requireRealComponents(t *testing.T, comps []string) {
-	t.Helper()
-	for i := 1; i < len(comps); i++ {
-		if !strings.HasPrefix(comps[i], comps[i-1]) {
-			t.Fatalf("chainComponents not outermost first: %v", comps)
-		}
+		t.Fatalf("created through a symlinked component: %v, %v", entries, err)
 	}
 }

@@ -577,3 +577,42 @@ func TestInspectSkipsAnIndexRowWithNoRunID(t *testing.T) {
 		t.Fatalf("Inspect reports %+v, want the id-less row refused and not counted", st)
 	}
 }
+
+// One quarantined journal that will not go must not keep the bound from
+// holding for the runs newer than it: the trim walks oldest first, so stopping
+// there would evict nothing, now and on every later prune.
+func TestTrimQuarantinePassesOverAnUndeletableRun(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the mode bits this test removes")
+	}
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	ids := []string{"20260825T090000Z-0001", "20260826T090000Z-0002", "20260827T090000Z-0003", "20260828T090000Z-0004"}
+	for i, id := range ids {
+		record(t, id, time.Date(2026, 8, 25+i, 9, 0, 0, 0, time.UTC))
+		if i < len(ids)-1 {
+			if err := quarantine(id, journalPath(id)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	stuck := filepath.Dir(quarantinePath(ids[0]))
+	if err := os.Chmod(stuck, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+
+	evicted, err := trimQuarantine(1)
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("trim = %v, want the run it could not evict reported", err)
+	}
+	if evicted != 1 {
+		t.Errorf("trim evicted %d runs, want the one it could", evicted)
+	}
+	held, err := Quarantined()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{ids[2], ids[0]}; !slices.Equal(held, want) {
+		t.Errorf("quarantine holds %v, want %v", held, want)
+	}
+}

@@ -11,8 +11,8 @@ import (
 )
 
 // One index row past indexLineMax must not brick the walks that maintain
-// the index: scanIndex and indexLines skip it whole and keep going, so a
-// later Close, Prune, or Inspect still answers for the rows around it.
+// the index: they skip it whole and keep going, so a later Close, Prune, or
+// Inspect still answers for the rows around it.
 // The writers refuse such a row instead of laying it down.
 func TestOversizedIndexRowSkippedNotFatal(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
