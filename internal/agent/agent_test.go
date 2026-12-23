@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -662,6 +663,32 @@ func TestResolveMemoAnswersPerPATH(t *testing.T) {
 	if got := Resolve("memo-agent"); got != stubs[0] {
 		t.Fatalf("Resolve = %q after returning to PATH 0, want %q", got, stubs[0])
 	}
+}
+
+// A web server runs for days, and an agent installed or removed meanwhile kept
+// the answer of the first page.
+func TestResolveSeesAnAgentInstalledLater(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "late-agent")
+	t.Setenv("PATH", dir)
+	synctest.Test(t, func(t *testing.T) {
+		for _, want := range []string{"", stub, ""} {
+			if want != "" {
+				if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.RemoveAll(stub); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(resolveFresh)
+			if got := Resolve("late-agent"); got != want {
+				t.Errorf("Resolve = %q, want %q", got, want)
+			}
+			if got := ResolveMany([]string{"late-agent"})["late-agent"]; got != want {
+				t.Errorf("ResolveMany = %q, want %q", got, want)
+			}
+		}
+	})
 }
 
 func TestParseSubject(t *testing.T) {
