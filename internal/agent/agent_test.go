@@ -1297,6 +1297,18 @@ func TestTailWriteLineKeepsLinesWhole(t *testing.T) {
 
 var tailLineRe = regexp.MustCompile(`^\[w[0-3]\] line \d+ padded$`)
 
+// WriteString appends s without the newline WriteLine adds, to reach ring
+// offsets a whole line cannot.
+func (t *Tail) WriteString(s string) (int, error) {
+	if t == nil || t.size <= 0 {
+		return 0, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.writeLocked(s)
+	return len(s), nil
+}
+
 func TestTailKeepsLastBytes(t *testing.T) {
 	tl := NewTail(8)
 	tl.WriteString("abcdef")
@@ -3973,8 +3985,8 @@ func TestParseUsageGateMatchesMayCarryUsage(t *testing.T) {
 		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
 		"TOKE", "okEN", "tokens used: 12345", "no usage here",
 	} {
-		if got, want := mayCarryUsageBytes([]byte(in)), MayCarryUsage(in); got != want {
-			t.Errorf("mayCarryUsageBytes(%q) = %v, MayCarryUsage = %v", in, got, want)
+		if got, want := mayCarryUsage([]byte(in)), MayCarryUsage(in); got != want {
+			t.Errorf("mayCarryUsage([]byte(%q)) = %v, MayCarryUsage = %v", in, got, want)
 		}
 		if !MayCarryUsage(in) {
 			if u := ParseUsage([]byte(in)); u.Output != -1 || u.Thinking != -1 || u.Total != -1 {
