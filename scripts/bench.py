@@ -23,7 +23,8 @@ passes the time limit or the fixture would pass the size limit. `idle` leaves
 each screen alone and counts what the process does. `profile` samples the
 stacks of the sweep's largest inputs, for bench-charts.py to draw as flame
 graphs; its binaries carry a profiler, so take no timing from them. Linux only,
-and it needs GNU time. The agent is a shell script that prints a fixed file: no model runs.
+and it needs GNU time. The agent is a shell script that prints a fixed file: no
+model runs.
 """
 
 import argparse
@@ -263,7 +264,8 @@ def fill(home: pathlib.Path, runs: int, events: int) -> str:
     day.mkdir(parents=True)
     run = ""
     for i in range(runs):
-        run = f"20260102T030405Z-{i:06x}"
+        # Runs of one second are told apart by a slower comparison.
+        run = f"{DAY.replace('-', '')}T{time.strftime('%H%M%S', time.gmtime(i))}Z-{i:06x}"
         with (day / f"{run}.jsonl").open("w", encoding="utf-8") as f:
             f.writelines(journal(run, events))
     return run
@@ -458,8 +460,7 @@ def sweep(
             turns = max(3, min(rounds, int(limit * 2 / max(slowest, 1e-3))))
             for turn in range(turns):
                 for side in order(turn):
-                    label = f"{name.split('/')[0]}/{name.split('/')[1]}={n}"
-                    out[side] += line(label, sample(binaries[side], fixes[side]))
+                    out[side] += line(f"{name}={n}", sample(binaries[side], fixes[side]))
             print(f"{name}={n}: {slowest:.3f} s, {turns} samples a side", flush=True)
             shutil.rmtree(at)
             if slowest > limit:
@@ -767,7 +768,10 @@ def main() -> None:
         for side, rev in zip(SIDES, (args.base, args.cand), strict=True)
     }
     args.out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="bench-") as tmp:
+    # A tmpfs, as /tmp often is, takes writes and flushes for free.
+    scratch = pathlib.Path.home() / ".cache" / "gauntlet" / "bench"
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         work = pathlib.Path(tmp)
         trees = checkout(work, revisions)
         if args.what == "micro":
