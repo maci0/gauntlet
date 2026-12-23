@@ -506,7 +506,7 @@ func (m *model) writeLane(out *strings.Builder, pal *palette, l *laneState, hue 
 	if l.review != "" {
 		elapsed := m.now.Sub(l.start)
 		frac := 0.0
-		if m.cfg.Timeout > 0 {
+		if m.cfg.Timeout > 0 && !l.step { // a step has a timeout of its own
 			frac = float64(elapsed) / float64(m.cfg.Timeout)
 		}
 		pal.text[paletteValue].writeColumn(out, l.runningName(c.review), c.review)

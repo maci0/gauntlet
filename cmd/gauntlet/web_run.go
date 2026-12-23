@@ -149,6 +149,7 @@ type webTally struct {
 	agents         []string
 	done           []webReviewsDone         // latest last
 	running        map[int]webReviewRunning // by worker, which runs one review at a time
+	steps          map[int]webStep          // by worker, 0 for none
 }
 
 type webReviewsDone struct {
@@ -169,7 +170,22 @@ type webReviewRunning struct {
 	started   time.Time
 }
 
+// webStep is work an agent does outside a review: "commit", or "conflict" for
+// the review whose branch would not merge.
+type webStep struct {
+	Agent     string `json:"agent"`
+	Lane      int    `json:"lane"`
+	Step      string `json:"step"`
+	Review    string `json:"review"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+	started   time.Time
+}
+
 func (t *webTally) apply(ev runner.Event, now time.Time) {
+	switch ev.Kind {
+	case runner.EvReviewStart, runner.EvStepEnd, runner.EvCommit, runner.EvMerge:
+		delete(t.steps, ev.Lane) // a dropped step_end is made up for by what follows it
+	}
 	switch ev.Kind {
 	case runner.EvRunStart:
 		t.total, t.agents = ev.Total, ev.Agents
@@ -181,6 +197,11 @@ func (t *webTally) apply(ev runner.Event, now time.Time) {
 		}
 		// A retry on another agent starts without an end for the first.
 		t.running[ev.Lane] = webReviewRunning{Agent: ev.Agent, Lane: ev.Lane, Review: ev.Review, Attempt: ev.Attempt, started: now}
+	case runner.EvStepStart:
+		if t.steps == nil {
+			t.steps = map[int]webStep{}
+		}
+		t.steps[ev.Lane] = webStep{Agent: ev.Agent, Lane: ev.Lane, Step: ev.Text, Review: ev.Review, started: now}
 	case runner.EvUsage:
 		if r, ok := t.running[ev.Lane]; ok {
 			r.Tokens = ev.Tokens
@@ -228,6 +249,12 @@ func (s *webRunState) stateEvent(now time.Time) []byte {
 		running = append(running, r)
 	}
 	slices.SortFunc(running, func(a, b webReviewRunning) int { return a.started.Compare(b.started) })
+	steps := make([]webStep, 0, len(t.steps))
+	for _, st := range t.steps {
+		st.ElapsedMS = now.Sub(st.started).Milliseconds()
+		steps = append(steps, st)
+	}
+	slices.SortFunc(steps, func(a, b webStep) int { return a.started.Compare(b.started) })
 	end := now
 	if !t.ended.IsZero() {
 		end = t.ended
@@ -244,6 +271,7 @@ func (s *webRunState) stateEvent(now time.Time) []byte {
 		"agents":     nonNil(t.agents),
 		"done":       nonNil(t.done),
 		"running":    running,
+		"steps":      steps,
 	})
 	return b
 }

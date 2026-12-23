@@ -546,6 +546,28 @@ test("a retry on another agent ends the first agent's run", async () => {
   assert.deepEqual(page.reviews(), ["Passed|doc-review|codex ×3"]);
 });
 
+test("an agent that resolves a conflict or commits is not idle", async () => {
+  const [idleClaude, idleCodex] = ["claude|—|—|1|0|10|n/a", "codex|—|—|0|0|n/a|n/a"];
+  const page = new Page();
+  await page.send("resolving");
+  assert.deepEqual(page.agents(), [idleClaude, "codex|conflict: doc-review|00:00|0|0|n/a|n/a"]);
+  // It is no review: the counts and the review keep what they said.
+  assert.equal(page.text("liveTitle"), "1 of 2 reviews finished");
+  assert.equal(page.text("statRun"), "0");
+  assert.deepEqual(page.reviews(), ["Passed|doc-review|claude"]);
+  await page.send("open late, resolving");
+  assert.deepEqual(page.agents(), [idleClaude, "codex|conflict: doc-review|02:00|0|0|n/a|n/a"]);
+  await page.send("resolved");
+  assert.deepEqual(page.agents(), [idleClaude, idleCodex]);
+  await page.send("committing");
+  assert.deepEqual(page.agents(), ["claude|commit|00:00|1|0|10|n/a", idleCodex]);
+  // The step's own end can be dropped: its result ends it too.
+  await page.send("committed");
+  assert.deepEqual(page.agents(), [idleClaude, idleCodex]);
+  await page.send("open late, committed");
+  assert.deepEqual(page.agents(), [idleClaude, idleCodex]);
+});
+
 test("a page opened during a run draws the whole run", async () => {
   const page = new Page();
   await page.send("open late");

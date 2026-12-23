@@ -71,6 +71,7 @@ type webStateFrame struct {
 	Agents    []string           `json:"agents"`
 	Done      []webReviewsDone   `json:"done"`
 	Running   []webReviewRunning `json:"running"`
+	Steps     []webStep          `json:"steps"`
 }
 
 func decodeStateFrame(t *testing.T, frame []byte) webStateFrame {
@@ -107,6 +108,7 @@ func TestWebEventsOpenWithTheRunSoFar(t *testing.T) {
 		{Kind: runner.EvReviewStart, Dir: "/repo", Review: "sec-review", Agent: "claude", Lane: 1, Attempt: 1},
 		{Kind: runner.EvReviewEnd, Dir: "/repo", Review: "sec-review", Agent: "claude", Lane: 1, Status: runner.StatusOK, Tokens: 5},
 		{Kind: runner.EvUsage, Dir: "/repo", Review: "doc-review", Agent: "claude", Lane: 2, Tokens: 7},
+		{Kind: runner.EvStepStart, Dir: "/repo", Text: "conflict", Review: "sec-review", Agent: "codex", Lane: 1},
 	} {
 		srv.onRunEvent(ev)
 	}
@@ -122,6 +124,7 @@ func TestWebEventsOpenWithTheRunSoFar(t *testing.T) {
 			Agent: "claude", Lane: 2,
 			Review: "doc-review", Attempt: 2, Tokens: 7, ElapsedMS: 5000,
 		}},
+		Steps: []webStep{{Agent: "codex", Lane: 1, Step: "conflict", Review: "sec-review", ElapsedMS: 5000}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("state = %+v\nwant %+v", got, want)

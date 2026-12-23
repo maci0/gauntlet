@@ -1520,6 +1520,7 @@
       loop: 0,
       lanes: new Map(), // by agent
       runs: new Map(), // reviews in flight by worker, oldest first
+      steps: new Map(), // what agents do outside a review, by worker
       reviews: new Map(),
       counts: {},
       tokens: 0,
@@ -1608,6 +1609,20 @@
       lastAt: tokens ? now : now - elapsed,
     });
     liveMarkReview(ev.review, "running", ev.agent);
+  }
+
+  // An agent that commits, or resolves a conflict, has a row that says so. It
+  // reports no tokens before it ends, and counts as no review.
+  function startStep(step, agent, lane, review, elapsed) {
+    liveLane(agent);
+    live.steps.set(lane || 0, {
+      agent: agent,
+      review: review ? `${step}: ${review}` : step,
+      attempt: 1,
+      start: monoNow() - elapsed,
+      tokens: 0,
+      rate: 0,
+    });
   }
 
   // Counts a review that ended runs times with one outcome. Publication metadata
@@ -1805,6 +1820,9 @@
     for (var run of st.running) {
       startReview(run, run.elapsed_ms);
     }
+    for (var s of st.steps) {
+      startStep(s.step, s.agent, s.lane, s.review, s.elapsed_ms);
+    }
   }
 
   function applyLiveMeta(ev) {
@@ -1821,7 +1839,13 @@
     renderLive();
   }
 
+  // A dropped step_end is made up for by what follows it.
+  var AFTER_STEP = ["step_end", "review_start", "commit", "merge"];
+
   function applyLiveEvent(ev) {
+    if (AFTER_STEP.includes(ev.ev)) {
+      live.steps.delete(ev.lane || 0);
+    }
     switch (ev.ev) {
       case "web_state":
         applyLiveState(ev);
@@ -1854,6 +1878,9 @@
         break;
       case "review_start":
         startReview(ev, 0);
+        break;
+      case "step_start":
+        startStep(ev.text, ev.agent, ev.lane, ev.review, 0);
         break;
       case "usage": {
         var run = live.runs.get(ev.lane || 0);
@@ -1941,7 +1968,9 @@
   function renderLiveAgents() {
     for (var lane of live.lanes.values()) {
       var ui = laneRow(lane);
-      var runs = [...live.runs.values()].filter((run) => run.agent === lane.agent);
+      var runs = [...live.runs.values(), ...live.steps.values()].filter(
+        (run) => run.agent === lane.agent,
+      );
       var oldest = runs[0];
       var work = "—";
       if (oldest) {

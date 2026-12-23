@@ -483,7 +483,9 @@ narration in `text`). A `merge` or `pull_request` that names an `agent` with a
 `status` other than `ok` overturns the `ok` of the `review_end` before it: the
 review passed, but its work did not land. The high-volume `output` and `usage` events are not
 written to the journal: their final counts ride on `review_end`, and a
-`jq` query over a journal never sees them. The `text` field and the `args` on
+`jq` query over a journal never sees them. Neither are `step_start` and
+`step_end`, which tell a dashboard that an agent commits or resolves a
+conflict: the `log` lines and `commit` or `merge` keep the outcome. The `text` field and the `args` on
 an index row are written with the home directory shortened to `~` and email addresses
 replaced with `[redacted]`, because git errors and path errors reach them
 carrying the absolute path of the reviewed tree, and this is the copy that
