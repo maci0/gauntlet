@@ -272,6 +272,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   keeps its size and its date is set back.
 - A review marker in a repository's own prompt is escaped in any letter case or
   spacing, and when characters that show as nothing split it.
+- A prompt's goal line or a conflicted file's name can no longer end the list it
+  is shown in, or imitate the answer format, with such characters or a no-break
+  space.
 - `rebase.instructionFormat` in a reviewed repository can no longer run a
   command when a rejected push is recovered under `--yolo`.
 - A `core.worktree` that names another directory is refused.
