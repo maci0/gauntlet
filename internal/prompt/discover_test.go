@@ -54,7 +54,7 @@ func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 	}
 	log := string(body)
 	for call, want := range map[string]int{
-		"rev-parse": 1, "config --list --show-scope --show-origin": 1, "ls-files": 1, "check-ignore": 0,
+		"rev-parse": 1, "config --list --show-scope --show-origin": 1, "-review.md": 1, "check-ignore": 0,
 	} {
 		if n := strings.Count(log, call); n != want {
 			t.Fatalf("%q ran %d times, want %d:\n%s", call, n, want, log)
@@ -78,7 +78,7 @@ func TestDiscoverWalkDropsIgnoredPrompts(t *testing.T) {
 		t.Fatalf("git is required for this test: %v", err)
 	}
 	wrap := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *ls-files*) exit 1 ;; esac\nexec %q \"$@\"\n", realGit)
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *ls-files*-review.md*) exit 1 ;; esac\nexec %q \"$@\"\n", realGit)
 	if err := os.WriteFile(filepath.Join(wrap, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
