@@ -1346,44 +1346,31 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	return o, nil
 }
 
-// checkStateHome refuses a GAUNTLET_HOME the state root cannot be built from.
-//
-// gauntlethome.Dir is the resolver every reader of the root goes through, so
-// the check is made by asking it rather than by re-deriving the rule: a second
-// copy of "what counts as usable" is one that answers differently the moment
-// either is edited, and a startup that accepts a value the resolver then
-// refuses is a mistyped variable that reads as a working setup and journals
-// into a fallback directory instead. An unset or whitespace-only value is the
-// variable unset and costs nothing to leave to $HOME; anything set is either
-// usable now or is a usage error naming what it resolved to.
+// checkStateHome refuses a GAUNTLET_HOME that gives no usable state root, and
+// says why. gauntlethome.Dir decides, so what passes here is what a run writes
+// to. Unset or blank, the root comes from $HOME.
 func checkStateHome() error {
 	h := strings.TrimSpace(os.Getenv("GAUNTLET_HOME"))
 	if h == "" {
+		return nil
+	}
+	if _, ok := gauntlethome.Dir(); ok {
 		return nil
 	}
 	exp, err := gauntlethome.ExpandPath(h)
 	if err != nil {
 		return fmt.Errorf("GAUNTLET_HOME: %w", err)
 	}
-	root, ok := gauntlethome.Dir()
-	if ok {
-		return nil
-	}
 	if strings.HasPrefix(exp, "~") {
-		// ExpandPath expands only "~/..." on purpose, leaving a bare "~" (and
-		// another account's "~user") as it was written rather than guessing
-		// whose home was meant. The state root has no reading of that: it
-		// would resolve to a directory literally named "~" beside the tree
-		// under review, so the answer names the spelling that does work.
+		// ExpandPath leaves a bare "~" and another account's "~user" as
+		// written, which would name a directory beside the reviewed tree.
 		return fmt.Errorf("GAUNTLET_HOME %s: write ~%s to mean your home directory, not a directory called %q",
 			exp, string(os.PathSeparator), exp)
 	}
-	// A root that exists and is not a directory is the common mistype, so it
-	// gets its own message rather than the catch-all.
-	if fi, err := os.Stat(exp); err == nil && !fi.IsDir() {
-		return fmt.Errorf("GAUNTLET_HOME %s: not a directory", exp)
+	if _, err := os.Stat(exp); err != nil {
+		return fmt.Errorf("GAUNTLET_HOME: %w", err)
 	}
-	return fmt.Errorf("GAUNTLET_HOME %s: no usable state root; gauntlet would fall back to .gauntlet in the working directory", root)
+	return fmt.Errorf("GAUNTLET_HOME %s: not a directory", exp)
 }
 
 func validateLogPath(raw string) (string, error) {
