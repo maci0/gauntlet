@@ -185,6 +185,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   confirmation naming the same facts when more than 30 reviews are
   selected, `--no-sandbox` or `--yolo` is on, or the run pushes or opens
   pull requests; with a safeguard off its button is red and says so.
+  A number the browser rejects (`2.5` fixes, `1e`) blocks the run, by its label,
+  and there is no command to copy until it is fixed.
 
 ### Run
 

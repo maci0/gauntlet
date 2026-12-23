@@ -206,6 +206,15 @@ class Element {
       this.typed = String(value);
     }
   }
+  // A number field's own rules, which its min and step state.
+  get validity() {
+    const { min, step } = Object.fromEntries(this.attrs);
+    const low = this.value !== "" && min !== undefined && Number(this.value) < Number(min);
+    return { valid: !low && (step === "any" || Number.isInteger(Number(this.value))) };
+  }
+  get validationMessage() {
+    return this.validity.valid ? "" : "Not a valid number.";
+  }
   get text() {
     return this.textContent;
   }
@@ -454,6 +463,30 @@ test("a server that is gone leaves no command to copy", async () => {
   assert.equal(page.text("argvPreview"), "n/a");
   assert.equal(page.$("argvCopy").disabled, true);
   assert.equal(page.$("launchBtn").disabled, true);
+});
+
+test("a number that is not one starts nothing", async () => {
+  const page = new Page();
+  await page.run(500);
+  const fine = page.text("blockedMsg");
+  const type = async (id, value) => {
+    page.$(id).value = value;
+    page.$(id).fire("input");
+    await page.run(500);
+  };
+  for (const id of ["maxFixes", "tokenBudget", "seed"]) {
+    await type(id, id === "seed" ? "-1" : "2.5");
+    const label = page.document.querySelector(`label[for="${id}"]`).textContent;
+    assert.equal(page.text("blockedMsg"), `${label}: Not a valid number.`);
+    assert.equal(page.$("launchBtn").disabled, true);
+    assert.equal(page.text("argvPreview"), "n/a");
+    assert.equal(page.$("argvCopy").disabled, true);
+    await type(id, "");
+    assert.equal(page.text("blockedMsg"), fine);
+    assert.doesNotMatch(page.text("argvPreview"), /n\/a|--max-fixes|--token-budget/);
+  }
+  await type("usageLimit", "80.5");
+  assert.match(page.text("argvPreview"), / --usage-limit 80\.5$/);
 });
 
 test("the suggester chooses in place of a full selection, beside a partial one", async () => {
