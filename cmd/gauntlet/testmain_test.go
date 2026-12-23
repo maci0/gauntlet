@@ -96,7 +96,8 @@ func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
 // durations keep unit spelling as strings the flag's own parser
 // accepts (humanize spells a default "30m00s"; parseDuration takes one
 // unit, so the schema spells it "30m"), counts stay integers, and
-// flags with no default (--seed, --usage-limit) stay bare strings.
+// flags with no default (--seed, --usage-limit) stay bare strings. A switch
+// always has one, whichever command it belongs to.
 func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
 	doc := buildSchema()
 	want := map[string]struct {
@@ -110,6 +111,10 @@ func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
 		"--seed":            {"string", nil},
 		"--jobs":            {"integer", 1},
 		"--token-budget":    {"integer", 0},
+		"--once":            {"boolean", false},
+		"--stream":          {"boolean", true},
+		"--json":            {"boolean", false},
+		"--check":           {"boolean", false},
 	}
 	seen := map[string]bool{}
 	check := func(args []schemaArg) {
