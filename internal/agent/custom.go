@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -145,7 +144,7 @@ func (c Custom) validate(name string) error {
 	// --no-color, which suppresses only this program's own styling), and a
 	// bidi override reverses the rest of the line. Refused rather than
 	// stripped, the way a name is.
-	if c.Note != "" && (!utf8.ValidString(c.Note) || strings.ContainsFunc(c.Note, hiddenRune)) {
+	if normalize.Sanitize(c.Note) != c.Note {
 		return fmt.Errorf("custom agent %q: note cannot hold control or formatting characters", name)
 	}
 	return nil
@@ -170,17 +169,10 @@ func namePrintable(name string) error {
 	if !utf8.ValidString(name) {
 		return fmt.Errorf("invalid agent name %q: not valid UTF-8", name)
 	}
-	if strings.ContainsFunc(name, hiddenRune) {
+	if normalize.Sanitize(name) != name {
 		return fmt.Errorf("invalid agent name %q: no control or formatting characters", name)
 	}
 	return nil
-}
-
-// hiddenRune reports a character that changes what a terminal draws rather than
-// which word is read.
-func hiddenRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) ||
-		unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
 }
 
 // validateArgv checks the launch line itself: a real executable, no

@@ -158,17 +158,11 @@ func cleanReportedLine(s string, maxRunes int) string {
 	// the machine. Home before addresses, so a path is shortened whole rather
 	// than leaving an account fragment.
 	s = normalize.RedactEmails(normalize.RedactHome(s))
-	s = strings.Map(func(r rune) rune {
-		if hiddenRune(r) {
-			return -1
-		}
-		return r
-	}, s)
 	// Dropping a hidden rune joins the runes on either side of it, so an
 	// address or credential name the passes above could not see whole
 	// ("alice@<NUL>example.com", "tok<US>en=...") reads whole now. Re-run
 	// both passes on the joined text.
-	s = normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s)))
+	s = normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(normalize.Sanitize(s))))
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) > maxRunes {
 		s = strings.TrimSpace(normalize.Clip(s, maxRunes))
