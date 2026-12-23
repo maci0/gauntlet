@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/collate"
@@ -42,35 +41,25 @@ func TestClosest(t *testing.T) {
 	}
 }
 
-// A caller whose names are short needs a ceiling of its own: the shared one
-// reaches three edits, which on a four-letter name is a guess rather than a
-// correction.
-func TestClosestWithin(t *testing.T) {
-	candidates := []string{"log", "bin", "limit", "no-color", "help"}
-	tests := []struct {
-		want, got string
-		max       int
-	}{
-		{"limt", "limit", Limit},
-		{"limt", "limit", 1},
-		{"limt", "", 0}, // a ceiling below the nearest match accepts nothing
-		{"bn", "bin", 1},
-		{"bn", "", 0},
-		{"nope", "", 0},
-		{"", "", Limit},
-	}
-	for _, tt := range tests {
-		if got := ClosestWithin(tt.want, candidates, tt.max); got != tt.got {
-			t.Errorf("ClosestWithin(%q, %d) = %q, want %q", tt.want, tt.max, got, tt.got)
+// The ceiling is half the name, at least one edit and at most maxEdits, and
+// among equally near candidates the first wins.
+func TestClosestCeiling(t *testing.T) {
+	candidates := []string{"log", "bin", "limit", "no-color", "help", "long-review-name", "kelp"}
+	for _, tt := range []struct{ want, got string }{
+		{"limt", "limit"},
+		{"b", ""},
+		{"bn", "bin"},
+		{"xin", "bin"},
+		{"xix", ""},      // two edits on a three-letter name
+		{"hepl", "help"}, // two on a four-letter one
+		{"nope", ""},
+		{"welp", "help"}, // "kelp" is as near, and later
+		{"lang-revuew-nime", "long-review-name"},
+		{"lang-revuew-nimx", ""}, // four edits
+	} {
+		if got := Closest(tt.want, candidates); got != tt.got {
+			t.Errorf("Closest(%q) = %q, want %q", tt.want, got, tt.got)
 		}
-	}
-	if got := ClosestWithin("limt", candidates, -1); got != "" {
-		t.Errorf("a negative ceiling returned %q, want empty", got)
-	}
-	// The largest ceiling is no ceiling: one past it would wrap negative
-	// and reject every candidate, so the nearest still wins.
-	if got := ClosestWithin("limt", candidates, int(^uint(0)>>1)); got != "limit" {
-		t.Errorf("ClosestWithin at the largest ceiling = %q, want limit", got)
 	}
 }
 
@@ -133,31 +122,7 @@ func TestClosestNormalization(t *testing.T) {
 	}
 }
 
-// Fold maps every rune to its orbit's smallest member, so strings differing
-// only by case (including the pairs lowercasing cannot equate, like final and
-// ordinary sigma) compare equal. It is idempotent: folding a folded string
-// changes nothing.
-func TestFold(t *testing.T) {
-	tests := []struct {
-		a, b string
-	}{
-		{"quick", "QUICK"},
-		{"sigma", "SIGMA"},
-		// Lowercasing equates neither of these pairs; folding must.
-		{"\u03C3", "\u03C2"},         // ordinary vs final sigma
-		{"ſec-review", "sec-review"}, // U+017F LONG S vs s
-	}
-	for _, tt := range tests {
-		if Fold(tt.a) != Fold(tt.b) {
-			t.Errorf("Fold(%q) = %q != Fold(%q) = %q", tt.a, Fold(tt.a), tt.b, Fold(tt.b))
-		}
-	}
-	if got := Fold(Fold("AbC")); got != Fold("AbC") {
-		t.Errorf("Fold is not idempotent: %q", got)
-	}
-}
-
-// SearchFold is the typed-search fold: Fold plus diacritics stripped, so a
+// SearchFold is the typed-search fold: case and diacritics both go, so a
 // query spelled without an accent finds the name spelled with it and back.
 // Letters that are not an accented spelling of another letter (ø, ł) keep
 // their identity, and ASCII is untouched apart from the fold itself.
@@ -189,9 +154,8 @@ func TestSearchFold(t *testing.T) {
 	if got := SearchFold(SearchFold("Café")); got != SearchFold("Café") {
 		t.Errorf("SearchFold is not idempotent: %q", got)
 	}
-	// Fold itself stays exact: Closest and the exact key spaces read it.
-	if Fold("cafe") == Fold("café") {
-		t.Error("Fold equated cafe and café, which it must not: only SearchFold strips")
+	if got, want := SearchFold("a\xffb"), "A\uFFFDB"; got != want {
+		t.Errorf("SearchFold(invalid byte) = %q, want %q", got, want)
 	}
 }
 
@@ -212,20 +176,55 @@ func TestEditDistance(t *testing.T) {
 		{"日本語", "日本", 1},
 	}
 	for _, tt := range tests {
-		if got := editDistance(tt.a, tt.b); got != tt.want {
-			t.Errorf("editDistance(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
+		if got := foldedDistance(tt.a, tt.b); got != tt.want {
+			t.Errorf("distance(%q, %q) = %d, want %d", tt.a, tt.b, got, tt.want)
 		}
 	}
 }
 
-func foldRunes(s string) []rune {
-	return foldRunesInto(s, make([]rune, 0, len(s)))
+// foldedDistance is editDistance with a bound no answer reaches.
+func foldedDistance(a, b string) int {
+	return editDistance(foldRunes(nil, a), foldRunes(nil, b), len(a)+len(b)+1)
 }
 
-func editDistance(a, b string) int {
-	var dpArr [64]int
-	d, _ := editDistanceFoldedWithin(foldRunes(a), foldRunes(b), dpArr[:], maxInt)
-	return d
+// The banded, single-row distance agrees with the textbook matrix below its
+// bound and reports nothing below the bound otherwise.
+func FuzzEditDistance(f *testing.F) {
+	for _, p := range [][2]string{
+		{"", ""}, {"a", ""}, {"abc", "ABC"}, {"kitten", "sitting"}, {"flaw", "lawn"},
+		{"secreview", "sec-review"}, {"code-reveiw", "code-review"}, {"zzzzzz", "standard"},
+		{"日本語-review", "日本-REVIEW"}, {"xaby", "aby"}, {"abcdefgh", "bcdefghi"},
+		{strings.Repeat("ab", 40), strings.Repeat("ba", 40)},
+	} {
+		f.Add(p[0], p[1])
+	}
+	f.Fuzz(func(t *testing.T, a, b string) {
+		if len(a) > 200 || len(b) > 200 {
+			return
+		}
+		ar, br := foldRunes(nil, a), foldRunes(nil, b)
+		m := make([][]int, len(ar)+1)
+		for i := range m {
+			m[i] = make([]int, len(br)+1)
+			for j := range m[i] {
+				switch {
+				case i == 0 || j == 0:
+					m[i][j] = i + j
+				case ar[i-1] == br[j-1]:
+					m[i][j] = m[i-1][j-1]
+				default:
+					m[i][j] = min(m[i-1][j-1], m[i-1][j], m[i][j-1]) + 1
+				}
+			}
+		}
+		want := m[len(ar)][len(br)]
+		for _, bound := range []int{1, 2, 3, 4, 7, len(a) + len(b) + 1} {
+			got := editDistance(ar, br, bound)
+			if want < bound && got != want || want >= bound && got < bound {
+				t.Fatalf("editDistance(%q, %q, %d) = %d, want %d", a, b, bound, got, want)
+			}
+		}
+	})
 }
 
 // closestSink is package-level and read back every iteration so the
@@ -246,9 +245,8 @@ func BenchmarkClosest(b *testing.B) {
 	// stops at its match, a miss walks every candidate, and pooling them
 	// into one ns/op would let a regression in either hide inside the
 	// blend at this mix. Each class is checked once before the timer, so
-	// a change that stopped searching -- a ceiling that accepts nothing
-	// returns "" at the top of ClosestWithin -- fails here instead of
-	// being timed as an empty path and read as a speed-up. The queries
+	// a change that stopped searching fails here instead of being timed
+	// as an empty path and read as a speed-up. The queries
 	// stay the cases production types: a name missing its separator, a
 	// one-edit typo, and one with nothing near it.
 	//
@@ -272,14 +270,8 @@ func BenchmarkClosest(b *testing.B) {
 		{name: "typo", query: "quck", want: "quick"},
 		{name: "miss", query: "zzzzzz", want: ""},
 		// Non-ASCII classes, never pooled with the ASCII ones above:
-		// a non-ASCII candidate or query takes the generic fold path
-		// (foldRunesInto per candidate, NFC, SimpleFold orbits) that
-		// BenchmarkClosest's ASCII candidates never reach, so a
-		// regression there -- or a fast path that wrongly routed
-		// non-ASCII names into the ASCII fold -- passes the ASCII
-		// classes unseen and reads as unchanged. Each is pinned to
-		// its expected result before the timer and checked every
-		// iteration, as the ASCII classes are.
+		// a non-ASCII candidate or query pays NFC and SimpleFold
+		// orbits, which the ASCII classes never reach.
 		{name: "hit_nonascii", query: "securty-review", want: "sécurity-review", cands: []string{"sécurity-review", "code-review", "sec-review"}},
 		{name: "hit_folded", query: "ſec-review", want: "sec-review"},
 		{name: "hit_cjk", query: "日本-review", want: "日本語-review", cands: []string{"日本語-review", "code-review", "sec-review"}},
@@ -308,11 +300,10 @@ func BenchmarkClosest(b *testing.B) {
 	}
 }
 
-// FuzzClosest feeds arbitrary query strings to Closest and Fold. It pins their
-// robustness and correctness invariants: Closest never panics, returned hints
-// always belong to the candidate set and lie within the edit distance limit,
-// exact candidate matches always resolve with zero distance, and Fold is
-// idempotent and preserves rune count.
+// FuzzClosest feeds arbitrary query strings to Closest and SearchFold: hints
+// belong to the candidate set and lie within the edit limit, an exact match
+// resolves with zero distance, and SearchFold reads the composed and
+// decomposed spellings of one string alike.
 func FuzzClosest(f *testing.F) {
 	candidates := []string{
 		"code-review", "sec-review", "quick", "standard", "a11y-review",
@@ -359,18 +350,14 @@ func FuzzClosest(f *testing.F) {
 			if !slices.Contains(candidates, got) {
 				t.Fatalf("Closest(%q) returned %q which is not in candidates", want, got)
 			}
-			d := editDistance(norm.NFC.String(want), norm.NFC.String(got))
-			if d > Limit {
-				t.Fatalf("Closest(%q) = %q has distance %d > limit %d", want, got, d, Limit)
+			d := foldedDistance(norm.NFC.String(want), norm.NFC.String(got))
+			if d > maxEdits {
+				t.Fatalf("Closest(%q) = %q has distance %d > limit %d", want, got, d, maxEdits)
 			}
 		}
 
-		folded := Fold(want)
-		if Fold(folded) != folded {
-			t.Fatalf("Fold is not idempotent on %q", want)
-		}
-		if utf8.RuneCountInString(folded) != utf8.RuneCountInString(want) {
-			t.Fatalf("Fold changed rune count of %q", want)
+		if nfc, nfd := SearchFold(norm.NFC.String(want)), SearchFold(norm.NFD.String(want)); nfc != nfd {
+			t.Fatalf("SearchFold(%q) = %q composed, %q decomposed", want, nfc, nfd)
 		}
 
 		if want != "" && utf8.RuneCountInString(want) <= 64 {
@@ -379,7 +366,7 @@ func FuzzClosest(f *testing.F) {
 			if selfMatch == "" {
 				t.Fatalf("Closest(%q) failed to find itself in candidates", want)
 			}
-			if d := editDistance(norm.NFC.String(want), norm.NFC.String(selfMatch)); d != 0 {
+			if d := foldedDistance(norm.NFC.String(want), norm.NFC.String(selfMatch)); d != 0 {
 				t.Fatalf("Closest(%q) self-match has distance %d != 0", want, d)
 			}
 		}
@@ -387,6 +374,15 @@ func FuzzClosest(f *testing.F) {
 }
 
 var foldSink string
+
+// listClass is the class Sort dispatches a list by.
+func listClass(names []string) uint8 {
+	class := charPlain
+	for _, name := range names {
+		class = max(class, nameClass(name))
+	}
+	return class
+}
 
 var sortSink []string
 
@@ -404,7 +400,7 @@ func BenchmarkSortASCII(b *testing.B) {
 	if !slices.Equal(got, want) {
 		b.Fatalf("Sort(%q) = %q, want byte-sorted %q", base, got, want)
 	}
-	if !plainNames(base) {
+	if listClass(base) != charPlain {
 		b.Fatal("ASCII fixture is not all plain names; it times the wrong class")
 	}
 	// sink holds one buffer reused every iteration, restored to base's
@@ -438,31 +434,25 @@ func BenchmarkSortASCII(b *testing.B) {
 }
 
 // BenchmarkSortCollation times Sort's second cost class, which
-// BenchmarkSortASCII never reaches: any name outside lowercase ASCII
-// letters, digits, and hyphens sends the whole list through the collator
-// under a mutex, so the class pays Comparator's per-comparison lock and
-// collation state on top of the sort. Gating only the ASCII class lets a
-// regression in Comparator -- or in the plainNames dispatch that routes
-// lists to it -- pass unseen behind the fast path's verdict. The names
-// stay real review names with one uppercase each: enough to leave the
-// plain class, close enough to production lists that the collator still
-// does the ordering work Sort's callers depend on.
+// BenchmarkSortASCII never reaches: one name outside ASCII letters, digits,
+// and hyphens sends the whole list through the collator. The other names
+// stay real review names, close to production lists.
 func BenchmarkSortCollation(b *testing.B) {
-	base := []string{"Sec-review", "A11y-review", "Code-review", "Error-review", "Lint-review", "Mobile-review", "Privacy-review", "Api-review", "Arch-review", "Authz-review", "Build-review", "Cli-review", "Compat-review", "Concurrency-review", "Config-review", "Container-review", "Db-review", "Deps-review", "Doc-review", "Fuzz-review", "Gitops-review", "Helm-review", "I18n-review", "Quick", "Standard", "Zeta-review", "Alpha-review", "Beta-review", "Gamma-review", "Delta-review", "Omega-review", "Kappa-review", "Lambda-review", "Sigma-review", "Theta-review", "Vector-review", "Query-review", "Cache-review", "Perf-review", "Hotpath-review", "Webperf-review", "Sec2-review", "X-review", "Y-review", "Z-review", "W-review", "V-review", "U-review", "T-review"}
+	base := []string{"Ätna-review", "Sec-review", "A11y-review", "Code-review", "Error-review", "Lint-review", "Mobile-review", "Privacy-review", "Api-review", "Arch-review", "Authz-review", "Build-review", "Cli-review", "Compat-review", "Concurrency-review", "Config-review", "Container-review", "Db-review", "Deps-review", "Doc-review", "Fuzz-review", "Gitops-review", "Helm-review", "I18n-review", "Quick", "Standard", "Zeta-review", "Alpha-review", "Beta-review", "Gamma-review", "Delta-review", "Omega-review", "Kappa-review", "Lambda-review", "Sigma-review", "Theta-review", "Vector-review", "Query-review", "Cache-review", "Perf-review", "Hotpath-review", "Webperf-review", "Sec2-review", "X-review", "Y-review", "Z-review", "W-review", "V-review", "U-review", "T-review"}
 	// want is pinned, not derived by sorting with Sort: a Sort that
 	// stopped sorting (or stopped collating) would produce want itself,
 	// and the post-loop check below would pass a benchmark timing an
 	// empty path as a speed-up. The pinned order is collation order
 	// with the byte tie-break, the same independent form TestSort
 	// asserts for string lists.
-	want := []string{"A11y-review", "Alpha-review", "Api-review", "Arch-review", "Authz-review", "Beta-review", "Build-review", "Cache-review", "Cli-review", "Code-review", "Compat-review", "Concurrency-review", "Config-review", "Container-review", "Db-review", "Delta-review", "Deps-review", "Doc-review", "Error-review", "Fuzz-review", "Gamma-review", "Gitops-review", "Helm-review", "Hotpath-review", "I18n-review", "Kappa-review", "Lambda-review", "Lint-review", "Mobile-review", "Omega-review", "Perf-review", "Privacy-review", "Query-review", "Quick", "Sec-review", "Sec2-review", "Sigma-review", "Standard", "T-review", "Theta-review", "U-review", "V-review", "Vector-review", "W-review", "Webperf-review", "X-review", "Y-review", "Z-review", "Zeta-review"}
+	want := []string{"A11y-review", "Alpha-review", "Api-review", "Arch-review", "Ätna-review", "Authz-review", "Beta-review", "Build-review", "Cache-review", "Cli-review", "Code-review", "Compat-review", "Concurrency-review", "Config-review", "Container-review", "Db-review", "Delta-review", "Deps-review", "Doc-review", "Error-review", "Fuzz-review", "Gamma-review", "Gitops-review", "Helm-review", "Hotpath-review", "I18n-review", "Kappa-review", "Lambda-review", "Lint-review", "Mobile-review", "Omega-review", "Perf-review", "Privacy-review", "Query-review", "Quick", "Sec-review", "Sec2-review", "Sigma-review", "Standard", "T-review", "Theta-review", "U-review", "V-review", "Vector-review", "W-review", "Webperf-review", "X-review", "Y-review", "Z-review", "Zeta-review"}
 	got := slices.Clone(base)
 	Sort(got)
 	if !slices.Equal(got, want) {
 		b.Fatalf("Sort(%q) = %q, want collated %q", base, got, want)
 	}
-	if plainNames(base) {
-		b.Fatal("collation fixture is all plain names; it times the wrong class")
+	if listClass(base) != charOther {
+		b.Fatal("collation fixture needs no collator; it times the wrong class")
 	}
 	sortSink = slices.Clone(base)
 	b.ReportAllocs()
@@ -483,20 +473,10 @@ func BenchmarkSortCollation(b *testing.B) {
 }
 
 // BenchmarkSearchFold times the typed-search fold's cost classes as
-// sub-benchmarks, never pooled. SearchFold is Fold plus diacritic
-// stripping through its own generic path (norm.NFD, then dropping
-// combining marks): BenchmarkFold never reaches it, and the ASCII
-// classes never reach its mark-stripping loop, so a regression in
-// either -- a builder allocated per call on an unchanged string, a
-// scan that walks combining marks it need not -- read as unchanged.
-// Each class is pinned to its expected result before the timer and
-// the sink is read back and checked every iteration, as in
-// BenchmarkFold: a guard that stopped folding fails inside the loop
-// rather than reporting the dropped work as a speed-up. Three
-// classes, one per arm a narrowed change could lose unseen: the
-// already-folded ASCII string (the no-allocation fast path), a
-// lowercase ASCII string that pays the copy, and a non-ASCII string
-// carrying a mark the strip must drop.
+// sub-benchmarks, never pooled: an already-folded ASCII string, which
+// returns itself, a lowercase ASCII string that pays the copy, and a
+// non-ASCII string carrying a mark the strip must drop. The sink is read
+// back every iteration, as in BenchmarkClosest.
 func BenchmarkSearchFold(b *testing.B) {
 	for _, tc := range []struct{ name, in, want string }{
 		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
@@ -518,55 +498,6 @@ func BenchmarkSearchFold(b *testing.B) {
 			b.StopTimer()
 			if foldSink != tc.want {
 				b.Fatalf("SearchFold(%q) = %q, want %q", tc.in, foldSink, tc.want)
-			}
-		})
-	}
-}
-
-func BenchmarkFold(b *testing.B) {
-	// Four cost classes, timed as sub-benchmarks, never pooled: a string
-	// carrying a lowercase letter pays the copy, an already folded one
-	// returns itself without allocating. Pooling them into one figure
-	// ns/op prices the blend at this mix: a regression in the unchanged
-	// fast path (a builder allocated on every call) moves the pooled
-	// figure by a quarter of its own cost and reads as noise, and a
-	// gain there is credited to the copy path that dominates the blend.
-	// Each class is checked before the timer and the sink is read back
-	// and checked every iteration: the compare is charged to the loop,
-	// and a Fold that stopped folding -- or stopped returning the
-	// input unchanged -- fails inside the loop instead of being timed
-	// as the other class. A sink read only after the loop proves only
-	// the last call (see BenchmarkClosest), so the per-iteration read
-	// is the guard; the after-loop check keeps the sink live past it.
-	for _, tc := range []struct{ name, in, want string }{
-		{name: "changed", in: "cafe-review", want: "CAFE-REVIEW"},
-		{name: "unchanged", in: "CAFE-REVIEW", want: "CAFE-REVIEW"},
-		// Non-ASCII classes, never pooled with the ASCII ones above:
-		// any byte >= 0x80 sends Fold to foldString (DecodeRuneInString
-		// and foldRune's SimpleFold orbit walk per rune), a path the
-		// two ASCII classes never reach, so a regression there -- or
-		// an ASCII fast path that wrongly claimed a non-ASCII string
-		// unchanged -- passes unseen. The folded class pins that a
-		// non-ASCII string already at its fold returns itself; a
-		// builder allocated on that arm would move only this figure.
-		{name: "changed_nonascii", in: "café-review", want: "CAFÉ-REVIEW"},
-		{name: "unchanged_nonascii", in: "CAFÉ-REVIEW", want: "CAFÉ-REVIEW"},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			if got := Fold(tc.in); got != tc.want {
-				b.Fatalf("Fold(%q) = %q, want %q", tc.in, got, tc.want)
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for b.Loop() {
-				foldSink = Fold(tc.in)
-				if foldSink != tc.want {
-					b.Fatalf("Fold(%q) = %q, want %q", tc.in, foldSink, tc.want)
-				}
-			}
-			b.StopTimer()
-			if foldSink != tc.want {
-				b.Fatalf("Fold(%q) = %q, want %q", tc.in, foldSink, tc.want)
 			}
 		})
 	}
@@ -728,7 +659,7 @@ func TestComparator(t *testing.T) {
 // TestSortPlainNamesMatchesCollation pins Sort's byte shortcut against the
 // collation it replaces: a list of lowercase ASCII letters, digits, and
 // hyphens only takes slices.Sort, so that form must order exactly as
-// Comparator orders it — hyphen below digits below letters, prefix first.
+// Comparator orders it: hyphen below digits below letters, prefix first.
 // Every plain name up to length three over one representative of each class
 // plus its edges covers each adjacent-class pair in both orders, a trailing
 // hyphen/digit/letter switch, and the empty name; a shortcut that widened
@@ -769,7 +700,7 @@ func TestSortPlainNamesMatchesCollation(t *testing.T) {
 			t.Fatalf("Sort(%q) = %q, want collation order %q", in, got, want)
 		}
 	}
-	if !plainNames(plain) {
+	if listClass(plain) != charPlain {
 		t.Fatal("probe list is not all plain names")
 	}
 	byteSorted := slices.Clone(plain)
@@ -801,8 +732,8 @@ func TestSortASCIINamesMatchesCollation(t *testing.T) {
 		}
 	}
 	gen("", 3)
-	if !asciiNames(list) {
-		t.Fatal("probe list is not all ASCII names")
+	if listClass(list) != charUpper {
+		t.Fatal("probe list does not take the mixed-case ASCII path")
 	}
 	c := collate.New(language.Und)
 	want := slices.Clone(list)
@@ -820,7 +751,7 @@ func TestSortASCIINamesMatchesCollation(t *testing.T) {
 }
 
 // The collator carries per-comparison state, so one Comparator shared
-// across goroutines raced under -race before it guarded the collator.
+// across goroutines must lend each its own.
 func TestComparatorSharedAcrossGoroutines(t *testing.T) {
 	less := Comparator()
 	var wg sync.WaitGroup
@@ -944,53 +875,6 @@ func TestIsASCII(t *testing.T) {
 				t.Fatalf("IsASCII(len=%d non-ASCII at %d) = true, want false", n, pos)
 			}
 			buf[pos] = 'a'
-		}
-	}
-}
-
-func TestLatinTablesMatchReference(t *testing.T) {
-	for r := rune(0x80); r <= 0x17f; r++ {
-		s := string(r)
-		if got, want := Fold(s), string(foldRuneSlow(r)); got != want {
-			t.Errorf("Fold(%U) = %q, want %q", r, got, want)
-		}
-		// Reference SearchFold: NFD, strip Mn, foldRuneSlow.
-		decomposed := norm.NFD.String(s)
-		var b strings.Builder
-		for _, dr := range decomposed {
-			if !unicode.Is(unicode.Mn, dr) {
-				b.WriteRune(foldRuneSlow(dr))
-			}
-		}
-		if got, want := SearchFold(s), b.String(); got != want {
-			t.Errorf("SearchFold(%U) = %q, want %q", r, got, want)
-		}
-		// Also verify idempotence and 0-alloc unchanged path.
-		if got := SearchFold(b.String()); got != b.String() {
-			t.Errorf("SearchFold not idempotent on %U: %q -> %q", r, b.String(), got)
-		}
-	}
-}
-
-func TestEditDistanceASCIIWithinMatchesRune(t *testing.T) {
-	pairs := [][2]string{
-		{"", ""},
-		{"a", ""},
-		{"abc", "ABC"},
-		{"secreview", "sec-review"},
-		{"code-reveiw", "code-review"},
-		{"kitten", "sitting"},
-		{"zzzzzz", "standard"},
-		{"a11y-review", "API-REVIEW"},
-	}
-	var dp1, dp2 [64]int
-	for _, p := range pairs {
-		for _, bound := range []int{0, 1, 2, 3, 4, 10, maxInt} {
-			da, _ := editDistanceASCIIWithin(p[0], p[1], dp1[:], bound)
-			dr, _ := editDistanceFoldedWithin(foldRunes(p[0]), foldRunes(p[1]), dp2[:], bound)
-			if (da < bound) != (dr < bound) || (da < bound && da != dr) {
-				t.Errorf("pair (%q, %q) bound=%d: ASCII=%d, rune=%d", p[0], p[1], bound, da, dr)
-			}
 		}
 	}
 }
