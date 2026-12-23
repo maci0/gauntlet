@@ -389,3 +389,90 @@ func TestResumeRefusesARunWhoseDirectoryIsLocked(t *testing.T) {
 		t.Fatalf("envelope %#v\n%s", env, errOut)
 	}
 }
+
+// A resumed run can be killed before it records anything. The next resume
+// must see that one more process ran: lane branches are named after that
+// count, and a name the killed process already committed under is refused.
+func TestResumeRecordsItsGenerationBeforeTheFirstResult(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	t.Chdir(t.TempDir())
+	f := newResumeFixture(t)
+
+	firstDone := make(chan int, 1)
+	go func() { firstDone <- run(f.argv()) }()
+	launched := func() bool {
+		_, err := os.Stat(f.started)
+		return err == nil
+	}
+	waitFor(t, "the first run's second launch", launched)
+	cp := waitForCheckpoint(t)
+	cpPath, err := checkpointPath(cp.Handoff.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(cpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-firstDone; code != exitOK {
+		t.Fatalf("the first run exited %d", code)
+	}
+
+	// What a kill would have left, with the stub set to block the successor's
+	// first launch.
+	if err := os.WriteFile(cpPath, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.log, []byte("a-review\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{f.release, f.started} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reexec = func(_, statePath string, args []string) error {
+		t.Setenv("GAUNTLET_STATE", statePath)
+		if code := run(args); code != exitOK {
+			return fmt.Errorf("the successor exited %d", code)
+		}
+		return nil
+	}
+	t.Cleanup(func() { reexec = selfupdate.Reexec })
+	resumed := make(chan int, 1)
+	go func() { resumed <- run([]string{"resume", cp.Handoff.RunID}) }()
+	waitFor(t, "the resumed run's first launch", launched)
+
+	reloads := func() int {
+		got, err := readCheckpoint(cpPath)
+		if err != nil {
+			t.Error(err)
+		}
+		return got.Handoff.Reloads
+	}
+	for deadline := time.Now().Add(5 * time.Second); reloads() == cp.Handoff.Reloads && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got, pending := reloads(), 0
+	if now, err := readCheckpoint(cpPath); err == nil {
+		for _, dh := range now.Handoff.Dirs {
+			pending += len(dh.Pending)
+		}
+	}
+	if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-resumed; code != exitOK {
+		t.Errorf("resume exited %d", code)
+	}
+	if got != cp.Handoff.Reloads+1 {
+		t.Errorf("the checkpoint counts %d reloads while the resumed run works, want %d", got, cp.Handoff.Reloads+1)
+	}
+	if pending != 2 {
+		t.Errorf("the checkpoint lists %d unfinished reviews, want 2", pending)
+	}
+}

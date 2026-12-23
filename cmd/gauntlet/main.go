@@ -1016,6 +1016,12 @@ func run(argv []string) (code int) {
 		}
 		writeCheckpoints(progress, syncJournal, runs, runID, origin, startedAt, opts.seed, prior.Reloads, argv, bus, runClock)
 	})
+	// The checkpoint on disk counts the processes before this one. Lane branches
+	// are named after that count, so a resume of this process, killed before
+	// its first result, would reuse the names it committed under.
+	if resumed {
+		onProgress()
+	}
 
 	// From here a graceful quit has runners to reach; one that arrived while
 	// they were being built applies now.
