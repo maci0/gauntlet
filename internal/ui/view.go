@@ -556,7 +556,7 @@ func (m *model) writeLaneRows(out *strings.Builder, pal *palette, innerW, innerH
 	if len(m.laneOrd) > innerH {
 		room--
 		for _, l := range m.lanes {
-			if len(l.runs) > 0 {
+			if l.review != "" {
 				busy++
 			}
 		}
@@ -567,9 +567,9 @@ func (m *model) writeLaneRows(out *strings.Builder, pal *palette, innerW, innerH
 	for _, key := range m.laneOrd {
 		l := m.lanes[key]
 		switch {
-		case len(l.runs) > 0 && room > 0:
+		case l.review != "" && room > 0:
 			busy--
-		case len(l.runs) == 0 && idle > 0:
+		case l.review == "" && idle > 0:
 			idle--
 		default:
 			hidden++
