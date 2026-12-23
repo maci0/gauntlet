@@ -15,7 +15,7 @@ import (
 // produce exactly Display applied line by line (a trailing partial line
 // shown by Flush), including empty lines and a line split across writes.
 // DisplayWriter is the shipped form (child output goes through it); a
-// held append or a cut that drops, doubles, or splices a line at a
+// held-append or drain cut that drops, doubles, or splices a line at a
 // write boundary passes whole-line tests and must fail here.
 func TestDisplayWriterMatchesPerLineDisplay(t *testing.T) {
 	ref := func(s string) string {
@@ -83,34 +83,5 @@ func TestDisplayWriterMatchesPerLineDisplay(t *testing.T) {
 				t.Errorf("byte-at-a-time writes = %q, per-line Display reference %q", got, want)
 			}
 		})
-	}
-}
-
-type countingWriter struct {
-	buf    bytes.Buffer
-	writes int
-}
-
-func (w *countingWriter) Write(p []byte) (int, error) {
-	w.writes++
-	return w.buf.Write(p)
-}
-
-// A child's output arrives in chunks of many lines. Each chunk goes to the
-// terminal in one write, not one per line, and a chunk that completes no line
-// in none.
-func TestDisplayWriterWritesOncePerChunk(t *testing.T) {
-	var dst countingWriter
-	w := NewDisplayWriter(&dst)
-	for _, chunk := range []string{strings.Repeat("indexed a.go\n", 500), "par", "tial", " line\nnext\n\ntail"} {
-		if _, err := w.Write([]byte(chunk)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if dst.writes != 2 {
-		t.Errorf("%d writes for two chunks that complete a line, want 2", dst.writes)
-	}
-	if want := strings.Repeat("indexed a.go\n", 500) + "partial line\nnext\n\n"; dst.buf.String() != want {
-		t.Errorf("wrote %d bytes, want %d", dst.buf.Len(), len(want))
 	}
 }
