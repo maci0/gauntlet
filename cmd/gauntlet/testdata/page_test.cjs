@@ -441,6 +441,21 @@ test("the page loads the server's configuration and previews its command", async
   assert.notEqual(page.$("reviewGroups").children.length, 0);
 });
 
+test("a server that is gone leaves no command to copy", async () => {
+  const page = new Page();
+  await page.run(1000);
+  assert.equal(page.$("argvCopy").disabled, false);
+  page.fetch = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  page.$("jobsInc").click();
+  await page.run(1000);
+  assert.match(page.text("blockedMsg"), /^The server does not answer\./);
+  assert.equal(page.text("argvPreview"), "n/a");
+  assert.equal(page.$("argvCopy").disabled, true);
+  assert.equal(page.$("launchBtn").disabled, true);
+});
+
 test("the suggester chooses in place of a full selection, beside a partial one", async () => {
   const page = new Page();
   await page.run(1000);

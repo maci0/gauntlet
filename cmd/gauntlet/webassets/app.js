@@ -92,6 +92,7 @@
   var maxFixLinesEl = $("maxFixLines");
 
   var argvPreviewEl = $("argvPreview");
+  var argvCopyEl = $("argvCopy");
   var blockedMsgEl = $("blockedMsg");
   var launchBtnEl = $("launchBtn");
   var dryRunBtnEl = $("dryRunBtn");
@@ -307,16 +308,20 @@
   // rejects with its message. The page and the server ship in one binary, so
   // data always has the fields docs/WEB.md lists.
   function apiFetch(path, options) {
-    return fetch(path, options).then((res) =>
-      res
-        .json()
-        .catch(() => null)
-        .then((body) => {
-          if (body?.code !== 0) {
-            throw new Error(body?.msg || `Request failed (${res.status})`);
-          }
-          return body.data;
-        }),
+    return fetch(path, options).then(
+      (res) =>
+        res
+          .json()
+          .catch(() => null)
+          .then((body) => {
+            if (body?.code !== 0) {
+              throw new Error(body?.msg || `Request failed (${res.status})`);
+            }
+            return body.data;
+          }),
+      () => {
+        throw new Error("The server does not answer. Check that gauntlet web is still running.");
+      },
     );
   }
 
@@ -507,6 +512,7 @@
         // one thing a reader copies to replay, so it stays reachable
         // whole on hover and to the copy button beside it.
         argvPreviewEl.title = argvPreviewEl.textContent;
+        argvCopyEl.disabled = false;
         serverBlocked = data.blocked;
         // The answer is about the directory in the field; the header is about
         // the one last loaded. Only when they are the same does it apply.
@@ -520,8 +526,8 @@
         if (seq !== previewSeq) {
           return;
         }
-        argvPreviewEl.textContent = "gauntlet ";
-        argvPreviewEl.title = argvPreviewEl.textContent;
+        argvPreviewEl.textContent = argvPreviewEl.title = "n/a";
+        argvCopyEl.disabled = true;
         serverBlocked = err.message;
         renderBlocked();
       },
@@ -2965,9 +2971,9 @@
     confirmDialogEl.close();
     launchRun(pendingRun);
   });
-  $("argvCopy").addEventListener("click", () =>
+  argvCopyEl.addEventListener("click", () =>
     copyToStatus(
-      argvPreviewEl.textContent || "",
+      argvPreviewEl.textContent,
       footerStatusEl,
       "Command copied.",
       "Copy failed: select the command and copy it manually.",
