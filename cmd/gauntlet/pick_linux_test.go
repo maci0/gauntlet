@@ -5,39 +5,18 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
-	"unsafe"
 )
 
 // openTerminal returns the terminal side of a new pseudo-terminal, for a
 // command that refuses to run without one.
 func openTerminal(t *testing.T) *os.File {
 	t.Helper()
-	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
-	if err != nil {
-		t.Skipf("no pseudo-terminal here: %v", err)
-	}
-	t.Cleanup(func() { ptmx.Close() })
-	var unlock, n uint32
-	for _, call := range []struct {
-		req uintptr
-		arg *uint32
-	}{{syscall.TIOCSPTLCK, &unlock}, {syscall.TIOCGPTN, &n}} {
-		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), call.req, uintptr(unsafe.Pointer(call.arg))); errno != 0 {
-			t.Fatal(errno)
-		}
-	}
-	tty, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|syscall.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { tty.Close() })
+	_, tty := openPTY(t)
 	return tty
 }
 
