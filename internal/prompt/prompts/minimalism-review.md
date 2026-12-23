@@ -49,7 +49,6 @@ Review the following:
 - Caches of computations cheaper than the caching machinery
 - Mirror structures (parallel arrays/maps) reconstructible from one source
 - Persisted values recomputable on demand at negligible cost
-- One rule (parsing, validation, cleanup, error handling) written out per caller, platform or version. Share the common part only where rules, errors and cleanup match; keep real differences and measured fast paths apart (near-verbatim blocks: slop-review)
 
 6. Control-flow excess
 - Nested conditionals expressible as a single boolean expression, early return, or table lookup
@@ -85,12 +84,10 @@ Instructions:
 - In auto-fix mode act only on repo-internal symbols; anything exported or public-surface: skip, regardless of how unnecessary it looks.
 - If available, use: `vulture`/`knip`/`ts-prune`/`cargo-udeps`/`deadcode`/`include-what-you-use` (dead code, unused dependencies and headers), `tokei`/`cloc` (before/after line counts). Reports are leads, not proof; the removability trace below stays mandatory. Never install tools.
 - Prove necessity by evidence: name the caller, the input, the requirement, or the test that fails without the code. Use the call graph and searches, not intuition; read whole functions and their callers, never fragments.
-- Prove removability the same way: before proposing a deletion, trace that nothing observable depends on it, including reflection, serialization, dynamic dispatch, registration by name, generated callers, build tags, other platforms' files, and external consumers of public surface. No reference and no coverage is not proof.
-- Where no test covers the behavior, first write one that passes on the current code, then simplify.
-- After each removal look again at what it touched: helpers, parameters, imports and dependencies only it used are now findings.
+- Prove removability the same way: before proposing a deletion, trace that nothing observable depends on it, including reflection, serialization, dynamic dispatch, and external consumers of public surface.
 - Behavior preservation is absolute. This review removes and simplifies expression, never features, validation at trust boundaries, security measures, accessibility, error handling that prevents data loss, or documented edge-case handling.
-- Measure findings in deleted lines. State the before/after line counts for each proposal: production lines, one tool and one set of exclusions, net of added helpers. Packed statements, deleted comments, and logic moved into macros, generated files, configuration or a new dependency are no reduction.
-- A simplification that makes code shorter but harder to follow is not a finding; elegant means the reader wins too. Nor is one that slows a measured path, or a shared helper whose mode flags recreate the branches it replaced.
+- Measure findings in deleted lines. State the before/after line counts for each proposal.
+- A simplification that makes code shorter but harder to follow is not a finding; elegant means the reader wins too.
 - When complexity is justified, say so explicitly; a justified-complexity list is as valuable as the deletions.
 - Do not report style, naming, comment noise, unused parameters, or always-true guards (slop-review), module-boundary restructuring (arch-review), or unused imports in a file already open (code-review).
 - Do not edit review prompts, SKILL.md, or agent rule files (prompt-review, skills-review, agentrules-review). Do not edit THREAT_MODEL.md or SECURITY.md (threat-review).
