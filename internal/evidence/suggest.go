@@ -2033,8 +2033,9 @@ func markBoundaryOK(head []byte, m markEntry, i, end int) bool {
 // and declared marks take markFoundBucketed's small fallback loop.
 type markAC struct {
 	alpha   [256]uint8  // byte -> 1..stride for bytes appearing in any needle; 0 resets to root
-	stride  int32       // distinct ASCII bytes across compiled needles
-	next    []int32     // flat complete DFA transitions: next[state*stride+int32(cls-1)]
+	stride  int         // distinct ASCII bytes across compiled needles
+	next16  []uint16    // packed (child<<1)|hasOut when len(out) <= 32768 (halves L2 footprint)
+	next32  []uint32    // fallback packed (child<<1)|hasOut for >32768 states
 	out     []int32     // state -> start index in outPats, or -1 if no pattern ends at state
 	outPats []int32     // -1-terminated lists of indices into pats per accepting state
 	pats    []markACPat // metadata for each compiled ASCII needle
@@ -2051,7 +2052,7 @@ type markACPat struct {
 
 func compileMarkAC(entries []markEntry) *markAC {
 	var alpha [256]uint8
-	var stride int32
+	var stride int
 	var pats []markACPat
 	for _, m := range entries {
 		if m.needle == nil || m.kindID == 0 {
@@ -2083,16 +2084,16 @@ func compileMarkAC(entries []markEntry) *markAC {
 		if m.needle == nil || m.kindID == 0 {
 			continue
 		}
-		cur := int32(0)
+		cur := 0
 		for _, ch := range m.needle {
-			idx := cur*stride + int32(alpha[ch]-1)
+			idx := cur*stride + int(alpha[ch]-1)
 			if next[idx] == 0 {
-				id := int32(len(nodeOut))
+				id := len(nodeOut)
 				next = append(next, make([]int32, stride)...)
 				nodeOut = append(nodeOut, nil)
-				next[idx] = id
+				next[idx] = int32(id)
 			}
-			cur = next[idx]
+			cur = int(next[idx])
 		}
 		nodeOut[cur] = append(nodeOut[cur], pi)
 		pi++
@@ -2105,9 +2106,9 @@ func compileMarkAC(entries []markEntry) *markAC {
 		}
 	}
 	for qi := 0; qi < len(queue); qi++ {
-		u := queue[qi]
+		u := int(queue[qi])
 		uRow := u * stride
-		fRow := fail[u] * stride
+		fRow := int(fail[u]) * stride
 		for col := range stride {
 			child := next[uRow+col]
 			if child != 0 {
@@ -2131,49 +2132,93 @@ func compileMarkAC(entries []markEntry) *markAC {
 		outPats = append(outPats, list...)
 		outPats = append(outPats, -1)
 	}
-	return &markAC{
+	ac := &markAC{
 		alpha:   alpha,
 		stride:  stride,
-		next:    next,
 		out:     out,
 		outPats: outPats,
 		pats:    pats,
 	}
+	if len(nodeOut) <= 1<<15 {
+		packed := make([]uint16, len(next))
+		for i, child := range next {
+			v := uint16(child) << 1
+			if out[child] >= 0 {
+				v |= 1
+			}
+			packed[i] = v
+		}
+		ac.next16 = packed
+	} else {
+		packed := make([]uint32, len(next))
+		for i, child := range next {
+			v := uint32(child) << 1
+			if out[child] >= 0 {
+				v |= 1
+			}
+			packed[i] = v
+		}
+		ac.next32 = packed
+	}
+	return ac
 }
 
 func (ac *markAC) scan(s *signals, head []byte, satisfied *[2]uint64) {
-	state := int32(0)
+	alpha := &ac.alpha
 	stride := ac.stride
-	for i, b := range head {
-		cls := ac.alpha[b]
-		if cls == 0 {
-			state = 0
-			continue
-		}
-		state = ac.next[state*stride+int32(cls-1)]
-		oi := ac.out[state]
-		if oi < 0 {
-			continue
-		}
-		end := i + 1
-		for ; ; oi++ {
-			pi := ac.outPats[oi]
+	out := ac.out
+	outPats := ac.outPats
+	pats := ac.pats
+	headLen := len(head)
+	emit := func(state, end int) {
+		for oi := out[state]; ; oi++ {
+			pi := outPats[oi]
 			if pi < 0 {
 				break
 			}
-			p := ac.pats[pi]
+			p := &pats[pi]
 			if satisfied[p.word]&p.bit != 0 {
 				continue
 			}
 			start := end - int(p.length)
 			if (!p.left || start == 0 || !identifierByte(head[start-1])) &&
-				(!p.right || end == len(head) || !identifierByte(head[end])) {
+				(!p.right || end == headLen || !identifierByte(head[end])) {
 				s.mark[p.says]++
 				satisfied[p.word] |= p.bit
 				if builtinKindCounted[p.word]&p.bit == 0 || s.mark[p.says] >= langMinFiles {
 					s.satisfied[p.word] |= p.bit
 				}
 			}
+		}
+	}
+	if next := ac.next16; next != nil {
+		state := 0
+		for i, b := range head {
+			cls := alpha[b]
+			if cls == 0 {
+				state = 0
+				continue
+			}
+			t := next[state*stride+int(cls-1)]
+			state = int(t >> 1)
+			if t&1 != 0 {
+				emit(state, i+1)
+			}
+		}
+		return
+	}
+	next := ac.next32
+	state := 0
+	for i, b := range head {
+		cls := alpha[b]
+		if cls == 0 {
+			state = 0
+			continue
+		}
+		t := next[state*stride+int(cls-1)]
+		state = int(t >> 1)
+		if t&1 != 0 {
+			emit(state, i+1)
 		}
 	}
 }
