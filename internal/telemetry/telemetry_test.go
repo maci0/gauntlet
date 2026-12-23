@@ -128,6 +128,8 @@ func TestFromEnv(t *testing.T) {
 			errHas: envHeaders, errNot: "s3cret"},
 		{name: "header value with LF refused", env: map[string]string{envHeaders: "Authorization=Bearer%0as3cret"},
 			errHas: envHeaders, errNot: "s3cret"},
+		{name: "header value with another control character refused", env: map[string]string{envHeaders: "Authorization=Bearer%01s3cret"},
+			errHas: envHeaders, errNot: "s3cret"},
 		{name: "header value with NUL refused", env: map[string]string{envHeaders: "Authorization=Bearer%00s3cret"},
 			errHas: envHeaders, errNot: "s3cret"},
 		{name: "resource attributes are not headers", env: map[string]string{envResource: "weird key=va%0alue"}, does: "serve"},
@@ -659,7 +661,7 @@ func TestTokenDeltaWidenedBeforeSubtract(t *testing.T) {
 		durations: map[point]*histogram{},
 	}
 	key := openKey{base: reviewKey{"", "r", "a", 1}}
-	tel.open[key] = &openReview{tokens: math.MinInt / 4, thinking: math.MinInt / 4}
+	tel.open[key] = &openReview{agent: "a", review: "r", tokens: math.MinInt / 4, thinking: math.MinInt / 4}
 	tel.addTokens(tel.open[key], runner.Event{Agent: "a", Review: "r", Tokens: 2000000000, Thinking: 2000000000})
 	want := int64(2000000000) - int64(math.MinInt/4)
 	if got := tel.tokens[point{"a", "r", "output"}]; got != want {

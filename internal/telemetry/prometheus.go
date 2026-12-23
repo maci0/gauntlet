@@ -43,16 +43,6 @@ func (t *Telemetry) serveMetricsHostFenced(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "host not allowed", http.StatusForbidden)
 		return
 	}
-	// Only GET/HEAD scrape: a POST to /metrics is a 405 naming GET, HEAD,
-	// as every sibling read route answers, never the exposition under
-	// the wrong verb. The mux pattern already refuses other verbs; this
-	// guard keeps the fence (host, then auth) ahead of the method answer,
-	// as the web shell does.
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	if t.promToken != "" && !promTokenAuthorized(r, t.promToken) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet metrics"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)

@@ -144,17 +144,14 @@ type reviewKey struct {
 
 type openKey struct {
 	base    reviewKey
-	spanID  string
+	spanID  string // empty when spans are off, and on replay
 	attempt int
-	hasSpan bool
 }
 
 type openReview struct {
 	start            time.Time
 	spanID           string
-	agent            string
-	review           string
-	labelsSet        bool
+	agent, review    string // as exported, see newOpenReview
 	tokens, thinking int
 }
 
@@ -385,12 +382,8 @@ func unsupportedSignalVar(name string) bool {
 		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort && name != envPromToken,
 		name == "OTEL_TRACES_SAMPLER", name == "OTEL_TRACES_SAMPLER_ARG",
 		name == "OTEL_METRICS_EXPORT_INTERVAL", // plural: the read name is OTEL_METRIC_EXPORT_INTERVAL (singular)
-		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_METRICS_"),
-		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_TRACES_"),
 		strings.HasPrefix(name, "OTEL_SPAN_"),
-		name == "OTEL_METRIC_TEMPORALITY_PREFERENCE",
-		name == "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
-		name == "OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_BOUNDARIES":
+		name == "OTEL_METRIC_TEMPORALITY_PREFERENCE":
 		return true
 	}
 	return false
@@ -468,22 +461,17 @@ func keyValues(s string) (map[string]string, error) {
 	return out, nil
 }
 
-// validHeaderKeyValues reports whether every key is a valid HTTP header
-// name and every value carries no control byte. OTEL_EXPORTER_OTLP_HEADERS
-// reaches net/http Header.Set verbatim: an invalid name is silently
-// dropped on the wire (the credential never arrives, with no error), and
-// a CR/LF in a decoded value is stripped by the transport into a folded
-// header instead of reaching the collector. Refusing both at startup
-// keeps a misconfigured credential from failing open silently. The key
-// is named in the error, never the value: values are credentials.
-// Resource attributes share the parser but are never headers, so they
-// are not held to this rule.
+// validHeaderKeyValues reports whether every key is a valid HTTP header name
+// and no value carries a control character. net/http refuses such a request, so
+// without this a bad OTEL_EXPORTER_OTLP_HEADERS would start the run and then
+// fail every export. The error names the key, never the value: values are
+// credentials. Resource attributes share the parser but are never headers.
 func validHeaderKeyValues(headers map[string]string) error {
 	for k, v := range headers {
 		if !validHeaderName(k) {
 			return fmt.Errorf("invalid header name %q: want token characters only", k)
 		}
-		if strings.ContainsAny(v, "\r\n") || strings.ContainsRune(v, 0) {
+		if strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
 			return fmt.Errorf("header %q: value holds a control character; percent-encode or remove it", k)
 		}
 	}
@@ -666,96 +654,48 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 		base := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}
 		switch ev.Kind {
 		case runner.EvReviewStart:
-			k := openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: ev.SpanID != ""}
-			if _, dup := t.open[k]; dup {
-				// A second start for a key already open is a replayed
-				// attempt sharing the first's identity: overwriting the
-				// entry would strand the first span (its end decrements
-				// once for two increments) and leak inFlight forever, so
-				// the gauge reads 1 with nothing running. Keep the first
-				// entry, whose start and token baseline the end pairs with.
-				continue
+			// A second start for an open key is a replayed attempt. The first
+			// entry stays: the end pairs with its start and token baseline.
+			k := openKey{base, ev.SpanID, ev.Attempt}
+			if _, dup := t.open[k]; !dup {
+				t.open[k] = newOpenReview(ev.SpanID, ev)
 			}
-			t.migrateUsageBase(base)
-			t.open[k] = newOpenReview(ev.Time, ev.SpanID, ev)
-			t.adjustInFlight(1)
 		case runner.EvUsage:
-			if o := t.findOpen(base, ev); o != nil {
+			if _, o, ok := t.lookupOpen(base, ev); ok {
 				t.addTokens(o, ev)
 			}
 		case runner.EvReviewEnd:
-			_, o, found := t.takeOpen(base, ev)
-			if !found {
-				spanID := ev.SpanID
-				if spanID == "" {
-					spanID = newID(8)
-				}
-				o = newOpenReview(ev.Time, spanID, ev)
+			k, o, found := t.lookupOpen(base, ev)
+			if found {
+				delete(t.open, k)
 			} else {
-				if ev.SpanID != "" {
-					o.spanID = ev.SpanID
-				}
-				t.adjustInFlight(-1)
+				o = newOpenReview(newID(8), ev)
+			}
+			if ev.SpanID != "" {
+				o.spanID = ev.SpanID
 			}
 			t.endReview(o, ev)
 		case runner.EvMerge, runner.EvPullRequest, runner.EvCommit:
 			t.downstream(ev)
 		case runner.EvLoopEnd:
-			// A loop's reviews have all ended by its loop_end; any open
-			// entry left for that loop is an attempt whose end never
-			// arrived (a panic unwinding past publishReviewEnd, a
-			// cancelled launch). Drop it and settle inFlight, or one
-			// orphan pins the gauge and the map entry for the life of
-			// the process, accumulating one per orphaned attempt.
-			var dropped int64
-			for k := range t.open {
-				if k.base.loop == ev.Loop {
-					delete(t.open, k)
-					dropped++
-				}
-			}
-			t.dropInFlight(dropped)
+			// A loop's reviews have all ended by its loop_end: an entry left
+			// for it is an attempt whose end never arrived (a panic past
+			// publishReviewEnd, a cancelled launch).
+			maps.DeleteFunc(t.open, func(k openKey, _ *openReview) bool { return k.base.loop == ev.Loop })
 		case runner.EvRunEnd:
-			// The run is over: nothing remains in flight, whatever end
-			// events were lost on the way. Clear the registry so a
-			// reused Telemetry (web server, hot reload) starts clean.
-			dropped := int64(len(t.open))
 			clear(t.open)
-			t.dropInFlight(dropped)
+		}
+		// Only this goroutine writes inFlight, so it may read it unlocked.
+		if n := int64(len(t.open)); n != t.inFlight {
+			t.mu.Lock()
+			t.inFlight = n
+			t.mu.Unlock()
 		}
 	}
 }
 
-func newOpenReview(start time.Time, spanID string, ev runner.Event) *openReview {
-	return &openReview{
-		start:     start,
-		spanID:    spanID,
-		agent:     agentLabel(ev.Agent),
-		review:    reviewName(ev.Review),
-		labelsSet: true,
-	}
-}
-
-func ensureOpenLabels(o *openReview, ev runner.Event) {
-	if !o.labelsSet {
-		o.agent = agentLabel(ev.Agent)
-		o.review = reviewName(ev.Review)
-		o.labelsSet = true
-	}
-}
-
-func (t *Telemetry) adjustInFlight(delta int64) {
-	t.mu.Lock()
-	t.inFlight = saturatingAdd64(t.inFlight, delta)
-	t.mu.Unlock()
-}
-
-func (t *Telemetry) dropInFlight(dropped int64) {
-	if dropped > 0 {
-		t.mu.Lock()
-		t.inFlight = max(t.inFlight-dropped, 0)
-		t.mu.Unlock()
-	}
+func newOpenReview(spanID string, ev runner.Event) *openReview {
+	return &openReview{start: ev.Time, spanID: spanID, agent: agentLabel(ev.Agent), review: reviewName(ev.Review)}
 }
 
 func (t *Telemetry) setLastSpanLocked(p point, ex exemplar) {
@@ -765,37 +705,14 @@ func (t *Telemetry) setLastSpanLocked(p point, ex exemplar) {
 	t.lastSpan[p] = ex
 }
 
-// migrateUsageBase drops the no-span/no-attempt usage fallback entry left
-// by an earlier start for the same base, so a live span-keyed start does
-// not double-count inFlight beside it.
-func (t *Telemetry) migrateUsageBase(base reviewKey) {
-	for k := range t.open {
-		if k.base == base && !k.hasSpan && k.attempt == 0 {
-			delete(t.open, k)
-		}
-	}
-}
-
+// lookupOpen finds the attempt ev belongs to: by span and attempt, by either
+// alone, then the latest start for the same review.
 func (t *Telemetry) lookupOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
-	if ev.SpanID != "" {
-		k := openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: true}
-		if o, ok := t.open[k]; ok {
-			return k, o, true
-		}
-		if ev.Attempt != 0 {
-			k = openKey{base: base, spanID: ev.SpanID, hasSpan: true}
-			if o, ok := t.open[k]; ok {
-				return k, o, true
-			}
-		}
-	}
-	if ev.Attempt != 0 {
-		k := openKey{base: base, attempt: ev.Attempt}
+	for _, k := range [...]openKey{{base, ev.SpanID, ev.Attempt}, {base, ev.SpanID, 0}, {base, "", ev.Attempt}} {
 		if o, ok := t.open[k]; ok {
 			return k, o, true
 		}
 	}
-	// Fall back to the most recent open for the base.
 	var bestKey openKey
 	var best *openReview
 	for k, o := range t.open {
@@ -807,19 +724,6 @@ func (t *Telemetry) lookupOpen(base reviewKey, ev runner.Event) (openKey, *openR
 		}
 	}
 	return bestKey, best, best != nil
-}
-
-func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) *openReview {
-	_, o, _ := t.lookupOpen(base, ev)
-	return o
-}
-
-func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
-	k, o, ok := t.lookupOpen(base, ev)
-	if ok {
-		delete(t.open, k)
-	}
-	return k, o, ok
 }
 
 // downstream emits one span for a post-review step the journal records but
@@ -874,33 +778,17 @@ func (t *Telemetry) downstream(ev runner.Event) {
 	t.mu.Unlock()
 }
 
-// addTokens adds what a cumulative usage reading grew by since the last one.
-// The subtraction is widened to int64 first: ev.Tokens comes from the bus
-// and, on replay, from a journal a corrupt or planted file can carry, so
-// it can hold any int. Subtracting in int would wrap (2e9 - MinInt) before
-// the widening cast ever saw it. A delta past int64 range (MinInt to
-// MaxInt on 64-bit) saturates instead of wrapping negative, and the
-// cumulative map points saturate too: a monotonic counter must never
-// read negative or go backwards.
-
-// agentLabel is the agent string this exporter may name. The label is
-// tool:model@effort, and a model or tool name can carry a home path or an
-// address (a custom agent name, a model id pinned to a gateway): the
-// journal shortens those before disk, and the OTLP push and the scrape are
-// the copies that leave the machine, so the same shortening happens here,
-// once, before any series or span keys on the value.
+// agentLabel is an agent label as this exporter may name it. Its tool or model
+// can carry a home path or an address. The journal shortens those before disk;
+// the OTLP push and the scrape leave the machine too, so every series and span
+// keys on the shortened form.
 func agentLabel(label string) string {
 	return normalize.RedactEmails(normalize.RedactHome(label))
 }
 
-// reviewName is the review stem this exporter may name, shortened the
-// same way as agentLabel: a stem is a file name in the reviewed tree,
-// and nothing in discovery keeps an address-shaped stem out, so one
-// named alice@myhost-review.md would otherwise carry the address into
-// every OTLP span and scrape series.
-func reviewName(name string) string {
-	return normalize.RedactEmails(normalize.RedactHome(name))
-}
+// reviewName is a review name shortened the same way: it is a file name in the
+// reviewed tree, so it can be an address too.
+func reviewName(name string) string { return agentLabel(name) }
 
 // spanErrorMessage bounds a failed review's detail for a span status: one
 // line, sanitized and home/email-shortened as agentLabel is, clipped so a
@@ -917,6 +805,10 @@ func spanErrorMessage(text string) string {
 	return normalize.Clip(agentLabel(text), 200)
 }
 
+// addTokens adds what a cumulative usage reading grew by since the last one.
+// ev.Tokens can come from a corrupt or planted journal, so it can hold any
+// int: the delta is widened to int64 before the subtraction and saturates, as
+// the totals do, because a monotonic counter must never go backwards.
 func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	// Unchanged readings are the repeated-tick case: usageWatch only
 	// republishes on growth, but a review-end replays the last reading, and
@@ -926,7 +818,6 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	if ev.Tokens <= o.tokens && ev.Thinking <= o.thinking {
 		return
 	}
-	ensureOpenLabels(o, ev)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// Register the growing attempt's span under each token point it feeds:
@@ -969,7 +860,6 @@ func saturatingAdd64(a, b int64) int64 {
 }
 
 func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
-	ensureOpenLabels(o, ev)
 	t.addTokens(o, ev)
 	attrs := []kv{
 		str("gen_ai.operation.name", "invoke_agent"),
