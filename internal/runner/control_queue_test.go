@@ -384,7 +384,7 @@ func TestLiveSplitKeepsItsCutUntilTheLastShardSettles(t *testing.T) {
 		t.Fatalf("inserted shard = %+v, dispatched = %t", first, ok)
 	}
 	key := first.splitKey()
-	r.splits = map[splitKey][][]string{key: {{"a"}, {"b"}}}
+	r.splits = map[splitKey]*splitCut{key: landedCut([]string{"a"}, []string{"b"})}
 	r.settle(first, Result{Review: name, Status: StatusOK})
 	if _, exists := r.splits[key]; !exists {
 		t.Fatal("split cut was discarded before the second shard")

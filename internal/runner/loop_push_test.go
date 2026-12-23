@@ -428,7 +428,7 @@ func TestSplitScopeConcurrentFirstArriversShareOneCut(t *testing.T) {
 				listing = append(listing, line)
 			}
 		}
-		want := splitShards(listing, parts)
+		want, _ := splitShards(listing, parts)
 		for part := 1; part <= parts; part++ {
 			if errs[part-1] != nil {
 				t.Fatalf("round %d part %d: %v", round, part, errs[part-1])

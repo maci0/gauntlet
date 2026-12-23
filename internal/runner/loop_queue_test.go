@@ -105,11 +105,11 @@ func TestSplitShardsIndependentOfListingOrder(t *testing.T) {
 		"c/zz.go", "b/t.go", "a/y.go", "b/p/r.go", "a/x.go",
 	}
 	for _, n := range []int{2, 3, 4} {
-		want := splitShards(sorted, n)
+		want, _ := splitShards(sorted, n)
 		for name, listing := range map[string][]string{
 			"reversed": reversed, "interleaved": interleaved,
 		} {
-			if got := splitShards(listing, n); !slices.EqualFunc(want, got, slices.Equal[[]string]) {
+			if got, _ := splitShards(listing, n); !slices.EqualFunc(want, got, slices.Equal[[]string]) {
 				t.Fatalf("n=%d %s listing cut %v, sorted listing cut %v", n, name, got, want)
 			}
 		}
@@ -130,8 +130,8 @@ func TestSplitShardsTieBreakIndependentOfListingOrder(t *testing.T) {
 	}
 	reversed := slices.Clone(sorted)
 	slices.Reverse(reversed)
-	want := splitShards(sorted, 2)
-	if got := splitShards(reversed, 2); !slices.EqualFunc(want, got, slices.Equal[[]string]) {
+	want, _ := splitShards(sorted, 2)
+	if got, _ := splitShards(reversed, 2); !slices.EqualFunc(want, got, slices.Equal[[]string]) {
 		t.Fatalf("reversed listing cut %v, sorted listing cut %v", got, want)
 	}
 	whole := map[string]int{}
@@ -224,7 +224,7 @@ func TestSplitShardsPartitionEveryFileOnceAtOddSizes(t *testing.T) {
 		{1, 4}, {2, 4}, {5, 4}, {7, 3}, {11, 5}, {3, 2},
 	} {
 		files := listing(tc.files)
-		shards := splitShards(files, tc.bands)
+		shards, _ := splitShards(files, tc.bands)
 		if len(shards) != tc.bands {
 			t.Fatalf("files=%d bands=%d: %d shards, want %d", tc.files, tc.bands, len(shards), tc.bands)
 		}
@@ -260,7 +260,7 @@ func TestSplitShardsPartitionEveryFileOnceAtOddSizes(t *testing.T) {
 		}
 		reversed := slices.Clone(files)
 		slices.Reverse(reversed)
-		if got := splitShards(reversed, tc.bands); !slices.EqualFunc(shards, got, slices.Equal[[]string]) {
+		if got, _ := splitShards(reversed, tc.bands); !slices.EqualFunc(shards, got, slices.Equal[[]string]) {
 			t.Fatalf("files=%d bands=%d: reversed listing cut %v, want %v", tc.files, tc.bands, got, shards)
 		}
 	}
@@ -337,7 +337,7 @@ func TestSplitScopeSecondLoopRecutsBandVsOneThread(t *testing.T) {
 			gitOut(t, repo, "commit", "-qm", "grow")
 		}
 		got := drain(loop)
-		want := splitShards(listing(), parts)
+		want, _ := splitShards(listing(), parts)
 		for part := range parts {
 			if !slices.Equal(got[part], want[part]) {
 				t.Errorf("loop %d part %d scope = %v, want one-thread shard %v", loop, part+1, got[part], want[part])
@@ -369,7 +369,7 @@ func TestSplitScopeConcurrentCopiesShareOneCut(t *testing.T) {
 	wt := &gitx.Worktree{Dir: repo}
 	r := &Runner{bus: NewBus(), st: &Stats{}}
 	const parts = 4
-	want := splitShards(strings.Split(strings.TrimSpace(gitOut(t, repo, "ls-files")), "\n"), parts)
+	want, _ := splitShards(strings.Split(strings.TrimSpace(gitOut(t, repo, "ls-files")), "\n"), parts)
 	var wg sync.WaitGroup
 	errs := make([]error, parts)
 	got := make([][]string, parts)

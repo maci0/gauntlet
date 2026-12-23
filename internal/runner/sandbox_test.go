@@ -313,7 +313,7 @@ func TestSplitScopeOutOfRangePartIsEmptyNotAnotherCopysScope(t *testing.T) {
 			listing = append(listing, line)
 		}
 	}
-	want := splitShards(listing, 2)
+	want, _ := splitShards(listing, 2)
 	wt := &gitx.Worktree{Dir: repo}
 	r := &Runner{bus: NewBus(), st: &Stats{}}
 	for part := 1; part <= 2; part++ {
@@ -327,8 +327,8 @@ func TestSplitScopeOutOfRangePartIsEmptyNotAnotherCopysScope(t *testing.T) {
 	}
 	// A part past a cut made for fewer copies (the tail-empty case) also
 	// reads empty, even though it is within its own 1..parts.
-	r2 := &Runner{bus: NewBus(), st: &Stats{}, splits: map[splitKey][][]string{
-		{"sec-review", 1}: {{"a.go"}, {"b.go"}},
+	r2 := &Runner{bus: NewBus(), st: &Stats{}, splits: map[splitKey]*splitCut{
+		{"sec-review", 1}: landedCut([]string{"a.go"}, []string{"b.go"}),
 	}}
 	scope, err := r2.splitScope(t.Context(), wt, laneItem{review: "sec-review", loop: 1, part: 3, parts: 3})
 	if err != nil || scope != nil {

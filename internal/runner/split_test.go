@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 // covers reports whether a file falls under one of a shard's entries.
@@ -18,6 +20,13 @@ func covers(entries []string, file string) bool {
 	return slices.ContainsFunc(entries, func(e string) bool {
 		return e == file || strings.HasSuffix(e, "/") && strings.HasPrefix(file, e)
 	})
+}
+
+// landedCut is the cut a pass's first copy leaves behind.
+func landedCut(shards ...[]string) *splitCut {
+	cut := &splitCut{done: make(chan struct{}), shards: shards}
+	close(cut.done)
+	return cut
 }
 
 // Every file lands in exactly one shard, no shard names more entries than a
@@ -34,7 +43,7 @@ func TestSplitShardsCoverEveryFileOnce(t *testing.T) {
 	}
 	files = append(files, "README.md", "go.mod")
 	for _, n := range []int{2, 3, 7} {
-		shards := splitShards(files, n)
+		shards, _ := splitShards(files, n)
 		if len(shards) != n {
 			t.Fatalf("n=%d: %d shards", n, len(shards))
 		}
@@ -68,7 +77,7 @@ func TestSplitShardsCoverEveryFileOnce(t *testing.T) {
 				t.Fatalf("n=%d: %s is in %d shards", n, f, hits)
 			}
 		}
-		if again := splitShards(files, n); !slices.EqualFunc(shards, again, slices.Equal[[]string]) {
+		if again, _ := splitShards(files, n); !slices.EqualFunc(shards, again, slices.Equal[[]string]) {
 			t.Fatalf("n=%d: the split changed between calls", n)
 		}
 	}
@@ -79,7 +88,7 @@ func TestSplitShardsCoverEveryFileOnce(t *testing.T) {
 // width past which splitScope reads a part as an empty scope, so a count
 // any memory could not hold cannot panic the allocation.
 func TestSplitShardsWithFewerFilesThanCopies(t *testing.T) {
-	shards := splitShards([]string{"a.go", "b.go"}, 3)
+	shards, _ := splitShards([]string{"a.go", "b.go"}, 3)
 	empty := 0
 	for _, s := range shards {
 		if len(s) == 0 {
@@ -89,7 +98,7 @@ func TestSplitShardsWithFewerFilesThanCopies(t *testing.T) {
 	if got := 3 - len(shards) + empty; got != 1 {
 		t.Fatalf("want exactly one empty part (materialized or past the width), got %d from %d shards", got, len(shards))
 	}
-	if shards := splitShards([]string{"a.go", "b.go"}, math.MaxInt); len(shards) != 2 {
+	if shards, _ := splitShards([]string{"a.go", "b.go"}, math.MaxInt); len(shards) != 2 {
 		t.Fatalf("huge count: %d shards, want the width 2", len(shards))
 	}
 }
@@ -189,7 +198,7 @@ func TestSplitShardsSpreadSourceNotConfig(t *testing.T) {
 	files = append(files, ".gitignore", "LICENSE", "README.md", "uv.lock", "pyproject.toml",
 		".clang-format", "Makefile", "biome.json", "CHANGELOG.md", "NOTICE",
 		"docs/guide.md", ".github/workflows/ci.yml")
-	shards := splitShards(files, 10)
+	shards, _ := splitShards(files, 10)
 	sourceIn := func(s []string) int {
 		n := 0
 		for _, f := range files {
@@ -217,5 +226,50 @@ func TestSplitShardsSpreadSourceNotConfig(t *testing.T) {
 		if hits > 1 {
 			t.Fatalf("%s is in %d shards", f, hits)
 		}
+	}
+}
+
+// A top level with more directories than the copies can name leaves the rest
+// to no copy, and the run says how many files that is: a pass that skipped
+// them in silence would read as a review of the whole tree.
+func TestSplitReportsFilesNoCopyCovers(t *testing.T) {
+	const dirs = 2*splitEntriesMax + 5
+	repo := testRepo(t)
+	for d := range dirs {
+		dir := filepath.Join(repo, fmt.Sprintf("d%02d", d))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitOut(t, repo, "add", "-A")
+	gitOut(t, repo, "commit", "-qm", "tree")
+	bus := NewBus()
+	recorded := make(chan []Event, 1)
+	go collect(bus.Subscribe(16), recorded)
+	r := &Runner{bus: bus, st: &Stats{}}
+	covered := 0
+	for part := 1; part <= 2; part++ {
+		scope, err := r.splitScope(t.Context(), &gitx.Worktree{Dir: repo},
+			laneItem{review: "sec-review", loop: 1, part: part, parts: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		covered += len(scope)
+	}
+	if covered != 2*splitEntriesMax {
+		t.Fatalf("the copies cover %d directories, want %d", covered, 2*splitEntriesMax)
+	}
+	var lines []string
+	bus.Close()
+	for _, ev := range <-recorded {
+		if strings.Contains(ev.Text, "to no copy") {
+			lines = append(lines, ev.Text)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "leaves 5 files to no copy") {
+		t.Fatalf("lines about uncovered files = %q, want one naming 5 files", lines)
 	}
 }

@@ -278,10 +278,10 @@ type Runner struct {
 	holdStackCheckout bool
 
 	mu sync.Mutex // guards sessionStarted, stackHead, stackPublished
-	// splits caches each split pass's shards per loop, so every copy reads the
-	// same cut, and laneScope is the scope a lane's current copy runs under.
+	// splits holds each split pass's cut per loop, so every copy reads the
+	// same one, and laneScope is the scope a lane's current copy runs under.
 	// Both guarded by mu.
-	splits         map[splitKey][][]string
+	splits         map[splitKey]*splitCut
 	laneScope      map[int][]string
 	seed           uint64 // effective seed: cfg.Seed, or clock-derived when zero
 	sessionStarted map[agent.Spec]bool

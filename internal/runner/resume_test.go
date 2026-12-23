@@ -264,7 +264,7 @@ func TestSplitBandsCoverOneThreadListingExactlyOnce(t *testing.T) {
 func TestSplitShardsHugeBandCountStillCoversEveryFileOnce(t *testing.T) {
 	files := []string{"a/x.go", "a/y.go", "b/z.go", "main.go"}
 	for _, n := range []int{100, 100000} {
-		shards := splitShards(files, n)
+		shards, _ := splitShards(files, n)
 		if len(shards) != n {
 			t.Fatalf("n=%d: %d shards, want %d (the tail stays empty, not dropped)", n, len(shards), n)
 		}
@@ -289,7 +289,7 @@ func TestSplitShardsHugeBandCountStillCoversEveryFileOnce(t *testing.T) {
 			t.Fatalf("n=%d: %d non-empty shards over %d files, want 1..%d", n, nonEmpty, len(files), len(files))
 		}
 	}
-	if shards := splitShards(nil, 5); len(shards) != 5 {
+	if shards, _ := splitShards(nil, 5); len(shards) != 5 {
 		t.Fatalf("empty listing: %d shards, want 5 empty", len(shards))
 	}
 }

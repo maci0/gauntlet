@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -3082,86 +3081,46 @@ echo "RESULT: $(git diff --stat | tail -1)"`)
 	}
 }
 
-// A leader that panics listing or cutting must still retire its in-flight
-// cut and wake its waiters: a waiter parked on done with a Background
-// context hangs forever otherwise. The panic re-raises in the leader. A
-// nil worktree makes the leader's listing dereference panic, which is
-// the injection and needs no git.
-func TestSplitScopeLeaderPanicWakesWaiters(t *testing.T) {
+// A claimer that panics listing or cutting still releases the copies waiting on
+// its cut, whose context may never end, and forgets the cut. The panic is not
+// swallowed. A nil worktree makes the listing panic.
+func TestSplitScopePanicReleasesTheWaitingCopies(t *testing.T) {
 	r := &Runner{bus: NewBus(), st: &Stats{}}
-	key := splitKey{"sec-review", 1}
-	cut, leader := claimCut(r, key)
-	if !leader {
-		t.Fatal("premise broken: no leader claimed")
+	q := laneItem{review: "sec-review", loop: 1, part: 1, parts: 2}
+	cut, claimed := r.claimCut(q.splitKey())
+	if !claimed {
+		t.Fatal("premise broken: the first copy did not claim the cut")
 	}
-	waiterErr := make(chan error, 1)
+	waiter := make(chan error, 1)
 	go func() {
-		_, err := r.splitScope(context.Background(), &gitx.Worktree{Dir: t.TempDir()},
-			laneItem{review: "sec-review", loop: 1, part: 2, parts: 2})
-		waiterErr <- err
+		second := q
+		second.part = 2
+		// The cut stays claimed until fillCut below, so this copy waits for it
+		// whenever it is scheduled, unless it asks after the cut is forgotten,
+		// and then it fails to list a directory that does not exist.
+		_, err := r.splitScope(context.Background(), &gitx.Worktree{Dir: "/nonexistent"}, second)
+		waiter <- err
 	}()
-	// Park the waiter on the claimed cut, then retire it the way the
-	// leader panic path does: shared err first, then end, then close.
-	// splitInflight already holds the leader's entry, so polling it
-	// cannot tell a parked waiter from the claim itself, and a fixed
-	// 50ms sleep races the goroutine reaching <-done on a loaded host:
-	// if endCut+close run first, the waiter misses the claim, becomes a
-	// second leader, and lists instead of reading the shared error.
-	// Poll goroutine stacks for a splitScope frame blocked on a channel
-	// receive — the only state that proves it parked.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		parked := false
-		buf := make([]byte, 1<<20)
-		n := runtime.Stack(buf, true)
-		for n == len(buf) {
-			buf = make([]byte, 2*len(buf))
-			n = runtime.Stack(buf, true)
-		}
-		stacks := string(buf[:n])
-		for block := range strings.SplitSeq(stacks, "\n\n") {
-			if strings.Contains(block, "splitScope") && (strings.Contains(block, "chan receive") || strings.Contains(block, "[select]:")) {
-				parked = true
-				break
-			}
-		}
-		if parked {
-			break
-		}
-		select {
-		case err := <-waiterErr:
-			t.Fatalf("waiter left splitScope before parking on the claimed cut: %v", err)
-		case <-time.After(time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the waiter never parked on the claimed cut; stacks:\n%s", stacks[:min(len(stacks), 4096)])
-		}
-	}
-	cut.err = errors.New("split cut panicked: injected")
-	endCut(r, key, cut)
-	close(cut.done)
-	select {
-	case err := <-waiterErr:
-		if err == nil || !strings.Contains(err.Error(), "split cut panicked") {
-			t.Fatalf("waiter err = %v, want the shared panic error", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the waiter never woke")
-	}
-	r2 := &Runner{bus: NewBus(), st: &Stats{}}
 	func() {
 		defer func() {
 			if recover() == nil {
-				t.Error("the leader's panic was swallowed")
+				t.Error("the panic was swallowed")
 			}
 		}()
-		_, _ = r2.splitScope(context.Background(), nil,
-			laneItem{review: "sec-review", loop: 1, part: 1, parts: 2})
+		r.fillCut(context.Background(), nil, q, cut)
 	}()
-	splitInflight.Lock()
-	left := splitInflight.byRunner[r2]
-	splitInflight.Unlock()
-	if len(left) != 0 {
-		t.Fatalf("in-flight entries survived the panicking leader: %v", left)
+	select {
+	case err := <-waiter:
+		if err == nil {
+			t.Error("a copy got a scope from a cut that panicked")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting copy never woke")
+	}
+	if cut.err == nil {
+		t.Error("the cut records no error for the copies waiting on it")
+	}
+	if len(r.splits) != 0 {
+		t.Fatalf("a failed cut survived: %v", r.splits)
 	}
 }
