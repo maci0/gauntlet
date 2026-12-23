@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -351,6 +352,42 @@ func TestSignalsCloseTheLauncher(t *testing.T) {
 				t.Errorf("exit code %d, want %d\n%q", code, exitInterrupted, term.output())
 			}
 			term.restored(t)
+		})
+	}
+}
+
+// --dir expands a "$" and matches a pattern, so the launcher's command must not
+// pass it the name of a directory that holds either: the run failed after it was
+// composed, or reviewed a directory beside the one on screen.
+func TestPickRunsWhereItWasStarted(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n: > reviewed\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for what, name := range map[string]string{"variable": "$user", "pattern": "[ab]"} {
+		t.Run(what, func(t *testing.T) {
+			made, _ := gitRepo(t, "package main\n")
+			parent := t.TempDir()
+			repo := filepath.Join(parent, name)
+			if err := errors.Join(os.Rename(made, repo), os.Mkdir(filepath.Join(parent, "a"), 0o755)); err != nil {
+				t.Fatal(err)
+			}
+			term := newTerminal(t, answersDark)
+			cmd := childCLI(t, t.TempDir(), "pick")
+			cmd.Dir = repo
+			cmd.Env = append(without(without(cmd.Env, "user="), "PATH="), "PATH="+bin+":/usr/local/bin:/usr/bin:/bin")
+			term.start(t, cmd)
+			waitFor(t, "the launcher", func() bool { return strings.Contains(term.output(), "GAUNTLET") })
+			term.press(t, "\r")
+			waitFor(t, "a review", func() bool {
+				started, _ := filepath.Glob(filepath.Join(parent, "*", "reviewed"))
+				return len(started) > 0 || strings.Contains(term.output(), "unset or empty")
+			})
+			if _, err := os.Stat(filepath.Join(repo, "reviewed")); err != nil {
+				t.Errorf("no review ran in %s: %v\n%s", repo, err, term.output())
+			}
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			exitWithin(t, cmd, "it was told to stop")
 		})
 	}
 }
