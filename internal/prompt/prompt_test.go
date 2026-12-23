@@ -2083,6 +2083,9 @@ func TestDiscoveryDropsNamesWithInvisibleMarks(t *testing.T) {
 		"spoof\u115F-review.md",     // Hangul choseong filler
 		"spoof\u17B4-review.md",     // Khmer inherent vowel AQ
 		"\U000E0100spoof-review.md", // tag variation selector-17
+		"spoof\u3164-review.md",     // Hangul filler
+		"spoof\uFFA0-review.md",     // halfwidth Hangul filler
+		"spoof\u180F-review.md",     // Mongolian free variation selector four
 	}
 	for _, name := range bad {
 		write(t, filepath.Join(dir, name), "Your goal is to be skipped.\n")
@@ -2111,7 +2114,7 @@ func TestDiscoveryDropsNamesWithInvisibleMarks(t *testing.T) {
 		if !strings.Contains(w, "not printable text") {
 			t.Errorf("warning %q does not name the reason", w)
 		}
-		if strings.ContainsAny(w, "\uFE0F\u034F\u180B\u115F\u17B4\U000E0100") {
+		if strings.ContainsAny(w, "\uFE0F\u034F\u180B\u115F\u17B4\U000E0100\u3164\uFFA0\u180F") {
 			t.Errorf("warning carries the invisible mark it rejected: %q", w)
 		}
 	}
