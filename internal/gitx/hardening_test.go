@@ -756,14 +756,16 @@ func TestBranchOperationsSeparateOptionsWithDashes(t *testing.T) {
 		t.Fatalf("ChangedFiles failed with HEAD file present: %v", err)
 	}
 
-	// abortMerge with HEAD file present must reset the tree: a `reset --hard
-	// HEAD` that hit "ambiguous argument" would leave the edit in place, and
-	// the call itself reports nothing.
+	// abortMerge with HEAD file present must take back what a squash staged: a
+	// reset that hit "ambiguous argument" would leave it in place.
 	tracked := filepath.Join(r.Dir, "main.go")
 	if err := os.WriteFile(tracked, []byte("package main\n\nfunc main() { panic(\"dirty\") }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r.abortMerge(ctx)
+	gitIn(t, r.Dir, "add", "main.go")
+	if err := r.abortMerge(ctx); err != nil {
+		t.Error(err)
+	}
 	if got := gitOut(t, r.Dir, "diff", "--name-only", "HEAD", "--"); got != "" {
 		t.Fatalf("abortMerge did not reset the tree with a HEAD file present, still dirty: %s", got)
 	}

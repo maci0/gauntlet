@@ -225,48 +225,80 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	r.Invalidate()
 	out, err := r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--", branch)
 	if err != nil {
-		// A conflicted merge narrates on stdout and leaves unmerged entries in
-		// the index; other failures explain on stderr and leave the index
-		// alone. Classification asks git which it was (as SquashIn does), so
-		// the answer comes from the index rather than from parsing narration.
-		// Either way keep the cause's words; the check must run before abort,
-		// which throws away exactly this state.
+		// The index tells a conflict from a merge git refused, and has to be
+		// read before the abort. A refused one changed nothing: what the tree
+		// holds then is the user's.
 		paths, uErr := r.unmergedPaths(ctx)
-		return withAbort(classifyMergeFailure(out, err, paths, uErr), r.abortMerge(ctx))
+		mr := classifyMergeFailure(out, err, paths, uErr)
+		if mr.Conflict {
+			mr = withAbort(mr, r.abortMerge(ctx))
+		}
+		return mr
 	}
-	// A squash stages; it never commits. Nothing staged means the branch held
-	// nothing this tree does not already have.
-	clean, cErr := r.nothingStaged(ctx)
-	if cErr != nil {
-		// The squash already staged the review, and this is the one exit that
-		// does not put it back: every other failure below aborts for the same
-		// reason, and a tree left holding a foreign index is dirty to the next
-		// review and to the next run.
-		return withAbort(MergeResult{Detail: cErr.Error()}, r.abortMerge(ctx))
+	committed, err := r.commitIndex(ctx, message, nil)
+	if err == nil && !committed {
+		err = r.addsNothing(ctx, branch)
 	}
-	if clean {
-		return MergeResult{Merged: true}
-	}
-	out, err = r.run(ctx, gitNormal,
-		"commit", "--no-verify", "--quiet", "-m", message)
 	if err != nil {
-		// The squash applied cleanly, so whatever failed is bookkeeping and
-		// not a conflict for anyone to resolve.
-		return withAbort(MergeResult{Detail: mergeNarration(out, err)}, r.abortMerge(ctx))
+		// The squash applied cleanly, so this is not a conflict for anyone to
+		// resolve.
+		return withAbort(MergeResult{Detail: err.Error()}, r.abortMerge(ctx))
 	}
 	return MergeResult{Merged: true}
 }
 
-// abortMerge clears whatever a failed merge left behind, so the next review
-// does not inherit it. A squash leaves staged changes rather than a merge in
-// progress, which `merge --abort` does not know about: the hard reset is what
-// covers both, so only its failure is reported: `merge --abort` refuses a
-// squash by design.
+// commitIndex commits what is staged, and reports false when nothing is. The
+// caller gives up a branch or a checkout once its work is committed, so the
+// index has to bear out what the exit status says.
+func (r *Repo) commitIndex(ctx context.Context, message string, env []string, config ...string) (bool, error) {
+	clean, err := r.nothingStaged(ctx)
+	if err != nil || clean {
+		return false, err
+	}
+	args := append(config, "commit", "--no-verify", "--quiet", "-m", message)
+	if out, err := r.runEnv(ctx, nil, env, gitNormal, args...); err != nil {
+		return false, withDetail(fmt.Errorf("git commit: %w", err), out)
+	}
+	if clean, err = r.nothingStaged(ctx); err == nil && !clean {
+		err = errors.New("git commit succeeded without a commit")
+	}
+	return err == nil, err
+}
+
+// addsNothing fails unless a merge of branch into HEAD would change nothing,
+// which is what a squash with nothing staged claims. Git before 2.38 cannot
+// tell, and is believed.
+func (r *Repo) addsNothing(ctx context.Context, branch string) error {
+	tree, err := r.Tip(ctx, "HEAD^{tree}")
+	if err != nil {
+		return err
+	}
+	out, err := r.run(ctx, gitSlow, "merge-tree", "--write-tree", "--no-messages", "HEAD", branch)
+	if merged, _, _ := strings.Cut(string(out), "\n"); err == nil && merged != tree || exitsWith(err, 1) {
+		return fmt.Errorf("git merge staged nothing of %s, which has changes to land", branch)
+	}
+	if exitsWith(err, 129) {
+		return nil
+	}
+	return err
+}
+
+// headHolds fails unless HEAD's history has commit, which is what the merge that
+// was to put it there claims.
+func (r *Repo) headHolds(ctx context.Context, commit string) error {
+	if _, err := r.run(ctx, gitQuick, "merge-base", "--is-ancestor", "--", commit, "HEAD"); err != nil {
+		return fmt.Errorf("git merge succeeded without %s: %w", commit, err)
+	}
+	return nil
+}
+
+// abortMerge takes back what a squash that conflicted or could not be committed
+// staged, so the next review does not inherit it. The user's own edits, which
+// are not staged, stay; a file that holds both fails the reset. `merge --abort`
+// runs the same one, but not after a squash.
 func (r *Repo) abortMerge(ctx context.Context) error {
-	cleanCtx := context.WithoutCancel(ctx)
-	_, _ = r.run(cleanCtx, gitNormal, "merge", "--abort")
-	if out, err := r.run(cleanCtx, gitNormal, "reset", "--hard", "HEAD", "--"); err != nil {
-		return withDetail(fmt.Errorf("cannot restore the tree after a failed merge: git reset --hard: %w", err), out)
+	if out, err := r.run(context.WithoutCancel(ctx), gitNormal, "reset", "--merge", "HEAD", "--"); err != nil {
+		return withDetail(fmt.Errorf("cannot restore the tree after a failed merge: git reset --merge: %w", err), out)
 	}
 	return nil
 }
@@ -348,6 +380,9 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 	out, err := sub.run(ctx, gitSlow,
 		"merge", "--no-ff", "--no-verify", "-m", message, "--", branch)
 	if err == nil {
+		if err := sub.headHolds(ctx, branch); err != nil {
+			return MergeResult{Detail: err.Error()}
+		}
 		return MergeResult{Merged: true}
 	}
 	// Classify the same way Merge does, by what the index still holds, before
@@ -381,17 +416,18 @@ func (r *Repo) unmergedPaths(ctx context.Context) ([]string, error) {
 	return splitNUL(out), nil
 }
 
-// classifyMergeFailure records whether the index still holds unmerged paths
-// and keeps a one-line explanation. Git writes "Auto-merging <path>" first
-// and the CONFLICT line after it; taking the first line would hide why the
-// merge stopped.
+// classifyMergeFailure records whether the merge left unmerged paths and keeps a
+// one-line explanation. Git exits 1 after a conflict, and otherwise over a merge
+// of the user's that is still open, whose paths are not this one's.
 func classifyMergeFailure(out []byte, cause error, paths []string, pathErr error) MergeResult {
 	return MergeResult{
-		Conflict: pathErr == nil && len(paths) > 0,
+		Conflict: pathErr == nil && len(paths) > 0 && exitsWith(cause, 1),
 		Detail:   mergeNarration(out, cause),
 	}
 }
 
+// mergeNarration is the first CONFLICT line of a failed merge, which follows an
+// "Auto-merging <path>" one, or else the first line it wrote.
 func mergeNarration(out []byte, cause error) string {
 	text := strings.TrimSpace(string(out))
 	if text == "" {
@@ -485,7 +521,7 @@ func (r *Repo) FastForward(ctx context.Context, tip string) error {
 	if out, err := r.run(ctx, gitSlow, "merge", "--ff-only", "--no-verify", "--", tip); err != nil {
 		return withDetail(fmt.Errorf("git merge --ff-only: %w", err), out)
 	}
-	return nil
+	return r.headHolds(ctx, tip)
 }
 
 func hasControlOrForbidden(s, forbidden string) bool {

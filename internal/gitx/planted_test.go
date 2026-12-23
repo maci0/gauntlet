@@ -166,6 +166,13 @@ func TestPlantedProgramNeverRuns(t *testing.T) {
 				t.Error(err)
 			}
 		},
+		"a line of a rebase's todo list": func(t *testing.T, dir, program string) {
+			r := landingRepo(t)
+			gitIn(t, r.Dir, "config", "rebase.instructionFormat", "%s%nexec "+program)
+			if err := r.PullRebase(ctx); err != nil {
+				t.Error(err)
+			}
+		},
 		"a submodule's pack program": func(t *testing.T, dir, program string) {
 			clone := behindSubmodule(t, dir)
 			gitIn(t, filepath.Join(clone, "sub"), "config", "remote.origin.uploadpack", program)

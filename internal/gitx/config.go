@@ -63,7 +63,8 @@ type setting struct{ key, value string }
 // inertValues maps each key that names a program, its subsection left out, to
 // the value that keeps git from running one. The signing toggles are here
 // because a review's commits are written by this tool: a repository that asks
-// for them to be signed does not get to choose the key.
+// for them to be signed does not get to choose the key. The format of a
+// rebase's todo list can hold a line break and with it an exec line.
 //
 // A remote's pack programs are the exception: git reads the first value it
 // finds, so the blank changes nothing and only marks that verbFlags has to
@@ -87,10 +88,29 @@ var inertValues = map[string]string{
 	"interactive.difffilter":    "",
 	"merge.driver":              "",
 	"push.gpgsign":              "false",
+	"rebase.instructionformat":  "",
 	"remote.receivepack":        "",
 	"remote.uploadpack":         "",
 	"sequence.editor":           "",
 	"tag.gpgsign":               "false",
+}
+
+// landingValues maps each key that has a merge or a commit do something other
+// than its command line says, and still succeed, to a value that does not. They
+// hold whoever set the key: what lands is read off the exit status.
+var landingValues = map[string]string{
+	// More arguments for every merge into the branch, --squash or -s ours too.
+	"branch.mergeoptions": "",
+	// What git takes out of a message; strip takes the lines that start with "#".
+	"commit.cleanup": "whitespace",
+	// Marks the files of a checkout as unchanged, for git add as well.
+	"core.ignorestat": "false",
+	// Moves the user's edits aside, and into the stash after a conflict.
+	"merge.autostash": "false",
+	// The merge strategies, among them ours.
+	"pull.twohead": "recursive",
+	// Stages a recorded resolution, which leaves a conflict no unmerged path.
+	"rerere.autoupdate": "false",
 }
 
 // plainKey drops the subsection of a key as `git config --list` prints it, with
@@ -136,6 +156,8 @@ type overlay struct {
 	// packs says the repository or a submodule named a pack program, and
 	// inSubmodule that a submodule names some program no setting here disarms.
 	packs, inSubmodule bool
+	// strategy says a merge strategy was configured.
+	strategy bool
 	// namesFormat says a repository names its object format, so that no index
 	// is taken for one of SHA-1.
 	namesFormat bool
@@ -203,6 +225,10 @@ func (o *overlay) verbFlags(verb string) (flags []string) {
 	case "ls-remote":
 		stayOut = false
 	case "pull":
+		if o.strategy {
+			// A rebase goes by the first pull.twohead it finds.
+			flags = append(flags, "--strategy="+landingValues["pull.twohead"])
+		}
 	case "push":
 		pack = "--receive-pack=git-receive-pack"
 	default:
@@ -407,6 +433,11 @@ func (o *overlay) read(dir, gitDir, top string, nested int) error {
 	}
 	helper, format := false, "sha1"
 	for _, e := range entries {
+		plain := plainKey(e.key)
+		if value, ok := landingValues[plain]; ok && nested == 0 {
+			o.settings = append(o.settings, setting{e.key, value})
+			o.strategy = o.strategy || plain == "pull.twohead"
+		}
 		if !e.repo {
 			continue
 		}
@@ -415,7 +446,6 @@ func (o *overlay) read(dir, gitDir, top string, nested int) error {
 			origin = filepath.Join(top, origin)
 		}
 		o.watch(origin)
-		plain := plainKey(e.key)
 		switch plain {
 		case "include.path", "includeif.path":
 			// Watched here because a target that does not exist yet has no

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json/jsontext"
 	"math"
 	"os"
 	"strings"
@@ -154,7 +155,7 @@ func TestRecordEventsSyncsEveryEventQueuedBefore(t *testing.T) {
 			syncs <- synced
 			<-synced
 			recorded := 0
-			if err := journal.Events(id, func(map[string]any) { recorded++ }); err != nil {
+			if err := journal.Events(id, func(jsontext.Value) { recorded++ }); err != nil {
 				t.Fatal(err)
 			}
 			if recorded != cap(events) {
