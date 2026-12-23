@@ -2887,25 +2887,26 @@
   // result over the busy Start, a dry run's over its busy button) restores
   // focus to <body> on close, stranding a keyboard user at the document top
   // (SC 2.4.3). Return it to the opener's live successor instead: Start for
-  // the confirm dialog, and the run controls for a result.
+  // the confirm dialog, and the run controls for a result. Escape closes a
+  // dialog without a click, so this answers the close, not the button.
   var dialogReturnFocus = null;
   function openDialog(dialog, ret) {
     dialogReturnFocus = ret;
     dialog.showModal();
   }
-  function closeDialog(dialog) {
-    dialog.close();
+  function returnDialogFocus() {
     var ret = dialogReturnFocus;
     dialogReturnFocus = null;
-    // biome-ignore lint/complexity/useOptionalChain: ret may be null; ?. drops the null guard.
-    if (ret && ret.isConnected && !ret.disabled && ret.offsetParent !== null) {
+    if (ret?.isConnected && !ret.disabled && ret.offsetParent !== null) {
       ret.focus();
     }
   }
-  resultCloseEl.addEventListener("click", () => closeDialog(resultPanelEl));
-  confirmCancelEl.addEventListener("click", () => closeDialog(confirmDialogEl));
+  confirmDialogEl.addEventListener("close", returnDialogFocus);
+  resultPanelEl.addEventListener("close", returnDialogFocus);
+  resultCloseEl.addEventListener("click", () => resultPanelEl.close());
+  confirmCancelEl.addEventListener("click", () => confirmDialogEl.close());
   confirmGoEl.addEventListener("click", () => {
-    closeDialog(confirmDialogEl);
+    confirmDialogEl.close();
     launchRun();
   });
   $("argvCopy").addEventListener("click", () =>

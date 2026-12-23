@@ -1629,11 +1629,12 @@ func TestWebDialogsReturnFocusToARunControl(t *testing.T) {
 	s := string(js)
 	for _, want := range []string{
 		"function openDialog(dialog, ret)",
-		"function closeDialog(dialog)",
+		`confirmDialogEl.addEventListener("close", returnDialogFocus);`,
+		`resultPanelEl.addEventListener("close", returnDialogFocus);`,
 		"openDialog(confirmDialogEl, launchBtnEl)",
 		"openDialog(resultPanelEl, launchBtnEl.disabled ? dryRunBtnEl : launchBtnEl)",
-		"closeDialog(resultPanelEl)",
-		"closeDialog(confirmDialogEl)",
+		"resultPanelEl.close()",
+		"confirmDialogEl.close()",
 		"ret.focus()",
 	} {
 		if !strings.Contains(s, want) {
