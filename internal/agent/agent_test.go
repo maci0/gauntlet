@@ -342,23 +342,6 @@ func FuzzParseSpecs(f *testing.F) {
 	})
 }
 
-// The provider ends at the first slash, as the ACP launch reads it: a model id
-// served through a router carries slashes of its own.
-func TestDshModelKeepsItsOwnSlashes(t *testing.T) {
-	isolateDshPatches(t)
-	argv, err := BuildCmd(Spec{Tool: "dsh", Model: "openrouter/anthropic/opus"}, "PROMPT", BuildOpts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	patch, err := os.ReadFile(argv[slices.Index(argv, "--patch")+1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "provider: 'openrouter'\n    model: 'anthropic/opus'\n"; !strings.Contains(string(patch), want) {
-		t.Errorf("overlay = %q, want it to hold %q", patch, want)
-	}
-}
-
 // Ctrl-C ends a launch that waits for the config dump, its own or another
 // lane's, and the next launch probes again.
 func TestDshProbeEndsWithTheRun(t *testing.T) {
@@ -3140,8 +3123,9 @@ func TestWriteDshPatchLandsUnderTheIsolatedCache(t *testing.T) {
 
 // dsh pins its model through a generated --patch overlay rather than a model
 // flag, so a pinned model must produce an overlay file naming both provider
-// and model while the prompt stays last. Everything before the last slash is
-// the provider, so org-scoped models keep their namespace.
+// and model while the prompt stays last. The provider ends at the first slash,
+// as the ACP launch reads it: dsh lists the model deepseek/deepseek-chat under
+// the provider openrouter, and no provider's name holds a slash.
 func TestBuildCmdDshModelPinsAnOverlay(t *testing.T) {
 	cache := isolateDshPatches(t)
 
@@ -3169,8 +3153,8 @@ func TestBuildCmdDshModelPinsAnOverlay(t *testing.T) {
 	for _, c := range []struct{ model, key, want string }{
 		{"deepseek/chat", "deepseek@chat",
 			"- id: agent-default-model\n  config:\n    provider: 'deepseek'\n    model: 'chat'\n"},
-		{"openrouter/deepseek/deepseek-chat", "openrouter%2Fdeepseek@deepseek-chat",
-			"- id: agent-default-model\n  config:\n    provider: 'openrouter/deepseek'\n    model: 'deepseek-chat'\n"},
+		{"openrouter/deepseek/deepseek-chat", "openrouter@deepseek%2Fdeepseek-chat",
+			"- id: agent-default-model\n  config:\n    provider: 'openrouter'\n    model: 'deepseek/deepseek-chat'\n"},
 	} {
 		patch := modelPatch(c.model)
 		if want := filepath.Join(cache, "gauntlet", "dsh", c.key+".yml"); patch != want {
