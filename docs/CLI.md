@@ -381,7 +381,7 @@ before changing code.
 |---|---|---|
 | `-a, --agents LIST` | auto-detect | `tool`, `tool:model`, `tool@effort`, or `tool:model@effort` entries (`claude:opus-5@xhigh`, `codex@medium`); `mixed` (also `all` or `random`) means every installed agent eligible for auto-detection; opt-in agents must be named explicitly. The model id and effort level are passed to the agent verbatim: gauntlet cannot know which pairs a third-party agent serves, so an unserved value fails at launch. The part after the **last** `@` is the effort, since `:` and `/` occur inside model ids; a model id that itself ends in `@something` therefore cannot be written without an effort. Only `claude`, `codex`, `opencode`, `microagent`, and defined agents with an `effort` list (or an `{effort}` placeholder) accept an effort; the rest refuse at startup. OpenCode 2 requires a model when an effort is specified. Repeatable. |
 | `--bin TOOL=PATH` | none | Run an agent from a specific executable. Repeatable, or comma-separated: a comma ends an entry only when another `TOOL=` follows it, so a path may hold one. |
-| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, for example `pi='pi -p {prompt}'`. Repeatable, or comma-separated by the rule `--bin` follows, so an argv may hold commas; `~/.local/state/gauntlet/agents.json` makes it permanent. |
+| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, for example `myagent='myagent -p {prompt}'`. Repeatable, or comma-separated by the rule `--bin` follows, so an argv may hold commas; `~/.local/state/gauntlet/agents.json` makes it permanent. |
 | `--continue-sessions` | off | Resume each agent's session between reviews (reuses context, bleeds context). Conflicts with `--jobs > 1` and `--stacked-prs`, which require fresh agent sessions for isolated reviews. |
 
 #### Selecting the model for `zcode`
@@ -773,14 +773,16 @@ comments, trailing commas, unknown keys, and duplicate keys within an object
 are refused at startup rather than half-read. Field names match without regard
 to case, so `opt_in` and `OPT_IN` in the same definition are duplicates too.
 Duplicate agent names are also refused; definitions must not rely on JSON key
-order to override values. A name gauntlet ships is refused the same way, by
-`--agent-cmd` and by the file: a definition of a built-in name is a startup
-error, not a silent override, because the compiled-in flags are the ones the
-agent is launched with. An entry that named a built-in before that name shipped
-(`microagent` is the one added in 1.27.0) has to be deleted on upgrade; the file
-is the only place it can have come from, and `gauntlet doctor` names the file it
-read. `gauntlet doctor` lists every agent it knows, defined ones included, and
-the file it read them from.
+order to override values. A name gauntlet ships is refused in the file the same
+way, except `copilot`. `--agent-cmd` replaces the shipped definition of
+`copilot`, `feynman`, `omp`, `pi`, or `prime-agent` for its run, and gives only
+an argv: the shipped `model`, `effort`, `stream`, `continue`, and `usage`
+settings do not apply. It refuses every other built-in name, because the
+compiled-in flags are the ones that agent is launched with. An entry that named
+a built-in before that name shipped (`microagent` is the one added in 1.27.0)
+has to be deleted on upgrade; the file is the only place it can have come from,
+and `gauntlet doctor` names the file it read. `gauntlet doctor` lists every
+agent it knows, defined ones included, and the file it read them from.
 
 ## Filesystem write sandbox
 

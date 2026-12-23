@@ -72,7 +72,7 @@ var helpGroups = []flagGroup{
 	{"Agents", []flagDoc{
 		{"a", "agents", "LIST", "agent CLIs, optionally agent:model@effort; 'mixed' (also 'all' or 'random') means installed agents eligible for auto-detection (repeatable, default: auto-detect)"},
 		{"", "bin", "TOOL=PATH", "run an agent from a specific executable (repeatable)"},
-		{"", "agent-cmd", "NAME=ARGV", "define an agent gauntlet does not know, for example pi='pi -p {prompt}' (repeatable)"},
+		{"", "agent-cmd", "NAME=ARGV", "define an agent gauntlet does not ship, for example bot='bot -p {prompt}' (repeatable)"},
 		{"", "continue-sessions", "", "resume each agent's session between reviews (conflicts with --jobs > 1 and --stacked-prs)"},
 	}},
 	{"Execution", []flagDoc{
@@ -180,8 +180,8 @@ var helpExamples = []struct{ Cmd, Help string }{
 	{"gauntlet --jobs 4 --agents mixed", "four in parallel, worktree-isolated"},
 	{"gauntlet --reviews quick --stacked-prs --pr-base main", "selected reviews as an unmerged PR stack"},
 	{"gauntlet --dirs '~/src/*'", "every repo under ~/src, in parallel"},
-	{"gauntlet --suggest --yes --tui", "agent-picked reviews, live dashboard"},
-	{"gauntlet --agent-cmd pi='pi -p {prompt}' --agents pi", "run an agent gauntlet does not ship"},
+	{"gauntlet --suggest --yes --tui", "suggested reviews, live dashboard"},
+	{"gauntlet --agent-cmd bot='bot -p {prompt}' --agents bot", "run an agent gauntlet does not ship"},
 	{"gauntlet runs --restore <run-id>", "put a pruned run back in the listing"},
 	{"gauntlet runs --json | jq '.runs[].run_id'", "the run index, for a script"},
 }
