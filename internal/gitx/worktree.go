@@ -6,6 +6,7 @@ package gitx
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1308,22 +1309,13 @@ func (r *Repo) CleanWorktreeRoot() error {
 // are one review with two refs. ValidateBranchName and check-ref-format are
 // left to refuse whatever survives that is still not a legal ref.
 func BranchSlug(s string) string {
-	var b strings.Builder
-	for _, r := range norm.NFC.String(s) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
-			r == '-', r == '_',
-			unicode.IsLetter(r), unicode.IsDigit(r):
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
+	slug := strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
 		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "review"
-	}
-	return out
+		return '-'
+	}, norm.NFC.String(s))
+	return cmp.Or(strings.Trim(slug, "-"), "review")
 }
 
 // StackLoopPrefix is the deterministic head of every branch name one stack
@@ -1425,7 +1417,7 @@ func TopicSlug(subject string) string {
 	pending := false // a hyphen is owed only between words
 	for _, r := range norm.NFC.String(strings.ToLower(norm.NFC.String(subject))) {
 		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', unicode.IsLetter(r), unicode.IsDigit(r):
+		case unicode.IsLetter(r), unicode.IsDigit(r):
 			// The budget is on the bytes of the ref fragment, so a rune is
 			// measured by what it costs rather than counted as one. Charging
 			// every rune one unit let a subject of two-byte Cyrillic overshoot
@@ -1433,10 +1425,9 @@ func TopicSlug(subject string) string {
 			// what lands in refs/heads. A rune that does not fit ends the
 			// topic, which is what the ASCII-only loop did for every rune past
 			// the budget.
-			size := max(utf8.RuneLen(r), 1)
-			need := size
+			need := utf8.RuneLen(r)
 			if pending {
-				need += 1
+				need++
 			}
 			if b.Len()+need > topicSlugMax {
 				return b.String()
@@ -1472,16 +1463,9 @@ func isConventionalType(head string) bool {
 	if head == "" || utf8.RuneCountInString(head) > conventionalTypeMax {
 		return false
 	}
-	for _, r := range head {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
-			unicode.IsLetter(r), unicode.IsDigit(r),
-			r == '(', r == ')', r == '-', r == '_', r == '!':
-		default:
-			return false
-		}
-	}
-	return true
+	return !strings.ContainsFunc(head, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("()-_!", r)
+	})
 }
 
 // RenameBranch moves the worktree's current branch to a new name, which is
