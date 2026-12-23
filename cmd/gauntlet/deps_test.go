@@ -293,8 +293,8 @@ var shipTagSets = []string{"sqlite", "", "notoktop"}
 
 // shipTargets are the platforms a release ships, matching the assets the
 // dist target publishes. The module graph is resolved per target: a
-// transitive only the darwin build links — `ncruces/go-strftime`, reached
-// through `modernc.org/libc` — is still in a binary that ships, so the
+// transitive only the darwin build links (`ncruces/go-strftime`, reached
+// through `modernc.org/libc`) is still in a binary that ships, so the
 // inventory unions the targets instead of reporting what the host resolves.
 // Without this, the same commit passes on Linux and fails on macOS, and a row
 // added for the darwin build reads as stale on Linux.
@@ -1174,10 +1174,8 @@ var (
 // cachedImportPaths is cachedImports' body under repoFileCache's key:
 // the entry's body is the newline-joined import list, so no second
 // cache shape is needed. An empty import list caches as "" and a
-// strings.Split of "" would invent one empty import, so the empty case
-// is returned before the cache is consulted on the write side only —
-// a file with no imports stores "" and reads back as none because
-// cachedImportPaths splits only a non-empty body.
+// strings.Split of "" would invent one empty import, so only a non-empty
+// body is split.
 func cachedImportPaths(t *testing.T, path string) []string {
 	t.Helper()
 	fi, err := os.Stat(path)
@@ -1549,14 +1547,14 @@ func nodePin(text string) string {
 
 // Dependabot owns the Go modules and the Actions (measured by
 // TestWorkflowsPinSupplyChain), but it reads no `run:` step and the
-// `uvx`/`npx`/`go run`/`bunx` fetches have no manifest of their own — there
+// `uvx`/`npx`/`go run`/`bunx` fetches have no manifest of their own: there
 // are no Python or npm project dependencies for it to track. Those pins are
-// therefore exact-by-hand, and until now nothing stopped a new fetch site
-// from landing floating: `uvx ruff` with no `@version` resolves whatever
+// exact by hand, and nothing else stops a new fetch site from landing
+// floating: `uvx ruff` with no `@version` resolves whatever
 // PyPI serves that day. This holds every command-position fetch in the
 // Makefile, the workflows, shots.sh, and the dsh launcher constant to an
-// exact version — a literal, or a Makefile variable whose own definition
-// the pin helpers read back exact — so a new site must be pinned in the
+// exact version (a literal, or a Makefile variable whose own definition
+// the pin helpers read back exact), so a new site must be pinned in the
 // change that adds it. A mention inside prose ("the npx that fetches…",
 // a doctor line naming the tool) is not a command and is not read.
 //
@@ -1682,13 +1680,13 @@ func TestRunStepToolPinsStayExact(t *testing.T) {
 			// registry code executing at fetch time, before the pinned
 			// tool itself starts. uvx and go run fetch no such scripts.
 			if strings.Contains(line, "npx") && !ignoreScripts {
-				t.Errorf("%s:%d: npx fetch %q carries no --ignore-scripts; install-time lifecycle scripts in its tree would execute at fetch time — add the flag, as the dsh bunx fetch states", rel, i+1, pkg)
+				t.Errorf("%s:%d: npx fetch %q carries no --ignore-scripts; install-time lifecycle scripts in its tree would execute at fetch time; add the flag, as the dsh bunx fetch states", rel, i+1, pkg)
 			}
 			// The version rides after the last `@` that is not the
 			// scope marker: `@scope/name@1.2.3` pins at the second.
 			at := strings.LastIndex(pkg, "@")
 			if at <= 0 {
-				t.Errorf("%s:%d: fetch %q carries no @version; it resolves at fetch time, so the build reads whatever the index serves that day — pin it exact", rel, i+1, pkg)
+				t.Errorf("%s:%d: fetch %q carries no @version; it resolves at fetch time, so the build reads whatever the index serves that day; pin it exact", rel, i+1, pkg)
 				continue
 			}
 			if version := pkg[at+1:]; !fetchVersion(version) {

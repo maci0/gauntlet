@@ -41,7 +41,7 @@ export GOTOOLCHAIN
 # above does not reach a $(shell) probe at parse time (make exports only at
 # recipe time), so without it an old `go` on PATH with a newer toolchain
 # already in the module cache resolves GOROOT to the downloaded toolchain
-# while every recipe runs the old binary under GOTOOLCHAIN=local — `make
+# while every recipe runs the old binary under GOTOOLCHAIN=local: `make
 # fmt` then formats with the new gofmt while `make vet` dies, and `make
 # doctor` misreports the installed version. Naming it keeps the probe, the
 # pinned GOROOT, and the recipes on the one toolchain on PATH.
@@ -55,7 +55,7 @@ GO111MODULE_PINNED_GOROOT := $(shell env -u GOROOT -u GO111MODULE -u GOEXPERIMEN
 # the environment exported under this name. A command-line
 # `make fmt GOFMT=...` still wins over the file (a toolchain whose gofmt is
 # not beside its go binary is the case it exists for), so the deliberate
-# override stays and only ambient state stops moving it — the same trade
+# override stays and only ambient state stops moving it, the same trade
 # the version pins below make.
 GOFMT := $(GO111MODULE_PINNED_GOROOT)/bin/gofmt
 # `GO111MODULE` and `GOROOT` are build inputs like GOFLAGS: GO111MODULE=off
@@ -66,7 +66,7 @@ GOFMT := $(GO111MODULE_PINNED_GOROOT)/bin/gofmt
 # merely exported: `go env` composes them from GOENV file, environment, and
 # command line, and an empty environment value is the documented "derive it
 # from the binary" spelling for GOROOT but GOPATH-mode for GO111MODULE, so
-# the close has to name a value — `on` and the resolved root. GOROOT is
+# the close has to name a value: `on` and the resolved root. GOROOT is
 # derived from the go binary itself (`go env GOROOT` before the pins apply),
 # so a caller naming a different toolchain with `GO=` still gets that
 # toolchain's root; unexporting instead would let a `go env -w GOROOT=...`
@@ -271,7 +271,7 @@ STATICCHECK_VERSION := v0.8.2
 # (`internal/agent/dsh.go`): the pinned version names the bytes, but
 # wrangler's tree (workerd, esbuild) ships install-time lifecycle scripts,
 # and running them is code execution from the registry at fetch time for
-# no benefit — both tools run identically with scripts skipped, verified
+# no benefit: both tools run identically with scripts skipped, verified
 # against the pinned versions.
 WRANGLER_VERSION := 4.156.0
 BIOME_VERSION := 2.6.11
@@ -292,7 +292,7 @@ export TZ
 # environment, or a mistyped index URL in $HOME/.config/uv/uv.toml, would
 # resolve the pinned ruff/ty/yamllint/rich from a different index than
 # PyPI, and an ambient npm_config_registry would do the same to the
-# pinned wrangler — same version numbers, different bytes, under the
+# pinned wrangler: same version numbers, different bytes, under the
 # pin's name. UV_CONFIG_FILE is placed below, after TMPDIR is
 # assigned, and names an empty file test-tmpdir creates: uv refuses a
 # config path that does not exist, so the file half has to exist for
@@ -443,7 +443,7 @@ help: ## show available targets
 # command line's. `:=`, not `?=`: the mode is a byte-changing build input
 # `dist` verifies per asset, and `?=` kept an ambient BUILD_MODE, so on
 # Linux `make install` linked a glibc PT_INTERP pie no release ever
-# produced while `dist` shipped the static exe — different bytes under the
+# produced while `dist` shipped the static exe: different bytes under the
 # same name from CI and from a shell that exported the other spelling. A
 # command-line `make build BUILD_MODE=...` still wins over the file, so a
 # deliberate local experiment stays possible under its own name.
@@ -1528,7 +1528,7 @@ clean: ## remove build artifacts
 # mode was asked for, not what the linker emitted. A Linux asset must carry
 # a `GNU_STACK` segment that is RW and never RWE (an executable stack), and
 # no `PT_INTERP` at all, which is the static `exe` link the musl claim above
-# rests on — a PIE link satisfies the recorded `-buildmode` check only by
+# rests on: a PIE link satisfies the recorded `-buildmode` check only by
 # also naming a glibc loader, so the header is what separates them. A
 # Darwin asset must record `MH_PIE` (0x200000) in its Mach-O flags, the
 # random-base load the `pie` mode names. The check is one `od` read from

@@ -284,7 +284,7 @@ func BenchmarkIndexScan(b *testing.B) {
 			// The needle rotates over the last few rows per iteration: a
 			// fixed last-row needle passes a scan that stops at the
 			// first hit whenever that stop still reaches the last row
-			// of that call — and memoizes the probe's answer — so the
+			// of that call, and memoizes the probe's answer, so the
 			// probe alone would time a prefix as a whole scan. Each
 			// iteration's found check proves that iteration's walk
 			// reached its needle; a prefix scan fails past its stop.

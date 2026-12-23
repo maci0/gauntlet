@@ -1015,41 +1015,10 @@ type historyEvent struct {
 }
 
 // maxPlausibleCount bounds one counted figure read out of a journal, and the
-// running total it is added into. The agent, git, and stream paths all bound
-// theirs for the same reason: a journal is a file the tool reads, and one
-// number in it is whatever the bytes held. The value is the one
-// agent.maxPlausible and gitx.maxPlausibleCount already use, so a run's line
-// count is bounded the same way whichever path recorded it. It is an int64 so
-// the constant fits every word size: as an untyped 1<<40 compared against an
-// int it does not compile on a 32-bit target, where no count reaches it.
-const maxPlausibleCount int64 = 1 << 40
-
-// maxInt64 is math.MaxInt widened once: comparing the constant bound against
-// an untyped MaxInt is a constant comparison, and on a 32-bit target the
-// bound overflows int before the branch can be taken.
-var maxInt64 int64 = math.MaxInt
-
-// maxPlausibleCountValue is the bound as a value: int(constant) is a constant
-// conversion the compiler rejects on a 32-bit target even in a dead branch,
-// where converting the variable is a defined value conversion.
-var maxPlausibleCountValue int64 = maxPlausibleCount
-
-// plausibleCount is maxPlausibleCount as an int, for the totals that are ints.
-// Where int never reaches the bound the cap is MaxInt, which is the same
-// refusal: nothing past it is a count a 32-bit total could hold anyway.
-func plausibleCount() int {
-	if maxInt64 >= maxPlausibleCount {
-		return int(maxPlausibleCountValue)
-	}
-	return math.MaxInt
-}
-
-// plausibleCountCached is plausibleCount() evaluated once: maxInt64 and
-// maxPlausibleCountValue are set at init and never written, so the branch
-// and conversion are the same on every call and recomputing them per
-// counted figure — summarizeFile calls addCount per event line — is
-// invariant work.
-var plausibleCountCached = plausibleCount()
+// running total it is added into: a journal is a file the tool reads, and one
+// number in it is whatever the bytes held. It is the bound the agent and git
+// paths use, or MaxInt where int cannot reach it.
+const maxPlausibleCount = min(1<<40, math.MaxInt)
 
 // count reads one counted figure as a measurement or as zero. A figure past
 // the bound, and a negative one, are not counts: a git diff has no such line
@@ -1057,7 +1026,7 @@ var plausibleCountCached = plausibleCount()
 // It is applied where a figure is about to be summed, never on the way in, so
 // the decoded event is the one the journal wrote.
 func count(v int) int {
-	if v <= 0 || int64(v) > maxPlausibleCount {
+	if v <= 0 || v > maxPlausibleCount {
 		return 0
 	}
 	return v
@@ -1079,9 +1048,8 @@ func addCount(total *int, add int) {
 		*total = add
 		return
 	}
-	cap := plausibleCountCached
-	if *total > cap-add {
-		*total = cap
+	if *total > maxPlausibleCount-add {
+		*total = maxPlausibleCount
 		return
 	}
 	*total += add

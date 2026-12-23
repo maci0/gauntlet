@@ -561,8 +561,8 @@ func TestWriteAndReplay(t *testing.T) {
 
 // Journal's contract is concurrent writers: parallel review lanes publish
 // from their own goroutines while the loop end flushes from the consumer.
-// Under that interleave every event must still land whole — one JSON object
-// per line, none torn or interleaved mid-line by a racing encoder — and the
+// Under that interleave every event must still land whole (one JSON object
+// per line, none torn or interleaved mid-line by a racing encoder) and the
 // close must write exactly one index row.
 func TestJournalSurvivesConcurrentWriters(t *testing.T) {
 	home := t.TempDir()
@@ -2455,8 +2455,8 @@ func TestSummarizeFileTakesIsolatedLinesFromPullRequest(t *testing.T) {
 // merge (or pull_request) that landed it, both under the same
 // {dir, review, branch, loop} key: publishReviewEnd and publishMerge (and
 // publishPullRequest) attach the same res.Ins/res.Del. The two are separate
-// tallies in summarizeFile — the review case adds unconditionally, the
-// publication case adds under its own `counted` map — so the same diff is
+// tallies in summarizeFile (the review case adds unconditionally, the
+// publication case adds under its own `counted` map), so the same diff is
 // summed once per event and a --jobs run reports twice the lines it changed.
 // The publications exist for the sequential shape, where review_end carries
 // none, so the fix is to let review_end's own figures claim the key and a

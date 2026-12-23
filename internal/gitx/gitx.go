@@ -47,8 +47,8 @@ var errGitUnavailable = errors.New("git is not available")
 
 // ErrNotRepository is what a call against a directory git does not manage
 // reports, so a caller can tell "this tree has no branch" from "git broke
-// here" with errors.Is. The two look identical from the outside — no branch
-// name, no merge targets, nothing staged — and a caller that renders them
+// here" with errors.Is. The two look identical from the outside (no branch
+// name, no merge targets, nothing staged), and a caller that renders them
 // alike tells an operator their repository is clean when nothing was read.
 var ErrNotRepository = errors.New("not a git repository")
 

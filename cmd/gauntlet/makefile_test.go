@@ -2235,8 +2235,8 @@ func TestAmbientTMPDIRDoesNotReachARecipe(t *testing.T) {
 			cmd.Dir = moduleRoot(t)
 			// The outer make hands its command-line variables to this process
 			// in MAKEFLAGS, and make reads them back in preference to the
-			// environment: with `make test TMPDIR=...` — the override
-			// CONTRIBUTING and every test target's error message document —
+			// environment: with `make test TMPDIR=...` (the override
+			// CONTRIBUTING and every test target's error message document)
 			// the dry run below would print the outer TMPDIR and this test,
 			// the one that checks an exported TMPDIR is ignored, would fail.
 			env := without(os.Environ(), "MAKEFLAGS=")

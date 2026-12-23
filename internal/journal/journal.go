@@ -411,7 +411,7 @@ func decodeSummary(line []byte) (Summary, bool) {
 
 // clampCounts holds every persisted count at zero from below. The writer
 // only ever writes tallies a saturating fold floored at zero, so a negative
-// here is a corrupt, hand-written, or newer-build row — the same status
+// here is a corrupt, hand-written, or newer-build row, the same status
 // Duration refuses for a negative elapsed. Trusted, it would print as a
 // negative FAILED or token count and, in the pairing that decides whether
 // a review changed anything, read as no change at all. Zero is the reading
@@ -446,7 +446,7 @@ func (s *Summary) clampCounts() {
 	// column explains (or buckets exceeding the run that produced them),
 	// and a prune rewrite copies the contradiction forward forever. The
 	// buckets are the measured outcomes and Reviews the derived total, so
-	// the total follows them — saturating, as the folds that wrote it do,
+	// the total follows them, saturating as the folds that wrote it do,
 	// so near-ceiling buckets cannot wrap the sum negative.
 	s.Reviews = 0
 	for _, n := range []int{s.OK, s.Failed, s.Timeouts, s.Skipped, s.Conflicts, s.Interrupted, s.Other} {
@@ -716,7 +716,7 @@ var ErrLineTooLong = errors.New("journal event exceeds line limit")
 // make the whole run unreadable ("token too long") and invisible in the
 // listing, while turning it away loses only that one event. The refusal is
 // recorded in err (ErrLineTooLong) so Close reports the loss, but it does
-// not wall off later events the way a failed write does — those still land,
+// not wall off later events the way a failed write does: those still land,
 // and dropped counts every event turned away. The encode goes to a scratch
 // buffer so the oversized bytes never reach the file.
 func (j *Journal) Write(v any) {

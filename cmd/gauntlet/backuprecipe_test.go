@@ -21,7 +21,7 @@ import (
 // not been proven restorable. `tar` exits non-zero on a member that is not there
 // and refuses to write an empty archive, so naming `runs` unconditionally
 // fails on a fresh machine and on a state root whose history is only in the
-// quarantine — the copy of that machine's history that never happens, in a log
+// quarantine: the copy of that machine's history that never happens, in a log
 // nobody reads.
 //
 // This runs the block as written, against every shape a state root takes:
@@ -165,7 +165,7 @@ func TestBackupRecipeArchivesEveryShapeOfStateTree(t *testing.T) {
 			if tc.want == nil {
 				// Nothing recorded: `tar` refuses an archive with no
 				// members, so the page writes none and exits 1, naming
-				// the empty tree on stderr — the scheduled-job failure
+				// the empty tree on stderr, the scheduled-job failure
 				// an exit 0 would have hidden.
 				if err == nil {
 					t.Fatalf("the recipe exited 0 on an empty state tree:\n%s", out)

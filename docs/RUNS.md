@@ -599,7 +599,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `.index.lock` | serializes index rebuilds and Close | ephemeral |
 | `index.gen` | written by releases up to 1.69.0, no longer read | safe to delete |
 | `agents.json` | custom agent definitions | not written by gauntlet; copy it yourself if you need it after a disk loss |
-| `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals — a restore without it starts fresh runs only by rebuilding each preset by hand; `history.presets` counts them |
+| `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals: a restore without it means rebuilding each preset by hand; `history.presets` counts them |
 | `state/<id>.json` | hot-reload handoff | ephemeral, deleted and the deletion synced after pickup, so a power cut cannot bring a handoff back and resume a run that already finished; a lost one aborts the successor (see [Updating and hot reload](#updating-and-hot-reload)) |
 | `state/checkpoints/<id>.json` | crash checkpoint | rewritten after every recorded result and finished loop, deleted when the run ends on its own; one still on disk is a run `gauntlet resume` can continue |
 | `<repo>/.gauntlet.lock` | directory lock | persistent inode; holder note cleared on release; do not remove while runs can start |
@@ -785,10 +785,9 @@ git -C /path/to/repo for-each-ref refs/heads/gauntlet refs/heads/review refs/gau
 Stop running CLI processes before taking the copy so the archive cannot catch
 a journal line halfway through a write. Back up `runs/`, `pruned/`,
 `index.jsonl` when it is there, `agents.json`, and `presets/` when it is
-there to a different failure domain. Locks, worktrees, and hot-reload state
-are intentionally excluded
-because they are ephemeral. `index.jsonl` is mostly derived — a listing
-rebuilds its counts from `runs/` — but three fields live on its rows alone:
+there to a different failure domain. Locks, worktrees, and hot-reload state are
+excluded because they are ephemeral. `index.jsonl` is mostly derived (a listing
+rebuilds its counts from `runs/`), but three fields live on its rows alone:
 `args`, `exit_code`, and `elapsed_s`, which `summarizeFile` cannot recover
 from a journal and only a clean Close records. A restore from journals alone
 therefore lists every run and loses the command line and exit code of each
@@ -815,7 +814,7 @@ machine it was written on.
 # absolute against the working directory, then refuses a bare ~, a ~user,
 # or a value naming something that is not a directory, falling back to
 # ./.gauntlet beside that directory. A backup job runs from wherever its
-# scheduler starts it, so it resolves the value the way Dir does — and names
+# scheduler starts it, so it resolves the value the way Dir does, and names
 # a value Dir would refuse rather than archiving some other tree and
 # calling it a backup. A value naming nothing yet is not refused: an
 # install that has recorded nothing is the empty-tree case below.
@@ -923,8 +922,8 @@ Each recipe first copies the previous destination to `<destination>.prev`
 beside it, so a verified-but-wrong capture (the wrong tree, the wrong
 repository) leaves one generation to restore from; that copy shares the
 destination's credential and failure domain, so it covers a fat finger and
-a mistargeted job, never instance loss or malicious deletion — the
-separate copy above still carries those.
+a mistargeted job, never instance loss or malicious deletion: the separate
+copy above still carries those.
 Back up the `--log` file beside the state tree when its retention matters: the
 recipes above cover `GAUNTLET_HOME` and the repository, not an operator-chosen
 log path. The `dsh` cache under `$XDG_CACHE_HOME/gauntlet/dsh/` needs no copy;
@@ -951,8 +950,8 @@ is complete without files from an earlier restore.
 
 The restore directory has to be writable: the first command rebuilds the
 derived `index.jsonl` there, and the `rows` and `disagreed` counts below are
-read from it. It may sit under a symlinked path — `/tmp` on macOS, a home
-directory that is a link — because the index is written wherever the state root
+read from it. It may sit under a symlinked path (`/tmp` on macOS, a home
+directory that is a link), because the index is written wherever the state root
 is itself a real directory, which is what lets an archive be verified on a
 machine whose scratch space is spelled that way. Recording new runs is the
 stricter question: `gauntlet doctor` still calls such a root unusable, because
