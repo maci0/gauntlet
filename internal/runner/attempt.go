@@ -118,13 +118,13 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		return res
 	}
 
-	changes, chErr := treeChanges(context.WithoutCancel(ctx), r.repo, wt.Dir)
+	changes, chErr := treeChanges(cleanCtx, r.repo, wt.Dir)
 	if chErr != nil {
 		r.log("Cannot read the status of the %s worktree, so the commit subject falls back to a generic one: %v",
 			review, chErr)
 	}
 	msg := commitSubject(res.Subject, changes)
-	changed, err := wt.CommitAll(context.WithoutCancel(ctx), msg)
+	changed, err := wt.CommitAll(cleanCtx, msg)
 	if err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot commit %s worktree: %v", review, err)
 		res.Status = StatusFail
@@ -142,13 +142,13 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		res.Branch = ""
 		return res
 	}
-	if ins, del, ok := r.repo.DiffStat(ctx, wt.Dir, base, "HEAD"); ok {
+	if ins, del, ok := r.repo.DiffStat(cleanCtx, wt.Dir, base, "HEAD"); ok {
 		res.Ins, res.Del, res.HaveLines = ins, del, true
 	}
 
 	clearMerge := r.controlActivity.startMerge(review, wt.Branch)
 	r.mergeMu.Lock()
-	mr := r.mergeReview(context.WithoutCancel(ctx), wt.Branch, msg)
+	mr := r.mergeReview(cleanCtx, wt.Branch, msg)
 	resolved := false
 	// A log line is a blocking publish on the event bus, and every lane merges
 	// here, so the lines the merge step produces are held back and published
