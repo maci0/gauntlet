@@ -164,6 +164,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The commit step strips attribution trailers however it ends.
 - The web token stays out of the browser opener's command line.
 - Remotes with control or bidirectional characters are refused.
+- The credentials of a URL written behind a second scheme, as in
+  `https://https://user:token@host/`, are redacted.
 
 ## 1.69.0
 
