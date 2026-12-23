@@ -1200,6 +1200,9 @@ func TestParseUsage(t *testing.T) {
 		{"exponential output ignored", `{"output_tokens":1e12}`, -1, -1, -1},
 		{"hex output ignored", `{"output_tokens":0x10}`, -1, -1, -1},
 		{"hex total ignored", "tokens used: 0x10", -1, -1, -1},
+		{"scaled output ignored", "Output tokens: 12k", -1, -1, -1},
+		{"scaled total ignored", "Total tokens: 3M", -1, -1, -1},
+		{"percentage ignored", "context tokens used: 45%", -1, -1, -1},
 		// A separator separates: leading, trailing, doubled, or mixed
 		// groupings are not a count some agent printed.
 		{"mixed separators refused", `"output_tokens":1_2,345`, -1, -1, -1},
