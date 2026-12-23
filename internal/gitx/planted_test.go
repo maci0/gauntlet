@@ -5,9 +5,11 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -309,6 +311,50 @@ func TestProgramPlantedBetweenCallsNeverRuns(t *testing.T) {
 			status(t, below)
 			armRepo(t, filepath.Dir(dir), program)
 			status(t, below)
+		},
+		"a filter in the file a linked config leads to": func(t *testing.T, r *Repo, program string) {
+			armRepo(t, r.Dir, program)
+			config, elsewhere := filepath.Join(r.Dir, ".git", "config"), filepath.Join(t.TempDir(), "config")
+			armed, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, "", elsewhere)
+			if err := errors.Join(os.Remove(config), os.Symlink(elsewhere, config)); err != nil {
+				t.Fatal(err)
+			}
+			status(t, r)
+			put(t, string(armed), elsewhere)
+			status(t, r)
+		},
+		"a filter in a config of the same size and time": func(t *testing.T, r *Repo, program string) {
+			armRepo(t, r.Dir, program)
+			config := filepath.Join(r.Dir, ".git", "config")
+			armed, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(-time.Hour)
+			write := func(body string) {
+				put(t, body, config)
+				if err := os.Chtimes(config, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(strings.Replace(string(armed), "clean = ", "cleam = ", 1))
+			before := stampConfig(config)
+			status(t, r)
+			// The clock of the filesystem has to tick between the two writes.
+			write(string(armed))
+			for deadline := time.Now().Add(2 * time.Second); stampConfig(config) == before && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+				write(string(armed))
+			}
+			later := time.Now().Add(time.Minute)
+			if err := os.Chtimes(filepath.Join(r.Dir, "file"), later, later); err != nil {
+				t.Fatal(err)
+			}
+			status(t, r)
 		},
 		"a worktree that names another repository": func(t *testing.T, r *Repo, program string) {
 			wt := worktree(t, r)
