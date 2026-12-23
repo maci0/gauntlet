@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -377,4 +378,34 @@ func TestSafeControlChangeValidatesAndRedactsCostRates(t *testing.T) {
 	if restored, ok := safeControlChange(ControlCommand{Action: change.Action, Target: change.Target, Value: change.Value}); !ok || restored != change {
 		t.Fatalf("restored redacted rate = %+v, ok = %t", restored, ok)
 	}
+}
+
+// A screen reads the controls on the same goroutine that reads its events, so
+// a change that waits for that screen to take an event must not hold what the
+// read needs.
+func TestControlsReadableWhileAChangeWaitsForASubscriber(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bus := NewBus()
+		stalled := bus.Subscribe(0)
+		r := &Runner{cfg: Config{Reviews: []string{"code-review"}}, st: &Stats{}, bus: bus}
+		changed := make(chan error, 1)
+		go func() { changed <- r.Control(ControlCommand{Action: "pause"}) }()
+		synctest.Wait() // the change is waiting to publish
+		free := r.controlJournal.mu.TryLock()
+		if free {
+			r.controlJournal.mu.Unlock()
+			if got := r.Controls(); len(got.Reviews) != 1 || r.ControlsFinished() {
+				t.Errorf("controls = %+v, want the one review of an unfinished run", got)
+			}
+		} else {
+			t.Error("the control history is locked while a subscriber stalls")
+		}
+		<-stalled
+		if err := <-changed; err != nil {
+			t.Fatal(err)
+		}
+		if got := r.controlHistory(); len(got) != 1 {
+			t.Errorf("history = %v, want the pause", got)
+		}
+	})
 }
