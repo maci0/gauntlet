@@ -635,6 +635,11 @@ func run(argv []string) (code int) {
 	// gauntlet in the same clone. Informational modes skip all of it: they
 	// read the local tree and open no remote of their own.
 	informational := opts.showPrompt != "" || opts.list || opts.dryRun
+	if !informational {
+		// Before the prompts, the suggest step and the index build, which can
+		// take longer than replacing the binary does.
+		selfupdate.Remember()
+	}
 	if opts.stackedPRs && !informational {
 		if code := lockAll(); code >= 0 {
 			return code

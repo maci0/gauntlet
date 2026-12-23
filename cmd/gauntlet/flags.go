@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1028,12 +1029,13 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// inside --reviews, and either way the rest of the list survives it.
 	o.suggest = suggest
 	declined := isFlagSet(fs, "suggest", "s") && !suggest
-	if slices.Contains(reviews, prompt.Suggest) {
+	isSuggest := func(n string) bool { return fuzzy.FoldKey(n) == prompt.Suggest }
+	if slices.ContainsFunc(reviews, isSuggest) {
 		if declined {
 			return nil, errors.New("--reviews suggest conflicts with --suggest=false")
 		}
 		o.suggest = true
-		reviews = slices.DeleteFunc(reviews, func(n string) bool { return n == prompt.Suggest })
+		reviews = slices.DeleteFunc(reviews, isSuggest)
 		o.reviewsSet = len(reviews) > 0
 	}
 	o.reviews = strings.Join(reviews, ",")
@@ -1047,7 +1049,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	if isFlagSet(fs, "suggest-timeout") && !o.suggest {
 		return nil, errors.New("--suggest-timeout requires --suggest")
 	}
-	if slices.Contains(exclude, prompt.Suggest) {
+	if slices.ContainsFunc(exclude, isSuggest) {
 		return nil, fmt.Errorf("%q is not a review name; it cannot be excluded", prompt.Suggest)
 	}
 
@@ -1816,7 +1818,9 @@ func hasOwnHelp(command string) bool {
 // when a flag is unknown, missing its value, or given a value it cannot parse.
 // The bool shape ends "for -json:" (no "flag" word), the value shapes end
 // "for flag -jobs:", and the missing-value shape ends "argument: -jobs".
-var flagSpelling = regexp.MustCompile(`(defined: |argument: |for flag |for )-([A-Za-z0-9][A-Za-z0-9-]*)`)
+var flagSpelling = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(defined: |argument: |for flag |for )-([A-Za-z0-9][A-Za-z0-9-]*)`)
+})
 
 // spellFlag names a flag the way the help screen and every message of this
 // CLI's own do: two dashes for a long form, one for a shorthand.
@@ -1874,7 +1878,7 @@ func enhanceFlagError(err error, o *options, fs *flag.FlagSet, argv []string) er
 	// one keeps the dashes the reader typed: the flag package prints one
 	// dash for both `-qV` and `--limt`, and rewriting either to the other
 	// form invents a spelling the reader never wrote.
-	msg := flagSpelling.ReplaceAllStringFunc(err.Error(), func(m string) string {
+	msg := flagSpelling().ReplaceAllStringFunc(err.Error(), func(m string) string {
 		// The match arrives whole; its two groups are its own split at the
 		// dash, so re-running the search on m only re-parses what
 		// ReplaceAllStringFunc already matched.

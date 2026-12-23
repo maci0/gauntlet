@@ -27,7 +27,7 @@ import (
 const maxPresetBytes = 256 << 10
 
 func presetPath(name string) (string, error) {
-	if !presetName.MatchString(name) {
+	if !presetName().MatchString(name) {
 		return "", errors.New("preset name must be 1 to 64 letters, digits, underscores or hyphens, starting with a letter or digit")
 	}
 	root, ok := gauntlethome.Dir()
@@ -95,7 +95,7 @@ func presetNames(dir string) ([]string, error) {
 // out, which also keeps a planted one off the terminal.
 func noPreset(dir, name string) error {
 	names, _ := presetNames(dir)
-	names = slices.DeleteFunc(names, func(n string) bool { return !presetName.MatchString(n) })
+	names = slices.DeleteFunc(names, func(n string) bool { return !presetName().MatchString(n) })
 	saved := "none saved; the dashboard's Settings tab saves one"
 	if len(names) > 0 {
 		saved = "saved: " + strings.Join(names, ", ")

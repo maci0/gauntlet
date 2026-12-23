@@ -600,10 +600,7 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 	default:
 		switch {
 		case isBoolFlag(rf):
-			a.Type = "boolean"
-			if rf.DefValue == "true" {
-				a.Default = true
-			}
+			a.Type, a.Default = "boolean", rf.DefValue == "true"
 		case f.Long == "sandbox-write":
 			a.Type = "string[]"
 		case rf.DefValue != "":

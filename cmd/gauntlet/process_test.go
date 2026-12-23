@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -216,15 +217,7 @@ func TestHangupStopsTheAgentsAndKeepsTheCheckpoint(t *testing.T) {
 func TestTerminateOutranksAQueuedReload(t *testing.T) {
 	f := newHeldRun(t)
 	cmd := childCLI(t, t.TempDir(), f.argv()...)
-	image, err := os.ReadFile(cmd.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	own := filepath.Join(t.TempDir(), "gauntlet")
-	if err := os.WriteFile(own, image, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmd.Path, cmd.Args[0] = own, own
+	own := ownBinary(t, cmd)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
@@ -245,6 +238,59 @@ func TestTerminateOutranksAQueuedReload(t *testing.T) {
 	if code := exitWithin(t, cmd, "SIGTERM"); code != exitInterrupted {
 		t.Errorf("exit code %d, want %d\n%s", code, exitInterrupted, out.String())
 	}
+}
+
+// A run is planned for as long as an index build or a suggest step takes. A
+// binary replaced in that time is a new binary like one replaced later.
+func TestHotReloadTakesABinaryReplacedBeforeTheFirstReview(t *testing.T) {
+	f := newHeldRun(t)
+	if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gate, bin := t.TempDir(), t.TempDir()
+	building, built := filepath.Join(gate, "building"), filepath.Join(gate, "built")
+	writeScript(t, filepath.Join(bin, "semcode-index"), `#!/bin/sh
+echo $$ > '`+building+`'
+while [ ! -e '`+built+`' ] && [ -d '`+gate+`' ]; do sleep 0.05; done
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Without --once: the run loops until the reload ends it.
+	argv := slices.DeleteFunc(f.argv(), func(arg string) bool { return arg == "--once" })
+	cmd := childCLI(t, t.TempDir(), append(argv, "--semcode")...)
+	own := ownBinary(t, cmd)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForPid(t, building)
+	newer := time.Now().Add(time.Hour)
+	if err := os.Chtimes(own, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(built, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exitWithin(t, cmd, "the binary was replaced")
+	if !strings.Contains(out.String(), "Reloading into the new binary") {
+		t.Errorf("the run did not reload:\n%s", out.String())
+	}
+}
+
+// ownBinary gives cmd a copy of its executable that a test may replace.
+func ownBinary(t *testing.T, cmd *exec.Cmd) string {
+	t.Helper()
+	image, err := os.ReadFile(cmd.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(t.TempDir(), "gauntlet")
+	if err := os.WriteFile(own, image, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Path, cmd.Args[0] = own, own
+	return own
 }
 
 // nohup starts a command with SIGHUP ignored so that it outlives its terminal.
