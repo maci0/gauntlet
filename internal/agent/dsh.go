@@ -59,12 +59,11 @@ const DshNpmRegistry = "https://registry.npmjs.org/"
 
 // DshFetchEnv returns the environment overlay that pins a bunx fetch to
 // DshNpmRegistry. It is applied wherever the fallback launches (runProcOnce,
-// defaultDumpDshConfig, probeHelp)
-// only for an argv that is the bunx fallback fetch, never for a launcher the
-// operator installed: the pin governs code this tree fetches, not binaries
-// the operator chose. Both the Bun and the npm spellings are set, because
-// which one a given Bun reads is version-dependent, and an ambient second
-// spelling winning over a pinned first would reopen the gap.
+// defaultDumpDshConfig, probeHelp), and only to an argv that is the bunx
+// fetch: the pin governs code this tree fetches, not a launcher the operator
+// installed. Both the Bun and the npm spellings are set, because which one a
+// given Bun reads is version-dependent, and an ambient second spelling winning
+// over a pinned first would reopen the gap.
 func DshFetchEnv() []string {
 	return []string{
 		"BUN_CONFIG_REGISTRY=" + DshNpmRegistry,

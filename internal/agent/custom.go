@@ -200,8 +200,8 @@ func (c Custom) validateArgv(name string) error {
 	// `./agent` in agents.json (reachable through a GAUNTLET_HOME inside the
 	// tree) would run its own file with permissions bypassed. Bare names
 	// stay PATH-resolved (absolute-only there); path forms must be absolute
-	// once ~/$VAR expansion -- the same expansion the launch performs -- has
-	// run. An unset variable cannot be judged here: BuildCmd refuses it.
+	// once the launch has expanded ~ and $VAR. One that needs expanding cannot
+	// be judged here: BuildCmd refuses it.
 	if strings.ContainsRune(c.Argv[0], filepath.Separator) && !needsExpand(c.Argv[0]) && !filepath.IsAbs(c.Argv[0]) {
 		return fmt.Errorf("custom agent %q: argv executable %q is relative; use an absolute path or a bare name resolved on PATH", name, c.Argv[0])
 	}
@@ -306,26 +306,13 @@ func (u UsageSpec) validate(name string) error {
 // ResolvedRoots expands ~ and $VAR in every transcript root, so the caller
 // handing them to the session reader gives it a path it can open.
 //
-// The transcript reader expands a leading ~ itself and substitutes {dir} per
-// working directory, but it does not expand $VAR: a root written
-// "$AGENT_HOME/sessions" reached it verbatim and the walk then looked for a
-// directory literally named that, found nothing, and the agent's live token
-// counts stayed at zero with no error anywhere. Every other operator-supplied
-// path in this program -- --bin, --log, --dir, --prompt-dir,
-// --sandbox-write, GAUNTLET_HOME -- expands $VAR through ExpandPath, so this
-// is the same rule applied to the one path that had none.
+// The reader expands a leading ~ itself and substitutes {dir} on every poll,
+// but it does not expand $VAR, and a root it takes verbatim finds no
+// transcript and says nothing. ExpandPath leaves {dir} in place, so
+// "$AGENT_HOME/{dir}/sessions" keeps the placeholder.
 //
-// A root carrying {dir} still has its variables expanded: only the placeholder
-// itself is left alone, since the reader substitutes the working directory on
-// every poll and no expansion turns it into a path. ExpandPath already leaves
-// {dir} in place (it is neither a $VAR nor a leading ~), so the two can be
-// mixed freely: "$AGENT_HOME/{dir}/sessions" resolves the variable and keeps
-// the placeholder.
-//
-// An unset or empty $VAR is an error, the same answer ExpandPath gives every
-// other path: silently dropping the variable would turn "$AGENT_HOME/sessions"
-// into "/sessions", a directory that exists on many machines and belongs to
-// nobody.
+// An unset or empty $VAR is an error, as for every other path: dropping it
+// would turn "$AGENT_HOME/sessions" into "/sessions".
 func (u UsageSpec) ResolvedRoots() ([]string, error) {
 	out := make([]string, 0, len(u.Roots))
 	for _, r := range u.Roots {
@@ -603,8 +590,7 @@ func CustomNames() []string {
 // correct it. A name foldName keeps apart is a different agent, and only this
 // check has to agree with the map it is asked about.
 func isBuiltinTool(name string) bool {
-	key := foldName(name)
-	return slices.ContainsFunc(Valid, func(v string) bool { return v == key })
+	return slices.Contains(Valid, foldName(name))
 }
 
 // ParseAgentCmd parses a NAME=ARGV... definition from the command line, where
@@ -877,11 +863,10 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 }
 
 // CustomFilePath is where agent definitions live by default: agents.json in
-// the state root gauntlethome.Dir resolves (GAUNTLET_HOME, else
-// the XDG state directory). Unlike the journal, a missing HOME yields "" instead of a
-// path in the working directory: definitions carry executable argv, and
-// picking one up from ./.gauntlet would let the reviewed tree define its own
-// agents.
+// the state root gauntlethome.Dir resolves (GAUNTLET_HOME, else the XDG state
+// directory). Unlike the journal, a missing HOME yields "" instead of a path in
+// the working directory: definitions carry executable argv, and picking one up
+// from ./.gauntlet would let the reviewed tree define its own agents.
 func CustomFilePath() string {
 	root, ok := gauntlethome.Dir()
 	if !ok {
@@ -931,21 +916,15 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 		effortPlaceholder, spec.Effort,
 	)
 	// An argument mentioning a placeholder the spec did not pin is dropped
-	// whole rather than expanded to nothing. That is what the Model and
-	// Effort blocks already do -- they are appended only when the value is
-	// there -- and the two spellings of "where the model goes" have to agree.
-	// They did not: a definition using the block ran as `myagent -p PROMPT`,
-	// while one writing {model} into its argv ran as `myagent --model= -p
-	// PROMPT`, handing the CLI an empty value to reject, or to take as one.
+	// whole rather than expanded to nothing, as the Model and Effort blocks are:
+	// `myagent --model= -p PROMPT` would hand the CLI an empty value to reject,
+	// or to take as one.
 	//
 	// The argument carrying the prompt is never dropped: it is the task, and
 	// validate guarantees exactly one argv entry holds it. A definition that
 	// packs a setting into that same argument keeps its unexpanded shape
 	// rather than losing the review; settings that vary independently belong
 	// in arguments of their own.
-	// expandArg applies the unset-drop rule to one definition argument and
-	// expands it. An argument carrying no placeholder is kept as is:
-	// Replacer.Replace would copy it into a fresh string for no change.
 	expandArg := func(a string) (string, bool) {
 		if !strings.Contains(a, "{") {
 			return a, true

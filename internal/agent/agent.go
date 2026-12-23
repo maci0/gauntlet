@@ -830,16 +830,11 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 	return cmd, nil
 }
 
-// opencodeV2Memo caches one successful help probe per executable. The probe
-// is a subprocess per BuildCmd otherwise — once per review attempt, and again
-// for a commit or suggest launch — while its answer is a property of the
-// binary, like the dsh provider probe's. The key is the resolved path with
-// the file's size and mtime beside it: a binary replaced mid-run (the tests
-// rewrite one in place) must not keep being answered for from before the
-// swap, and a bare name has more than one file it could resolve to, so the
-// probe resolves it through Resolve first. A failed probe is never cached:
-// a missing or hung binary is evidence about a moment, not about the install,
-// and the next launch must get its own chance to say so.
+// opencodeV2Memo caches one successful help probe per executable, which is
+// otherwise a subprocess per launch. The key is the resolved path with the
+// file's size and mtime, so a binary replaced mid-run is asked again. A failed
+// probe is never cached: a missing or hung binary is evidence about a moment,
+// not about the install.
 var opencodeV2Memo = struct {
 	sync.Mutex
 	vals map[opencodeV2Key]bool

@@ -192,41 +192,18 @@ func (t *Telemetry) snapshotSeries() (tokens, reviews map[point]int64, durations
 }
 
 // FromEnv reads the OTel environment once. It returns nil when everything is
-// off: OTEL_SDK_DISABLED=true, or no loopback endpoint and nothing to push. Misconfiguration is an error naming the
-// variable, never a header value.
-//
-// OTEL_SDK_DISABLED follows the OTel spec's boolean parsing: only "true"
-// (any case) disables. Any other non-empty value that is not a recognised
-// false (false/0/no/off) is a startup error rather than a silent no-op:
-// an operator who typed 1 or yes meant to turn telemetry off, and pushing
-// spans anyway — or serving /metrics on loopback — is the opposite of
-// what was asked. Empty and whitespace defer to the rest of the config,
-// as for every other variable here.
+// off: OTEL_SDK_DISABLED=true, or no loopback endpoint and nothing to push.
+// Misconfiguration is an error naming the variable, never a header value. An
+// empty or whitespace-only variable is unset.
 func FromEnv(version string) (*Telemetry, error) {
 	if disabled, err := sdkDisabled(); err != nil {
 		return nil, err
 	} else if disabled {
 		return nil, nil
 	}
-	// Only settings that would change this export are refused. The logs
-	// variables are for the agents, which inherit every OTEL_* variable.
-	// An empty (or whitespace-only) value states nothing and is treated
-	// as unset, as for every other variable here: a template copied from
-	// .env.example leaves such names present-but-empty, and refusing
-	// presence alone made the template itself a startup error.
-	//
-	// The signal-specific knobs are refused for the same reason: a
-	// collector deployment that sets, say, OTEL_TRACES_SAMPLER or
-	// OTEL_BSP_SCHEDULE_DELAY means to change the span export gauntlet
-	// makes, and counting the fixed defaults instead would take spans on
-	// a schedule the operator never asked for, with nothing said. The
-	// logs family keeps its exemption, as above: gauntlet exports no
-	// logs, so OTEL_LOGS_* and OTEL_EXPORTER_OTLP_LOGS_* change nothing
-	// of its own and reach the agents, which may read them for their own
-	// telemetry. OTEL_PROPAGATORS likewise only names how a traceparent
-	// is read, and every OTEL_* variable in any case reaches the agents
-	// unchanged, so a refusal here must never name a variable an agent
-	// may legitimately be handed for its own export.
+	// Only settings that would change this export are refused, so none is
+	// ignored without a word. The agents inherit every OTEL_* variable, and
+	// what only they can act on (logs, propagators) passes.
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
 		if strings.TrimSpace(value) == "" {
@@ -367,15 +344,10 @@ func FromEnv(version string) (*Telemetry, error) {
 // collector deployment from silently doing nothing while spans or metrics
 // go out on the fixed defaults.
 //
-// The variables read here (endpoint, headers, protocol, exporters,
-// interval, service name, resource attributes, the Prometheus host and
-// port) are named in docs/CLI.md's environment table and never match, and
-// the logs family (OTEL_LOGS_EXPORTER, OTEL_BLRP_*, OTEL_EXPORTER_OTLP_LOGS_*)
-// is exempt because gauntlet exports no logs and agents inherit every
-// OTEL_* variable for their own telemetry. OTEL_PROPAGATORS is exempt for
-// the same reason: it names how context is read, not how this export
-// behaves, and an agent handed it for its own propagation must not be
-// refused on the operator's behalf.
+// The variables read here never match. The logs family (OTEL_LOGS_EXPORTER,
+// OTEL_BLRP_*, OTEL_EXPORTER_OTLP_LOGS_*) and OTEL_PROPAGATORS do not either:
+// they change nothing this package exports, and the agents, which inherit
+// every OTEL_* variable, may read them.
 func unsupportedSignalVar(name string) bool {
 	switch {
 	case strings.HasPrefix(name, "OTEL_BSP_"), // span batch processor tuning
@@ -391,7 +363,8 @@ func unsupportedSignalVar(name string) bool {
 
 // sdkDisabled reads OTEL_SDK_DISABLED. Only "true" (any case, trimmed)
 // disables, per the OTel spec; "false"/"0"/"no"/"off" name the enabled
-// answer explicitly. Any other non-empty value is refused (see FromEnv).
+// answer. Anything else is refused: whoever typed 1 or yes meant to turn
+// telemetry off, and exporting anyway is the opposite of what was asked.
 func sdkDisabled() (bool, error) {
 	v := strings.TrimSpace(os.Getenv(envDisabled))
 	if v == "" {
@@ -733,10 +706,9 @@ func (t *Telemetry) lookupOpen(base reviewKey, ev runner.Event) (openKey, *openR
 // answers "which dependency failed after the agent succeeded" without
 // inventing a duration the event does not carry. Success steps emit no
 // span: the review span already proves agent success, and a span per
-// routine merge would bury the failures that matter. A failure therefore
-// also increments the reviews counter under its own status is not done (the
-// attempt already counted there); downstream failures get their own point
-// so the failure is visible to alerting, keyed by the step.
+// routine merge would bury the failures that matter. The attempt already
+// counts in the reviews counter under its own status, so the failure gets a
+// point of its own there, labelled step:status, for alerting.
 func (t *Telemetry) downstream(ev runner.Event) {
 	if !ev.Status.Failed() {
 		return
@@ -904,29 +876,9 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	// Kept before the measurableElapsed guard: an untimed attempt still
 	// counts in reviews above, and its span is the pivot an operator needs.
 	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: 1, at: ev.Time})
-	// Zero is no measurement (an unlaunched review, a folded summary with
-	// no timed sample): recording it would land a false 0s sample in the
-	// le="0" bucket and drag every percentile this series feeds toward
-	// zero, so a regression in real durations reads as unchanged. The
-	// attempt still counts in t.reviews above; only the duration series
-	// skips it, so its count stays the timed-review count. Non-finite
-	// values are no measurement on the same terms: ev.Elapsed <= 0 is
-	// false for NaN, and recording one would poison the sum (NaN, or
-	// +Inf in the overflow bucket) for every later scrape.
-	// A sub-nanosecond elapsed is no measurement on the same terms: it is
-	// below the resolution every producer rounds to (a time.Duration),
-	// and humanize.Seconds refuses it as missing because it truncates to
-	// a zero duration a reader would take for measured. Recording it
-	// here would land it in the le="0" bucket this guard exists to keep
-	// empty, dragging percentiles toward zero for a review that did
-	// measured work too fast to resolve. The bus already maps a
-	// below-resolution round-trip to missing; this is the same refusal
-	// at the histogram, for an event that reaches a Telemetry which is
-	// not that bus's subscriber.
-	// measurableElapsed spells the same refusal for a float64-seconds
-	// value: non-positive, non-finite, or below one nanosecond (the
-	// +0.5 round landing under 1.5, matching humanize.Seconds) records
-	// no sample.
+	// An unmeasured attempt (an unlaunched review, a folded summary) is
+	// counted above and left out of the durations, whose count is the number
+	// of timed reviews.
 	if !measurableElapsed(ev.Elapsed) {
 		return
 	}
@@ -937,38 +889,21 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 		t.durations[p] = h
 	}
 	h.count = saturatingAdd64(h.count, 1)
-	// Saturate the sum at MaxFloat64: each sample may pass
-	// measurableElapsed (just under the MaxInt64-ns ceiling, ~9.2e9s)
-	// yet ~2e299 of them sum past MaxFloat64 to +Inf, which the
-	// journal JSON cannot marshal and a percentile reader reads as
-	// infinite. Count and buckets keep counting; the sum holds at the
-	// largest finite float instead of going non-finite.
-	if h.sum <= math.MaxFloat64-ev.Elapsed {
-		h.sum += ev.Elapsed
-	} else {
-		h.sum = math.MaxFloat64
-	}
+	h.sum += ev.Elapsed
 	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
 	h.buckets[i] = saturatingAdd64(h.buckets[i], 1)
 	h.exemplar = exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time}
 }
 
 // measurableElapsed reports whether a float64-seconds elapsed is a
-// measurement the duration histogram may record: positive, finite, at
-// least one nanosecond after the +0.5 round humanize.Seconds applies
-// before converting, and below the same ceiling that reader refuses
-// (float64(MaxInt64)/1e9 seconds). A value under the floor rounds to a
-// zero duration every other reader treats as missing, so recording it
-// would put a sample in the le="0" bucket for work no reader can
-// distinguish from an unmeasured attempt. A value at or past the
-// ceiling is corrupt (a journaled or replayed event no time.Duration
-// producer emits): every reader refuses it as missing, while recording
-// it here would land it in the +Inf bucket and poison the histogram
-// sum (two near-MaxFloat64 samples sum to +Inf for every later scrape),
-// so a percentile verdict over this series would read corruption as an
-// infinitely slow review. The import graph forbids the non-test files
-// here reaching humanize for the one predicate, so the floor and ceiling
-// are spelled here and pinned against humanize.Seconds in the tests.
+// measurement the duration histogram may record: finite, at least one
+// nanosecond after the +0.5 round humanize.Seconds applies, and below the
+// ceiling it refuses (float64(MaxInt64)/1e9 seconds). Every other reader
+// takes a value outside that for missing. Here a zero would fill the le="0"
+// bucket and drag percentiles down, and a NaN or a corrupt journal value
+// would poison the sum for every later scrape. The import graph keeps
+// non-test files here from reaching humanize for the one predicate, so the
+// tests pin the two against each other.
 func measurableElapsed(s float64) bool {
 	return s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) && s < float64(math.MaxInt64)/float64(time.Second) &&
 		s*float64(time.Second)+0.5 >= 1.5
@@ -1384,9 +1319,9 @@ func (t *Telemetry) post(ctx context.Context, url string, body any) error {
 
 // refuseRedirect stops an OTLP export from following a redirect: the
 // redirect target is chosen by whoever answered the configured endpoint,
-// and following it would carry the configured headers -- usually a bearer
-// token -- to a host the operator never named. A collector that wants a
-// redirect can name the final URL as the endpoint instead.
+// and following it would carry the configured headers, usually a bearer
+// token, to a host the operator never named. Name the final URL as the
+// endpoint instead.
 func refuseRedirect(req *http.Request, via []*http.Request) error {
 	return fmt.Errorf("redirect to %s refused", req.URL.Redacted())
 }
