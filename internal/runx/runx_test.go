@@ -261,6 +261,35 @@ func TestRedactSecrets(t *testing.T) {
 	}
 }
 
+// A line reaches a pass only when the scan finds a name on it, so every name a
+// pattern lists is tried alone: one the scan does not know is a leak.
+func TestRedactSecretsKnowsEveryName(t *testing.T) {
+	for _, name := range []string{"API_KEY", "APIKEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS"} {
+		for _, name := range []string{name, strings.ToLower(name), "MY_" + name + "_2"} {
+			for _, sep := range []string{"=", ": ", "\": \""} {
+				if got, want := RedactSecrets(name+sep+"A1b2C3d4"), name+sep+Redacted; got != want {
+					t.Errorf("RedactSecrets(%q) = %q, want %q", name+sep+"A1b2C3d4", got, want)
+				}
+			}
+		}
+	}
+	for _, flag := range []string{
+		"api-key", "api_key", "apikey", "auth-token", "auth_token", "authtoken", "access-token", "bearer-token",
+		"bot-token", "auth", "credential", "credentials", "password", "passwd", "secret", "token",
+	} {
+		for _, flag := range []string{"-" + flag, "--" + flag, "--" + strings.ToUpper(flag)} {
+			if got, want := RedactSecrets("run "+flag+" A1b2C3d4 -p x"), "run "+flag+" "+Redacted+" -p x"; got != want {
+				t.Errorf("RedactSecrets(%q) = %q, want %q", "run "+flag+" A1b2C3d4 -p x", got, want)
+			}
+		}
+	}
+	for _, scheme := range []string{"http", "https", "ssh", "git", "ftp", "ftps", "HTTPS"} {
+		if got, want := RedactSecrets(scheme+"://u:p@h/x"), scheme+"://h/x"; got != want {
+			t.Errorf("RedactSecrets keeps the userinfo of a %s URL: %q", scheme, got)
+		}
+	}
+}
+
 // secretPrefixRe is tokenForms as a pattern.
 var secretPrefixRe = regexp.MustCompile(
 	`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}` +
