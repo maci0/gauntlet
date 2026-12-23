@@ -147,9 +147,9 @@ gauntlet-review`).
 To uninstall, delete the binary (`rm ~/.local/bin/gauntlet`, or the `BINDIR`
 it was installed into), what `gauntlet update` keeps beside it
 (`gauntlet.previous`, `gauntlet.previous.sha256`, and `gauntlet.update.lock`),
-and the run history, presets, and agent definitions (`rm -r ~/.local/state/gauntlet`). A reviewed
-repository keeps `.gauntlet/` and `.gauntlet.lock` at its root; delete those
-too.
+and the run history, presets, and agent definitions
+(`rm -r ~/.local/state/gauntlet`). A reviewed repository keeps `.gauntlet/` and
+`.gauntlet.lock` at its root; delete those too.
 
 Linux and macOS only: the runner needs process groups, `flock`, `O_NOFOLLOW`,
 and `execve`, which Windows has no equivalent for.
