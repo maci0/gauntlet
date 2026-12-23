@@ -6,6 +6,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,5 +257,69 @@ esac`)
 	}
 	if out := gitOut(t, dir, "status", "--porcelain"); out != "" {
 		t.Fatalf("the tree should be clean after the merge:\n%s", out)
+	}
+}
+
+// A cancel that arrives once the upstream merge is committed must not drop it:
+// the merge lands in the main tree, and the branch that held it goes away.
+func TestCancelAfterTheUpstreamMergeKeepsIt(t *testing.T) {
+	origin, dir := pushFixture(t)
+	for tree, body := range map[string]string{origin: "up()", dir: "local()"} {
+		if err := os.WriteFile(filepath.Join(tree, "main.go"), []byte("package main\n\nfunc main() { "+body+" }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, tree, "commit", "-qam", body)
+	}
+	runGit(t, dir, "fetch", "-q")
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+grep -v -e '^<<<<<<<' -e '^=======$' -e '^>>>>>>>' main.go > merged.tmp
+mv merged.tmp main.go`)
+	cfg := baseConfig(t, dir, prompt.Set{}, []string{"a-review"}, bin)
+	cfg.ResolveConflicts = true
+	bus := NewBus()
+	defer bus.Close()
+	drain(bus)
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// This git holds the merge commit's process open until the cancel is in.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := filepath.Join(t.TempDir(), "merged")
+	canceled := filepath.Join(t.TempDir(), "canceled")
+	shim := fakeAgent(t, t.TempDir(), "git", fmt.Sprintf(`
+%[1]q "$@"
+status=$?
+case "$*" in
+*"%[2]s"*)
+	touch %[3]q
+	n=0
+	while [ ! -e %[4]q ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n+1)); done ;;
+esac
+exit $status`, realGit, upstreamMergeMessage, merged, canceled))
+	t.Setenv("PATH", filepath.Dir(shim)+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go cancelOnFile(ctx, func() {
+		cancel()
+		_ = os.WriteFile(canceled, nil, 0o600)
+	}, merged)
+	if err := r.mergeUpstream(ctx, t.Logf); err != nil {
+		t.Fatalf("mergeUpstream: %v", err)
+	}
+
+	if ctx.Err() == nil {
+		t.Fatal("the merge commit never cancelled the step: the test proved nothing")
+	}
+	if parents := strings.Fields(gitOut(t, dir, "log", "-1", "--format=%P")); len(parents) != 2 {
+		t.Fatalf("HEAD is not the upstream merge; parents %v", parents)
+	}
+	if out := gitOut(t, dir, "branch", "--list", "gauntlet/*"); out != "" {
+		t.Fatalf("the landed merge left its branch behind:\n%s", out)
 	}
 }

@@ -152,15 +152,16 @@ func (r *Runner) mergeUpstream(ctx context.Context, note func(string, ...any)) e
 		}
 		return err
 	}
-	if err := wt.CommitMerge(context.WithoutCancel(ctx), upstreamMergeMessage); err != nil {
-		return err
-	}
-	merged, err := r.repo.Tip(ctx, wt.Branch)
-	if err != nil {
+	landCtx := context.WithoutCancel(ctx)
+	if err := wt.CommitMerge(landCtx, upstreamMergeMessage); err != nil {
 		return err
 	}
 	keepBranch = true
-	if err := r.repo.FastForward(context.WithoutCancel(ctx), merged); err != nil {
+	merged, err := r.repo.Tip(landCtx, wt.Branch)
+	if err == nil {
+		err = r.repo.FastForward(landCtx, merged)
+	}
+	if err != nil {
 		note("Keeping the upstream merge on branch %s; land it with git merge --ff-only %s",
 			wt.Branch, runx.ShQuote(wt.Branch))
 		return err
