@@ -1240,7 +1240,8 @@ name programs, so the port blanks every execution-bearing key it can reach.
 Every agent launch (review, suggestion, commit, and conflict resolution) is
 confined by default, using the same native mechanisms as microagent: Linux
 Landlock and macOS Seatbelt. The scheduler stays unrestricted. Linux re-execs
-the running binary into an internal launcher, locks its OS thread, applies
+the running binary (`/proc/self/exe`, so an upgrade during a run does not stop
+its launches) into an internal launcher, locks its OS thread, applies
 Landlock and `PR_SET_NO_NEW_PRIVS`, then execs the agent on that thread. macOS
 uses the system `/usr/bin/sandbox-exec` launcher for Seatbelt, retaining cgo-free
 cross-compilation. Agent children inherit the policy. Failure never silently

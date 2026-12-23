@@ -43,10 +43,6 @@ func confinedCommand(cmd *exec.Cmd, roots []string, path string) (*exec.Cmd, err
 	if _, err := landlockABI(); err != nil {
 		return nil, err
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
 	args, err := sandboxLaunchArgv(roots, path, cmd.Args)
 	if err != nil {
 		return nil, err
@@ -55,7 +51,9 @@ func confinedCommand(cmd *exec.Cmd, roots []string, path string) (*exec.Cmd, err
 	if env == nil {
 		env = os.Environ()
 	}
-	child := exec.Command(self, args...)
+	// The link, not os.Executable: an upgrade during the run leaves another
+	// binary at that path, and its child refuses a parent it is not.
+	child := exec.Command("/proc/self/exe", args...)
 	child.Dir, child.Env, child.Stdin, child.SysProcAttr = cmd.Dir, env, cmd.Stdin, cmd.SysProcAttr
 	return child, nil
 }
