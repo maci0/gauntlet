@@ -819,10 +819,6 @@ func (m *model) filterFeedLane(lane int, dir string) {
 	m.feedLane, m.feedDir, m.feedDirty, m.scroll = lane, dir, true, 0
 }
 
-func (m *model) keepFeedLine(line feedLine) bool {
-	return m.keepFeedLinePtr(&line)
-}
-
-func (m *model) keepFeedLinePtr(line *feedLine) bool {
-	return (m.feedLane == 0 || m.feedLane == line.lane && (m.feedDir == "" || m.feedDir == line.dir)) && m.filter.keepKind(line.kind)
+func (m *model) keepFeedLine(line *feedLine) bool {
+	return (m.feedLane == 0 || m.feedLane == line.lane && (m.feedDir == "" || m.feedDir == line.dir)) && m.filter.keep(line.kind)
 }

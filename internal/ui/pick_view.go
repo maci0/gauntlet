@@ -923,7 +923,7 @@ func (p *picker) reviewPanel(w, h int) string {
 			right := ""
 			if p.suggest {
 				if a := p.suggestAgent(); a != "" {
-					right = styled(p.hues.get(a), a)
+					right = p.hues.paint(a)
 				} else {
 					right = renderPalette(paletteDim, "any agent")
 				}
@@ -949,7 +949,7 @@ func (p *picker) reviewPanel(w, h int) string {
 			name := renderPalette(paletteValue, g.Name) + renderPalette(paletteDim, " ("+state+")")
 			lines = append(lines, pickLine(cur, inner,
 				renderPalette(paletteDim, mark)+" "+name,
-				count+" "+meter(float64(on)/float64(max(len(g.Reviews), 1)), 6, cMark)))
+				count+" "+meter(float64(on)/float64(max(len(g.Reviews), 1)), 6, &paletteNow().mark)))
 		case rowReview:
 			rev := r.review
 			name := reviewLabel(rev)
@@ -1025,7 +1025,7 @@ func (p *picker) agentPanel(w, h int) string {
 		cur := p.focus == paneAgents && i == p.cursor[paneAgents]
 		label := p.cfg.Agents[i]
 		lines = append(lines, pickLine(cur, inner,
-			checkbox(p.agents[i])+" "+styled(p.hues.get(label), label), ""))
+			checkbox(p.agents[i])+" "+p.hues.paint(label), ""))
 	}
 	segs := []string{"AGENTS"}
 	if hidden := paneHidden(from, to, len(p.cfg.Agents)); hidden != "" {
@@ -1064,7 +1064,7 @@ func (p *picker) runPanel(w, h int) string {
 			// the unlit remainder is the headroom left.
 			frac := float64(o.n) / float64(max(p.cfg.CPUs, 1))
 			value := renderPalette(paletteValue, fmt.Sprint(o.n)) + renderPalette(paletteDim, fmt.Sprintf("/%d cpu", p.cfg.CPUs))
-			right = meter(frac, 8, heatColor(frac)) + " " + value
+			right = meter(frac, 8, &paletteNow().heat[heatIndex(frac)]) + " " + value
 			if cellWidth(left)+cellWidth(right)+1 > inner-2 {
 				right = value
 			}
@@ -1076,7 +1076,7 @@ func (p *picker) runPanel(w, h int) string {
 			// A cycle row that cannot apply yet is drawn inert: the suggest
 			// agent without suggest, a merge target without commits.
 			value := o.values[o.idx]
-			chosen := styled(p.hues.get(value), value)
+			chosen := p.hues.paint(value)
 			if o.flag == "--merge-into" {
 				chosen = renderPalette(paletteValue, value)
 			}

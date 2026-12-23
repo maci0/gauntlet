@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
-
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -37,10 +35,7 @@ var brailleSuffix = func() (t [5]int) {
 }()
 
 func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8) ([]int, []uint8) {
-	vs := vals
-	if len(vs) > w {
-		vs = vs[len(vs)-w:]
-	}
+	vs := vals[max(len(vals)-w, 0):]
 	peak := 0.0
 	for _, v := range vs {
 		if v > peak && !math.IsInf(v, 0) {
@@ -62,8 +57,6 @@ func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8)
 		steps = make([]uint8, w)
 	}
 	off := w - len(vs)
-	dotHInt := h * 4
-	dotH := float64(dotHInt)
 	for cx := off; cx < w; cx++ {
 		v := vs[cx-off]
 		if !(v > 0) || v > peak {
@@ -71,36 +64,14 @@ func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8)
 		}
 		frac := v / peak
 		steps[cx] = uint8(heatIndex(frac))
-		lvl := frac * dotH
-		if lvl >= dotH {
-			dots[cx] = dotHInt
-			continue
-		}
-		if lvl > 0 {
-			bandBottom := (int(lvl) / 4) * 4
-			rem := float64(bandBottom+4) - lvl
-			var lit int
-			switch {
-			case rem > 3.0:
-				lit = 0
-			case rem > 2.0:
-				lit = 1
-			case rem > 1.0:
-				lit = 2
-			case rem > 0.0:
-				lit = 3
-			default:
-				lit = 4
-			}
-			dots[cx] = bandBottom + lit
-		}
+		dots[cx] = int(frac * float64(h*4))
 	}
 	return dots, steps
 }
 
 // writeChartRow writes one row of the chart, a cell per column. An unlit cell
 // is blank, except on the bottom row, where it strokes the baseline.
-func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][len(brailleSuffix)]string, dots []int, steps []uint8, rowBottom int, isBottom bool) {
+func writeChartRow(out *strings.Builder, glyphs *chartGlyphs, dots []int, steps []uint8, rowBottom int, isBottom bool) {
 	for cx, d := range dots {
 		switch lit := min(d-rowBottom, 4); {
 		case lit > 0:
@@ -113,68 +84,44 @@ func writeChartRow(out *strings.Builder, glyphs *[len(heatSteps) + 1][len(braill
 	}
 }
 
-// writeChartPanelRows writes up to min(innerH, maxRows) framed activity chart
-// rows directly into out, each terminated by '\n', avoiding intermediate row
-// strings and slice allocations on every dashboard frame.
-func writeChartPanelRows(out *strings.Builder, f *frameParts, vals []float64, innerW, innerH, maxRows int) int {
-	if innerH < 0 {
-		innerH = 0
-	}
-	limit := min(innerH, maxRows)
-	if limit <= 0 {
-		return 0
-	}
-	if innerW <= 0 {
-		writeBlankFrameRows(out, f, 0, limit)
-		return limit
-	}
-	glyphs := chartGlyphTable()
+// writeActivityRows fills the activity panel with the run's output rate.
+func (m *model) writeActivityRows(out *strings.Builder, pal *palette, innerW, innerH int) {
 	var dotsBuf [256]int
 	var stepsBuf [256]uint8
-	dots, steps := prepareChartCols(vals, innerW, innerH, dotsBuf[:], stepsBuf[:])
-	dotH := innerH * 4
-	for cy := range limit {
-		out.WriteString(f.left)
-		writeChartRow(out, glyphs, dots, steps, dotH-(cy+1)*4, cy == innerH-1)
-		out.WriteString(f.right)
-		out.WriteByte('\n')
+	dots, steps := prepareChartCols(m.activity, innerW, innerH, dotsBuf[:], stepsBuf[:])
+	for cy := range innerH {
+		out.WriteString(pal.frame.left)
+		writeChartRow(out, &pal.chart, dots, steps, (innerH-1-cy)*4, cy == innerH-1)
+		pal.frame.endRow(out, 0)
 	}
-	return limit
 }
 
-// writeChart1Limit writes up to min(w, maxCols) columns of a w-column
-// single-row sparkline directly into b, keeping the window and peak scaling of
-// the full w columns.
-func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
-	limit := min(w, maxCols)
-	if limit <= 0 {
-		return
-	}
+// writeSparkline writes the first cols columns of a one-row chart w columns
+// wide, keeping the window and the peak of all w.
+func writeSparkline(b *strings.Builder, pal *palette, vals []float64, w, cols int) {
 	var dotsBuf [64]int
 	var stepsBuf [64]uint8
 	dots, steps := prepareChartCols(vals, w, 1, dotsBuf[:], stepsBuf[:])
-	writeChartRow(b, chartGlyphTable(), dots[:limit], steps, 0, true)
+	writeChartRow(b, &pal.chart, dots[:cols], steps, 0, true)
 }
 
 // meter renders a quantized segment bar with its unlit remainder visible. The
 // distance to full is as important as the current level, so the empty track is
 // always drawn.
-func meter(frac float64, w int, on lipgloss.TerminalColor) string {
-	pal := paletteTableFor(currentProfileKey())
-	e := styledEntryFor(on)
+func meter(frac float64, w int, on *styledEntry) string {
 	var b strings.Builder
-	writeMeterEntry(&b, &pal, frac, w, &e)
+	writeMeter(&b, paletteNow(), frac, w, on)
 	return b.String()
 }
 
-func writeMeterEntry(b *strings.Builder, pal *[paletteStyleCount]plainFormat, frac float64, w int, on *styledEntry) {
+func writeMeter(b *strings.Builder, pal *palette, frac float64, w int, on *styledEntry) {
 	w = max(w, 3)
 	filled := int(clamp01(frac)*float64(w) + 0.5)
 	if filled > 0 {
-		writeStyledEntryPlain(b, on, meterFill.of(filled))
+		on.writePlain(b, meterFill.of(filled))
 	}
 	if filled < w {
-		writePalettePlain(b, pal, paletteTrack, meterTrack.of(w-filled))
+		pal.text[paletteTrack].writePlain(b, meterTrack.of(w-filled))
 	}
 }
 
@@ -186,14 +133,7 @@ var (
 )
 
 // statusGlyph is the review grid's cell: one column, one meaning.
-func statusGlyph(s runner.Status) (string, lipgloss.TerminalColor) {
-	g, p := statusGlyphPalette(s)
-	return g, paletteStyles[p].GetForeground()
-}
-
-// statusGlyphPalette returns the glyph and its pre-resolved paletteStyle slot
-// so hot-path grid cells index the frame's palette array without map lookups.
-func statusGlyphPalette(s runner.Status) (string, paletteStyle) {
+func statusGlyph(s runner.Status) (string, paletteStyle) {
 	switch s {
 	case statusPending:
 		return "·", paletteFaint

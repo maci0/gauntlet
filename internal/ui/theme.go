@@ -4,12 +4,10 @@
 package ui
 
 import (
-	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/charmbracelet/lipgloss"
@@ -190,8 +188,9 @@ func (h *hueMap) slot(label string) uint8 {
 	return slot
 }
 
-func (h *hueMap) get(label string) lipgloss.AdaptiveColor {
-	return hueColors[h.slot(label)]
+// paint draws the label in its own color.
+func (h *hueMap) paint(label string) string {
+	return paletteNow().hues[h.slot(label)].render(label)
 }
 
 // homeLabel is dirLabel's home-prefix shortening, with the home directory
@@ -295,127 +294,9 @@ func reviewShort(name string) string {
 	return strings.TrimSuffix(name, "-review")
 }
 
-// plainFormat is one style's escape open and close, for a style that only
-// sets foreground, bold, or italic: lipgloss.Render then emits exactly
-// open+text+reset for a single line (empty text included), so the frame
-// concatenates instead of re-resolving the color, splitting, and measuring
-// per call. ok is false for any other style, and callers fall back to
-// Render: the derivation renders one probe string and verifies the shape,
-// so a library change that wraps differently stays correct.
-type plainFormat struct {
-	open, reset string
-	ok          bool
-}
-
 // itoa renders a counter. strconv.Itoa is the stdlib form: same digits,
 // negative included, no formatter walk.
 func itoa(n int) string { return strconv.Itoa(n) }
-
-func plainOf(st lipgloss.Style) plainFormat {
-	if st.GetBackground() != (lipgloss.NoColor{}) || st.GetWidth() != 0 || st.GetHeight() != 0 ||
-		st.GetUnderline() || st.GetStrikethrough() || st.GetReverse() || st.GetBlink() || st.GetFaint() ||
-		st.GetInline() || st.GetMaxWidth() != 0 || st.GetMaxHeight() != 0 || st.GetTransform() != nil {
-		return plainFormat{}
-	}
-	if t, r, b, l := st.GetPadding(); t != 0 || r != 0 || b != 0 || l != 0 {
-		return plainFormat{}
-	}
-	if t, r, b, l := st.GetMargin(); t != 0 || r != 0 || b != 0 || l != 0 {
-		return plainFormat{}
-	}
-	if _, top, right, bottom, left := st.GetBorder(); top || right || bottom || left {
-		return plainFormat{}
-	}
-	probe := st.Render("x")
-	if probe == "x" {
-		// Ascii profile: Render is the identity, so the format is empty
-		// on both ends and concatenation returns the text unchanged.
-		return plainFormat{ok: true}
-	}
-	reset := "\x1b[0m"
-	open, tail, found := strings.Cut(probe, reset)
-	if !found || tail != "" || !strings.HasSuffix(open, "x") {
-		return plainFormat{}
-	}
-	return plainFormat{open: strings.TrimSuffix(open, "x"), reset: reset, ok: true}
-}
-
-type snapshotCache[K comparable, V any] struct {
-	mu sync.Mutex
-	p  atomic.Pointer[map[K]V]
-}
-
-func (c *snapshotCache[K, V]) get(k K, build func() V) V {
-	if t := c.p.Load(); t != nil {
-		if v, ok := (*t)[k]; ok {
-			return v
-		}
-	}
-	c.mu.Lock()
-	t := c.p.Load()
-	if t != nil {
-		if v, ok := (*t)[k]; ok {
-			c.mu.Unlock()
-			return v
-		}
-	}
-	v := build()
-	n := 1
-	if t != nil {
-		n += len(*t)
-	}
-	next := make(map[K]V, n)
-	if t != nil {
-		maps.Copy(next, *t)
-	}
-	next[k] = v
-	c.p.Store(&next)
-	c.mu.Unlock()
-	return v
-}
-
-func (c *snapshotCache[K, V]) reset(extra ...func()) {
-	c.mu.Lock()
-	c.p.Store(nil)
-	for _, fn := range extra {
-		fn()
-	}
-	c.mu.Unlock()
-}
-
-func writeWrapped(b *strings.Builder, f plainFormat, s string) {
-	if f.open != "" {
-		b.WriteString(f.open)
-	}
-	b.WriteString(s)
-	if f.reset != "" {
-		b.WriteString(f.reset)
-	}
-}
-
-func writeWrappedBytes(b *strings.Builder, f plainFormat, s []byte) {
-	if f.open != "" {
-		b.WriteString(f.open)
-	}
-	b.Write(s)
-	if f.reset != "" {
-		b.WriteString(f.reset)
-	}
-}
-
-// paletteFormats is the plainFormat of each fixed style above, resolved
-// against the profile and background in force. Resolved lazily per pair
-// rather than at init: the profile is only settled when the renderer is,
-// and an init-time table would freeze the detection-time escapes for the
-// life of the process. Published as immutable snapshots so hot-path reads
-// are lock-free; a style whose format cannot be derived (ok false) renders
-// through lipgloss every time, as before.
-var paletteFormats snapshotCache[profileKey, [paletteStyleCount]plainFormat]
-
-type profileKey struct {
-	prof termenv.Profile
-	dark bool
-}
 
 type paletteStyle int
 
@@ -450,14 +331,89 @@ var paletteStyles = [paletteStyleCount]lipgloss.Style{
 	paletteConflict: styleConflict,
 }
 
-func paletteStyleOf(i paletteStyle) lipgloss.Style { return paletteStyles[i] }
-
-type paletteLastEntry struct {
-	key profileKey
-	fs  [paletteStyleCount]plainFormat
+type profileKey struct {
+	prof termenv.Profile
+	dark bool
 }
 
-var paletteLast atomic.Pointer[paletteLastEntry]
+// palette is everything a frame draws with, rendered once for a color profile
+// and a background. A frame copies these strings: asking lipgloss for each
+// would resolve and convert a color for every cell.
+type palette struct {
+	key      profileKey
+	text     [paletteStyleCount]styledEntry
+	hues     [hueSlotCount]styledEntry
+	mark     styledEntry
+	heat     [len(heatSteps)]styledEntry
+	boldHeat [len(heatSteps)]styledEntry
+	chart    chartGlyphs
+	frame    frameParts
+	wordmark string
+}
+
+var currentPalette atomic.Pointer[palette]
+
+// paletteNow is the palette for the profile in force. --no-color changes that
+// profile, so nothing rendered before it is drawn after it. Two goroutines
+// that both find it missing build equal ones.
+func paletteNow() *palette {
+	r := lipgloss.DefaultRenderer()
+	key := profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
+	if p := currentPalette.Load(); p != nil && p.key == key {
+		return p
+	}
+	p := &palette{key: key, mark: colorEntry(cMark), frame: newFrameParts()}
+	for i, st := range paletteStyles {
+		p.text[i] = newStyledEntry(st)
+	}
+	for i, c := range hueColors {
+		p.hues[i] = colorEntry(c)
+	}
+	for i, c := range heatSteps {
+		p.heat[i] = colorEntry(c)
+		p.boldHeat[i] = newStyledEntry(lipgloss.NewStyle().Bold(true).Foreground(c))
+		for lit, pattern := range brailleSuffix {
+			p.chart[i][lit] = p.heat[i].render(string(rune(0x2800 + pattern)))
+		}
+	}
+	p.chart[len(heatSteps)] = p.chart[0] // the unlit baseline is the track, the ramp's cold end
+	p.wordmark = lipgloss.NewStyle().Bold(true).Foreground(cMark).Render("GAUNTLET")
+	currentPalette.Store(p)
+	return p
+}
+
+// styledEntry is a style beside the escapes its text is drawn between. The
+// styles here set only foreground, bold, or italic, which lipgloss renders as
+// open+text+reset on a single line, so a frame concatenates instead of
+// resolving the color, splitting, and measuring per call.
+type styledEntry struct {
+	st     lipgloss.Style
+	format plainFormat
+}
+
+// plainFormat is read out of one rendered probe. ok is false when lipgloss
+// wraps text some other way, and the writers then ask it for every string.
+type plainFormat struct {
+	open, reset string
+	ok          bool
+}
+
+func newStyledEntry(st lipgloss.Style) styledEntry {
+	const reset = "\x1b[0m"
+	probe := st.Render("x")
+	if probe == "x" { // a profile without color
+		return styledEntry{st: st, format: plainFormat{ok: true}}
+	}
+	open, ok := strings.CutSuffix(probe, "x"+reset)
+	if !ok {
+		return styledEntry{st: st}
+	}
+	return styledEntry{st: st, format: plainFormat{open: open, reset: reset, ok: true}}
+}
+
+func colorEntry(c lipgloss.TerminalColor) styledEntry {
+	return newStyledEntry(lipgloss.NewStyle().Foreground(c))
+}
 
 func hasTabOrNewline(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -469,254 +425,69 @@ func hasTabOrNewline(s string) bool {
 	return false
 }
 
-func currentProfileKey() profileKey {
-	r := lipgloss.DefaultRenderer()
-	return profileKey{prof: r.ColorProfile(), dark: r.HasDarkBackground()}
-}
-
-func paletteTableFor(key profileKey) [paletteStyleCount]plainFormat {
-	if last := paletteLast.Load(); last != nil && last.key == key {
-		return last.fs
-	}
-	fs := paletteFormats.get(key, func() [paletteStyleCount]plainFormat {
-		var fs [paletteStyleCount]plainFormat
-		for j := range paletteStyleCount {
-			fs[j] = plainOf(paletteStyles[j])
-		}
-		return fs
-	})
-	paletteLast.Store(&paletteLastEntry{key: key, fs: fs})
-	return fs
-}
-
-func paletteFormat(i paletteStyle) plainFormat {
-	return paletteTableFor(currentProfileKey())[i]
-}
-
-func renderPalette(i paletteStyle, s string) string {
-	if f := paletteFormat(i); f.ok && !hasTabOrNewline(s) {
-		return f.open + s + f.reset
-	}
-	return paletteStyles[i].Render(s)
-}
-
-func writePaletteWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s string) {
-	if f := pal[i]; f.ok && !hasTabOrNewline(s) {
-		writeWrapped(b, f, s)
-		return
-	}
-	b.WriteString(paletteStyles[i].Render(s))
-}
-
-// writePalettePlain writes s using pal[i] when the caller already guarantees
-// s carries no tab, newline, or carriage return (constants or visibleASCII).
-func writePalettePlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s string) {
-	if f := pal[i]; f.ok {
-		writeWrapped(b, f, s)
-		return
-	}
-	b.WriteString(paletteStyles[i].Render(s))
-}
-
-func writePaletteBytesWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
-	if f := pal[i]; f.ok && !bytesHasControlWS(s) {
-		writeWrappedBytes(b, f, s)
-		return
-	}
-	b.WriteString(paletteStyles[i].Render(string(s)))
-}
-
-func writePaletteBytesPlain(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, s []byte) {
-	if f := pal[i]; f.ok {
-		writeWrappedBytes(b, f, s)
-		return
-	}
-	b.WriteString(paletteStyles[i].Render(string(s)))
-}
-
-func writePalettePartsWith(b *strings.Builder, pal *[paletteStyleCount]plainFormat, i paletteStyle, a, c string) {
-	if f := pal[i]; f.ok && !hasTabOrNewline(a) && !hasTabOrNewline(c) {
-		if f.open != "" {
-			b.WriteString(f.open)
-		}
-		b.WriteString(a)
-		b.WriteString(c)
-		if f.reset != "" {
-			b.WriteString(f.reset)
-		}
-		return
-	}
-	b.WriteString(paletteStyles[i].Render(a + c))
-}
-
-func bytesHasControlWS(s []byte) bool {
-	for _, c := range s {
-		if c <= '\r' && (c == '\t' || c == '\n' || c == '\r') {
-			return true
-		}
-	}
-	return false
-}
-
-// styledStyles caches one entry per (color, profile, dark): the Style built
-// from it and the plainFormat profile renders it under. Published as immutable
-// snapshots so hot-path reads are lock-free; dropped by SetMonochrome with the
-// other per-profile tables.
-type styledEntry struct {
-	st     lipgloss.Style
-	format plainFormat
-}
-
-type styledKey struct {
-	c   lipgloss.TerminalColor
-	key profileKey
-}
-
-var styledStyles snapshotCache[styledKey, styledEntry]
-
-// boldStyles is styledStyles for the activity marker, the one bold run whose
-// color follows its reading.
-var boldStyles snapshotCache[styledKey, styledEntry]
-
-// writeBold writes s, which carries no control whitespace, bold in fg.
-func writeBold(b *strings.Builder, key profileKey, fg lipgloss.TerminalColor, s []byte) {
-	e := boldStyles.get(styledKey{c: fg, key: key}, func() styledEntry {
-		st := lipgloss.NewStyle().Bold(true).Foreground(fg)
-		return styledEntry{st: st, format: plainOf(st)}
-	})
-	writeStyledEntryBytesPlain(b, &e, s)
-}
-
-// hueStyleTable holds every agent hue and heat-ramp styledEntry pre-resolved
-// for one (profile, dark) pair so hot-path dashboard rendering indexes a
-// fixed array instead of hashing AdaptiveColor values in a map per cell.
-// Dropped by SetMonochrome with the other per-profile tables.
-type hueStyleTable struct {
-	key  profileKey
-	hues [hueSlotCount]styledEntry
-	heat [len(heatSteps)]styledEntry
-}
-
-var hueStyleTables snapshotCache[profileKey, *hueStyleTable]
-var hueStyleLast atomic.Pointer[hueStyleTable]
-
-func hueTableFor(key profileKey) *hueStyleTable {
-	if last := hueStyleLast.Load(); last != nil && last.key == key {
-		return last
-	}
-	tbl := hueStyleTables.get(key, func() *hueStyleTable {
-		tbl := &hueStyleTable{key: key}
-		for i, c := range hueColors {
-			st := lipgloss.NewStyle().Foreground(c)
-			tbl.hues[i] = styledEntry{st: st, format: plainOf(st)}
-		}
-		for i, c := range heatSteps {
-			st := lipgloss.NewStyle().Foreground(c)
-			tbl.heat[i] = styledEntry{st: st, format: plainOf(st)}
-		}
-		return tbl
-	})
-	hueStyleLast.Store(tbl)
-	return tbl
-}
-
-func writeStyledEntry(b *strings.Builder, e *styledEntry, s string) {
-	if e.format.ok && !hasTabOrNewline(s) {
-		writeWrapped(b, e.format, s)
-		return
-	}
-	b.WriteString(e.st.Render(s))
-}
-
-func writeStyledEntryPlain(b *strings.Builder, e *styledEntry, s string) {
-	if e.format.ok {
-		writeWrapped(b, e.format, s)
-		return
-	}
-	b.WriteString(e.st.Render(s))
-}
-
-func writeStyledEntryBytesPlain(b *strings.Builder, e *styledEntry, s []byte) {
-	if e.format.ok {
-		writeWrappedBytes(b, e.format, s)
-		return
-	}
-	b.WriteString(e.st.Render(string(s)))
-}
-
-func writeStyledEntryPadded(b *strings.Builder, e *styledEntry, s string, padN int, plain bool) {
-	if e.format.ok && (plain || !hasTabOrNewline(s)) {
-		if e.format.open != "" {
-			b.WriteString(e.format.open)
-		}
-		b.WriteString(s)
-		if padN > 0 {
-			b.WriteString(spaces(padN))
-		}
-		if e.format.reset != "" {
-			b.WriteString(e.format.reset)
-		}
-		return
-	}
-	b.WriteString(e.st.Render(s + spaces(padN)))
-}
-
-func styledEntryFor(c lipgloss.TerminalColor) styledEntry {
-	return styledStyles.get(styledKey{c: c, key: currentProfileKey()}, func() styledEntry {
-		st := lipgloss.NewStyle().Foreground(c)
-		return styledEntry{st: st, format: plainOf(st)}
-	})
-}
-
-func styled(c lipgloss.TerminalColor, s string) string {
-	e := styledEntryFor(c)
+// render draws s, leaving a tab or a line break to lipgloss.
+func (e *styledEntry) render(s string) string {
 	if e.format.ok && !hasTabOrNewline(s) {
 		return e.format.open + s + e.format.reset
 	}
 	return e.st.Render(s)
 }
 
-type lazyAtomic[T any] struct {
-	atomic.Pointer[T]
-	mu sync.Mutex
-}
-
-func (l *lazyAtomic[T]) get(build func() *T) *T {
-	if t := l.Load(); t != nil {
-		return t
+// write writes its parts as one run, drawn as render draws it.
+func (e *styledEntry) write(b *strings.Builder, parts ...string) {
+	if !e.format.ok || slices.ContainsFunc(parts, hasTabOrNewline) {
+		b.WriteString(e.st.Render(strings.Join(parts, "")))
+		return
 	}
-	// Serialize builders: an unsynchronized build-and-Store raced, with the
-	// last Store winning while an earlier builder returned its own table, so
-	// two tables for one profile lived at once.
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if t := l.Load(); t != nil {
-		return t
+	b.WriteString(e.format.open)
+	for _, s := range parts {
+		b.WriteString(s)
 	}
-	t := build()
-	l.Store(t)
-	return t
+	b.WriteString(e.format.reset)
 }
 
-func (l *lazyAtomic[T]) reset() {
-	l.mu.Lock()
-	l.Store(nil)
-	l.mu.Unlock()
+// writePlain is write for text the caller knows holds no tab or line break: a
+// constant, or a string that passed visibleASCII.
+func (e *styledEntry) writePlain(b *strings.Builder, s string) {
+	if !e.format.ok {
+		b.WriteString(e.st.Render(s))
+		return
+	}
+	b.WriteString(e.format.open)
+	b.WriteString(s)
+	b.WriteString(e.format.reset)
 }
 
-// The frame's own glyphs. They are constants -- a NormalBorder in the border
-// tone -- and every one of them is the same escape sequence on every frame of
-// every run, so a frame costs one copy per piece rather than a style
-// resolution. They are built on first use and dropped whenever the profile
-// under them changes, which is what SetMonochrome does: a frame drawn in
-// color and reused under --no-color would leave a border the flag asked to be
-// rid of.
-var frameGlyphs lazyAtomic[frameParts]
+// writeBytes is writePlain for a figure formatted into a buffer.
+func (e *styledEntry) writeBytes(b *strings.Builder, s []byte) {
+	if !e.format.ok {
+		b.WriteString(e.st.Render(string(s)))
+		return
+	}
+	b.WriteString(e.format.open)
+	b.Write(s)
+	b.WriteString(e.format.reset)
+}
 
-// frameParts is one panel frame's worth of glyphs.
+// writeColumn writes s cut and padded to w cells.
+func (e *styledEntry) writeColumn(b *strings.Builder, s string, w int) {
+	if visibleASCII(s) && len(s) <= w {
+		e.writePlain(b, s)
+		writeSpaces(b, w-len(s))
+		return
+	}
+	s = trim(s, w)
+	e.write(b, s)
+	writeSpaces(b, w-cellWidthUpTo(s, w))
+}
+
+func renderPalette(i paletteStyle, s string) string {
+	return paletteNow().text[i].render(s)
+}
+
+// frameParts is one panel frame's worth of glyphs: a NormalBorder in the
+// border tone.
 type frameParts struct {
-	side                   string
-	pad                    string
 	left, right            string
 	topStart, topEnd       string
 	bottomStart, bottomEnd string
@@ -726,36 +497,19 @@ type frameParts struct {
 	edgeOpen, reset string
 }
 
-// frameTable is the glyph table for the profile in force, built on first use.
-// Lipgloss detects the terminal's profile once and caches it, so for every run
-// but the one that changed it, this returns the same table.
-func frameTable() *frameParts {
-	return frameGlyphs.get(func() *frameParts {
-		side := styled(cBorder, "\u2502")
-		t := &frameParts{
-			side:        side,
-			pad:         " ",
-			left:        side + " ",
-			right:       " " + side,
-			topStart:    styled(cBorder, "\u250c"),
-			topEnd:      styled(cBorder, "\u2510"),
-			bottomStart: styled(cBorder, "\u2514"),
-			bottomEnd:   styled(cBorder, "\u2518"),
-		}
-		// One horizontal cell is its open sequence, the glyph, and its reset; a
-		// run of them is that open sequence, the glyphs, and one reset. The
-		// rendered cell ends in the reset the style closes with, so the open
-		// sequence is everything before the last one, and a profile that renders
-		// no color at all leaves both empty -- which is why the table is built per
-		// profile rather than once at init.
-		const reset = "\x1b[0m"
-		cell := styled(cBorder, "\u2500")
-		if open, tail, ok := strings.Cut(cell, reset); ok && strings.HasSuffix(open, "\u2500") {
-			t.edgeOpen = strings.TrimSuffix(open, "\u2500")
-			t.reset = tail
-		}
-		return t
-	})
+func newFrameParts() frameParts {
+	border := colorEntry(cBorder)
+	side := border.render("\u2502")
+	return frameParts{
+		left:        side + " ",
+		right:       " " + side,
+		topStart:    border.render("\u250c"),
+		topEnd:      border.render("\u2510"),
+		bottomStart: border.render("\u2514"),
+		bottomEnd:   border.render("\u2518"),
+		edgeOpen:    border.format.open,
+		reset:       border.format.reset,
+	}
 }
 
 // frameEdge is a run of n horizontal border cells between two corners. The
@@ -802,23 +556,17 @@ func writeSpaces(b *strings.Builder, n int) {
 	}
 }
 
-// writeFrameRow writes one framed row with optional trailing padding directly
-// into out without allocating an intermediate row string.
-func writeFrameRow(out *strings.Builder, t *frameParts, row string, gap int) {
-	out.WriteString(t.left)
-	out.WriteString(row)
+// endRow pads a row by gap cells and closes it, line break included.
+func (f *frameParts) endRow(out *strings.Builder, gap int) {
 	writeSpaces(out, gap)
-	out.WriteString(t.right)
+	out.WriteString(f.right)
+	out.WriteByte('\n')
 }
 
 func writeBlankFrameRows(out *strings.Builder, f *frameParts, innerW, n int) {
-	if n <= 0 {
-		return
-	}
-	blankPad := spaces(innerW)
 	for range n {
-		writeFrameRow(out, f, blankPad, 0)
-		out.WriteByte('\n')
+		out.WriteString(f.left)
+		f.endRow(out, innerW)
 	}
 }
 
@@ -838,7 +586,7 @@ func writeBlankFrameRows(out *strings.Builder, f *frameParts, innerW, n int) {
 // the same picture, and TestFrameTableMatchesTheBorderItReplaces holds the
 // glyph table and edge separately.
 func panel(title, content string, innerW, innerH int) string {
-	f := frameTable()
+	f := &paletteNow().frame
 	rows := paddedLines(content, innerW, innerH)
 	for i, row := range rows {
 		rows[i] = f.left + row + f.right
@@ -856,31 +604,18 @@ func panel(title, content string, innerW, innerH int) string {
 		f.bottomStart + edge + f.bottomEnd
 }
 
-// writeClippedFrameRow writes a single styled row framed by f and padded or
-// clipped to innerW cells, followed by '\n'. Tabs and trailing CRs are
-// normalized as paddedLines does.
+// writeClippedFrameRow writes a styled row cut or padded to innerW cells. Tabs
+// and trailing CRs are normalized as paddedLines does.
 func writeClippedFrameRow(out *strings.Builder, f *frameParts, ln string, innerW int) {
-	if innerW <= 0 {
-		writeFrameRow(out, f, "", 0)
-		out.WriteByte('\n')
-		return
-	}
-	if strings.IndexByte(ln, '\t') >= 0 {
-		ln = strings.ReplaceAll(ln, "\t", spaces(tabCells))
-	}
-	if strings.IndexByte(ln, '\r') >= 0 {
-		ln = strings.TrimRight(ln, "\r")
-	}
-	if w := cellWidthUpTo(ln, innerW); w <= innerW {
-		writeFrameRow(out, f, ln, innerW-w)
-		out.WriteByte('\n')
-		return
-	}
+	ln = strings.TrimRight(strings.ReplaceAll(ln, "\t", spaces(tabCells)), "\r")
 	out.WriteString(f.left)
-	kept := writeClipNarrowW(out, ln, innerW)
-	out.WriteString(spaces(innerW - kept))
-	out.WriteString(f.right)
-	out.WriteByte('\n')
+	w := cellWidthUpTo(ln, innerW)
+	if w <= innerW {
+		out.WriteString(ln)
+	} else {
+		w = writeClipNarrowW(out, ln, innerW)
+	}
+	f.endRow(out, innerW-w)
 }
 
 // tabCells is how wide a tab is once a row is drawn. lipgloss expands tabs to
@@ -952,7 +687,10 @@ var heatBands = [...]float64{0.02, 0.25, 0.5, 0.72, 0.88}
 
 var _ = [1]struct{}{}[len(heatBands)-len(heatSteps)+1]
 
-// heatIndex is the heatSteps index of the step intensity f falls in.
+// heatIndex maps 0..1 intensity onto the ramp, cold to hot. Reserved for
+// magnitude and health; never used decoratively. The cold end stops at the
+// track tone, not a near-background one: every dot it renders is an
+// instrument stroke and must clear 3:1 (SC 1.4.11).
 func heatIndex(f float64) int {
 	if !(f > heatBands[0]) {
 		return 0
@@ -965,54 +703,12 @@ func heatIndex(f float64) int {
 	return len(heatSteps) - 1
 }
 
-// heatColor maps 0..1 intensity onto a cold to hot ramp. Reserved for
-// magnitude and health; never used decoratively. The cold end stops at the
-// track tone, not a near-background one: every dot it renders is an
-// instrument stroke and must clear 3:1 (SC 1.4.11).
-func heatColor(f float64) lipgloss.TerminalColor {
-	return heatSteps[heatIndex(f)]
-}
-
-// chartGlyphs is every braille cell the chart can draw, rendered once per
-// color it draws one in: the heat ramp's steps in table order, and the dim
-// track an unlit baseline is stroked with. A chart is drawn once per lane plus
-// once for the activity strip on every one of the dashboard's ten frames a
-// second, so a cell that asked lipgloss for its escape sequence would re-parse
-// the color and re-convert it against the terminal profile for each of the few
-// hundred cells a frame holds. Indexed by step, not by color: lipgloss's
+// chartGlyphs is every braille cell the chart can draw, once per color it
+// draws one in: the heat ramp's steps in table order, and the dim track an
+// unlit baseline is stroked with. Indexed by step, not by color: lipgloss's
 // colors are interface values, and a map keyed on one would hash a string per
 // lookup and allocate the interface twice.
-//
-// The table is dropped whenever the profile under it changes, which is what
-// SetMonochrome does: a table rendered in color and reused after --no-color
-// would leave a dashboard with color the operator asked to be rid of.
-var chartGlyphs lazyAtomic[[len(heatSteps) + 1][len(brailleSuffix)]string]
-
-// chartGlyphTable is the glyph table for the profile in force, built on first
-// use. Lipgloss detects the terminal's profile once and caches it, so for
-// every run but the one that changed it, this returns the same table.
-func chartGlyphTable() *[len(heatSteps) + 1][len(brailleSuffix)]string {
-	return chartGlyphs.get(func() *[len(heatSteps) + 1][len(brailleSuffix)]string {
-		var t [len(heatSteps) + 1][len(brailleSuffix)]string
-		for i, c := range heatSteps {
-			for lit, pattern := range brailleSuffix {
-				t[i][lit] = styled(c, string(rune(0x2800+pattern)))
-			}
-		}
-		t[len(heatSteps)] = t[0] // the unlit baseline is the track, the ramp's cold end
-		return &t
-	})
-}
-
-// wordmarkGlyphs caches the rendered wordmark per color profile: it is drawn
-// once per frame on each screen, and building a Style re-resolves the color
-// against the profile each time. Published as immutable snapshots so hot-path
-// reads are lock-free; SetMonochrome drops the whole table with the others.
-var wordmarkGlyphs snapshotCache[termenv.Profile, string]
+type chartGlyphs [len(heatSteps) + 1][len(brailleSuffix)]string
 
 // wordmark is the name in the path-arrow teal of assets/mark.svg, one hue.
-func wordmark() string {
-	return wordmarkGlyphs.get(lipgloss.DefaultRenderer().ColorProfile(), func() string {
-		return lipgloss.NewStyle().Bold(true).Foreground(cMark).Render("GAUNTLET")
-	})
-}
+func wordmark() string { return paletteNow().wordmark }

@@ -1023,10 +1023,8 @@ func TestChartMatchesTheCellByCellForm(t *testing.T) {
 	prev := r.ColorProfile()
 	t.Cleanup(func() {
 		r.SetColorProfile(prev)
-		chartGlyphs.Store(nil)
 	})
 	r.SetColorProfile(termenv.TrueColor)
-	chartGlyphs.Store(nil)
 
 	sine := make([]float64, 90)
 	for i := range sine {
@@ -1137,16 +1135,14 @@ func TestChartGlyphsMatchARenderedGlyph(t *testing.T) {
 	prev := r.ColorProfile()
 	t.Cleanup(func() {
 		r.SetColorProfile(prev)
-		chartGlyphs.Store(nil)
 	})
 	r.SetColorProfile(termenv.ANSI256)
-	chartGlyphs.Store(nil)
 
 	table := chartGlyphTable()
 	for i, c := range heatSteps {
 		for lit, pattern := range brailleSuffix {
 			glyph := string(rune(0x2800 + pattern))
-			if got, want := table[i][lit], styled(c, glyph); got != want {
+			if got, want := table[i][lit], fg(c).render(glyph); got != want {
 				t.Fatalf("chart glyph for step %d is %q, want %q", i, got, want)
 			}
 		}
@@ -1160,10 +1156,8 @@ func TestSetMonochromeRebuildsChartGlyphs(t *testing.T) {
 	prev := r.ColorProfile()
 	t.Cleanup(func() {
 		r.SetColorProfile(prev)
-		chartGlyphs.Store(nil)
 	})
 	r.SetColorProfile(termenv.TrueColor)
-	chartGlyphs.Store(nil)
 
 	chartGlyphTable() // the table a frame would have drawn with
 	SetMonochrome()
@@ -1194,7 +1188,7 @@ func TestMeterRoundsByBitsAtEveryBoundary(t *testing.T) {
 				math.Nextafter(x, math.Inf(-1)), x, math.Nextafter(x, math.Inf(1)),
 			} {
 				want := min(max(int(v*float64(w)+0.5), 0), w)
-				got := strings.Count(stripANSI(meter(v, w, cGreen)), "▰")
+				got := strings.Count(stripANSI(meter(v, w, fg(cGreen))), "▰")
 				if got != want {
 					t.Errorf("w=%d k=%d frac bits=%#x: meter filled %d, want %d (int(frac*w+0.5))", w, k, math.Float64bits(v), got, want)
 				}
@@ -1211,7 +1205,7 @@ func TestMeterRoundsByBitsAtEveryBoundary(t *testing.T) {
 		{math.Inf(1), 10}, {math.Inf(-1), 0}, {math.SmallestNonzeroFloat64, 0},
 		{math.Copysign(0, -1), 0}, {1 - math.Ldexp(1, -53), 10},
 	} {
-		if got := strings.Count(stripANSI(meter(tc.frac, 10, cGreen)), "▰"); got != tc.want {
+		if got := strings.Count(stripANSI(meter(tc.frac, 10, fg(cGreen))), "▰"); got != tc.want {
 			t.Errorf("meter(%v, 10) filled %d, want %d", tc.frac, got, tc.want)
 		}
 	}
@@ -1274,10 +1268,8 @@ func TestChartLevelByBitsAtIntegerLevels(t *testing.T) {
 	prev := r.ColorProfile()
 	t.Cleanup(func() {
 		r.SetColorProfile(prev)
-		chartGlyphs.Store(nil)
 	})
 	r.SetColorProfile(termenv.TrueColor)
-	chartGlyphs.Store(nil)
 
 	vals := []float64{20, 17, 19, 14, 0.02 * 20, 19}
 	for _, tc := range []struct {
@@ -1298,20 +1290,20 @@ func TestChartLevelByBitsAtIntegerLevels(t *testing.T) {
 }
 
 func TestMeterShowsUnlitRemainder(t *testing.T) {
-	got := stripANSI(meter(0.5, 10, cGreen))
+	got := stripANSI(meter(0.5, 10, fg(cGreen)))
 	if strings.Count(got, "▰") != 5 || strings.Count(got, "▱") != 5 {
 		t.Fatalf("meter should show both halves: %q", got)
 	}
-	if got := stripANSI(meter(0, 10, cGreen)); strings.Count(got, "▱") != 10 {
+	if got := stripANSI(meter(0, 10, fg(cGreen))); strings.Count(got, "▱") != 10 {
 		t.Fatalf("empty meter should still draw its track: %q", got)
 	}
-	if got := stripANSI(meter(math.NaN(), 10, cGreen)); strings.Count(got, "▱") != 10 {
+	if got := stripANSI(meter(math.NaN(), 10, fg(cGreen))); strings.Count(got, "▱") != 10 {
 		t.Fatalf("NaN meter should render as empty track: %q", got)
 	}
-	if got := stripANSI(meter(-1, 10, cGreen)); strings.Count(got, "▱") != 10 {
+	if got := stripANSI(meter(-1, 10, fg(cGreen))); strings.Count(got, "▱") != 10 {
 		t.Fatalf("negative meter should render as empty track: %q", got)
 	}
-	if got := stripANSI(meter(2, 10, cGreen)); strings.Count(got, "▰") != 10 {
+	if got := stripANSI(meter(2, 10, fg(cGreen))); strings.Count(got, "▰") != 10 {
 		t.Fatalf("overflow meter should cap at full track: %q", got)
 	}
 }
@@ -2001,10 +1993,10 @@ func TestBudgetMeterUsesHeatNotReasoning(t *testing.T) {
 	m.cfg.Budget = time.Hour
 	m.now = m.cfg.Started.Add(30 * time.Minute)
 	footer := lastLine(m.View())
-	if strings.Contains(footer, meter(0.5, 10, cLavender)) {
+	if strings.Contains(footer, meter(0.5, 10, fg(cLavender))) {
 		t.Fatal("budget meter used the reasoning hue")
 	}
-	if !strings.Contains(footer, meter(0.5, 10, heatColor(0.5))) {
+	if !strings.Contains(footer, meter(0.5, 10, fg(heatColor(0.5)))) {
 		t.Fatal("budget meter is not on the heat ramp")
 	}
 }
@@ -3143,7 +3135,7 @@ func TestFeedFilterLabelNamesWhatItKeeps(t *testing.T) {
 		Text: "+ added a line", LineKind: normalize.DiffAdd})
 	m.filter = feedSignal
 	m.feedDirty = true
-	if !m.filter.keep(m.feed[0]) {
+	if !m.filter.keep(m.feed[0].kind) {
 		t.Fatal("a diff line does not survive the narrowed feed")
 	}
 	for _, want := range []string{"results", "errors", "diffs"} {

@@ -35,22 +35,6 @@ import (
 // would silence the plain reporter yet leave the TUI fully colored.
 func SetMonochrome() {
 	lipgloss.SetColorProfile(termenv.Ascii)
-	// The chart's glyphs and the frame's border are rendered once against the
-	// profile they were drawn under, so a table built in color would outlive
-	// this call and leave color on the screen the flag asked to be plain.
-	// Hold each builder's lock across the drop: a Store(nil) racing a builder
-	// that already passed its nil check re-stores a colored table after
-	// this call returns, so the drop has to wait the builders out.
-	chartGlyphs.reset()
-	frameGlyphs.reset()
-	styledStyles.reset()
-	wordmarkGlyphs.reset()
-	boldStyles.reset()
-	paletteFormats.reset(func() { paletteLast.Store(nil) })
-	hueStyleTables.reset(func() { hueStyleLast.Store(nil) })
-	helpRowsMu.Lock()
-	helpRowsCache = nil
-	helpRowsMu.Unlock()
 }
 
 // Config describes the run the dashboard is watching.
@@ -234,19 +218,12 @@ func (r *reviewState) gridStatus() runner.Status {
 }
 
 type laneState struct {
-	// label is the lane's key as drawn, and labelRaw the key it was
-	// sanitized from. A lane's key never changes after lane() appends it
-	// to laneOrd, so renderLanes reads the sanitized form back instead
-	// of re-running Sanitize(trim) per lane per frame; a test that
-	// rewrites laneOrd in place misses on labelRaw and re-sanitizes.
-	labelRaw   string
-	label      string
-	labelASCII bool
-	done       int
-	failed     int
-	tokens     int       // finished reviews only
-	lines      []float64 // output lines per second, newest last
-	pending    float64
+	label   string // the lane's key as drawn
+	done    int
+	failed  int
+	tokens  int       // finished reviews only
+	lines   []float64 // output lines per second, newest last
+	pending float64
 	// lineRate is the last sampled output rate, the figure the lane's
 	// sparkline draws. A sparkline is a shape, so the number beside it is
 	// what says the same thing in text (SC 1.1.1); it stays zero for a lane
@@ -353,11 +330,7 @@ func isSignalKind(k normalize.Kind) bool {
 }
 
 // keep reports whether a line survives the current filter.
-func (f feedFilter) keep(l feedLine) bool {
-	return f.keepKind(l.kind)
-}
-
-func (f feedFilter) keepKind(k normalize.Kind) bool {
+func (f feedFilter) keep(k normalize.Kind) bool {
 	return f == feedAll || isSignalKind(k)
 }
 
@@ -1285,10 +1258,10 @@ func (m *model) lane(label string) *laneState {
 	if l, ok := m.lanes[label]; ok {
 		return l
 	}
-	l := &laneState{labelRaw: label, label: normalize.Sanitize(label)}
+	l := &laneState{label: normalize.Sanitize(label)}
 	m.lanes[label] = l
 	m.laneOrd = append(m.laneOrd, label)
-	m.hues.get(label)
+	m.hues.slot(label)
 	return l
 }
 
@@ -1330,10 +1303,10 @@ func (m *model) pushFeed(l feedLine) {
 	// prior line: one keep check on the new line (and on the evicted oldest
 	// line when full) replaces invalidating the cache and rescanning all
 	// feedMax lines on the next frame.
-	keepNew := m.keepFeedLine(l)
+	keepNew := m.keepFeedLine(&l)
 	switch {
 	case trimmed && !m.feedDirty && m.feedViewSeen == len(m.feed) && (m.filter != feedAll || m.feedLane != 0):
-		if m.keepFeedLine(evicted) {
+		if m.keepFeedLine(&evicted) {
 			if len(m.feedView) == 0 || m.feedView[0] != evicted {
 				m.feedDirty, m.feedViewSeen = true, 0
 				break

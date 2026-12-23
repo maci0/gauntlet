@@ -34,10 +34,9 @@ func chart(vals []float64, w, h int) string {
 	}
 	if h == 1 {
 		var row strings.Builder
-		writeChart1Limit(&row, vals, w, w)
+		writeSparkline(&row, paletteNow(), vals, w, w)
 		return row.String()
 	}
-	glyphs := chartGlyphTable()
 	var b strings.Builder
 	var dotsBuf [256]int
 	var stepsBuf [256]uint8
@@ -47,7 +46,7 @@ func chart(vals []float64, w, h int) string {
 		if cy > 0 {
 			b.WriteByte('\n')
 		}
-		writeChartRow(&b, glyphs, dots, steps, dotH-(cy+1)*4, cy == h-1)
+		writeChartRow(&b, &paletteNow().chart, dots, steps, dotH-(cy+1)*4, cy == h-1)
 	}
 	return b.String()
 }
@@ -82,12 +81,20 @@ func padBlock(content string, innerW, innerH int) string {
 	return strings.Join(paddedLines(content, innerW, innerH), "\n")
 }
 
+// fg is the entry that draws in one color.
+func fg(c lipgloss.TerminalColor) *styledEntry {
+	e := colorEntry(c)
+	return &e
+}
+
+// heatColor is the color the ramp gives an intensity.
+func heatColor(f float64) lipgloss.TerminalColor { return heatSteps[heatIndex(f)] }
+
+func chartGlyphTable() *chartGlyphs { return &paletteNow().chart }
+
 func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still bool) (string, int, bool) {
-	pal := paletteTableFor(currentProfileKey())
-	st := lipgloss.NewStyle().Foreground(hue)
-	hueEntry := styledEntry{st: st, format: plainOf(st)}
 	var b strings.Builder
-	outW, dropped := writeLaneStats(&b, m, l, &hueEntry, &pal, w, still, []byte(itoa(l.done)))
+	outW, dropped := m.writeLaneStats(&b, paletteNow(), l, fg(hue), w, still)
 	return b.String(), outW, dropped
 }
 
@@ -96,69 +103,37 @@ func thinkGlyph(now, last time.Time) string {
 }
 
 func (m *model) renderHeader() string {
-	pal := paletteTableFor(currentProfileKey())
 	var out strings.Builder
-	m.writeHeader(&out, &pal)
+	m.writeHeader(&out, paletteNow())
 	return out.String()
 }
 
-func (m *model) activityTitle() string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
+func titleText(write func(*strings.Builder, *palette, int) int, w int) string {
 	var b strings.Builder
-	m.writeActivityTitle(&b, key, &pal)
+	write(&b, paletteNow(), w)
 	return b.String()
 }
 
-func (m *model) lanesTitle(w int) string {
-	pal := paletteTableFor(currentProfileKey())
-	var b strings.Builder
-	m.writeLanesTitle(&b, &pal, w)
-	return b.String()
-}
+func (m *model) activityTitle() string   { return titleText(m.writeActivityTitle, m.w) }
+func (m *model) lanesTitle(w int) string { return titleText(m.writeLanesTitle, w) }
+func (m *model) gridTitle(w int) string  { return titleText(m.writeGridTitle, w) }
+func (m *model) feedTitle(w int) string  { return titleText(m.writeFeedTitle, w) }
 
-func (m *model) gridTitle(w int) string {
-	pal := paletteTableFor(currentProfileKey())
-	var b strings.Builder
-	m.writeGridTitle(&b, &pal, w)
-	return b.String()
-}
-
-func (m *model) feedTitle(w int) string {
-	pal := paletteTableFor(currentProfileKey())
-	var b strings.Builder
-	m.writeFeedTitle(&b, &pal, w)
-	return b.String()
-}
-
-func (m *model) renderLanes(w, h int) string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
+// panelRows is one panel's content without its frame or the fill below it.
+func panelRows(write func(*strings.Builder, *palette, int, int), w, h int) string {
+	bare := *paletteNow()
+	bare.frame = frameParts{}
 	var out strings.Builder
-	m.writeLanesPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
-	return out.String()
+	write(&out, &bare, w, h)
+	return strings.TrimRight(out.String(), " \n")
 }
 
-func (m *model) renderGrid(w, h int) string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	var out strings.Builder
-	m.writeGridPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
-	return out.String()
-}
-
-func (m *model) renderFeed(w, h int) string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	var out strings.Builder
-	m.writeFeedPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
-	return out.String()
-}
+func (m *model) renderLanes(w, h int) string { return panelRows(m.writeLaneRows, w, h) }
+func (m *model) renderGrid(w, h int) string  { return panelRows(m.writeGridRows, w, h) }
+func (m *model) renderFeed(w, h int) string  { return panelRows(m.writeFeedRows, w, h) }
 
 func (m *model) renderFooter() string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
 	var out strings.Builder
-	m.writeFooter(&out, hueTableFor(key), &pal)
+	m.writeFooter(&out, paletteNow())
 	return out.String()
 }

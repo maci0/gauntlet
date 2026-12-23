@@ -266,7 +266,7 @@ func newPicker(cfg PickConfig) *picker {
 	// One hue per agent, assigned in the order the dashboard would assign it,
 	// so an agent keeps its color from this screen into the run.
 	for _, a := range cfg.Agents {
-		p.hues.get(a)
+		p.hues.slot(a)
 	}
 	return p
 }

@@ -92,7 +92,7 @@ func TestPushFeedEvictionKeepsFilteredViewConsistent(t *testing.T) {
 	}
 	var want []feedLine
 	for _, l := range m.feed {
-		if m.keepFeedLine(l) {
+		if m.keepFeedLine(&l) {
 			want = append(want, l)
 		}
 	}
