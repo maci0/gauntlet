@@ -2634,6 +2634,38 @@ func TestReviewStaysRunningWhileAnotherDirectoryRunsIt(t *testing.T) {
 	}
 }
 
+// A review that fails on one agent and is retried on another starts there with
+// no end for the first. The first agent's run used to stay in flight: the retry's
+// pass left the review running for good, and the first agent's row busy.
+func TestRetryOnAnotherAgentEndsTheFirstRun(t *testing.T) {
+	for _, dirs := range [][]string{{"/src/one"}, {"/src/one", "/src/two"}} {
+		cfg := demoConfig()
+		cfg.Dirs = dirs
+		m := newModel(cfg)
+		send := func(kind runner.Kind, agent string, attempt int, status runner.Status) {
+			m.apply(runner.Event{Kind: kind, Dir: "/src/one", Lane: 2, Agent: agent, Review: "sec-review", Status: status, Attempt: attempt})
+		}
+		send(runner.EvReviewStart, "claude", 1, "")
+		send(runner.EvUsage, "claude", 1, "")
+		send(runner.EvReviewStart, "codex", 2, "")
+		first := m.lane(m.laneKey(runner.Event{Dir: "/src/one", Agent: "claude"}))
+		if len(first.runs) != 0 || first.review != "" {
+			t.Fatalf("%d dirs: claude's row still runs %q after the retry moved to codex", len(dirs), first.review)
+		}
+		send(runner.EvReviewEnd, "codex", 2, runner.StatusOK)
+		if r := m.reviews["sec-review"]; r.gridStatus() != runner.StatusOK || r.agentLbl != "codex" {
+			t.Fatalf("%d dirs: grid shows %q on %q after codex passed the review", len(dirs), r.gridStatus(), r.agentLbl)
+		}
+
+		// A retry that cannot launch ends without a start of its own.
+		send(runner.EvReviewStart, "claude", 1, "")
+		send(runner.EvReviewEnd, "codex", 2, runner.StatusFail)
+		if r := m.reviews["sec-review"]; r.gridStatus() != runner.StatusFail || len(first.runs) != 0 {
+			t.Fatalf("%d dirs: grid shows %q with %d runs on claude after codex never launched", len(dirs), r.gridStatus(), len(first.runs))
+		}
+	}
+}
+
 // --jobs hands one agent several reviews at once, all on its one row. Each
 // reports its own cumulative count, so a shared baseline reads the gap between
 // two reviews' totals as growth, and the first review to end blanks the ones
