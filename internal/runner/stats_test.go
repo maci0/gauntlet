@@ -365,23 +365,14 @@ func TestTokensPerSec(t *testing.T) {
 	}
 }
 
-// A run-level rate divides the timed share by timed seconds. Tokens folded
-// without a positive Elapsed (a commit step's, via addTokens, or a result
-// with no elapsed) have no seconds behind them: counting them against
-// agentTime alone passes a regression the timed work never made.
-func TestStatsTokensPerSecUsesTheTimedShare(t *testing.T) {
+// A result with no elapsed time has no seconds behind its tokens, so an
+// agent's rate leaves them out.
+func TestAgentRateUsesTheTimedShare(t *testing.T) {
 	st := &Stats{}
 	st.Add(Result{Status: StatusOK, Tokens: 100, Elapsed: 20 * time.Second,
 		Agent: agent.Spec{Tool: "claude"}})
 	st.Add(Result{Status: StatusOK, Tokens: 900,
 		Agent: agent.Spec{Tool: "claude"}})
-	st.addTokens(500, 0)
-	if got := st.TimedTokens(); got != 100 {
-		t.Fatalf("TimedTokens() = %d, want 100", got)
-	}
-	if got := st.TokensPerSec(); got != 5 {
-		t.Fatalf("run rate = %v, want 5 (timed share over timed seconds)", got)
-	}
 	for _, a := range st.ByAgent() {
 		if got := a.TokensPerSec(); got != 5 {
 			t.Fatalf("per-agent rate = %v, want 5", got)

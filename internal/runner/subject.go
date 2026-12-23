@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path"
@@ -160,9 +161,9 @@ func subjectFromChanges(ch gitx.Changes) string {
 	if len(files) == 2 {
 		fuzzy.Sort(files)
 	} else if len(files) >= 3 {
-		cmp := fuzzy.Comparator()
+		compare := fuzzy.Comparator()
 		for i := 1; i < len(files); i++ {
-			if cmp(files[i], files[minIdx]) < 0 {
+			if compare(files[i], files[minIdx]) < 0 {
 				minIdx = i
 			}
 		}
@@ -249,12 +250,8 @@ func isDocPath(slash, base string) bool {
 	if strings.HasPrefix(slash, "docs/") || strings.HasPrefix(slash, "doc/") {
 		return true
 	}
-	// base arrives lowercased (subjectType folds the path before the
-	// tables), so the names here are lowercase: an uppercase entry could
-	// never match, and LICENSE / README / COPYING (no .md suffix to save
-	// them) fell through to chore.
-	switch base {
-	case "readme.md", "readme", "changelog.md", "contributing.md", "license", "copying":
+	switch base { // lowercased by subjectType
+	case "readme", "license", "copying":
 		return true
 	}
 	return strings.HasSuffix(base, ".md")
@@ -281,8 +278,7 @@ func subjectScope(slashFiles []string) string {
 	var scope string
 	for _, f := range slashFiles {
 		dir := path.Base(path.Dir(f))
-		if dir == "." || dir == "" || dir == "/" || strings.HasPrefix(dir, ".") ||
-			boringScopes[lowerPath(dir)] {
+		if dir == "/" || strings.HasPrefix(dir, ".") || boringScopes[lowerPath(dir)] {
 			return ""
 		}
 		dir = commitToken(dir)
@@ -307,52 +303,25 @@ func subjectWhat(slashFiles []string, minIdx int, allNew bool) string {
 	}
 	switch len(slashFiles) {
 	case 1:
-		name := commitToken(path.Base(slashFiles[0]))
-		if name == "" {
-			name = "file"
-		}
-		return verb + " " + name
+		return verb + " " + displayName(slashFiles, 0)
 	case 2:
-		t0 := commitToken(path.Base(slashFiles[0]))
-		t1 := commitToken(path.Base(slashFiles[1]))
-		n0, n1 := t0, t1
-		if t0 == t1 {
-			n0 = commitToken(slashFiles[0])
-			n1 = commitToken(slashFiles[1])
-		}
-		if n0 == "" {
-			n0 = "file"
-		}
-		if n1 == "" {
-			n1 = "file"
-		}
-		return verb + " " + n0 + " and " + n1
+		return verb + " " + displayName(slashFiles, 0) + " and " + displayName(slashFiles, 1)
 	default:
-		name := firstDisplayName(slashFiles, minIdx)
-		return verb + " " + name + " and " + strconv.Itoa(len(slashFiles)-1) + " other files"
+		return verb + " " + displayName(slashFiles, minIdx) + " and " + strconv.Itoa(len(slashFiles)-1) + " other files"
 	}
 }
 
-func firstDisplayName(slashFiles []string, minIdx int) string {
-	tok := commitToken(path.Base(slashFiles[minIdx]))
-	dup := false
-	for i := range slashFiles {
-		if i == minIdx {
-			continue
-		}
-		if commitToken(path.Base(slashFiles[i])) == tok {
-			dup = true
+// displayName is the base name of slashFiles[i], or its whole path when another
+// file shares that name.
+func displayName(slashFiles []string, i int) string {
+	name := commitToken(path.Base(slashFiles[i]))
+	for j, f := range slashFiles {
+		if j != i && commitToken(path.Base(f)) == name {
+			name = commitToken(slashFiles[i])
 			break
 		}
 	}
-	name := tok
-	if dup {
-		name = commitToken(slashFiles[minIdx])
-	}
-	if name == "" {
-		return "file"
-	}
-	return name
+	return cmp.Or(name, "file")
 }
 
 func commitToken(s string) string {

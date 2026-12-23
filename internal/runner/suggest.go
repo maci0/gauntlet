@@ -116,12 +116,6 @@ func Suggest(ctx context.Context, cfg SuggestConfig) ([]prompt.Suggestion, agent
 		// order is a pure function of seed and pool size, stable across builds
 		// (math/rand's Shuffle is not pinned by anything in-tree).
 		seed := SeedOrClock(cfg.Seed, cfg.Now)
-		// Same key construction as the schedule shuffle in loop.go: the
-		// prefix is fixed for the whole shuffle, so it is built once and
-		// only the per-step index is formatted, into a reused buffer.
-		// fmt.Sprintf per step boxed the int through the format engine
-		// per agent; the key bytes fed to drawIndex are identical, so a
-		// seeded suggest order replays exactly.
 		shuffleSeeded(order, seed, "suggest-shuffle\x00")
 	}
 

@@ -1247,12 +1247,11 @@ cross-compilation. Agent children inherit the policy. Failure never silently
 launches an unrestricted agent; `--no-sandbox` is an explicit opt-out.
 
 Writes are allowed beneath the active worktree, its shared `.git` metadata, the
-platform's temporary directory (`os.TempDir`: an absolute `TMPDIR`, `/tmp`
-otherwise, and skipped when absent rather than failing the launch, as is an
-explicit `TMPDIR` grant naming a directory that is not there), the selected
-built-in agent's state directories,
-and repeatable `--sandbox-write DIR` grants. Roots are resolved through
-symlinks, must exist, and must be directories. Standard agent state directories
+platform's temporary directory (`os.TempDir`: `TMPDIR` when set, `/tmp`
+otherwise; skipped when it is relative or absent rather than failing the
+launch), the selected built-in agent's state directories, and repeatable
+`--sandbox-write DIR` grants. Every other root is resolved through symlinks on
+each launch and must be an existing directory. Standard agent state directories
 are created before confinement. Custom agents and build tools needing external
 cache directories need explicit grants. Nonstandard Git metadata directories
 need a grant too. Reads and network operations remain allowed. Like microagent,
