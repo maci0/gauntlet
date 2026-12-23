@@ -262,6 +262,13 @@ func (r *Reporter) dirTag(ev runner.Event) string {
 // signs standing out. An error keeps its "!" without color, so its state never
 // rests on hue alone (SC 1.4.1).
 func (r *Reporter) writePainted(k normalize.Kind, text string) {
+	if !r.Pal.On {
+		if k == normalize.Error {
+			r.outBuf.WriteByte('!')
+		}
+		r.outBuf.WriteString(text)
+		return
+	}
 	style := ""
 	switch k {
 	case normalize.DiffAdd:
@@ -276,7 +283,7 @@ func (r *Reporter) writePainted(k normalize.Kind, text string) {
 		style = ansiRed
 		text = "!" + text
 	}
-	if style == "" || !r.Pal.On {
+	if style == "" {
 		r.outBuf.WriteString(text)
 		return
 	}
