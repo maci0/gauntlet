@@ -558,17 +558,17 @@ func secretFlagEnd(s string, k int) (end int, nonASCII bool) {
 }
 
 // assignKeywords are the names secretAssignRe finds in a word, by first letter.
-var assignKeywords = [26][]string{
-	'a' - 'a': {"apikey", "api_key"},
-	'c' - 'a': {"credential"},
-	'p' - 'a': {"password", "passwd"},
-	's' - 'a': {"secret"},
-	't' - 'a': {"token"},
+var assignKeywords = [128][]string{
+	'a': {"apikey", "api_key"},
+	'c': {"credential"},
+	'p': {"password", "passwd"},
+	's': {"secret"},
+	't': {"token"},
 }
 
 func hasAssignKeyword(word string) bool {
 	for i := range len(word) {
-		letter := word[i] | 32 - 'a'
+		letter := word[i] | 32
 		if int(letter) >= len(assignKeywords) {
 			continue
 		}
