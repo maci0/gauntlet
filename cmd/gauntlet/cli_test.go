@@ -423,10 +423,8 @@ func TestResumedDirectoriesKeepTheirSchedule(t *testing.T) {
 func TestFailedReloadRemovesHandoffState(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	runID := "test-run"
-	if code := doReload(filepath.Join(t.TempDir(), "missing-binary"),
-		runID, time.Now(), 0, nil, handoff{}, 7, []string{"--once"}, io.Discard, nil); code != exitFail {
-		t.Fatalf("a failed exec should exit %d, got %d", exitFail, code)
-	}
+	doReload(filepath.Join(t.TempDir(), "missing-binary"),
+		runID, time.Now(), 0, nil, handoff{}, 7, []string{"--once"}, io.Discard, nil)
 	if _, err := os.Stat(filepath.Join(gauntlethome.StateDir(), runID+".json")); !os.IsNotExist(err) {
 		t.Fatalf("handoff state survived a failed reload: %v", err)
 	}
@@ -644,10 +642,10 @@ func TestRunsColumnsLineUp(t *testing.T) {
 	for row := range entries {
 		at := 0
 		for c, col := range cols {
-			if got, want := span(lines[0], at, col.w), col.headField(col.w); got != strings.TrimRight(want, " ") {
+			if got, want := span(lines[0], at, col.w), col.headField(); got != strings.TrimRight(want, " ") {
 				t.Errorf("header %d (%s) renders as %q, want %q", c, col.head, got, want)
 			}
-			want := strip(col.field(row, col.w, report.Palette{}))
+			want := strip(col.field(row, report.Palette{}))
 			if got := span(lines[row+1], at, col.w); got != strings.TrimRight(want, " ") {
 				t.Errorf("row %d column %d (%s) renders as %q, want %q:\n%s\n%s",
 					row, c, col.head, got, want, lines[0], lines[row+1])
@@ -660,11 +658,11 @@ func TestRunsColumnsLineUp(t *testing.T) {
 	if col.head != "FAILED" {
 		t.Fatalf("column 5 is %q, want FAILED", col.head)
 	}
-	if got, want := strip(col.field(1, col.w, report.Palette{On: true})), col.field(1, col.w, report.Palette{}); got != want {
+	if got, want := strip(col.field(1, report.Palette{On: true})), col.field(1, report.Palette{}); got != want {
 		t.Errorf("colored FAILED cell renders as %q, want %q", got, want)
 	}
 	// 12 failed, 1 conflict, 1 unrecognized. The 3 skipped are not failures.
-	if got := strings.TrimSpace(col.field(1, col.w, report.Palette{})); got != "14" {
+	if got := strings.TrimSpace(col.field(1, report.Palette{})); got != "14" {
 		t.Errorf("FAILED cell = %q, want 14", got)
 	}
 }
@@ -702,13 +700,13 @@ func TestRunsColumnsLineUpOnWideDirectoryNames(t *testing.T) {
 		}
 		for i, line := range lines {
 			got := atCells(line, at, col.w)
-			if want := strings.TrimRight(col.headField(col.w), " "); i == 0 {
+			if want := strings.TrimRight(col.headField(), " "); i == 0 {
 				if got != want {
 					t.Errorf("column %d (%s) header renders as %q, want %q:\n%s", c, col.head, got, want, line)
 				}
 				continue
 			}
-			if want := strings.TrimRight(col.field(i-1, col.w, report.Palette{}), " "); got != want {
+			if want := strings.TrimRight(col.field(i-1, report.Palette{}), " "); got != want {
 				t.Errorf("row %d column %d (%s) renders as %q, want %q:\n%s", i-1, c, col.head, got, want, line)
 			}
 		}

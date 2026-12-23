@@ -134,22 +134,9 @@ type dirHandoff struct {
 func (h handoff) Loops() int {
 	n := 0
 	for _, d := range h.Dirs {
-		n = addLoopsSaturating(n, d.Loops)
+		runner.AddSaturating(&n, d.Loops)
 	}
 	return n
-}
-
-func addLoopsSaturating(a, b int) int {
-	if b <= 0 {
-		return a
-	}
-	if a <= 0 {
-		return b
-	}
-	if a > math.MaxInt-b {
-		return math.MaxInt
-	}
-	return a + b
 }
 
 // nextReloads is the reload count a successor records. It saturates at
@@ -157,7 +144,7 @@ func addLoopsSaturating(a, b int) int {
 // reason Loops saturates (and the same guard checkpoint.go applies to the
 // resume path into doReload). A negative recorded count is not a count
 // either: it reads as zero prior reloads, so its successor is the first
-// reload rather than staying negative — a negative Generation is dropped
+// reload rather than staying negative. A negative Generation is dropped
 // by laneTag's > 0 guard, which would name the resumed run as generation
 // 0, indistinguishable from a fresh run it must not reuse branches with.
 func nextReloads(prior int) int {
@@ -293,7 +280,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 		var pending []string
 		if d.r != nil {
 			loops, pending, controls = d.r.ControlHandoff(includeRunning)
-			loops = addLoopsSaturating(d.carriedLoops, loops)
+			runner.AddSaturating(&loops, d.carriedLoops)
 		} else {
 			loops = d.loops
 		}
@@ -321,14 +308,14 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 	return h
 }
 
-// doReload hands control to the new binary. It returns a nonnegative exit code
-// only when no exec was attempted, because the handoff could not be saved or
-// the exec itself failed, and the caller should exit normally instead.
+// doReload hands control to the new binary. It returns only when that failed,
+// because the handoff could not be saved or the exec itself failed, and the
+// caller should finish the run instead.
 // journalErr is this process's quiet-close journal failure, if any: it rides
 // the handoff so the successor's Close reports the whole run's loss, and a
 // second reload in a row carries it forward unchanged.
 func doReload(path, runID string, start time.Time, elapsed time.Duration, runs []*dirRun, prior handoff,
-	seed uint64, argv []string, out io.Writer, journalErr error) int {
+	seed uint64, argv []string, out io.Writer, journalErr error) {
 	h := buildHandoff(runID, start, elapsed, seed, nextReloads(prior.Reloads), runs, false)
 	if journalErr != nil {
 		h.JournalError = journalErr.Error()
@@ -346,25 +333,19 @@ func doReload(path, runID string, start time.Time, elapsed time.Duration, runs [
 		// run normally (summary, index row, lock release), and the new binary
 		// is picked up at the next start.
 		fmt.Fprintf(os.Stderr, "Reload aborted: cannot save reload state: %v\n", err)
-		return exitFail
+		return
 	}
 	// Locks are released here, before the exec: the successor takes them.
 	releaseAll(runs)
 	fmt.Fprintf(out, "Reloading into the new binary at %s\n", path)
-	if err := selfupdate.Reexec(path, statePath, argv); err != nil {
-		// The exec failed, so no successor will pick the handoff up; leaving
-		// it would strand one file in the state dir per failed reload. The
-		// drop is durable for the same reason the successor's is: a handoff
-		// the filesystem never recorded as gone comes back after a power cut
-		// and resumes a run that has already finished.
-		if statePath != "" {
-			if derr := selfupdate.DropState(statePath); derr != nil {
-				fmt.Fprintf(os.Stderr, "Reload failed: %v; the handoff at %s could not be dropped: %v\n", err, statePath, derr)
-				return exitFail
-			}
-		}
-		fmt.Fprintf(os.Stderr, "Reload failed: %v\n", err)
-		return exitFail
+	msg := fmt.Sprintf("Reload failed: %v", selfupdate.Reexec(path, statePath, argv))
+	// The exec failed, so no successor will pick the handoff up; leaving
+	// it would strand one file in the state dir per failed reload. The
+	// drop is durable for the same reason the successor's is: a handoff
+	// the filesystem never recorded as gone comes back after a power cut
+	// and resumes a run that has already finished.
+	if err := selfupdate.DropState(statePath); err != nil {
+		msg += fmt.Sprintf("; the handoff at %s could not be dropped: %v", statePath, err)
 	}
-	return -1 // unreachable: exec replaced this process
+	fmt.Fprintln(os.Stderr, msg)
 }

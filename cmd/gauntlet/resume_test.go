@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -192,6 +193,11 @@ func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
 	// own reader decodes with UseNumber for the same reason).
 	if row["reviews"] != json.Number("3") || row["ok"] != json.Number("3") {
 		t.Errorf("the row should count all three reviews as done: reviews=%v ok=%v", row["reviews"], row["ok"])
+	}
+	// The run's own command line, not this process's: a preset and a run the
+	// launcher or the web server composed start with a different one.
+	if got, want := fmt.Sprint(row["args"]), fmt.Sprint(journaledArgs(f.argv())); got != want {
+		t.Errorf("the row records args %s, want %s", got, want)
 	}
 }
 

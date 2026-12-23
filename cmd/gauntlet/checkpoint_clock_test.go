@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -40,7 +41,7 @@ func TestCheckpointStampsFromTheRunClock(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writeCheckpoints(progress, nil, nil, nil, runs, runID, origin, origin, 4242, 0,
+		writeCheckpoints(progress, func() {}, runs, runID, origin, origin, 4242, 0,
 			[]string{"--once"}, bus, func() time.Time { return at })
 	}()
 
@@ -67,19 +68,16 @@ func TestCheckpointStampsFromTheRunClock(t *testing.T) {
 	}
 }
 
-// A checkpoint saved before the journal consumer flushed the result it
-// cites would be durable while that result was not: saveCheckpoint syncs,
-// the journal buffer does not until Flush. A power cut in that window
-// loses the review_end the checkpoint already retired, and resume skips
-// the review. The writer must therefore wait for the consumer's drain
-// signal before saving. The consumer is staged here: progress arrives,
-// the signal is withheld, and the checkpoint must not appear until the
-// signal lands.
-func TestCheckpointWaitsForTheJournalDrain(t *testing.T) {
-	synctest.Test(t, testCheckpointWaitsForTheJournalDrain)
+// A checkpoint saved before the journal records the result it cites would be
+// durable while that result was not: a power cut in that window loses the
+// review_end the checkpoint already retired, and resume skips the review. The
+// journal sync is staged here: progress arrives, the sync is withheld, and
+// the checkpoint must not appear until it returns.
+func TestCheckpointWaitsForTheJournalSync(t *testing.T) {
+	synctest.Test(t, testCheckpointWaitsForTheJournalSync)
 }
 
-func testCheckpointWaitsForTheJournalDrain(t *testing.T) {
+func testCheckpointWaitsForTheJournalSync(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 
 	const runID = "20261001T015123Z-9c9d"
@@ -88,18 +86,17 @@ func testCheckpointWaitsForTheJournalDrain(t *testing.T) {
 
 	bus := runner.NewBus()
 	// progress is unbuffered, so the send below completes only once the
-	// writer has taken the tick and is parked on the drain wait. A
+	// writer has taken the tick and is parked on the sync. A
 	// buffered channel would let the send return while the send itself
-	// is the only thing the drain check ever observed: a writer still
+	// is the only thing the check ever observed: a writer still
 	// in flight, or never started, would pass the withheld window and
 	// only the second wait would tell them apart.
 	progress := make(chan struct{})
-	journalDrained := make(chan struct{}, 1)
-	journalDone := make(chan struct{})
+	synced := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writeCheckpoints(progress, journalDrained, journalDone, nil, runs, runID, origin, origin, 4242, 0,
+		writeCheckpoints(progress, func() { <-synced }, runs, runID, origin, origin, 4242, 0,
 			[]string{"--once"}, bus, func() time.Time { return origin })
 	}()
 
@@ -108,26 +105,68 @@ func testCheckpointWaitsForTheJournalDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// With the drain withheld the checkpoint must not land. synctest.Wait
-	// returns once the writer is durably parked on the drain wait, so the
+	// With the sync withheld the checkpoint must not land. synctest.Wait
+	// returns once the writer is durably parked on the sync, so the
 	// withheld window is proven by the writer's own block, not by how long
 	// the wall clock ran: a scheduling delay past a fixed window read as
 	// "still withheld" even if the writer had never been scheduled, and
-	// the drain then passed on a writer that had not waited at all.
+	// the test then passed on a writer that had not waited at all.
 	synctest.Wait()
 	if _, serr := os.Stat(cpPath); serr == nil {
-		t.Fatal("checkpoint written before the journal drain signal")
+		t.Fatal("checkpoint written before the journal sync")
 	}
-	journalDrained <- struct{}{}
+	synced <- struct{}{}
 	// The writer now runs to the save and parks on the next progress tick;
 	// Wait returns only once it is blocked there, which is after the save.
 	synctest.Wait()
 	if _, serr := os.Stat(cpPath); serr != nil {
-		t.Fatalf("checkpoint never written after the journal drain signal: %v", serr)
+		t.Fatalf("checkpoint never written after the journal sync: %v", serr)
 	}
 	close(progress)
-	close(journalDone)
 	<-done
+}
+
+// A sync covers every event queued before it, however far behind the consumer
+// is, and answers with no event behind it too: the writer asks once per
+// progress report, and a report can follow one the last sync already covered.
+// synctest fails a sync that never answers instead of waiting on it.
+func TestRecordEventsSyncsEveryEventQueuedBefore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t.Setenv("GAUNTLET_HOME", t.TempDir())
+		at := time.Date(2026, 10, 1, 1, 51, 23, 0, time.UTC)
+		id := journal.NewRunID(at)
+		j, err := journal.Open(id, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := make(chan runner.Event, 3)
+		for range cap(events) {
+			events <- runner.Event{Time: at, Kind: runner.EvReviewStart, Review: "a-review"}
+		}
+		syncs := make(chan chan<- struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			recordEvents(j, events, syncs)
+		}()
+		for range 2 {
+			synced := make(chan struct{})
+			syncs <- synced
+			<-synced
+			recorded := 0
+			if err := journal.Events(id, func(map[string]any) { recorded++ }); err != nil {
+				t.Fatal(err)
+			}
+			if recorded != cap(events) {
+				t.Errorf("the journal holds %d events after a sync, want the %d queued before it", recorded, cap(events))
+			}
+		}
+		close(events)
+		<-done
+		if err := j.CloseQuiet(); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 // mustCheckpointPath resolves a run's checkpoint file, failing the test when

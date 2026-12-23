@@ -4,18 +4,21 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 
 	"golang.org/x/term"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/evidence"
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/ui"
 )
@@ -34,16 +37,14 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 			"Run gauntlet once per directory instead.", len(opts.resolvedDirs)))
 	}
 	if ui.NoTUI() {
-		fmt.Fprintln(os.Stderr, "pick was asked for, but GAUNTLET_TUI turns the alt-screen launcher off: a screen reader cannot navigate its repainted grid. Compose the run with flags instead (see gauntlet --help), or unset GAUNTLET_TUI.")
 		noteExit("tty_required", "pick refused: GAUNTLET_TUI is set",
 			"Compose the run with flags, or unset GAUNTLET_TUI.")
-		return exitUsage
+		return failExit("tty_required", "pick was asked for, but GAUNTLET_TUI turns the alt-screen launcher off: a screen reader cannot navigate its repainted grid. Compose the run with flags instead (see gauntlet --help), or unset GAUNTLET_TUI.")
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		fmt.Fprintln(os.Stderr, "pick needs a terminal on stdin and stdout")
-		noteExit("tty_required", "pick needs a terminal on stdin and stdout",
-			"Run gauntlet with flags instead of pick.")
-		return exitUsage
+		const msg = "pick needs a terminal on stdin and stdout"
+		noteExit("tty_required", msg, "Run gauntlet with flags instead of pick.")
+		return failExit("tty_required", msg)
 	}
 	dir := opts.resolvedDirs[0]
 
@@ -104,7 +105,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		}
 		return exitOK
 	}
-	fmt.Fprintln(out, "gauntlet "+strings.Join(argv, " "))
+	fmt.Fprintln(out, "gauntlet "+normalize.Sanitize(strings.Join(argv, " ")))
 	return run(argv)
 }
 
@@ -177,7 +178,7 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 // threw the distinction away: a failing git rendered as a branchless, clean
 // checkout, and an operator composing a run would read that as a tree with
 // nothing to merge into and nothing uncommitted. A directory git does not
-// manage is still not a failure — there is no branch to offer — so
+// manage is still not a failure (there is no branch to offer), so
 // ErrNotRepository keeps the preflight's answers empty instead of refusing
 // the launcher over a tree that never had git state to read. A detached
 // HEAD likewise reaches the caller as ("", nil): branchless, not an error.
@@ -203,24 +204,15 @@ func treeStateRepo(ctx context.Context, dir string) (branch string, targets []st
 	// not-a-repository answer still reads as no branch to offer, and a
 	// broken store still fails rather than rendering a clean tree.
 	var (
-		branches     []string
-		branchesErr  error
-		ch           gitx.Changes
-		statusErr    error
-		branchesDone = make(chan struct{})
-		statusDone   = make(chan struct{})
+		wg                     sync.WaitGroup
+		branches               []string
+		ch                     gitx.Changes
+		branchesErr, statusErr error
 	)
-	go func() {
-		defer close(branchesDone)
-		branches, branchesErr = repo.Branches(ctx)
-	}()
-	go func() {
-		defer close(statusDone)
-		ch, statusErr = repo.Status(ctx, nil)
-	}()
+	wg.Go(func() { branches, branchesErr = repo.Branches(ctx) })
+	wg.Go(func() { ch, statusErr = repo.Status(ctx, nil) })
 	branch, err = repo.CurrentBranch(ctx)
-	<-branchesDone
-	<-statusDone
+	wg.Wait()
 	if err != nil {
 		if gitx.IsNotRepository(err) {
 			return "", nil, false, false, nil
@@ -230,11 +222,8 @@ func treeStateRepo(ctx context.Context, dir string) (branch string, targets []st
 	// Branches and Status read the same tree CurrentBranch just proved
 	// is a repository; their errors are genuine failures, not the
 	// not-a-repository case handled above.
-	if branchesErr != nil {
-		return "", nil, false, true, branchesErr
-	}
-	if statusErr != nil {
-		return "", nil, false, true, statusErr
+	if err := cmp.Or(branchesErr, statusErr); err != nil {
+		return "", nil, false, true, err
 	}
 	for _, b := range branches {
 		if b != branch {

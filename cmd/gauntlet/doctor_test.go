@@ -298,6 +298,21 @@ func TestDoctorReportsTheEnvironmentItSaw(t *testing.T) {
 		t.Fatalf("doctor must report a token as present without printing it:\n%s", out)
 	}
 
+	// A variable that is no secret itself can still carry one.
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://ops:hunter2@collector.example/v1")
+	t.Setenv("GIT_SSH_COMMAND", "ssh -o SetEnv=TOKEN=ghp_0123456789abcdefghij \x1b[2J")
+	buf.Reset()
+	doctor(&buf, report.Palette{}, nil, 200)
+	out = buf.String()
+	if !strings.Contains(out, "collector.example/v1") || !strings.Contains(out, "GIT_SSH_COMMAND=ssh -o") {
+		t.Fatalf("doctor should still name what the variables point at:\n%s", out)
+	}
+	for _, leak := range []string{"hunter2", "ghp_0123456789abcdefghij", "\x1b"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("doctor printed %q from the environment:\n%s", leak, out)
+		}
+	}
+
 	t.Setenv("GIT_SSH_COMMAND", "")
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
@@ -463,7 +478,7 @@ func TestDoctorReportsAgentsAndPresetsCounts(t *testing.T) {
 		t.Fatalf("doctor text should carry the presets count:\n%s", out)
 	}
 
-	doc, _ := doctorDocument(nil)
+	doc := probeDoctor(nil).document()
 	if doc.History == nil || doc.History.Agents != 2 || doc.History.Presets != 1 {
 		t.Fatalf("doctor JSON history = %+v, want agents 2 presets 1", doc.History)
 	}
@@ -479,7 +494,7 @@ func TestDoctorReportsAgentsAndPresetsCounts(t *testing.T) {
 	if out := buf.String(); !strings.Contains(out, "Agent definitions unreadable") {
 		t.Fatalf("doctor text should name the corrupt definitions file:\n%s", out)
 	}
-	doc, _ = doctorDocument(nil)
+	doc = probeDoctor(nil).document()
 	if doc.History == nil || doc.History.Agents != 0 || doc.AgentsJSONErr == "" {
 		t.Fatalf("corrupt definitions: history %+v error %q, want zero with the failure named", doc.History, doc.AgentsJSONErr)
 	}
@@ -522,6 +537,15 @@ func TestDoctorReportsUnlandedReviewBranches(t *testing.T) {
 	}
 	if !strings.Contains(out, "git bundle create") {
 		t.Errorf("doctor did not say what keeps those commits:\n%s", out)
+	}
+
+	// Branch names come from the reviewed repository, and git allows a
+	// bidirectional override in one.
+	var printed []string
+	(&doctorProbe{unlanded: []string{"gauntlet/a\u202eb"}}).printUnlanded(
+		func(s string) { printed = append(printed, s) }, report.Palette{})
+	if got := strings.Join(printed, "\n"); strings.ContainsRune(got, '\u202e') || !strings.Contains(got, "gauntlet/ab") {
+		t.Errorf("doctor printed a branch name unsanitized: %q", got)
 	}
 
 	// A parked --jobs-target landing holds landed commits nowhere else

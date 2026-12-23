@@ -138,13 +138,11 @@ func TestResolveLicensesReadsTheGrantFile(t *testing.T) {
 	if err := os.WriteFile(dir+"/COPYING", []byte("MIT License\n\nPermission is hereby granted, free of charge,\nto deal in the Software without restriction.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	body, ok := readLicenseFile(dir)
-	if !ok || spdxID(body) != "MIT" {
-		t.Errorf("readLicenseFile = %q, %v; want the MIT text in COPYING", body, ok)
+	if body := readLicenseFile(dir); spdxID(body) != "MIT" {
+		t.Errorf("readLicenseFile = %q; want the MIT text in COPYING", body)
 	}
-	empty := t.TempDir()
-	if _, ok := readLicenseFile(empty); ok {
-		t.Error("a module with no grant file reported one")
+	if body := readLicenseFile(t.TempDir()); body != "" {
+		t.Errorf("a module with no grant file reported %q", body)
 	}
 }
 
@@ -161,10 +159,7 @@ func TestResolveLicensesReadsAnOversizedGrantUpToTheCap(t *testing.T) {
 	if fi, err := os.Stat(dir + "/LICENSE"); err != nil || fi.Size() <= licenseFileMax {
 		t.Fatalf("fixture is %v bytes, want more than the %d-byte cap", fi.Size(), licenseFileMax)
 	}
-	body, ok := readLicenseFile(dir)
-	if !ok {
-		t.Fatal("an oversized grant reported no license file")
-	}
+	body := readLicenseFile(dir)
 	if len(body) != licenseFileMax {
 		t.Errorf("read %d bytes, want the read capped at %d", len(body), licenseFileMax)
 	}
@@ -178,19 +173,11 @@ func TestResolveLicensesReadsAnOversizedGrantUpToTheCap(t *testing.T) {
 	if err := os.WriteFile(head+"/LICENSE", []byte("MIT License\n\nPermission is hereby granted, free of charge,\nto deal in the Software without restriction.\n"+big), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	body, ok = readLicenseFile(head)
-	if !ok || spdxID(body) != "MIT" {
-		t.Errorf("readLicenseFile/spdxID on a padded grant = %q, %v; want MIT", body[:min(len(body), 80)], ok)
+	if body := readLicenseFile(head); spdxID(body) != "MIT" {
+		t.Errorf("readLicenseFile/spdxID on a padded grant = %q; want MIT", body[:min(len(body), 80)])
 	}
 }
 
-// A release built by a program launchd or systemd started is handed no PATH,
-// and the ambient one is what exec.Command resolves a bare command name
-// against. Resolving the toolchain the way every other subprocess in this
-// tree does, through runx.LookPath over the absolute-only list AbsPATH falls
-// back to, is what keeps the inventory working there: the child already
-// receives that PATH, so a bare name is failed by the parent and reported as
-// a missing toolchain rather than found.
 // The listing reads the cache the release build just filled, so an ambient
 // GOPROXY, GOPRIVATE, or workspace left on the build machine must not fetch,
 // skip verification, or repoint the lookup at another graph. The child
@@ -229,6 +216,13 @@ func TestModuleDirsIgnoresAmbientModuleSettings(t *testing.T) {
 	}
 }
 
+// A release built by a program launchd or systemd started is handed no PATH,
+// and the ambient one is what exec.Command resolves a bare command name
+// against. Resolving the toolchain the way every other subprocess in this
+// tree does, through runx.LookPath over the absolute-only list AbsPATH falls
+// back to, is what keeps the inventory working there: the child already
+// receives that PATH, so a bare name is failed by the parent and reported as
+// a missing toolchain rather than found.
 func TestModuleDirsFindsTheToolchainWithAnEmptyAmbientPath(t *testing.T) {
 	// The fallback may find a host compiler older than the one running this
 	// suite. A minimal module isolates executable discovery from our Go floor.

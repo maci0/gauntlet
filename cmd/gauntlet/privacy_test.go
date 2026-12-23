@@ -79,9 +79,11 @@ func TestJournalRedactsIdentityFromTextAndAgent(t *testing.T) {
 func TestJournalRedactsIdentityFromAgentsAndURL(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	t.Setenv("HOME", home)
+	live := []string{"claude:" + home + "/model", "tool:alice@myhost"}
+	shared := slices.Clone(live)
 	ev := journaledEvent(runner.Event{
 		Kind:   runner.EvRunStart,
-		Agents: []string{"claude:" + home + "/model", "tool:alice@myhost"},
+		Agents: shared,
 		URL:    "https://alice:hunter2secret@example.com/o/r/pull/1",
 		Branch: "review/alice@myhost",
 		Base:   "main",
@@ -91,6 +93,11 @@ func TestJournalRedactsIdentityFromAgentsAndURL(t *testing.T) {
 	}
 	if want := "tool:[redacted]"; ev.Agents[1] != want {
 		t.Fatalf("agents[1] = %q, want %q", ev.Agents[1], want)
+	}
+	// The terminal, the dashboard, and the web feed read the same slice from
+	// their own goroutines: redacting it in place races them.
+	if !slices.Equal(shared, live) {
+		t.Fatalf("the event the other subscribers hold was rewritten: %q", shared)
 	}
 	if want := "https://example.com/o/r/pull/1"; ev.URL != want {
 		t.Fatalf("url = %q, want %q", ev.URL, want)

@@ -132,11 +132,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("write %s: %w", *out, err)
 	}
-	// doc.Write goes straight to the atomic writer's file: no second full
-	// copy of the document sits in a buffer here.
-	if err := gauntlethome.WriteStreamAtomic(outDir, "."+filepath.Base(*out)+"-", outAbs, 0o644, func(w io.Writer) error {
-		return doc.Write(w)
-	}); err != nil {
+	if err := gauntlethome.WriteStreamAtomic(outDir, "."+filepath.Base(*out)+"-", outAbs, 0o644, doc.Write); err != nil {
 		return fmt.Errorf("write %s: %w", *out, err)
 	}
 	fmt.Fprintf(os.Stderr, "sbom: %s lists %d modules\n", *out, len(doc.Components))

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,13 +47,9 @@ type checkpoint struct {
 const maxCheckpointBytes = 16 << 20
 
 // sanitizedJournaledArgs is journaledArgs made display-safe element by
-// element, with a nil argv read as empty so a JSON field never encodes null.
+// element.
 func sanitizedJournaledArgs(args []string) []string {
-	argv := journaledArgs(args)
-	for i, a := range argv {
-		argv[i] = normalize.Sanitize(a)
-	}
-	return nonNil(argv)
+	return mapSlice(journaledArgs(args), normalize.Sanitize)
 }
 
 // checkpointDir is where checkpoints live: beside the reload handoffs but not
@@ -92,14 +89,8 @@ func saveCheckpoint(cp checkpoint) error {
 		return err
 	}
 	dir := filepath.Dir(path)
-	// The checkpoints dir is created once per run (the first save); after
-	// that it exists with private permissions and a durable ancestor chain,
-	// so re-creating and re-syncing it on every recorded result — the hot
-	// path of a long run — is a path walk plus component joins per save for
-	// nothing. Probe it with one stat and only pay the durable mkdir when
-	// it is missing or not a directory: MkdirAllPrivateDurable already
-	// syncs only the directories it created, so an existing dir needs
-	// nothing recorded.
+	// The first save creates the directory, privately and durably; every
+	// later one, after each recorded result, needs only this stat.
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		if err := gauntlethome.MkdirAllPrivateDurable(dir); err != nil {
 			return err
@@ -162,7 +153,15 @@ func readCheckpoint(path string) (checkpoint, error) {
 	return cp, nil
 }
 
-// busyDir names a directory of the run that blocks a resume, and why. The lock
+// checkpointDirs lists the run's directories in collation order, as every
+// printed list of names is: a checkout called "Ökonto" files under O.
+func checkpointDirs(cp checkpoint) []string {
+	dirs := slices.AppendSeq(make([]string, 0, len(cp.Handoff.Dirs)), maps.Keys(cp.Handoff.Dirs))
+	fuzzy.Sort(dirs)
+	return dirs
+}
+
+// probeBusy names the first of dirs that blocks a resume, and why. The lock
 // is the authority rather than the recorded pid: a pid gets reused, an flock
 // dies with its process. A directory held by some other run blocks a resume
 // just the same, so it is reported the same way.
@@ -175,40 +174,9 @@ func readCheckpoint(path string) (checkpoint, error) {
 // while saying which of the two it is, because the two need different things
 // of the operator.
 //
-// The resume caller holds every lock this probe takes until the probe
-// ends, so no directory can be claimed between its check and the next
-// directory's check; the locks come off before the exec, as doReload's do,
-// and the successor's own Acquire is the gate that keeps another run out
-// of the tree. A listing only reports state, and releases each probe lock
-// as it goes.
-func busyDir(cp checkpoint) (string, error) {
-	dir, _, err := probeBusy(checkpointDirs(cp), false)
-	return dir, err
-}
-
-func checkpointDirs(cp checkpoint) []string {
-	dirs := make([]string, 0, len(cp.Handoff.Dirs))
-	for dir := range cp.Handoff.Dirs {
-		dirs = append(dirs, dir)
-	}
-	return dirs
-}
-
-// probeBusy tries the directories in collation order and names the first
-// busy one. With holdLocks it keeps each lock it takes until the probe
-// ends and returns them for the caller to release; a listing passes false
-// and the probe releases each lock as it goes.
+// With holdLocks it keeps each lock it takes and returns them for the caller
+// to release; a listing passes false, and each lock is released as it goes.
 func probeBusy(dirs []string, holdLocks bool) (string, []*runner.Lock, error) {
-	// Collation, not byte order, for the same reason summarizeCheckpoint
-	// sorts its listing that way: the directory this names is printed to
-	// the operator, and a checkout called "Ökonto" has to be the one the
-	// collated listing leads with rather than the one byte order reaches
-	// last.
-	fuzzy.Sort(dirs)
-	return probeBusySorted(dirs, holdLocks)
-}
-
-func probeBusySorted(dirs []string, holdLocks bool) (string, []*runner.Lock, error) {
 	var held []*runner.Lock
 	for _, dir := range dirs {
 		lock, err := runner.Acquire(runner.LockPath(dir))
@@ -253,14 +221,10 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	if err != nil {
 		return failExit("failed", err.Error())
 	}
-	// Keep each probed lock until the probe ends, so no directory can be
-	// claimed between its check and the next directory's check; the locks
-	// come off again before the exec, as doReload's do, with the successor
-	// taking them itself. Another run's lockAll takes directories in
-	// schedule order and never blocks on a lock this probe is acquiring
-	// briefly: its Acquire refuses rather than waits, so holding an
-	// earlier directory while it holds a later one cannot deadlock here.
-	busyDirName, heldLocks, lerr := probeBusy(checkpointDirs(cp), true)
+	// Keep each probed lock, so no directory can be claimed between its check
+	// and the next directory's; Acquire refuses rather than waits, so holding
+	// them cannot deadlock with another run's lockAll.
+	busyDir, heldLocks, lerr := probeBusy(checkpointDirs(cp), true)
 	releaseHeld := func() {
 		for _, lock := range heldLocks {
 			lock.Release()
@@ -272,10 +236,10 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 		// The same Acquire failure is a failed command everywhere else. Exit
 		// 75 would tell a script that another instance holds the lock.
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: cannot tell whether %s is busy: %v",
-			runID, normalize.Sanitize(normalize.RedactHome(busyDirName)), lerr))
-	case busyDirName != "":
+			runID, normalize.Sanitize(normalize.RedactHome(busyDir)), lerr))
+	case busyDir != "":
 		return failExit("locked", fmt.Sprintf("run %s cannot resume: a gauntlet is running in %s", runID,
-			normalize.Sanitize(normalize.RedactHome(busyDirName))))
+			normalize.Sanitize(normalize.RedactHome(busyDir))))
 	}
 	if err := os.Chdir(cp.Cwd); err != nil {
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
@@ -299,7 +263,6 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	exe, err := os.Executable()
 	if err == nil {
 		if asJSON {
-			argv := sanitizedJournaledArgs(cp.Argv)
 			err = writeIndentedJSON(out, struct {
 				RunID   string   `json:"run_id"`
 				Cwd     string   `json:"cwd"`
@@ -308,7 +271,7 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 			}{
 				RunID:   runID,
 				Cwd:     normalize.Sanitize(normalize.RedactHome(cp.Cwd)),
-				Argv:    argv,
+				Argv:    sanitizedJournaledArgs(cp.Argv),
 				Changed: true,
 			})
 			if err != nil {
@@ -339,12 +302,8 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	return exitOK
 }
 
-// listCheckpoints prints every run with a checkpoint, newest first, and the
+// listCheckpointsAt prints every run with a checkpoint, newest first, and the
 // command that continues it.
-func listCheckpoints(out io.Writer, pal report.Palette) int {
-	return listCheckpointsAt(out, pal, false)
-}
-
 func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 	dir, err := checkpointDir()
 	if err != nil {
@@ -354,6 +313,45 @@ func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return failExit("failed", err.Error())
 	}
+	cps, err := readCheckpoints(dir, entries)
+	if err != nil {
+		return failExit("failed", err.Error())
+	}
+	items := make([]resumeItem, 0, len(cps))
+	for _, cp := range cps {
+		items = append(items, resumeItemFrom(cp))
+	}
+	if asJSON {
+		err = writeIndentedJSON(out, struct {
+			Items []resumeItem `json:"items"`
+		}{items})
+	} else {
+		w := report.ErrWriter{Out: out}
+		if len(items) == 0 {
+			w.Println("No interrupted runs to resume.")
+		}
+		for _, it := range items {
+			w.Printf("%s  %s  %s\n", pal.Bold(it.RunID), startCell(it.Updated, time.Local), it.State)
+			w.Printf("  %s, %d unfinished in the current loop, %s done\n",
+				strings.Join(it.Dirs, ", "), it.Pending, humanize.Plural(it.Loops, "loop", "loops"))
+			w.Printf("  gauntlet %s\n", strings.Join(it.Argv, " "))
+		}
+		if len(items) > 0 {
+			w.Println("\nContinue one with: gauntlet resume <run-id>")
+		}
+		err = w.Err
+	}
+	if err != nil {
+		return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", err))
+	}
+	return exitOK
+}
+
+// readCheckpoints loads the checkpoints among a directory's entries, newest
+// first. One deleted since the directory was read belongs to a run that has
+// ended, so it is skipped; any other failure is returned, because the rest of
+// the list is not the whole answer.
+func readCheckpoints(dir string, entries []fs.DirEntry) ([]checkpoint, error) {
 	var cps []checkpoint
 	for _, e := range entries {
 		name := e.Name()
@@ -361,40 +359,20 @@ func listCheckpointsAt(out io.Writer, pal report.Palette, asJSON bool) int {
 			continue // a write in progress, or not ours
 		}
 		cp, err := readCheckpoint(filepath.Join(dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			return failExit("failed", err.Error())
+			return nil, err
 		}
 		cps = append(cps, cp)
 	}
 	slices.SortFunc(cps, func(a, b checkpoint) int { return b.Updated.Compare(a.Updated) })
-	if asJSON {
-		items := make([]resumeItem, 0, len(cps))
-		for _, cp := range cps {
-			items = append(items, resumeItemFrom(cp))
-		}
-		return writeResumeList(out, items)
-	}
-	w := report.ErrWriter{Out: out}
-	if len(cps) == 0 {
-		w.Println("No interrupted runs to resume.")
-	} else {
-		for _, cp := range cps {
-			sum := summarizeCheckpoint(cp)
-			w.Printf("%s  %s  %s\n", pal.Bold(cp.Handoff.RunID), startCell(cp.Updated, time.Local), sum.state)
-			w.Printf("  %s, %d unfinished in the current loop, %s done\n",
-				normalize.Sanitize(strings.Join(sum.dirs, ", ")), sum.pending, humanize.Plural(cp.Handoff.Loops(), "loop", "loops"))
-			w.Printf("  gauntlet %s\n", normalize.Sanitize(strings.Join(journaledArgs(cp.Argv), " ")))
-		}
-		w.Println("\nContinue one with: gauntlet resume <run-id>")
-	}
-	if w.Err != nil {
-		return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", w.Err))
-	}
-	return exitOK
+	return cps, nil
 }
 
-// resumeItem is one interrupted run in the JSON list. The state strings are
-// the ones the text listing prints.
+// resumeItem is one interrupted run in the resume list, its text made safe
+// to display. The JSON list prints it as is.
 type resumeItem struct {
 	RunID   string    `json:"run_id"`
 	Updated time.Time `json:"updated"`
@@ -405,83 +383,26 @@ type resumeItem struct {
 	Argv    []string  `json:"argv"`
 }
 
-// checkpointSummary is the shared shape of one checkpoint entry: pending
-// count, sorted redacted directory names, and the lock state string the
-// text and JSON listings both print.
-type checkpointSummary struct {
-	pending int
-	dirs    []string
-	state   string
-}
-
-func summarizeCheckpoint(cp checkpoint) checkpointSummary {
-	pending := 0
-	// One sorted key list serves both the printed names and the lock
-	// probe: busyDir would range the map and sort the same directories
-	// again, heap-allocating a second list per checkpoint in a listing.
-	raw := make([]string, 0, len(cp.Handoff.Dirs))
-	for d, dh := range cp.Handoff.Dirs {
-		// Saturate like Loops: a planted checkpoint sums len over every
-		// directory, and a plain sum wraps negative once the total passes
-		// MaxInt, printing a negative unfinished count. The 16MiB read
-		// cap keeps a real file far below it; the ceiling is the guard.
-		runner.AddSaturating(&pending, len(dh.Pending))
-		raw = append(raw, d)
-	}
-	fuzzy.Sort(raw)
-	dirs := make([]string, 0, len(raw))
-	for _, d := range raw {
-		dirs = append(dirs, normalize.RedactHome(d))
-	}
-	// Collation, not byte order: this list is printed, and the directory
-	// names come from the reviewed tree, so a checkout called "Ökonto"
-	// has to file under O where the operator looks for it rather than at
-	// the end of the list after every capital. This is the one ordering
-	// every other printed list of names in the tool uses; see
-	// internal/fuzzy for why.
-	state := "ready"
-	switch dir, lerr := lockState(raw); {
-	case lerr != nil:
-		state = "unknown: cannot read the lock in " +
-			normalize.Sanitize(normalize.RedactHome(dir))
-	case dir != "":
-		state = "busy: a gauntlet holds its directory"
-	}
-	return checkpointSummary{pending: pending, dirs: dirs, state: state}
-}
-
-// lockState runs busyDir's lock probe over directories already in the
-// order busyDir would try them, so a caller holding that order need not
-// sort twice. busyDir itself keeps its sorted traversal for the resume
-// path, which names a busy directory directly.
-func lockState(dirs []string) (string, error) {
-	dir, _, err := probeBusySorted(dirs, false)
-	return dir, err
-}
-
 func resumeItemFrom(cp checkpoint) resumeItem {
-	sum := summarizeCheckpoint(cp)
-	pending, dirs, state := sum.pending, sum.dirs, sum.state
-	for i, d := range dirs {
-		dirs[i] = normalize.Sanitize(d)
-	}
-	argv := sanitizedJournaledArgs(cp.Argv)
-	return resumeItem{
+	it := resumeItem{
 		RunID:   cp.Handoff.RunID,
 		Updated: cp.Updated,
-		State:   state,
-		Dirs:    dirs,
-		Pending: pending,
+		State:   "ready",
+		Dirs:    checkpointDirs(cp),
 		Loops:   cp.Handoff.Loops(),
-		Argv:    argv,
+		Argv:    sanitizedJournaledArgs(cp.Argv),
 	}
-}
-
-func writeResumeList(out io.Writer, items []resumeItem) int {
-	if err := writeIndentedJSON(out, struct {
-		Items []resumeItem `json:"items"`
-	}{nonNil(items)}); err != nil {
-		return failExit("failed", fmt.Sprintf("cannot write the resume list: %v", err))
+	switch dir, _, err := probeBusy(it.Dirs, false); {
+	case err != nil:
+		it.State = "unknown: cannot read the lock in " + normalize.Sanitize(normalize.RedactHome(dir))
+	case dir != "":
+		it.State = "busy: a gauntlet holds its directory"
 	}
-	return exitOK
+	for i, d := range it.Dirs {
+		// Saturate like Loops: a corrupt checkpoint's total must not wrap
+		// into a negative unfinished count.
+		runner.AddSaturating(&it.Pending, len(cp.Handoff.Dirs[d].Pending))
+		it.Dirs[i] = normalize.Sanitize(normalize.RedactHome(d))
+	}
+	return it
 }

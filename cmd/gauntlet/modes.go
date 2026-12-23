@@ -8,12 +8,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,21 +87,12 @@ func toolsFor(review string) prompt.Tools {
 	return prompt.Tools{Have: have, Missing: missing}
 }
 
-// paddedNames right-pads each name to one column past the widest, measuring
-// each name once rather than again inside PadCells.
+// paddedNames right-pads each name to one column past the widest.
 func paddedNames(names []string) []string {
-	widths := make([]int, len(names))
-	col := 0
-	for i, n := range names {
-		widths[i] = report.Cells(n)
-		col = max(col, widths[i])
-	}
+	col := report.ReviewNameColumn(names)
 	padded := make([]string, len(names))
 	for i, n := range names {
-		padded[i] = n
-		if gap := col + 1 - widths[i]; gap > 0 {
-			padded[i] = n + strings.Repeat(" ", gap)
-		}
+		padded[i] = report.PadCells(n, col)
 	}
 	return padded
 }
@@ -108,12 +101,12 @@ func paddedNames(names []string) []string {
 // already run by the time the mode is reached, so a dry run can still cost
 // tokens.
 func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Spec, opts *options) error {
-	w := report.ErrWriter{Out: out}
+	var w bytes.Buffer
 	for _, d := range runs {
 		if len(runs) > 1 {
-			w.Printf("\n%s\n", pal.Bold(d.dir))
+			fmt.Fprintf(&w, "\n%s\n", pal.Bold(normalize.Sanitize(d.dir)))
 		}
-		names := append([]string(nil), d.reviews...)
+		names := slices.Clone(d.reviews)
 		capped := opts.maxReviews > 0 && opts.maxReviews < len(d.reviews)
 		// Outside stack mode the capped pass is a seeded draw, so the
 		// list below is the full schedule pool, not the loop's pass.
@@ -122,7 +115,7 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 		if capped && !opts.stackedPRs {
 			heading = ": full schedule (one loop draws a capped subset)"
 		}
-		w.Println(pal.Bold("Dry run") + pal.Dim(heading))
+		fmt.Fprintln(&w, pal.Bold("Dry run")+pal.Dim(heading))
 		if opts.stackedPRs {
 			// Stack mode never shuffles, so the capped pass is knowable here:
 			// the first N of the configured order.
@@ -148,30 +141,19 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 			if ncopies := d.split[n]; ncopies > 1 {
 				suffix = fmt.Sprintf(" (%d copies, split)", ncopies)
 			}
-			w.Printf("  %s%s%s\n", padded[i], origin, suffix)
+			fmt.Fprintf(&w, "  %s%s%s\n", padded[i], origin, suffix)
 		}
-		w.Println()
-		// Repeat count inline: uniq builds a deduped copy just to count
-		// it, allocating on every dry-run directory. One map pass over
-		// d.reviews gives the same count with no slice built.
-		seen := make(map[string]bool, len(d.reviews))
-		repeats := 0
-		for _, n := range d.reviews {
-			if seen[n] {
-				repeats++
-			} else {
-				seen[n] = true
-			}
-		}
+		fmt.Fprintln(&w)
+		repeats := len(d.reviews) - len(uniq(d.reviews))
 		extra := ""
 		if repeats > 0 {
 			extra = fmt.Sprintf(" (%d extra from repeats)", repeats)
 		}
 		if capped {
-			w.Printf("Reviews per loop: %d of %d%s, capped by --max-reviews\n",
+			fmt.Fprintf(&w, "Reviews per loop: %d of %d%s, capped by --max-reviews\n",
 				opts.maxReviews, len(d.reviews), extra)
 		} else {
-			w.Printf("Reviews per loop: %d%s\n", len(d.reviews), extra)
+			fmt.Fprintf(&w, "Reviews per loop: %d%s\n", len(d.reviews), extra)
 		}
 	}
 	mode := "sequential, in place"
@@ -187,33 +169,33 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 	if opts.yolo {
 		yolo = "  |  YOLO"
 	}
-	w.Printf("Agents: %s  |  timeout: %s  |  mode: %s%s\n",
+	fmt.Fprintf(&w, "Agents: %s  |  timeout: %s  |  mode: %s%s\n",
 		strings.Join(agent.Labels(agents), ", "), humanize.Duration(opts.timeout), mode, yolo)
 	if !opts.yolo && opts.fixLimits != prompt.DefaultFixLimits() {
-		w.Printf("Fix limits: %s per review, %s per fix in one file\n",
+		fmt.Fprintf(&w, "Fix limits: %s per review, %s per fix in one file\n",
 			limitText(opts.fixLimits.Fixes, "issue", "issues"), limitText(opts.fixLimits.Lines, "line", "lines"))
 	}
 	limit := "unlimited"
 	if opts.maxLoops > 0 {
 		limit = fmt.Sprint(opts.maxLoops)
 	}
-	w.Printf("Loop limit: %s\n", limit)
+	fmt.Fprintf(&w, "Loop limit: %s\n", limit)
 	if opts.runtime > 0 {
-		w.Printf("Runtime budget: %s\n", humanize.Duration(opts.runtime))
+		fmt.Fprintf(&w, "Runtime budget: %s\n", humanize.Duration(opts.runtime))
 	}
 	if opts.tokenBudget > 0 {
-		w.Printf("Token budget: %s\n", humanize.Plural(opts.tokenBudget, "token", "tokens"))
+		fmt.Fprintf(&w, "Token budget: %s\n", humanize.Plural(opts.tokenBudget, "token", "tokens"))
 	}
 	if opts.usageLimit > 0 {
-		w.Printf("Usage limit: %g%% of the provider's window\n", opts.usageLimit)
+		fmt.Fprintf(&w, "Usage limit: %g%% of the provider's window\n", opts.usageLimit)
 	}
 	// Lanes merge and push each review themselves, and the agent's commit step
 	// waits for the loop to drain; a landing branch has no commit step.
 	if opts.jobsTarget != "" {
-		w.Printf("Reviews land on: %s\n", opts.jobsTarget)
+		fmt.Fprintf(&w, "Reviews land on: %s\n", opts.jobsTarget)
 	}
 	if opts.push && opts.jobs > 1 {
-		w.Println("After each merged review: push")
+		fmt.Fprintln(&w, "After each merged review: push")
 	}
 	if opts.commit && opts.jobsTarget == "" {
 		action, when := "commit", "review"
@@ -223,12 +205,13 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 		if opts.jobs > 1 {
 			when = "loop"
 		}
-		w.Printf("After each %s: %s step (agent writes the message, no AI attribution)\n", when, action)
+		fmt.Fprintf(&w, "After each %s: %s step (agent writes the message, no AI attribution)\n", when, action)
 	}
 	if opts.mergeInto != "" {
-		w.Printf("After each loop: merge into %s\n", opts.mergeInto)
+		fmt.Fprintf(&w, "After each loop: merge into %s\n", opts.mergeInto)
 	}
-	return w.Err
+	_, err := out.Write(w.Bytes())
+	return err
 }
 
 // limitText names a limit whose zero means none.
@@ -357,7 +340,10 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 
 	total := 0
 	for i, d := range runs {
-		r := results[i]
+		r := &results[i]
+		// The exclusions are the ones the schedule below applies.
+		var namedErr error
+		r.named, namedErr = namedIn(d, opts, excludes[i])
 		if r.err != nil {
 			if errors.Is(r.err, context.Canceled) {
 				return r.err
@@ -366,9 +352,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 			// suggestion, so an empty suggestion alone cannot empty the
 			// schedule: the named ones still run, and saying so beats
 			// failing over an empty pick the operator never asked to rely on.
-			if named, nerr := namedIn(d, opts, excludes[i]); errors.Is(r.err, runner.ErrNoSuggestion) && nerr == nil && len(named) > 0 {
-				r.named = named
-				results[i] = r
+			if errors.Is(r.err, runner.ErrNoSuggestion) && len(r.named) > 0 {
 				continue
 			}
 			// "agent failed" is a claim about an agent, and the built-in
@@ -403,21 +387,17 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 				reason = fmt.Sprintf("(x%d) %s", p.Weight, reason)
 			}
 			fmt.Fprintf(out, "  %s %s\n", padded[i], pal.Dim(reason))
-			addSummarySaturating(&total, max(1, p.Weight))
+			runner.AddSaturating(&total, max(1, p.Weight))
 		}
-		// The same exclusions the schedule below applies, and the error is
-		// raised rather than swallowed: a bad --reviews is worth reporting
-		// before consent is asked for, not after it is given.
-		named, err := namedIn(d, opts, excludes[i])
-		if err != nil {
-			return err
+		// A bad --reviews is reported before consent is asked for, not after it
+		// is given.
+		if namedErr != nil {
+			return namedErr
 		}
-		r.named = named
-		results[i] = r
 		if len(r.named) > 0 {
 			fmt.Fprintf(out, "  %s\n", pal.Dim(fmt.Sprintf(
 				"and %s, named on the command line", weighted(r.named))))
-			addSummarySaturating(&total, len(r.named))
+			runner.AddSaturating(&total, len(r.named))
 		}
 	}
 	if !opts.list && !opts.dryRun {
@@ -458,12 +438,17 @@ func filterExcluded(names []string, excluded map[string]bool) []string {
 // namedIn expands the reviews a person named on the command line, minus the
 // exclusions. Empty when --reviews was not given: then the suggestion stands
 // on its own.
+//
+// Parsing keeps an empty --reviews explicit on purpose, so it cannot expand to
+// every review. It is refused here, naming the flag: "no reviews remain after
+// filtering" would name a filter that never ran.
 func namedIn(d *dirRun, opts *options, excluded map[string]bool) ([]string, error) {
-	if err := refuseEmptyReviews(opts); err != nil {
-		return nil, err
-	}
 	if !opts.reviewsSet {
 		return nil, nil
+	}
+	if strings.TrimSpace(opts.reviews) == "" {
+		return nil, errors.New("--reviews is empty: name at least one review or set, " +
+			"or drop the flag to run every review")
 	}
 	names, err := d.set.Expand(opts.reviews, "--reviews", false)
 	if err != nil {
@@ -472,46 +457,20 @@ func namedIn(d *dirRun, opts *options, excluded map[string]bool) ([]string, erro
 	return filterExcluded(names, excluded), nil
 }
 
-// refuseEmptyReviews reports the one --reviews value that is a flag asking for
-// nothing. Parsing keeps an empty --reviews explicit on purpose so it cannot
-// expand to every review, and the run is where it is caught: by then the flag
-// is the only thing that can say so, and "no reviews remain after filtering"
-// names a filter that never ran.
-func refuseEmptyReviews(opts *options) error {
-	if !opts.reviewsSet || strings.TrimSpace(opts.reviews) != "" {
-		return nil
-	}
-	return errors.New("--reviews is empty: name at least one review or set, " +
-		"or drop the flag to run every review")
-}
-
 // weighted names a schedule the way a person reads it: one entry per review,
 // with the repeats that give it weight spelled out.
 func weighted(names []string) string {
 	counts := make(map[string]int, len(names))
-	order := make([]string, 0, len(names))
 	for _, n := range names {
-		if counts[n] == 0 {
-			order = append(order, n)
-		}
 		counts[n]++
 	}
-	// One pass over the joined text: most schedules name each review
-	// once, so every part is the bare name and the parts slice fed to
-	// Join was pure overhead. The weighted spelling is built only
-	// where a repeat actually occurs.
-	var b strings.Builder
-	for i, n := range order {
-		if i > 0 {
-			b.WriteString(", ")
-		}
+	parts := uniq(names)
+	for i, n := range parts {
 		if counts[n] > 1 {
-			fmt.Fprintf(&b, "%s (x%d)", n, counts[n])
-			continue
+			parts[i] = fmt.Sprintf("%s (x%d)", n, counts[n])
 		}
-		b.WriteString(n)
 	}
-	return b.String()
+	return strings.Join(parts, ", ")
 }
 
 // excludedIn expands --exclude against one directory's discovered set.
@@ -532,20 +491,13 @@ func excludedIn(d *dirRun, opts *options) (map[string]bool, error) {
 
 // scheduleFor turns --reviews (or its absence) into one directory's list.
 func scheduleFor(d *dirRun, opts *options, excluded map[string]bool) ([]string, error) {
-	if err := refuseEmptyReviews(opts); err != nil {
+	kept, err := namedIn(d, opts, excluded)
+	if err != nil {
 		return nil, err
 	}
-	var scheduled []string
-	if opts.reviewsSet {
-		names, err := d.set.Expand(opts.reviews, "--reviews", false)
-		if err != nil {
-			return nil, err
-		}
-		scheduled = names
-	} else {
-		scheduled = d.set.Names()
+	if !opts.reviewsSet {
+		kept = filterExcluded(d.set.Names(), excluded)
 	}
-	kept := filterExcluded(scheduled, excluded)
 	if len(kept) == 0 {
 		return nil, errors.New("no reviews remain after filtering")
 	}

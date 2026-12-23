@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -96,29 +97,16 @@ var errStackConfirm = errors.New("stacked PRs need confirmation to exclude uncom
 // surprising. Unattended callers must opt in with --yes.
 func confirmStackIsolationWith(out io.Writer, in *bufio.Reader, interactive bool, opts *options,
 	dirty *runner.StackDirtyError) (bool, error) {
-	// Only the first displayLimit names print and the total is a count of
-	// the two lists, so read PathList's shown prefix off the raw lists
-	// instead of sanitizing every path in a tree with thousands of
-	// untracked files to print twenty (DisplayPaths). Tracked-then-
-	// untracked order and sanitization match PathList and DisplayPaths.
+	// Order and sanitization match DisplayPaths, which would sanitize every
+	// path of a tree with thousands of untracked files to print twenty.
 	const displayLimit = 20
-	total := len(dirty.Tracked) + len(dirty.Untracked)
-	fmt.Fprintf(out, "\nUNCOMMITTED FILES (%d)\n", total)
-	shown := 0
-	for _, group := range [...][]string{dirty.Tracked, dirty.Untracked} {
-		for _, path := range group {
-			if shown == displayLimit {
-				break
-			}
-			shown++
-			fmt.Fprintf(out, "  %s\n", normalize.Sanitize(path))
-		}
-		if shown == displayLimit {
-			break
-		}
+	paths := slices.Concat(dirty.Tracked, dirty.Untracked)
+	fmt.Fprintf(out, "\nUNCOMMITTED FILES (%d)\n", len(paths))
+	for _, path := range paths[:min(len(paths), displayLimit)] {
+		fmt.Fprintf(out, "  %s\n", normalize.Sanitize(path))
 	}
-	if total > displayLimit {
-		fmt.Fprintf(out, "  ... and %d more\n", total-displayLimit)
+	if len(paths) > displayLimit {
+		fmt.Fprintf(out, "  ... and %d more\n", len(paths)-displayLimit)
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "These files stay in the original checkout.")

@@ -43,8 +43,8 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 	// host where the grandchild keeps the pipes the timer and WaitDelay tie
 	// and the timer wins. Shrink the grace. The bound stays the hang limit
 	// above that grace.
-	old := getIndexerWait()
-	setIndexerWait(200 * time.Millisecond)
+	old := indexerWait
+	indexerWait = 200 * time.Millisecond
 
 	dir := t.TempDir()
 
@@ -80,7 +80,7 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 			case <-time.After(10 * time.Second):
 			}
 		}
-		setIndexerWait(old)
+		indexerWait = old
 	})
 
 	pid := waitForPid(t, pidFile)
@@ -94,7 +94,7 @@ func TestRunIndexerKillsProcessGroup(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the indexer outlived its cancel")
 	}
-	setIndexerWait(old)
+	indexerWait = old
 
 	// kill(pid, 0) reports whether anything still answers at that pid, on
 	// every POSIX target this project ships for, so no /proc walk is needed.
@@ -217,7 +217,7 @@ func finishRun(t *testing.T, at time.Time, keep int) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSummary(j, at, at.Add(time.Minute), time.Minute, []string{"/project"}, nil, nil, 0, keep)
+	writeSummary(j, nil, at, at.Add(time.Minute), time.Minute, []string{"/project"}, nil, nil, 0, keep)
 	return id
 }
 
@@ -256,7 +256,7 @@ func TestWriteSummaryPreservesInterruptedCount(t *testing.T) {
 	stats.Add(runner.Result{Status: runner.StatusTimeout})
 	stats.Add(runner.Result{Status: runner.StatusInterrupted})
 	stats.Add(runner.Result{Status: runner.StatusInterrupted})
-	writeSummary(j, start, start.Add(time.Minute), time.Minute, []string{"/project"}, nil,
+	writeSummary(j, nil, start, start.Add(time.Minute), time.Minute, []string{"/project"}, nil,
 		[]*dirRun{{stats: stats}}, 130, defaultKeepRuns)
 	data, err := os.ReadFile(filepath.Join(home, "index.jsonl"))
 	if err != nil {
@@ -641,7 +641,7 @@ func TestShowSanitizesReplayedEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Valid JSON escapes: decoding yields a real ESC, BEL, and bidi pair.
-	line := `{"ev":"merge","ts":"2026-08-26T12:00:00Z","status":"conflict",` +
+	line := `{"ev":"merge\u001b[2J","ts":"2026-08-26T12:00:00Z","status":"conflict",` +
 		`"text":"CONFLICT in evil\u001b]0;pwned\u0007.md \u202ebad\u202c.md"}`
 	if err := os.WriteFile(filepath.Join(dir, runID+".jsonl"), []byte(line+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -977,7 +977,7 @@ func TestRunsJSONIsOneDocumentOnStdout(t *testing.T) {
 	stats.Add(runner.Result{Status: runner.StatusOK})
 	stats.Add(runner.Result{Status: runner.StatusOK})
 	stats.Add(runner.Result{Status: runner.StatusOK})
-	writeSummary(j, start, start.Add(90*time.Second), 90*time.Second, []string{"/tmp/proj"}, nil,
+	writeSummary(j, nil, start, start.Add(90*time.Second), 90*time.Second, []string{"/tmp/proj"}, nil,
 		[]*dirRun{{loops: 2, stats: stats}}, 0, defaultKeepRuns)
 
 	code, got := captureFD(t, &os.Stdout, func() int {
@@ -1168,7 +1168,7 @@ func TestRunsJSONOnAnEmptyHistoryIsAnEmptyList(t *testing.T) {
 // old row claim the split.
 func TestRunsJSONOmitsTheTimeoutCountOnAFoldedRow(t *testing.T) {
 	folded := journal.Summary{RunID: "20260101T000000Z-abcd", Reviews: 2, OK: 1, Failed: 1, Folded: true}
-	got, err := presentSummaries([]journal.Summary{folded})
+	got, err := presentSummaries([]journal.Summary{folded}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -115,8 +115,8 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 // modulesOf is FromBinary's policy over a build info value: follow a
 // replace to the module the binary actually contains, and skip a nil
 // dependency rather than inventorying an empty path. Split out so the
-// replace and nil cases are pinned by a unit test — no binary present
-// in this suite carries a replaced dependency for FromBinary to read.
+// replace and nil cases are pinned by a unit test: no binary present in this
+// suite carries a replaced dependency for FromBinary to read.
 func modulesOf(info *buildinfo.BuildInfo) []Module {
 	var mods []Module
 	for _, dep := range info.Deps {
@@ -177,7 +177,7 @@ func Merge(perBinary [][]Module) ([]Module, error) {
 // produces a comparable inventory. Components are sorted by PURL here, not
 // left to the caller: Merge sorts, but a caller handing New a differently
 // ordered slice (a future path that skips Merge) would otherwise write a
-// different document -- and a different serial -- for the same module set.
+// different document, with a different serial, for the same module set.
 func New(name, modulePath, version string, mods []Module) *Document {
 	subjectPURL := purlOf(modulePath, version)
 	subject := Component{

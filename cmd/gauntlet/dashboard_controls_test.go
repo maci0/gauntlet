@@ -161,11 +161,8 @@ func TestDashboardPresetLoadAndConfirm(t *testing.T) {
 
 func TestDashboardPresetKeepsFixLimits(t *testing.T) {
 	dir := t.TempDir()
-	args, err := dashboardArgs([]string{"--max-fixes", "40", "--max-fix-lines=0"},
+	args := dashboardArgs([]string{"--max-fixes", "40", "--max-fix-lines=0"},
 		map[string]string{"dir": dir, "reviews": "sec-review", "agents": "claude"}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if !slices.Contains(args, "--max-fixes=40") || !slices.Contains(args, "--max-fix-lines=0") {
 		t.Fatalf("exported args = %q, want both fix limits", args)
 	}

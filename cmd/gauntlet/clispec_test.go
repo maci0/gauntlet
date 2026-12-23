@@ -181,7 +181,7 @@ func TestSchemaDoesNotNeedAStateHome(t *testing.T) {
 
 func TestHelpNamesSchema(t *testing.T) {
 	var b strings.Builder
-	printUsage(&b, report.Palette{}, 100)
+	printHelp(&b, report.Palette{}, 100, "")
 	if !strings.Contains(b.String(), "schema") {
 		t.Fatal("the help screen does not name schema")
 	}
@@ -214,32 +214,15 @@ func TestJobsPastTheLaneCeilingIsRefused(t *testing.T) {
 // ceiling that silently never fires.
 func TestTokenBudgetPastTheTallyCapIsClamped(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
-	opts, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget() + 1)})
+	opts, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget + 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.tokenBudget != maxTokenBudget() {
-		t.Fatalf("--token-budget past the cap kept %d, want %d", opts.tokenBudget, maxTokenBudget())
+	if opts.tokenBudget != maxTokenBudget {
+		t.Fatalf("--token-budget past the cap kept %d, want %d", opts.tokenBudget, maxTokenBudget)
 	}
-	if _, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget())}); err != nil {
+	if _, err := parseFlags([]string{"--token-budget", fmt.Sprint(maxTokenBudget)}); err != nil {
 		t.Fatalf("budget at the cap refused: %v", err)
-	}
-}
-
-func TestCountedStringSaturatesAtMaxInt(t *testing.T) {
-	dst := ""
-	c := countedString{dst: &dst, n: math.MaxInt}
-	if err := c.Set("x"); err != nil {
-		t.Fatal(err)
-	}
-	if c.n != math.MaxInt {
-		t.Fatalf("count = %d, want saturated MaxInt", c.n)
-	}
-	// Saturation must not swallow the value: the flag package reads the
-	// last value back through dst/String, so a Set that only guarded the
-	// count would pass the check above and silently drop the flag.
-	if dst != "x" || c.String() != "x" {
-		t.Fatalf("saturated Set left dst=%q String()=%q, want the value kept", dst, c.String())
 	}
 }
 
@@ -260,8 +243,15 @@ func TestJSONRequestedNonASCIIFlag(t *testing.T) {
 	if jsonRequested([]string{"-éjson"}) {
 		t.Fatal("-éjson asked for JSON")
 	}
-	if !jsonRequested([]string{"-ojson"}) {
-		t.Fatal("-ojson did not ask for JSON")
+	for _, argv := range [][]string{{"-ojson"}, {"-output=json"}, {"--output", "json", "--json=false"}, {"-C/a=b", "--json"}} {
+		if !jsonRequested(argv) {
+			t.Errorf("%q did not ask for JSON", argv)
+		}
+	}
+	for _, argv := range [][]string{{"--log", "--json"}, {"--", "--json"}, {"--json", "--json=false"}, {"-o", "json", "-o", "text"}, {"-json"}} {
+		if jsonRequested(argv) {
+			t.Errorf("%q asked for JSON", argv)
+		}
 	}
 }
 
@@ -1117,9 +1107,9 @@ func checkOutputFields(t *testing.T, name string, v any, types map[string]bool) 
 // Seated here rather than semcode_test.go because that file is outside this
 // pass's scope; package and helpers are the same.
 func TestBuildSemcodeIndexMultiDirRunsEveryJobOnceAndReportsFirstInRunOrder(t *testing.T) {
-	prevLanes := *semcodeIndexLanes.Load()
-	setSemcodeIndexLanes(func() int { return 4 })
-	t.Cleanup(func() { setSemcodeIndexLanes(prevLanes) })
+	prevLanes := semcodeIndexLanes
+	semcodeIndexLanes = func() int { return 4 }
+	t.Cleanup(func() { semcodeIndexLanes = prevLanes })
 	bindir := t.TempDir()
 	gate := t.TempDir()
 	failDir := t.TempDir()
@@ -1294,9 +1284,9 @@ func TestLockedStreamSerializesWholeCalls(t *testing.T) {
 // is shut exactly when the cap is missing.
 func TestBuildSemcodeIndexHonorsTheLaneCap(t *testing.T) {
 	const lanes, dirs = 2, 6
-	prev := *semcodeIndexLanes.Load()
-	setSemcodeIndexLanes(func() int { return lanes })
-	t.Cleanup(func() { setSemcodeIndexLanes(prev) })
+	prev := semcodeIndexLanes
+	semcodeIndexLanes = func() int { return lanes }
+	t.Cleanup(func() { semcodeIndexLanes = prev })
 
 	bindir := t.TempDir()
 	gate := t.TempDir()
@@ -1448,4 +1438,21 @@ func asInt(v any) (int, bool) {
 		return 0, false
 	}
 	return int(n), true
+}
+
+// A failure can quote git, a file name in the reviewed tree, or a remote
+// answer, and the line goes to the operator's terminal: escapes and bidi
+// overrides are dropped, line breaks stay.
+func TestFailExitPrintsNoTerminalControls(t *testing.T) {
+	resetExit()
+	defer resetExit()
+	code, errs := captureStderrFor(t, func() int {
+		return failExit("failed", "cannot read a\ncannot read \x1b]52;c;aGk=\x07b\u202ec")
+	})
+	if code != exitFail {
+		t.Errorf("exit code = %d, want %d", code, exitFail)
+	}
+	if errs != "cannot read a\ncannot read bc\n" {
+		t.Errorf("stderr = %q, want the text without its control and format characters", errs)
+	}
 }
