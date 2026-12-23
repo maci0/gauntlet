@@ -919,7 +919,7 @@ var fastRules = []rule{
 		[]string{"doc-review"}},
 	{"CI workflows", weightNormal, present(hasCI), []string{"infra-review", "build-review"}},
 	{"a linter configuration", weightNormal, present(hasLinter), []string{"lint-review"}},
-	{"a Dockerfile or compose file", weightStrong, hasName("dockerfile", "containerfile", "docker-compose.yml", "compose.yaml", "compose.yml"),
+	{"a Dockerfile or compose file", weightStrong, hasName("dockerfile", "containerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yaml", "compose.yml"),
 		[]string{"infra-review", "pkg-review", "threat-review", "build-review"}},
 	{"infrastructure as code", weightStrong, present(func(s signals) bool {
 		return s.count(".tf", ".tfvars") > 0 || s.anyName("ansible.cfg", "playbook.yml") ||
@@ -930,8 +930,12 @@ var fastRules = []rule{
 			s.anyPath("manifests", "overlays")
 	}), []string{"k8s-review", "container-review"}},
 	{"a GitOps delivery layer", weightStrong, present(func(s signals) bool {
+		// application.yaml is an Argo CD resource, and also Spring Boot's own
+		// configuration file.
 		return s.anyPath("flux-system", "argocd") ||
-			s.anyName("gotk-components.yaml", "gotk-sync.yaml", "application.yaml", "applicationset.yaml", "helmrelease.yaml")
+			s.anyName("gotk-components.yaml", "gotk-sync.yaml", "applicationset.yaml", "helmrelease.yaml") ||
+			s.anyName("application.yaml") && (s.anyName("kustomization.yaml", "kustomization.yml", "chart.yaml") ||
+				s.anyPath("manifests", "overlays", "charts"))
 	}), []string{"gitops-review", "k8s-review", "dr-review"}},
 	{"a Helm chart", weightStrong, present(func(s signals) bool {
 		return s.anyName("chart.yaml") || s.anyPath("charts")
@@ -960,7 +964,7 @@ var fastRules = []rule{
 	{"DDD model building blocks in source", weightStrong, hasMark("ddd_model"), []string{"ddd-review"}},
 	{"guarded domain operations in source", weightStrong, hasMark("ddd_behavior"), []string{"ddd-review"}},
 	{"an API description", weightStrong, present(func(s signals) bool {
-		return s.anyName("openapi.yaml", "openapi.json", "swagger.yaml", "schema.graphql") ||
+		return s.anyName("openapi.yaml", "openapi.yml", "openapi.json", "swagger.yaml", "swagger.yml", "swagger.json", "schema.graphql") ||
 			s.count(".proto") > 0
 	}), []string{"api-review", "compat-review"}},
 	{"configuration files", weightWeak, present(func(s signals) bool {
@@ -980,7 +984,7 @@ var fastRules = []rule{
 		return s.anyName("skill.md") || s.anyPath(".claude/skills", ".agents/skills", ".claude/commands")
 	}), []string{"skills-review"}},
 	{"a packaged or released artifact", weightNormal, present(func(s signals) bool {
-		return s.anyName("changelog.md", "pkgbuild", "debian") || s.count(".spec") > 0 || s.anyMark("release")
+		return s.anyName("changelog.md", "pkgbuild") || s.anyPath("debian") || s.count(".spec") > 0 || s.anyMark("release")
 	}), []string{"release-review"}},
 	{"packaging definitions", weightStrong, present(func(s signals) bool {
 		return s.anyName("pkgbuild", "setup.py", "manifest.in", "control", "flatpak.json", "snapcraft.yaml") || s.count(".spec") > 0 || s.anyPath("debian") || s.anyMark("package")
@@ -999,7 +1003,7 @@ var fastRules = []rule{
 		return s.anyPath("docs/adr", "docs/decisions", "docs/rfcs", "docs/specs") ||
 			s.anyNameFunc(func(r *ruleCache) *memoBool { return &r.specsName }, isSpecFileName)
 	}), []string{"specs-review"}},
-	{"compiled code where speed is visible", weightNormal, lang(".c", ".cc", ".cpp", ".rs", ".go", ".zig"),
+	{"compiled code where speed is visible", weightNormal, lang(".c", ".cc", ".cpp", ".cxx", ".rs", ".go", ".zig"),
 		[]string{"perf-review"}},
 	{"benchmarks", weightStrong, present(hasBenchmarks), []string{"perf-review", "bench-review"}},
 	{"secrets or credentials handling", weightStrong, present(func(s signals) bool {
@@ -1188,9 +1192,8 @@ func scoreUnits(score float64) int64 {
 	units := math.Round(score * scoreScale)
 	switch {
 	case math.IsNaN(units):
-		// A NaN must neither reach a cutoff nor outrank a real score:
-		// int64(NaN) is implementation-defined (MinInt64 on amd64/arm64,
-		// but the wrap above would have hidden that).
+		// A NaN must neither reach a cutoff nor outrank a real score, and
+		// what int64(NaN) is depends on the processor.
 		return math.MinInt64
 	case units >= math.MaxInt64:
 		return math.MaxInt64
@@ -1429,7 +1432,6 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	ctx, cancel := context.WithTimeout(context.Background(), churnTimeout)
 	defer cancel()
 	paths, repo, err := listTree(ctx, root)
-	paths = paths[:min(len(paths), scanMaxFiles)]
 	n := len(paths)
 	s := signals{
 		files: n,
@@ -1494,7 +1496,7 @@ func record(s *signals, rel string) {
 		s.goTests = s.goTests || f.name == "go.mod"
 		s.rustTests = s.rustTests || f.name == "cargo.toml"
 	}
-	s.tests = s.tests || f.named
+	s.tests = s.tests || f.named || f.testFile && sourceExts[f.ext]
 	s.name[f.name] = true
 	s.path[f.lower] = true
 	// Every ancestor path and its base, up to the first one already recorded:
@@ -1705,7 +1707,7 @@ func (h *headScan) scan(f file, head []byte) {
 	}
 	testCode, domain := wantsTestCode(s, f), wantsDomain(s, f)
 	if testCode || domain {
-		code := maskNonCode(h.scratch, head)
+		code := maskNonCode(h.scratch, head, f.ext == ".rs")
 		if testCode && len(bytes.TrimSpace(code)) > 0 {
 			markTestCode(s, f)
 		}

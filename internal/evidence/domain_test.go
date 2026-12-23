@@ -14,7 +14,7 @@ import (
 // scanDomain runs the domain scan as headScan does over one file.
 func scanDomain(s *signals, rel string, head []byte) {
 	if f := fileAt(rel); wantsDomain(s, f) {
-		domainSignals(s, f, maskNonCode(nil, head))
+		domainSignals(s, f, maskNonCode(nil, head, f.ext == ".rs"))
 	}
 }
 
@@ -108,7 +108,7 @@ func FuzzDomainScanMatchesReference(f *testing.F) {
 		if got, want := isTacticalPath(lower), tacticalRE.MatchString(lower); got != want {
 			t.Fatalf("isTacticalPath(%q) = %v, want %v", lower, got, want)
 		}
-		code := maskNonCode(make([]byte, 7), []byte(head))
+		code := maskNonCode(make([]byte, 7), []byte(head), false)
 		if want := nonCodeRE.ReplaceAllLiteralString(head, " "); string(code) != want {
 			t.Fatalf("maskNonCode(%q) = %q, want %q", head, code, want)
 		}

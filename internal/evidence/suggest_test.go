@@ -264,6 +264,7 @@ func TestFastSuggestDDDNeedsDomainImplementation(t *testing.T) {
 		{"Go ledger without DDD names", "ledger.go", "package ledger\ntype Account struct { Balance int }\nfunc (a *Account) Withdraw(n int) error { if n > a.Balance { return ErrInsufficient } ; a.Balance -= n; return nil }", true},
 		{"functional domain", "checkout.ts", "export const approveOrder = (order: Order) => { if (order.status !== Status.Pending) throw new Error(); return { ...order, status: Status.Approved }; };", true},
 		{"Rust domain behavior", "wallet.rs", "pub fn debit(wallet: Wallet, n: i64) { if wallet.balance < n { panic!(); } }", true},
+		{"Rust behind an odd number of lifetimes", "wallet.rs", "impl<'a> Ledger { }\npub fn debit(wallet: Wallet, n: i64) { if wallet.balance < n { panic!(); } }", true},
 		{"domain validation", "src/domain/email.py", "class Email:\n    def validate(self):\n        if not self.valid: raise InvalidEmail()\n", true},
 		{"unfamiliar domain vocabulary", "domain/lending.py", "class Patron:\n    def borrow(self, book):\n        if self.status == SUSPENDED: raise BorrowingForbidden()\n        self.loans.append(book)\n", true},
 		{"domain aggregate annotation", "lending/Patron.java", "@Aggregate\nclass Patron { }", true},
@@ -1864,6 +1865,33 @@ func TestFastSuggestWeighsHowMuchOfATreeAThingIs(t *testing.T) {
 	}
 }
 
+// Every default spelling of a file counts, a directory counts as one, and a
+// name two tools share needs a second sign.
+func TestFastSuggestKnowsTheFilesOfEachTool(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		files         []string
+		review, wants string // wants is part of the reason; empty when nothing proposes review
+	}{
+		{"Spring configuration", []string{"pom.xml", "src/main/java/App.java", "src/main/resources/application.yaml"}, "gitops-review", ""},
+		{"Argo CD beside a chart", []string{"apps/web/application.yaml", "apps/web/Chart.yaml"}, "gitops-review", "GitOps"},
+		{"Argo CD beside an overlay", []string{"application.yaml", "overlays/prod/kustomization.yaml"}, "gitops-review", "GitOps"},
+		{"Argo CD application set", []string{"applicationset.yaml"}, "gitops-review", "GitOps"},
+		{"Debian packaging", []string{"main.c", "debian/control", "debian/rules"}, "release-review", "packaged or released"},
+		{"long compose name", []string{"docker-compose.yaml"}, "infra-review", "compose file"},
+		{"OpenAPI yml", []string{"openapi.yml"}, "api-review", "API description"},
+		{"Swagger json", []string{"docs/swagger.json"}, "api-review", "API description"},
+		{"Swagger yml", []string{"docs/swagger.yml"}, "api-review", "API description"},
+		{"C++ by its third extension", []string{"a.cxx"}, "perf-review", "compiled code"},
+		{"GNU make runner", []string{"README.md", "sum.py\x00def add(a,b): return a+b\n", "GNUmakefile\x00test:\n\tpytest\n"}, "tdd-review", "test runner"},
+	} {
+		got := reasonOf(reviews(t, tree(t, c.files...), []string{c.review}, prompt.Set{}), c.review)
+		if c.wants == "" && got != "" || !strings.Contains(got, c.wants) {
+			t.Errorf("%s: %s's evidence was %q, want %q", c.name, c.review, got, c.wants)
+		}
+	}
+}
+
 // Missing docs and source-tree tests justify coverage work. Missing tests or
 // CI do not imply input parsing, release contracts, or specifications.
 func TestFastSuggestReadsWhatIsMissing(t *testing.T) {
@@ -1884,6 +1912,25 @@ func TestFastSuggestReadsWhatIsMissing(t *testing.T) {
 	for _, no := range []string{"fuzz-review", "release-review", "specs-review", "dst-review"} {
 		if got[no] != "" {
 			t.Errorf("missing tests/CI proposed %s: %s", no, got[no])
+		}
+	}
+}
+
+// A test class beside no test directory is still a test suite, and a document
+// under specs/ is none.
+func TestFastSuggestKnowsTestsByTheirClassName(t *testing.T) {
+	for _, c := range []struct {
+		files  []string
+		reason string
+	}{
+		{[]string{"MyApp/Calculator.cs", "MyApp.Tests/CalculatorTests.cs"}, "a test suite"},
+		{[]string{"src/Cart.scala", "src/CartSpec.scala"}, "a test suite"},
+		{[]string{"src/Cart.java", "docs/specs/cart.md"}, "no tests"},
+		{[]string{"src/Cart.java", "docs/CartTest.md"}, "no tests"},
+	} {
+		got := reasonOf(reviews(t, tree(t, c.files...), []string{"test-review"}, prompt.Set{}), "test-review")
+		if !strings.Contains(got, c.reason) {
+			t.Errorf("%v: test-review's evidence was %q, want %q", c.files, got, c.reason)
 		}
 	}
 }

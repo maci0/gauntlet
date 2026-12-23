@@ -208,8 +208,9 @@ func Comparator() func(a, b string) int {
 }
 
 // Closest returns the candidate nearest want within a small edit distance
-// (half of want's length, at least one edit and at most Limit), compared case-insensitively and after Unicode normalization, or "" when
-// nothing is close enough.
+// (half of want's length, at least one edit and at most Limit), compared
+// case-insensitively and after Unicode normalization, or "" when nothing is
+// close enough.
 //
 // Case comparison is simple case folding, not lowercasing: folding equates
 // characters whose lowercase forms differ (ſ and s, U+212A KELVIN SIGN and k,
