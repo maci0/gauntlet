@@ -273,6 +273,12 @@ choices:
   branch under `gauntlet/`, and the runner merges those back into **the
   branch you are on**, one at a time, squashed. Nothing here targets `main`
   by name; if you are on `feature-x`, the work lands on `feature-x`.
+- A run works on one branch: the one checked out when it starts. Once another
+  is checked out, by you or by an agent, no further review starts and nothing
+  is committed, merged, or pushed from there: edits stay in the tree, a lane's
+  review stays on its `gauntlet/` branch, the log names both branches, and the
+  run exits 1. `--jobs-target` and `--stacked-prs` do not depend on what is
+  checked out.
 - `--jobs-target BRANCH` pins every review's landing branch, for example
   `gauntlet -j 4 --jobs-target main --push`. Use
   `gauntlet -j 4 --jobs-target HEAD` to pin the branch checked out at startup.
@@ -430,10 +436,12 @@ Continue one with: gauntlet resume <run-id>
   its directories, is refused (exit 75): the listing says `busy`. A `--jobs`
   run without a pinned target still needs a clean tree and offers to commit
   pending changes as it would on a fresh run.
-- **Branches.** A resumed run starts its lane and review branch names with
-  `gauntlet/<run-id>-g<N>-l<loop>`, `N` counting the processes before it,
-  so it never collides with what the killed one left. Without a pinned
-  target, a `--jobs` resume deletes leftovers HEAD already contains and
+- **Branches.** A run that works on the checked-out branch continues only on
+  that branch: with another one checked out, the resume exits 2, names both,
+  and keeps the checkpoint. A resumed run starts its lane and review branch
+  names with `gauntlet/<run-id>-g<N>-l<loop>`, `N` counting the processes
+  before it, so it never collides with what the killed one left. Without a
+  pinned target, a `--jobs` resume deletes leftovers HEAD already contains and
   keeps any with a commit HEAD lacks. With `--jobs-target`, the checkpoint
   carries the resolved branch name and the successor keeps the previous
   process's leftover branches. `gauntlet doctor` lists those branches. Hot

@@ -364,14 +364,15 @@ Rules the runner enforces:
    review's branch has other commits, none of it lands or is published: it
    stays on a branch under `gauntlet/` for a human, and the review fails.
 4. **Merges are serialized** in completion order. By default they land in
-   the launch checkout. With `--jobs-target`, Git squashes in a detached
-   scratch checkout of the target tip and records the result on
+   the launch checkout, and only while it is on the branch the run started on
+   (`strayed`, `internal/runner/loop.go`): a squash onto another branch would
+   carry the run's whole branch there. With `--jobs-target`, Git squashes in
+   a detached scratch checkout of the target tip and records the result on
    `refs/gauntlet/jobs-target/<branch>`. The local branch moves to that tip
    only when the launch checkout is not on it and the branch is still an
    ancestor of the landed commit. A checkout that is on the branch keeps
    its HEAD, index, and files. A concurrent ref change that the landed
-   commit does not contain leaves the local branch unmoved. A
-   conflicting merge goes to the conflict step (below) and, if that does not
+   commit does not contain leaves the local branch unmoved. A conflicting merge goes to the conflict step (below) and, if that does not
    land it, is aborted with its branch kept, named after the review, so the
    work can be inspected or merged by hand. Conflicts are reported as their
    own outcome in the summary and the journal, never silently dropped. The

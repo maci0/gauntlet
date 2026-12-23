@@ -9,6 +9,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -107,9 +108,52 @@ func (r *Runner) pinJobsTarget(ctx context.Context) error {
 	return nil
 }
 
+// pinBranch ties the run to the branch checked out now. A tree git cannot name
+// a branch of is left unpinned: there is nothing to commit, merge, or push.
+func (r *Runner) pinBranch(ctx context.Context) error {
+	branch, err := r.checkedOut(ctx)
+	if err != nil {
+		return nil
+	}
+	if want := r.cfg.Branch; want != "" && branch != want {
+		return fmt.Errorf("the run works on %s, and %s is checked out in %s: switch back, then resume the run",
+			headName(want), headName(branch), r.cfg.Dir)
+	}
+	r.branch = branch
+	return nil
+}
+
+func (r *Runner) checkedOut(ctx context.Context) (string, error) {
+	branch, err := r.repo.CurrentBranch(ctx)
+	return cmp.Or(branch, "HEAD"), err
+}
+
+// strayed is an error while the checkout is not on the branch the run works on,
+// and the first one ends the run once what is running is done. A review there
+// would edit, and a commit, merge, or push would publish, what nobody asked it
+// to. A branch git cannot read is left to the step that needs it.
+func (r *Runner) strayed(ctx context.Context) error {
+	if r.branch == "" {
+		return nil
+	}
+	branch, err := r.checkedOut(context.WithoutCancel(ctx))
+	if err != nil || branch == r.branch {
+		return nil
+	}
+	if !r.strayedOnce.Swap(true) {
+		r.log("Stopping: the run works on %s, and the checkout moved to %s. Nothing is reviewed, committed, merged, or pushed there",
+			headName(r.branch), headName(branch))
+		r.RequestFinish()
+	}
+	return fmt.Errorf("the checkout moved from %s to %s", headName(r.branch), headName(branch))
+}
+
 func (r *Runner) jobsBase(ctx context.Context) string {
 	if r.cfg.JobsTarget == "" {
-		return "HEAD"
+		if r.branch == "" || r.branch == "HEAD" {
+			return "HEAD"
+		}
+		return "refs/heads/" + r.branch
 	}
 	if _, err := r.repo.Tip(ctx, gitx.JobsTargetRef(r.cfg.JobsTarget)); err == nil {
 		return gitx.JobsTargetRef(r.cfg.JobsTarget)
@@ -495,6 +539,11 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			}
 			continue // recheck the queue and finish conditions under their guards
 		}
+		if r.strayed(ctx) != nil {
+			r.returnTaken(q)
+			r.st.addCommitFail()
+			continue // the stop above drops the queue
+		}
 		res := r.runReview(ctx, q.review, loopNo, noLane, nil)
 		if res.unstarted {
 			r.returnTaken(q)
@@ -563,6 +612,9 @@ func (r *Runner) mergeReview(ctx context.Context, branch, message string) gitx.M
 	if r.cfg.JobsTarget != "" {
 		return r.repo.MergePinned(ctx, r.cfg.JobsTarget, branch, message)
 	}
+	if err := r.strayed(ctx); err != nil {
+		return gitx.MergeResult{Detail: err.Error()}
+	}
 	return r.repo.Merge(ctx, branch, message)
 }
 
@@ -611,6 +663,11 @@ func (r *Runner) runMergeStep(ctx context.Context, loopNo int) {
 // mergeStep is runMergeStep for a caller that already holds the merge lock.
 func (r *Runner) mergeStep(ctx context.Context, loopNo int) {
 	if r.cfg.MergeInto == "" || ctx.Err() != nil || r.repo == nil {
+		return
+	}
+	if err := r.strayed(ctx); err != nil {
+		r.log("Not merging into %s: %v", r.cfg.MergeInto, err)
+		r.st.addCommitFail()
 		return
 	}
 	from, err := r.repo.CurrentBranch(ctx)

@@ -377,3 +377,99 @@ esac`)
 		})
 	}
 }
+
+// A run works on one branch. Once the checkout is on another, whoever switched
+// it, no review starts and nothing is committed, merged, or pushed there: the
+// user's own commits would go out with the run's.
+func TestRunStopsWhenTheCheckoutLeavesItsBranch(t *testing.T) {
+	const agentBody = `
+case "$*" in
+*"commit assistant"*) echo c >> "$(dirname "$0")/commits"; git add -A; git commit -qm "chore: step"; exit;;
+esac
+echo r >> "$(dirname "$0")/reviews"
+echo a > a.txt; echo b > b.txt
+`
+	run := func(t *testing.T, repo, body string, set func(*Config)) (r *Runner, events []Event, launches func(string) int) {
+		t.Helper()
+		prompts, _ := promptSet(t, "a-review", "b-review", "c-review")
+		bin := fakeAgent(t, t.TempDir(), "claude", agentBody+body+"\necho 'RESULT: changed=2'")
+		cfg := baseConfig(t, repo, prompts, []string{"a-review", "b-review", "c-review"}, bin)
+		set(&cfg)
+		r, events = runRecorded(t, cfg)
+		return r, events, func(kind string) int {
+			data, _ := os.ReadFile(filepath.Join(filepath.Dir(bin), kind))
+			return strings.Count(string(data), "\n")
+		}
+	}
+
+	for name, move := range map[string]string{
+		"in place, onto a new branch": "git switch -qc elsewhere",
+		"in place, onto the user's":   "git switch -q feature",
+		"in place, detached":          "git switch -q --detach",
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := testRepo(t)
+			checkUser := userBranches(t, repo)
+			gitOut(t, repo, "branch", "line")
+			before := gitOut(t, repo, "rev-parse", "main", "line")
+			r, _, launches := run(t, repo, move, func(cfg *Config) { cfg.Commit, cfg.MergeInto = true, "line" })
+			checkUser()
+			if after := gitOut(t, repo, "rev-parse", "main", "line"); after != before {
+				t.Errorf("main and line moved from %s to %s", before, after)
+			}
+			if got := gitOut(t, repo, "status", "--porcelain"); got != "?? a.txt\n?? b.txt" {
+				t.Errorf("status = %q, want the review's work left in the tree", got)
+			}
+			if launches("reviews") != 1 || launches("commits") != 0 {
+				t.Errorf("%d reviews and %d commit steps ran, want the first review alone", launches("reviews"), launches("commits"))
+			}
+			if c := r.Stats().Counts(); c.Fail != 1 || c.Total() != 1 || r.Stats().CommitFails() == 0 {
+				t.Errorf("counts = %+v and %d failed steps, want one failed review and the steps it kept from running", c, r.Stats().CommitFails())
+			}
+		})
+	}
+
+	// A lane cut from main and squashed onto line would land main's own commit
+	// there under the review's subject.
+	t.Run("lanes", func(t *testing.T) {
+		repo := testRepo(t)
+		checkUser := userBranches(t, repo)
+		gitOut(t, repo, "branch", "line")
+		gitOut(t, repo, "commit", "-q", "--allow-empty", "-m", "main's own")
+		before := gitOut(t, repo, "rev-parse", "main", "line")
+		r, events, launches := run(t, repo, `git -C "`+repo+`" switch -q line`, func(cfg *Config) { cfg.Jobs, cfg.NoSandbox = 2, true })
+		checkUser()
+		if after := gitOut(t, repo, "rev-parse", "main", "line"); after != before {
+			t.Errorf("main and line moved from %s to %s", before, after)
+		}
+		assertKeptForAHuman(t, repo)
+		if n := launches("reviews"); n > 2 {
+			t.Errorf("%d reviews ran on 2 lanes, want none after the first landing", n)
+		}
+		if c := r.Stats().Counts(); c.Fail == 0 || c.OK != 0 {
+			t.Errorf("counts = %+v, want failed reviews", c)
+		}
+		if !slices.ContainsFunc(events, func(ev Event) bool { return strings.Contains(ev.Text, `from branch "main", run git merge --squash`) }) {
+			t.Error("no log line says how to land a kept branch")
+		}
+	})
+
+	// A process that takes the run over works on the same branch or not at all.
+	t.Run("taken over", func(t *testing.T) {
+		repo := testRepo(t)
+		userBranches(t, repo)
+		prompts, _ := promptSet(t, "a-review")
+		cfg := baseConfig(t, repo, prompts, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", agentBody))
+		bus := NewBus()
+		drain(bus)
+		defer bus.Close()
+		cfg.Branch = "feature"
+		if _, err := New(t.Context(), cfg, bus); err == nil || !strings.Contains(err.Error(), "works on feature, and main is checked out") {
+			t.Errorf("New = %v, want both branches named", err)
+		}
+		cfg.Branch = "main"
+		if r, err := New(t.Context(), cfg, bus); err != nil || r.Branch() != "main" {
+			t.Errorf("New on the run's branch = %v", err)
+		}
+	})
+}

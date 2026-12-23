@@ -942,6 +942,7 @@ func run(argv []string) (code int) {
 			ResumeStackPublished: carried.StackPublished,
 			MergeInto:            opts.mergeInto,
 			JobsTarget:           cmp.Or(carried.JobsTarget, opts.jobsTarget),
+			Branch:               carried.Branch,
 			ResolveConflicts:     opts.resolveConflicts,
 			Seed:                 opts.seed,
 			// The dashboard renders the feed from these events, so --tui must

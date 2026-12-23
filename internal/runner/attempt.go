@@ -558,6 +558,11 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 
 	r.publishReviewEnd(res, loopNo, laneIdx, promptSHA, lane, number)
 	return res
+	if wt == nil && res.Status != StatusInterrupted {
+		if err := r.strayed(ctx); err != nil && !res.Status.Failed() {
+			res.Status, res.Detail = StatusFail, err.Error()
+		}
+	}
 }
 
 // leftTreeAlone reports whether a review that printed the skip line changed

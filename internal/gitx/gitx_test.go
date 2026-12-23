@@ -598,7 +598,7 @@ func TestStatusReportsUntrackedFilesWhateverTheConfigSays(t *testing.T) {
 }
 
 // A run started below the root of the working tree owns the files it writes
-// there, and git names every path from the root.
+// there and the lock at the root, and git names every path from the root.
 func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
 	ctx := context.Background()
 	top := newRepo(t).Dir

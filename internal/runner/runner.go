@@ -126,6 +126,9 @@ type Config struct {
 	// where the reviews put it, on the branch that was checked out.
 	MergeInto  string
 	JobsTarget string // Local landing branch, or HEAD to resolve at startup.
+	// Branch is the branch an earlier process of this run worked on, as
+	// Runner.Branch gave it. Empty takes the one checked out now.
+	Branch string
 	// ResolveConflicts hands a review branch that will not merge to an agent,
 	// which resolves it in a scratch checkout so the work lands. Off leaves
 	// the branch for a human, which is what a run does when the tree it
@@ -250,6 +253,11 @@ type Runner struct {
 
 	jobsPushRemote string
 	jobsPushRef    string
+
+	// branch is what New pinned, see Branch. strayedOnce is set when the
+	// checkout was first found on another one.
+	branch      string
+	strayedOnce atomic.Bool
 
 	repo *gitx.Repo
 	gh   ghx.Client
@@ -431,7 +439,12 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 			r.stackPublished = cfg.ResumeStackPublished
 		}
 		r.stackReadFromPush = prep.ReadFromPushURL
-	} else if cfg.Jobs > 1 {
+	} else if cfg.JobsTarget == "" {
+		if err := r.pinBranch(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Jobs > 1 {
 		if err := r.prepareWorktreeMode(ctx); err != nil {
 			return nil, err
 		}
@@ -457,6 +470,10 @@ func (r *Runner) JobsTarget() string {
 	defer r.mu.Unlock()
 	return r.cfg.JobsTarget
 }
+
+// Branch is the branch this run works on, for a run handoff: "HEAD" when it
+// began detached, "" when the run is not tied to what is checked out.
+func (r *Runner) Branch() string { return r.branch }
 
 // Run executes loops until the context is canceled or a limit is reached.
 func (r *Runner) Run(ctx context.Context) {
