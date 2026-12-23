@@ -763,7 +763,7 @@ func TestParseSuggestionsTakesEveryStem(t *testing.T) {
 // A review file's name can hold a space or a colon. The catalog offered such a
 // review, and the answer that picked it was read as another, unknown name.
 func TestParseSuggestionsTakesANameWithSpaces(t *testing.T) {
-	pool := []string{"api-review", "api design-review", "api design-review v2-review", "db: writes-review", "caf\u00e9 menu-review"}
+	pool := []string{"api-review", "api design-review", "api design-review v2-review", "db: writes-review", "caf\u00e9 menu-review", "wide\u3000space-review"}
 	picked, unknown, _ := ParseSuggestions(strings.Join([]string{
 		"RELEVANT: api design-review: weight=2: public API",
 		"RELEVANT: api design-review v2-review",
@@ -771,8 +771,9 @@ func TestParseSuggestionsTakesANameWithSpaces(t *testing.T) {
 		"RELEVANT: api-review: small",
 		"RELEVANT: api design-reviewed: no such name",
 		"RELEVANT: cafe\u0301 menu-review: decomposed",
+		"RELEVANT: wide\u3000space-review: ideographic",
 	}, "\n"), pool)
-	want := []Suggestion{{pool[1], "public API", 2}, {pool[2], "", 1}, {pool[3], "migrations", 3}, {pool[0], "small", 1}, {pool[4], "decomposed", 1}}
+	want := []Suggestion{{pool[1], "public API", 2}, {pool[2], "", 1}, {pool[3], "migrations", 3}, {pool[0], "small", 1}, {pool[4], "decomposed", 1}, {pool[5], "ideographic", 1}}
 	if !slices.Equal(picked, want) {
 		t.Errorf("picked %+v, want %+v", picked, want)
 	}

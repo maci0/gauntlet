@@ -547,10 +547,10 @@ const (
 // any case, and every Unicode space separates like ASCII ones, since models
 // print U+00A0 or U+3000 as readily. The name ends at the first space or
 // colon, so it can carry no protocol structure of its own, and holds only what
-// a review's stem may. A review whose own name holds one is in spaced, and is
-// read whole. The line is composed first, as discovery composes the names: an
-// agent that decomposed a name it copied must still match (see fuzzy.NFC).
-func cutSuggestion(line string, spaced []string) (name, text string, ok bool) {
+// a review's stem may. An available name that itself holds one is read whole.
+// The line is composed first, as discovery composes the names: an agent that
+// decomposed a name it copied must still match (see fuzzy.NFC).
+func cutSuggestion(line string, available []string) (name, text string, ok bool) {
 	const label = "RELEVANT:"
 	line = strings.TrimSpace(line)
 	if len(line) < len(label) || !strings.EqualFold(line[:len(label)], label) {
@@ -561,10 +561,11 @@ func cutSuggestion(line string, spaced []string) (name, text string, ok bool) {
 	if end := strings.IndexFunc(line, endsName); end >= 0 {
 		name = line[:end]
 	}
-	for _, s := range spaced {
-		rest, ok := strings.CutPrefix(line, s)
-		if ok && len(s) > len(name) && (rest == "" || strings.IndexFunc(rest, endsName) == 0) {
-			name = s
+	for _, a := range available {
+		a = fuzzy.NFC(a)
+		rest, ok := strings.CutPrefix(line, a)
+		if ok && len(a) > len(name) && (rest == "" || strings.IndexFunc(rest, endsName) == 0) {
+			name = a
 		}
 	}
 	text = strings.TrimLeftFunc(line[len(name):], unicode.IsSpace)
@@ -580,17 +581,12 @@ func endsName(r rune) bool { return r == ':' || unicode.IsSpace(r) }
 // discovered review at most once, so the catalog bounds them.
 func ParseSuggestions(out string, available []string) (picked []Suggestion, unknown []string, dropped int) {
 	known := make(map[string]bool, len(available))
-	var spaced []string
 	for _, a := range available {
-		a = fuzzy.NFC(a)
-		known[a] = true
-		if strings.ContainsFunc(a, endsName) {
-			spaced = append(spaced, a)
-		}
+		known[fuzzy.NFC(a)] = true
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
-		name, text, ok := cutSuggestion(line, spaced)
+		name, text, ok := cutSuggestion(line, available)
 		if !ok {
 			continue
 		}
