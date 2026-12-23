@@ -1107,9 +1107,9 @@ func checkOutputFields(t *testing.T, name string, v any, types map[string]bool) 
 // Seated here rather than semcode_test.go because that file is outside this
 // pass's scope; package and helpers are the same.
 func TestBuildSemcodeIndexMultiDirRunsEveryJobOnceAndReportsFirstInRunOrder(t *testing.T) {
-	prevLanes := *semcodeIndexLanes.Load()
-	setSemcodeIndexLanes(func() int { return 4 })
-	t.Cleanup(func() { setSemcodeIndexLanes(prevLanes) })
+	prevLanes := semcodeIndexLanes
+	semcodeIndexLanes = func() int { return 4 }
+	t.Cleanup(func() { semcodeIndexLanes = prevLanes })
 	bindir := t.TempDir()
 	gate := t.TempDir()
 	failDir := t.TempDir()
@@ -1284,9 +1284,9 @@ func TestLockedStreamSerializesWholeCalls(t *testing.T) {
 // is shut exactly when the cap is missing.
 func TestBuildSemcodeIndexHonorsTheLaneCap(t *testing.T) {
 	const lanes, dirs = 2, 6
-	prev := *semcodeIndexLanes.Load()
-	setSemcodeIndexLanes(func() int { return lanes })
-	t.Cleanup(func() { setSemcodeIndexLanes(prev) })
+	prev := semcodeIndexLanes
+	semcodeIndexLanes = func() int { return lanes }
+	t.Cleanup(func() { semcodeIndexLanes = prev })
 
 	bindir := t.TempDir()
 	gate := t.TempDir()

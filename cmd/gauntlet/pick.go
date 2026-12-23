@@ -4,18 +4,21 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 
 	"golang.org/x/term"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/evidence"
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/ui"
 )
@@ -104,7 +107,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		}
 		return exitOK
 	}
-	fmt.Fprintln(out, "gauntlet "+strings.Join(argv, " "))
+	fmt.Fprintln(out, "gauntlet "+normalize.Sanitize(strings.Join(argv, " ")))
 	return run(argv)
 }
 
@@ -203,24 +206,15 @@ func treeStateRepo(ctx context.Context, dir string) (branch string, targets []st
 	// not-a-repository answer still reads as no branch to offer, and a
 	// broken store still fails rather than rendering a clean tree.
 	var (
-		branches     []string
-		branchesErr  error
-		ch           gitx.Changes
-		statusErr    error
-		branchesDone = make(chan struct{})
-		statusDone   = make(chan struct{})
+		wg                     sync.WaitGroup
+		branches               []string
+		ch                     gitx.Changes
+		branchesErr, statusErr error
 	)
-	go func() {
-		defer close(branchesDone)
-		branches, branchesErr = repo.Branches(ctx)
-	}()
-	go func() {
-		defer close(statusDone)
-		ch, statusErr = repo.Status(ctx, nil)
-	}()
+	wg.Go(func() { branches, branchesErr = repo.Branches(ctx) })
+	wg.Go(func() { ch, statusErr = repo.Status(ctx, nil) })
 	branch, err = repo.CurrentBranch(ctx)
-	<-branchesDone
-	<-statusDone
+	wg.Wait()
 	if err != nil {
 		if gitx.IsNotRepository(err) {
 			return "", nil, false, false, nil
@@ -230,11 +224,8 @@ func treeStateRepo(ctx context.Context, dir string) (branch string, targets []st
 	// Branches and Status read the same tree CurrentBranch just proved
 	// is a repository; their errors are genuine failures, not the
 	// not-a-repository case handled above.
-	if branchesErr != nil {
-		return "", nil, false, true, branchesErr
-	}
-	if statusErr != nil {
-		return "", nil, false, true, statusErr
+	if err := cmp.Or(branchesErr, statusErr); err != nil {
+		return "", nil, false, true, err
 	}
 	for _, b := range branches {
 		if b != branch {

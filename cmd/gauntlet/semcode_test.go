@@ -38,9 +38,9 @@ func semcodeIndex(t *testing.T, body string, budget time.Duration) (int, string)
 	}
 	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	restore := getSemcodeIndexTimeout()
-	setSemcodeIndexTimeout(budget)
-	t.Cleanup(func() { setSemcodeIndexTimeout(restore) })
+	restore := semcodeIndexTimeout
+	semcodeIndexTimeout = budget
+	t.Cleanup(func() { semcodeIndexTimeout = restore })
 
 	errFile, err := os.CreateTemp(t.TempDir(), "stderr")
 	if err != nil {
