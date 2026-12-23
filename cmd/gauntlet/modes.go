@@ -344,16 +344,14 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		// The exclusions are the ones the schedule below applies.
 		var namedErr error
 		r.named, namedErr = namedIn(d, opts, excludes[i])
-		if r.err != nil {
+		// Reviews named on the command line are scheduled beside the
+		// suggestion, so an empty suggestion alone cannot empty the
+		// schedule: the named ones still run, and saying so beats
+		// failing over an empty pick the operator never asked to rely on.
+		namedOnly := errors.Is(r.err, runner.ErrNoSuggestion) && len(r.named) > 0
+		if r.err != nil && !namedOnly {
 			if errors.Is(r.err, context.Canceled) {
 				return r.err
-			}
-			// Reviews named on the command line are scheduled beside the
-			// suggestion, so an empty suggestion alone cannot empty the
-			// schedule: the named ones still run, and saying so beats
-			// failing over an empty pick the operator never asked to rely on.
-			if errors.Is(r.err, runner.ErrNoSuggestion) && len(r.named) > 0 {
-				continue
 			}
 			// "agent failed" is a claim about an agent, and the built-in
 			// file-signal suggester is not one: it launched nothing and spent
@@ -371,8 +369,15 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		if tags[i] != "" {
 			where = " in " + tags[i]
 		}
-		fmt.Fprintf(out, "\n%s suggests %d of %d reviews%s:\n",
-			r.spec.Label(), len(r.picked), len(pools[i]), where)
+		beside := "and"
+		if namedOnly {
+			beside = "only"
+			fmt.Fprintf(out, "\nNothing suggested%s: %s\n", where,
+				normalize.Sanitize(strings.TrimPrefix(r.err.Error(), runner.ErrNoSuggestion.Error()+": ")))
+		} else {
+			fmt.Fprintf(out, "\n%s suggests %d of %d reviews%s:\n",
+				r.spec.Label(), len(r.picked), len(pools[i]), where)
+		}
 		names := make([]string, len(r.picked))
 		for i, p := range r.picked {
 			names[i] = p.Name
@@ -396,7 +401,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		}
 		if len(r.named) > 0 {
 			fmt.Fprintf(out, "  %s\n", pal.Dim(fmt.Sprintf(
-				"and %s, named on the command line", weighted(r.named))))
+				"%s %s, named on the command line", beside, weighted(r.named))))
 			runner.AddSaturating(&total, len(r.named))
 		}
 	}
@@ -585,7 +590,7 @@ func confirm(ctx context.Context, out io.Writer, opts *options, n int) bool {
 		fmt.Fprintln(out, "stdin is not a terminal: proceeding without confirmation.")
 		return true
 	}
-	return ask(ctx, out, stdin, opts, fmt.Sprintf("\nRun these %d reviews? [Y/n] ", n), true)
+	return ask(ctx, out, stdin, opts, fmt.Sprintf("\nRun %s? [Y/n] ", humanize.Plural(n, "review", "reviews")), true)
 }
 
 // splitIn resolves each --split name to the reviews it names here, the
