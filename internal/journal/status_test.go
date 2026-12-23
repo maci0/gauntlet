@@ -56,14 +56,11 @@ func TestInspectCountsJournalsCutMidLine(t *testing.T) {
 	// An exact count, not a non-zero one: a replay that dropped the complete
 	// line, or that emitted the torn one as a phantom, has restored nothing
 	// worth having.
-	var events []string
-	if err := Events("20260825T090000Z-0001", func(m map[string]any) {
-		ev, _ := m["ev"].(string)
-		events = append(events, ev)
-	}); err != nil {
+	events, err := collect("20260825T090000Z-0001")
+	if err != nil {
 		t.Fatalf("replaying a cut journal: %v", err)
 	}
-	if len(events) != 1 || events[0] != "loop_start" {
+	if len(events) != 1 || events[0]["ev"] != "loop_start" {
 		t.Fatalf("a cut journal replays %v, want just the loop_start that landed", events)
 	}
 }

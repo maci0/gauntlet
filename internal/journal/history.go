@@ -10,9 +10,9 @@ package journal
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,25 +22,29 @@ import (
 	"github.com/maci0/gauntlet/internal/safefile"
 )
 
-// Events replays one run's journal, handing each decodable event to visit in
-// file order. Used by `gauntlet show <run-id>`. Visiting streams rather than
-// collects: a long run's journal is bounded by disk, not by RAM, and every
-// consumer prints one line at a time anyway. Lines that do not parse are
-// skipped, matching the index reader's tolerance for a killed process.
-func Events(runID string, visit func(map[string]any)) error {
-	var r bytes.Reader
+// eventFormat is how Events spells an event: as json.Marshal writes a map, with
+// the members in name order and every number as the journal has it.
+var eventFormat = []jsontext.Options{
+	jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true),
+	jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true),
+	jsontext.ReorderRawObjects(true),
+}
+
+// Events replays one run's journal, handing each event to visit in file order,
+// as one JSON object in eventFormat. Used by `gauntlet show <run-id>`. Visiting
+// streams rather than collects: a long run's journal is bounded by disk, not by
+// RAM, and every consumer prints one line at a time anyway. Lines that do not
+// parse are skipped, matching the index reader's tolerance for a killed
+// process. visit must finish with the event before returning: the next one
+// reuses the buffer.
+func Events(runID string, visit func(jsontext.Value)) error {
+	var event jsontext.Value
 	return events(runID, nil, func(line []byte) {
-		r.Reset(line)
-		dec := json.NewDecoder(&r)
-		dec.UseNumber()
-		var m map[string]any
-		if err := dec.Decode(&m); err != nil {
-			return
+		var err error
+		event, err = jsontext.AppendFormat(event[:0], line, eventFormat...)
+		if err == nil && event.Kind() == '{' {
+			visit(event)
 		}
-		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-			return
-		}
-		visit(m)
 	})
 }
 

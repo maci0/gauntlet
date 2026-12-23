@@ -6,6 +6,7 @@ package journal
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -110,7 +111,15 @@ func TestRunIDOrderKeepsUnparsableTailsAsText(t *testing.T) {
 // collect replays runID's journal through Events and returns what it visited,
 // for tests that assert on whole streams.
 func collect(runID string) (out []map[string]any, err error) {
-	err = Events(runID, func(m map[string]any) { out = append(out, m) })
+	err = Events(runID, func(event jsontext.Value) {
+		dec := json.NewDecoder(bytes.NewReader(event))
+		dec.UseNumber()
+		var m map[string]any
+		if err := dec.Decode(&m); err != nil {
+			panic(err) // Events passes on only what decodes
+		}
+		out = append(out, m)
+	})
 	return out, err
 }
 
@@ -1208,7 +1217,7 @@ func TestEventsRejectsTraversalIDs(t *testing.T) {
 	if err := j.Close(Summary{Start: now, End: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Events(id, func(map[string]any) {}); err != nil {
+	if err := Events(id, func(jsontext.Value) {}); err != nil {
 		t.Errorf("generated id rejected: %v", err)
 	}
 }
@@ -3433,9 +3442,13 @@ func TestResumedJournalTerminatesAPartialTail(t *testing.T) {
 	process(base.Add(time.Hour))
 	process(base.Add(2 * time.Hour))
 
-	var kinds []string
-	if err := Events(id, func(e map[string]any) { kinds = append(kinds, e["ev"].(string)) }); err != nil {
+	events, err := collect(id)
+	if err != nil {
 		t.Fatal(err)
+	}
+	var kinds []string
+	for _, e := range events {
+		kinds = append(kinds, e["ev"].(string))
 	}
 	want := []string{"run_start", "review_end", "run_start", "review_end", "run_start", "review_end"}
 	if !slices.Equal(kinds, want) {

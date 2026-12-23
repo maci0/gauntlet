@@ -605,8 +605,8 @@ func TestReadsRefuseAPlantedSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var got []map[string]any
-	if err := Events(id, func(ev map[string]any) { got = append(got, ev) }); err == nil {
+	got, err := collect(id)
+	if err == nil {
 		t.Fatal("Events followed a symlink out of the state root")
 	}
 	if len(got) != 0 {

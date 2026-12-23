@@ -5,7 +5,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -672,71 +674,111 @@ func showTime(s string) string {
 	return humanize.Clock(t)
 }
 
-// showRedactKeys are the event fields cmdShow redacts per replayed event.
-// dir carries the reviewed tree's absolute path (and possibly an address- or
-// URL-shaped directory name), so it takes the same pass as the free-text keys.
-var showRedactKeys = [...]string{"dir", "text", "agent", "url", "branch", "base", "review"}
+// showRedact is how cmdShow redacts the strings in a member of a replayed event,
+// by the member's quoted name. dir carries the reviewed tree's absolute path
+// (and possibly an address- or URL-shaped directory name), so it takes the same
+// pass as the free text. A journal written before the write-side pass covered
+// the agents and the control changes, or by hand, carries those unredacted too.
+var showRedact = map[string]func(string) string{
+	`"dir"`:     redactJournalEntry,
+	`"text"`:    redactJournalEntry,
+	`"agent"`:   redactJournalEntry,
+	`"agents"`:  redactJournalEntry,
+	`"url"`:     redactJournalEntry,
+	`"branch"`:  redactJournalEntry,
+	`"base"`:    redactJournalEntry,
+	`"review"`:  redactJournalEntry,
+	`"control"`: redactControlText,
+}
+
+// redactJSON applies redact to every string value in v.
+func redactJSON(v jsontext.Value, redact func(string) string) jsontext.Value {
+	if v.Kind() == '"' {
+		s := jsonString(v)
+		if clean := redact(s); clean != s {
+			v, _ = json.Marshal(clean) // a string always marshals
+		}
+		return v
+	}
+	var out bytes.Buffer
+	enc := jsontext.NewEncoder(&out, jsontext.AllowDuplicateNames(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+	dec := jsontext.NewDecoder(bytes.NewReader(v), jsontext.AllowDuplicateNames(true))
+	for tok, err := dec.ReadToken(); err == nil; tok, err = dec.ReadToken() {
+		in, at := dec.StackIndex(dec.StackDepth())
+		if isName := in == '{' && at%2 == 1; tok.Kind() == '"' && !isName {
+			tok = jsontext.String(redact(tok.String()))
+		}
+		_ = enc.WriteToken(tok) // a copy of valid JSON is valid
+	}
+	return bytes.TrimSpace(out.Bytes())
+}
+
+// jsonString decodes v, "" when it is not a string.
+func jsonString(v jsontext.Value) string {
+	if v.Kind() != '"' {
+		return ""
+	}
+	if bytes.IndexByte(v, '\\') < 0 {
+		return string(v[1 : len(v)-1])
+	}
+	s, _ := jsontext.AppendUnquote(nil, v)
+	return string(s)
+}
 
 // cmdShow replays one run's journal. Text mode is a timestamp, the event
 // kind, and the remaining fields. JSON mode is one object per event,
-// including ts and ev. The encoder keeps HTML escaping on: a journaled
-// directory name reaches a terminal through this line, and the encoder is
-// what quotes it.
+// including ts and ev. Both keep HTML escaping on: a journaled directory name
+// reaches a terminal through this line, and the encoder is what quotes it.
 func cmdShow(out io.Writer, runID string, asJSON bool) int {
 	// One event in memory at a time: a long run's journal can be far larger
 	// than the screen it is being replayed onto.
 	bw := bufio.NewWriter(out)
 	var werr error
 	events := 0
-	err := journal.Events(runID, func(ev map[string]any) {
+	var src bytes.Reader
+	var dec jsontext.Decoder
+	var line []byte
+	err := journal.Events(runID, func(event jsontext.Value) {
 		if werr != nil {
 			return
 		}
 		events++
-		for _, k := range showRedactKeys {
-			if s, ok := ev[k].(string); ok {
-				ev[k] = redactJournalEntry(s)
-			}
-		}
-		if change, ok := ev["control"].(map[string]any); ok {
-			for _, key := range [...]string{"target", "value"} {
-				if value, ok := change[key].(string); ok {
-					change[key] = redactControlText(value)
-				}
-			}
-		}
-		// A journal written before the write-side pass covered the run
-		// list, or by hand, carries it unredacted: redact it here too,
-		// or a replay pastes the home path or address back in.
-		if agents, ok := ev["agents"].([]any); ok {
-			for i, a := range agents {
-				if s, ok := a.(string); ok {
-					agents[i] = redactJournalEntry(s)
-				}
-			}
-		}
+		src.Reset(event)
+		dec.Reset(&src, jsontext.AllowDuplicateNames(true))
+		_, _ = dec.ReadToken()
+		line = append(line[:0], '{')
 		var ts, kind string
-		if !asJSON {
-			if s, ok := ev["ts"].(string); ok {
-				ts = showTime(s)
+		for dec.PeekKind() == '"' {
+			start := len(line)
+			if start > len("{") {
+				line = append(line, ',')
 			}
-			kind, _ = ev["ev"].(string)
-			kind = normalize.Sanitize(kind)
-			delete(ev, "ts")
-			delete(ev, "ev")
+			name, _ := dec.ReadValue()
+			line = append(append(line, name...), ':')
+			switch {
+			case !asJSON && string(name) == `"ts"`:
+				value, _ := dec.ReadValue()
+				ts, line = showTime(jsonString(value)), line[:start]
+			case !asJSON && string(name) == `"ev"`:
+				value, _ := dec.ReadValue()
+				kind, line = normalize.Sanitize(jsonString(value)), line[:start]
+			default:
+				redact := showRedact[string(name)]
+				value, _ := dec.ReadValue()
+				if redact != nil {
+					value = redactJSON(value, redact)
+				}
+				line = append(line, value...)
+			}
 		}
-		rest, merr := json.Marshal(ev)
-		if merr != nil {
-			werr = merr
-			return
-		}
+		line = append(line, '}')
 		// The journal records events verbatim, and event text can carry
 		// fragments of a hostile repository (git error output, merge-conflict
-		// file names). json.Marshal escapes control bytes but lets bidi
-		// overrides and other formatting characters through, and this line
-		// goes straight to a terminal: strip them here, where every other
-		// display surface already does.
-		safe := normalize.Sanitize(string(rest))
+		// file names). JSON escapes control bytes but lets bidi overrides and
+		// other formatting characters through, and this line goes straight to a
+		// terminal: strip them here, where every other display surface already
+		// does.
+		safe := normalize.Sanitize(string(line))
 		if asJSON {
 			_, werr = fmt.Fprintln(bw, safe)
 		} else {
