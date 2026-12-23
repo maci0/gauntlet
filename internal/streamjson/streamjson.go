@@ -286,6 +286,8 @@ func (s *jsonScanner) nextAfterSpace(pos int) (byte, int) {
 
 // value reads the value that starts with the byte c at pos and collects what
 // the recognized keys inside it contribute. Past maxDepth it is only checked.
+// inThinking is false on every call; without the parameter most lines measured
+// 2 to 5% slower.
 func (s *jsonScanner) value(c byte, pos, depth int, inThinking bool) int {
 	switch {
 	case c != '{' && c != '[':

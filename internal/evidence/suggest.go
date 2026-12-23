@@ -1934,8 +1934,9 @@ func (t *markTable) scan(s *signals, head []byte, skip kindSet) {
 }
 
 // openPeek opens rel under root for a bounded head read. The root is the
-// reviewed tree: a path that escapes it, a last-component symlink, or a
-// planted FIFO or device is skipped rather than followed or waited on.
+// reviewed tree: a path or symlink that escapes it is refused, and a planted
+// FIFO or device is skipped rather than waited on. A symlink that stays inside
+// is followed.
 func openPeek(root *os.Root, rel string) (*os.File, error) {
 	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {

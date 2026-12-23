@@ -31,7 +31,7 @@ const (
 	EvStepStart   Kind = "step_start" // an agent began a step that is no review
 	EvStepEnd     Kind = "step_end"
 	EvUsage       Kind = "usage"  // an agent reported more tokens mid-run
-	EvLog         Kind = "log"    // runner narration
+	EvLog         Kind = "log"    // runner narration; a Status says how the named attempt ended
 	EvOutput      Kind = "output" // one normalized line from an agent
 	EvReload      Kind = "reload" // a new binary is on disk
 )

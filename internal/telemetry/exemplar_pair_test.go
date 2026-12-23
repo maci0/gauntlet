@@ -74,6 +74,11 @@ func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
 	say := func(sec, lane int, text string) runner.Event {
 		return runner.Event{Kind: runner.EvLog, Dir: "/r", Review: review, Lane: lane, Text: text, Time: t0.Add(time.Duration(sec) * time.Second)}
 	}
+	fail := func(sec, lane, attempt int, agent, spanID string) runner.Event {
+		ev := at(runner.EvLog, sec, lane, attempt, agent, spanID)
+		ev.Status, ev.Text = runner.StatusFail, "FAILED: sec-review, exit 1"
+		return ev
+	}
 	end := func(sec, lane, attempt int, agent, spanID string) runner.Event {
 		ev := at(runner.EvReviewEnd, sec, lane, attempt, agent, spanID)
 		ev.Status = runner.StatusOK
@@ -90,26 +95,31 @@ func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
 		{"on another agent", []runner.Event{
 			say(0, 0, "Running sec-review with claude (timeout 1h)"),
 			at(runner.EvReviewStart, 0, 0, 1, "claude", first), usage,
-			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			fail(4, 0, 1, "claude", first),
 			say(4, 0, "Retrying sec-review with another agent after claude failed"),
 			say(9, 0, "Running sec-review with codex (timeout 1h)"),
 			at(runner.EvReviewStart, 9, 0, 2, "codex", second),
 			end(12, 0, 2, "codex", second),
 		}, 1, map[string]string{first: "4 fail 40", second: "12 ok "}},
+		{"narrated while it runs", []runner.Event{
+			at(runner.EvReviewStart, 0, 0, 1, "claude", first),
+			say(1, 0, "Warning: no readable session transcript for claude, so its token counts and budgets rest on what it prints"),
+			end(9, 0, 1, "claude", first),
+		}, 1, map[string]string{first: "9 ok "}},
 		{"waiting for its next attempt", []runner.Event{
 			at(runner.EvReviewStart, 0, 0, 1, "claude", first),
-			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			fail(4, 0, 1, "claude", first),
 			end(9, 0, 1, "claude", first),
 		}, 0, map[string]string{first: "9 ok "}},
 		{"next attempt never launched", []runner.Event{
 			at(runner.EvReviewStart, 0, 0, 1, "claude", first),
-			say(4, 0, "FAILED: sec-review (claude) after 4s, exit 1"),
+			fail(4, 0, 1, "claude", first),
 			end(9, 0, 2, "claude", second),
 		}, 0, map[string]string{first: "4 fail ", second: "9 ok "}},
 		{"beside a copy on another worker", []runner.Event{
 			at(runner.EvReviewStart, 0, 1, 1, "claude", first),
 			at(runner.EvReviewStart, 1, 2, 1, "claude", "cccccccccccccccc"),
-			say(4, 1, "FAILED: sec-review (claude) after 4s, exit 1"),
+			fail(4, 1, 1, "claude", first),
 			at(runner.EvReviewStart, 5, 1, 2, "claude", second),
 			end(6, 2, 1, "claude", "cccccccccccccccc"),
 			end(7, 1, 2, "claude", second),
@@ -157,6 +167,42 @@ func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
 				t.Error("a retried attempt failed the run")
 			}
 		})
+	}
+}
+
+// Without traces no span tells two copies of one review apart that the same
+// agent runs on two workers at once.
+func TestCopiesOnTwoWorkersAreBothInFlight(t *testing.T) {
+	tel := &Telemetry{open: map[openKey]*openReview{}, tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{}}
+	t0 := time.Unix(1_700_000_000, 0)
+	at := func(kind runner.Kind, sec, lane, tokens int) runner.Event {
+		ev := runner.Event{Kind: kind, Dir: "/r", Review: "sec-review", Agent: "claude", Loop: 1, Lane: lane, Attempt: 1,
+			Tokens: tokens, Time: t0.Add(time.Duration(sec) * time.Second)}
+		if kind == runner.EvReviewEnd {
+			ev.Status = runner.StatusOK
+		}
+		return ev
+	}
+	for _, step := range []struct {
+		ev      runner.Event
+		running int64
+		tokens  int64
+	}{
+		{at(runner.EvReviewStart, 0, 1, 0), 1, 0},
+		{at(runner.EvReviewStart, 1, 2, 0), 2, 0},
+		{at(runner.EvUsage, 2, 1, 100), 2, 100},
+		{at(runner.EvUsage, 3, 2, 40), 2, 140},
+		{at(runner.EvReviewEnd, 4, 1, 100), 1, 140},
+		{at(runner.EvReviewEnd, 5, 2, 50), 0, 150},
+	} {
+		ch := make(chan runner.Event, 1)
+		ch <- step.ev
+		close(ch)
+		tel.Consume(ch)
+		if got := tel.tokens[point{"claude", "sec-review", "output"}]; tel.inFlight != step.running || got != step.tokens {
+			t.Errorf("after %s on worker %d: %d in flight and %d tokens, want %d and %d",
+				step.ev.Kind, step.ev.Lane, tel.inFlight, got, step.running, step.tokens)
+		}
 	}
 }
 

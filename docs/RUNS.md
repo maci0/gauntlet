@@ -535,8 +535,9 @@ number, so the end names the launch it closes and shares its `review` and
 publishes an end with no matching start. A retry to a different agent carries
 on counting instead of restarting at 1. An attempt that failed and was retried therefore has a start
 with no end, and an end whose `attempt` is above 1 says how many tries came
-before it; only the end counts the review, since the earlier attempts have no
-outcome of their own. An end with no `prompt_sha256` is a review that never
+before it; only the end counts the review. The `log` line that reports a failed
+attempt carries its `agent`, `attempt`, `exit_code`, and a `status` of `fail`,
+retried or not; no other `log` line has a `status`. An end with no `prompt_sha256` is a review that never
 launched: its `status` is `fail`, or `interrupted` when the run was stopped
 before it started. Agent output and live
 token ticks are not journaled; the journal records outcomes and narration.

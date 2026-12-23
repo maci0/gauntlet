@@ -517,7 +517,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		var excludeCurrent bool
 		switch {
 		case pr.Err != nil:
-			r.logReview(loopNo, laneIdx, review, "FAILED to launch %s for %s: %v", label, review, pr.Err)
+			r.logFailed(res, loopNo, laneIdx, number, "FAILED to launch %s for %s: %v", label, review, pr.Err)
 			detail = pr.Err.Error()
 			if errors.Is(pr.Err, errArchivedKimi) {
 				note, excludeCurrent = detail, true
@@ -529,7 +529,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 			// finished review. This sits below the cancel and timeout arms
 			// because those close the pipes on purpose, which a reader sees as
 			// the same broken pipe.
-			r.logReview(loopNo, laneIdx, review, "LOST OUTPUT: %s (%s) after %s: %v", review, label,
+			r.logFailed(res, loopNo, laneIdx, number, "LOST OUTPUT: %s (%s) after %s: %v", review, label,
 				humanize.Duration(res.Elapsed), pr.StreamErr)
 			detail = withNote("output stream ended early", pr.StreamErr.Error())
 			if errors.Is(pr.StreamErr, errACPPromptFailed) || errors.Is(pr.StreamErr, errACPAuthenticationRequired) {
@@ -537,7 +537,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 			}
 			excludeCurrent = errors.Is(pr.StreamErr, errACPAuthenticationRequired)
 		default:
-			r.logReview(loopNo, laneIdx, review, "FAILED: %s (%s) after %s, exit %d", review, label,
+			r.logFailed(res, loopNo, laneIdx, number, "FAILED: %s (%s) after %s, exit %d", review, label,
 				humanize.Duration(res.Elapsed), pr.ExitCode)
 			detail = withNote(fmt.Sprintf("%s exited %d", label, pr.ExitCode), pr.Note)
 		}

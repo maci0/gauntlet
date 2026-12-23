@@ -139,7 +139,7 @@ type Telemetry struct {
 
 type reviewKey struct {
 	dir, review, agent string
-	loop               int
+	loop, lane         int
 }
 
 type openKey struct {
@@ -152,14 +152,13 @@ type openReview struct {
 	start            time.Time
 	spanID           string
 	agent, review    string // as exported, see newOpenReview
-	lane             int
 	tokens, thinking int
-	// ended and outcome are the runner's first word on the review after the
-	// attempt started, which is how the attempt ended: it says nothing about a
-	// review while the agent runs.
-	ended   time.Time
-	outcome string
+	// failed is the runner's report that the attempt failed, and zero while it
+	// runs. A review_end follows it unless the review is retried.
+	failed runner.Event
 }
+
+func (o *openReview) running() bool { return o.failed.Status == "" }
 
 // point names one metric series: agent, review, and the token type or status,
 // empty for a duration.
@@ -632,12 +631,12 @@ func (t *Telemetry) ChildTrace() (string, []string) {
 // tick carries neither.
 func (t *Telemetry) Consume(events <-chan runner.Event) {
 	for ev := range events {
-		base := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}
+		base := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop, ev.Lane}
 		switch ev.Kind {
 		case runner.EvReviewStart:
 			// A second start for an open key is a replayed attempt. The first
 			// entry stays: the end pairs with its start and token baseline.
-			t.endRetried(ev)
+			t.endRetried(base, ev.Attempt)
 			k := openKey{base, ev.SpanID, ev.Attempt}
 			if _, dup := t.open[k]; !dup {
 				t.open[k] = newOpenReview(ev.SpanID, ev)
@@ -647,13 +646,14 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 				t.addTokens(o, ev)
 			}
 		case runner.EvLog:
-			for k, o := range t.open {
-				if k.base.dir == ev.Dir && k.base.review == ev.Review && o.lane == ev.Lane && o.ended.IsZero() {
-					o.ended, o.outcome = ev.Time, ev.Text
-				}
+			if ev.Status == "" {
+				continue // narration
+			}
+			if _, o, ok := t.findOpen(base, ev); ok {
+				o.failed = ev
 			}
 		case runner.EvReviewEnd:
-			t.endRetried(ev)
+			t.endRetried(base, ev.Attempt)
 			k, o, found := t.findOpen(base, ev)
 			if found {
 				delete(t.open, k)
@@ -678,7 +678,7 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 		}
 		var running int64
 		for _, o := range t.open {
-			if o.ended.IsZero() {
+			if o.running() {
 				running++
 			}
 		}
@@ -692,21 +692,21 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 }
 
 func newOpenReview(spanID string, ev runner.Event) *openReview {
-	return &openReview{start: ev.Time, spanID: spanID, agent: agentLabel(ev.Agent), review: reviewName(ev.Review), lane: ev.Lane}
+	return &openReview{start: ev.Time, spanID: spanID, agent: agentLabel(ev.Agent), review: reviewName(ev.Review)}
 }
 
-// endRetried exports the failed attempts that ev, the start or the end of a
-// later attempt of the same review, shows were retried. They have no end event
-// of their own and do not count as reviews.
-func (t *Telemetry) endRetried(ev runner.Event) {
+// endRetried exports the failed attempts of the review base names that came
+// before attempt, whose start or end shows they were retried. They have no end
+// event of their own and do not count as reviews.
+func (t *Telemetry) endRetried(base reviewKey, attempt int) {
 	for k, o := range t.open {
-		if o.ended.IsZero() || o.lane != ev.Lane || k.attempt >= ev.Attempt ||
-			k.base.dir != ev.Dir || k.base.review != ev.Review || k.base.loop != ev.Loop {
+		base.agent = k.base.agent // another agent may have taken over
+		if o.running() || k.base != base || k.attempt >= attempt {
 			continue
 		}
 		delete(t.open, k)
-		s := t.attemptSpan(o, runner.Event{Attempt: k.attempt, Loop: k.base.loop, Status: runner.StatusFail,
-			Tokens: o.tokens, Thinking: o.thinking, Text: o.outcome, Time: o.ended})
+		o.failed.Tokens, o.failed.Thinking = o.tokens, o.thinking
+		s := t.attemptSpan(o, o.failed)
 		t.mu.Lock()
 		t.queue(s)
 		t.mu.Unlock()
