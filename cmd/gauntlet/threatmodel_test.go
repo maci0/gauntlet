@@ -92,7 +92,7 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 193},
 		{"release.yml", "actions/attest-build-provenance@", 288},
 		{"release.yml", "Every file named in checksums.txt is attested", 279},
-		{"release.yml", "dist/sbom.json", 336},
+		{"release.yml", "dist/sbom.json", 353},
 		{"ci.yml", "UV_INDEX_URL", 239},
 		{"release.yml", "set +e", 82},
 		{"release.yml", "set +e", 307},
@@ -109,8 +109,8 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		{"ci.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 88},
 		{"ci.yml", "HOMEBREW_NO_AUTO_UPDATE=1 brew install", 118},
 		{"release.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 218},
-		{"release.yml", "already published", 331},
-		{"release.yml", "Draft first, assets second, publish last", 342},
+		{"release.yml", "already published", 335},
+		{"release.yml", "Draft first, assets second, publish last", 341},
 	}
 	dir := filepath.Join(root, ".github", "workflows")
 	covered := map[string]bool{}
