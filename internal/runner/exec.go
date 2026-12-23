@@ -4,7 +4,6 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -488,6 +487,8 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		if o.Sink == nil {
 			return
 		}
+		// l can be a slice of a whole read, and a screen keeps what it is given.
+		l.Text = strings.Clone(l.Text)
 		sinkMu.Lock()
 		defer sinkMu.Unlock()
 		o.Sink(l)
@@ -755,8 +756,12 @@ func trimTrailingCR(b []byte) []byte {
 	return bytes.TrimSuffix(b, []byte{'\r'})
 }
 
+// lineBufKeep is the line buffer a splitter keeps for its next long line. A
+// JSON event that carries a file is commonly a few hundred kilobytes.
+const lineBufKeep = 512 << 10
+
 func resetLineBuf(buf []byte) []byte {
-	if cap(buf) > 64<<10 {
+	if cap(buf) > lineBufKeep {
 		return nil
 	}
 	return buf[:0]
@@ -784,11 +789,9 @@ func (c *readClock) Now() time.Time {
 	return c.at
 }
 
-// scanLines splits r into lines and hands each to handle. It is bufio.Scanner
-// with ScanLines plus one difference: a line past maxLineBytes is emitted in
-// bounded chunks instead of ending the read (see maxLineBytes). A trailing
-// carriage return is dropped like ScanLines would; a final line without a
-// newline still arrives.
+// scanLines splits r into lines and hands each to handle, as lineSplitter
+// defines them. The lines of one read share its memory, so a caller that keeps
+// one longer than the call copies it.
 //
 // The returned error is nil at a clean end of stream and non-nil when the
 // stream broke part way through, so the caller can tell a transcript that
@@ -796,45 +799,13 @@ func (c *readClock) Now() time.Time {
 // lines already handled stand either way; what the error adds is the fact
 // that the tail is incomplete.
 func scanLines(r io.Reader, handle func(line string)) error {
-	limit := getMaxLineBytes()
-	br := bufio.NewReaderSize(r, 64<<10)
-	var buf []byte
-	emit := func(b []byte) { handle(string(trimTrailingCR(b))) }
+	lines := newLineSplitter(handle)
+	buf := make([]byte, 64<<10)
 	for {
-		chunk, err := br.ReadSlice('\n')
-		if err == bufio.ErrBufferFull {
-			// The line continues past the read buffer: accumulate until it
-			// ends or reaches the cap, whichever comes first. A chunk ends at
-			// the last rune start so a multibyte character is never split
-			// across chunks; bytes that decode as nothing (binary garbage)
-			// split as-is rather than buffering forever.
-			buf = append(buf, chunk...)
-			if len(buf) >= limit {
-				cut := cutUTF8Boundary(buf)
-				emit(buf[:cut])
-				buf = append(buf[:0], buf[cut:]...)
-			}
-			continue
-		}
-		if len(chunk) > 0 {
-			if chunk[len(chunk)-1] == '\n' {
-				if len(buf) == 0 {
-					emit(chunk[:len(chunk)-1])
-				} else {
-					buf = append(buf, chunk[:len(chunk)-1]...)
-					emit(buf)
-				}
-				buf = resetLineBuf(buf)
-			} else {
-				buf = append(buf, chunk...)
-			}
-		}
+		n, err := r.Read(buf)
+		lines.Write(buf[:n])
 		if err != nil {
-			// EOF or a failed read: whatever is left in the buffer is the
-			// stream's last, unterminated line.
-			if len(buf) > 0 {
-				emit(buf)
-			}
+			lines.Flush()
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
@@ -844,8 +815,9 @@ func scanLines(r io.Reader, handle func(line string)) error {
 }
 
 // lineSplitter splits streamed text chunks on '\n' and hands each line to
-// handle, applying the same maxLineBytes cap, UTF-8 rune-boundary chunking,
-// and trailing '\r' strip as scanLines without an io.Pipe or extra goroutine.
+// handle without its trailing '\r'. A line past maxLineBytes arrives in bounded
+// chunks, each ending at a rune start so no character is split across two; a
+// final line without a newline arrives on Flush.
 type lineSplitter struct {
 	limit  int
 	handle func(string)
@@ -886,6 +858,24 @@ func (ls *lineSplitter) WriteString(s string) {
 		s = ""
 		ls.drainOverLimit()
 	}
+}
+
+// Write is WriteString for a buffer the caller reuses. The lines after the
+// first newline share one copy; a piece of a longer line goes straight to buf.
+func (ls *lineSplitter) Write(p []byte) {
+	i := bytes.IndexByte(p, '\n')
+	if i >= 0 && len(ls.buf) > 0 {
+		ls.buf = append(ls.buf, p[:i]...)
+		ls.WriteString("\n")
+		p = p[i+1:]
+		i = bytes.IndexByte(p, '\n')
+	}
+	if i >= 0 {
+		ls.WriteString(string(p))
+		return
+	}
+	ls.buf = append(ls.buf, p...)
+	ls.drainOverLimit()
 }
 
 func (ls *lineSplitter) drainOverLimit() bool {

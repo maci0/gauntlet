@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -234,16 +235,9 @@ func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) ([]stri
 	if err != nil {
 		return nil, fmt.Errorf("cannot list the resolution's commit scope: %w", err)
 	}
-	seen := make(map[string]bool, len(scope)+len(paths))
-	out := make([]string, 0, len(scope)+len(paths))
-	// Two walks keep the deduped order (paths, then scope extras) without
-	// copying either list into a combined slice first.
-	for _, group := range [...][]string{paths, scope} {
-		for _, p := range group {
-			if seen[p] {
-				continue
-			}
-			seen[p] = true
+	out := slices.Clone(paths) // at most prompt.ConflictFileMax of them
+	for _, p := range scope {
+		if !slices.Contains(paths, p) {
 			out = append(out, p)
 		}
 	}

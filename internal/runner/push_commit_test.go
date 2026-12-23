@@ -74,11 +74,7 @@ func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
 
 	// Somebody else lands a commit on the remote while the run works, so the
 	// local commit is a non-fast-forward.
-	if err := os.WriteFile(filepath.Join(origin, "upstream.go"), []byte("package upstream\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, origin, "add", "-A")
-	runGit(t, origin, "commit", "-qm", "upstream moved")
+	divergeOrigin(t, origin)
 
 	if err := os.WriteFile(filepath.Join(cloneDir, "local.go"), []byte("package local\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -96,62 +92,69 @@ func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
 	}
 }
 
-// --yolo recovers the divergence the way the agent used to: rebase, strip the
-// replayed commit again, push. The rebase rewrites the commit the step just
-// made, so the strip runs again on what it left on top of the upstream, and
-// that is the load-bearing step in the whole path: the agent's attribution
-// lives in the commit the rebase replayed, and a recovery that pushed
-// without re-stripping publishes it to the remote where no sweep will take it
-// back. This is the regression guard for that, and it also pins that the
-// upstream commit survives the rebase rather than being dropped.
-func TestPushAfterCommitRecoversADivergentRemoteUnderYolo(t *testing.T) {
-	origin, cloneDir := pushFixture(t)
-	repo := gitx.Open(cloneDir)
-	ctx := context.Background()
-	if err := repo.Push(ctx); err != nil {
-		t.Fatalf("seeding the remote: %v", err)
-	}
-
+// divergeOrigin lands a commit on origin that the clone does not have.
+func divergeOrigin(t *testing.T, origin string) {
+	t.Helper()
 	if err := os.WriteFile(filepath.Join(origin, "upstream.go"), []byte("package upstream\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGit(t, origin, "add", "-A")
 	runGit(t, origin, "commit", "-qm", "upstream moved")
+}
 
-	// The commit the step made, carrying the attribution a CLI injects
-	// despite the prompt ban. This is what the recovery has to strip.
-	if err := os.WriteFile(filepath.Join(cloneDir, "local.go"), []byte("package local\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, cloneDir, "add", "-A")
-	runGit(t, cloneDir, "commit", "-q", "-m", "fix: the guard",
-		"-m", "Co-Authored-By: Cursor <cursoragent@cursor.com>")
-	localTip, err := repo.Tip(ctx, "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := pushAfterCommit(ctx, repo, true, nil); err != nil {
+// yoloCommitNow runs a commit step in dir that pushes and recovers.
+func yoloCommitNow(t *testing.T, dir, script string) {
+	t.Helper()
+	if err := CommitNow(t.Context(), CommitOpts{
+		Dir: dir, Agent: agent.Spec{Tool: "claude"},
+		Bin:  map[string]string{"claude": fakeAgent(t, t.TempDir(), "claude", script)},
+		Push: true, Yolo: true, Timeout: 30 * time.Second,
+	}); err != nil {
 		t.Fatalf("yolo recovery failed: %v", err)
 	}
+}
 
-	// The remote now holds the replayed commit, cleaned.
-	body := runGit(t, origin, "log", "-1", "--format=%B")
-	if strings.Contains(body, "Co-Authored-By") || strings.Contains(body, "cursoragent") {
-		t.Fatalf("the recovery pushed the attribution the rebase replayed:\n%s", body)
+// --yolo recovers the divergence the way the agent used to: rebase and push.
+// The attribution a CLI injects despite the prompt ban is off the commit before
+// its first push, so the replayed one publishes without it, on top of the
+// upstream commit.
+func TestCommitStepRecoversADivergentRemoteUnderYolo(t *testing.T) {
+	origin, dir := pushFixture(t)
+	divergeOrigin(t, origin)
+	upstream := runGit(t, origin, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(dir, "local.go"), []byte("package local\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(body, "fix: the guard") {
-		t.Fatalf("the recovery dropped the commit it was pushing:\n%s", body)
+	yoloCommitNow(t, dir, `
+git add -A
+git commit -q -m "fix: the guard" -m "Co-Authored-By: Cursor <cursoragent@cursor.com>"`)
+
+	if body := runGit(t, origin, "log", "-1", "--format=%B"); strings.TrimSpace(body) != "fix: the guard" {
+		t.Errorf("the recovery pushed %q, want the commit without its attribution", body)
 	}
-	// The rebase replayed onto the upstream commit rather than overwriting
-	// it: the remote tip is a new commit, and the upstream work is behind it.
-	remoteTip := strings.TrimSpace(runGit(t, origin, "rev-parse", "HEAD"))
-	if remoteTip == localTip {
-		t.Fatal("the remote still points at the pre-rebase commit")
+	if parent := runGit(t, origin, "rev-parse", "HEAD~1"); parent != upstream {
+		t.Errorf("the pushed commit sits on %s, want the upstream commit %s", parent, upstream)
 	}
-	if parent := strings.TrimSpace(runGit(t, origin, "rev-parse", "HEAD~1")); !strings.Contains(
-		runGit(t, origin, "log", "-1", "--format=%s", parent), "upstream moved") {
-		t.Fatalf("the rebased commit does not sit on the upstream one; its parent is %s", parent)
+}
+
+// A step whose agent committed nothing still pushes what the user committed
+// before it. That message is the user's, so the recovery replays it unchanged.
+func TestPushRecoveryKeepsTheMessageOfTheUsersOwnCommit(t *testing.T) {
+	origin, dir := pushFixture(t)
+	divergeOrigin(t, origin)
+	if err := os.WriteFile(filepath.Join(dir, "own.go"), []byte("package own\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const message = "feat: the user's own\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>"
+	runGit(t, dir, "add", "-A")
+	runGit(t, dir, "commit", "-qm", message)
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	yoloCommitNow(t, dir, "git checkout -q -- main.go")
+
+	if body := runGit(t, origin, "log", "-1", "--format=%B"); strings.TrimSpace(body) != message {
+		t.Errorf("the user's commit was published as %q, want %q", body, message)
 	}
 }
 
