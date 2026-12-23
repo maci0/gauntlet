@@ -296,13 +296,10 @@ func seatbeltProfile(roots []string) (string, error) {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n  (literal \"/dev/null\")\n  (literal \"/dev/tty\")\n  (literal \"/dev/dtracehelper\")\n")
 	for _, root := range roots {
-		for _, c := range root {
-			if c < 32 || c == 127 {
-				return "", fmt.Errorf("sandbox root %q contains a control character", root)
-			}
+		if strings.ContainsFunc(root, func(c rune) bool { return c < 32 || c == 127 }) {
+			return "", fmt.Errorf("sandbox root %q contains a control character", root)
 		}
-		escaped := sandboxEscaper.Replace(root)
-		fmt.Fprintf(&b, "  (subpath \"%s\")\n", escaped)
+		fmt.Fprintf(&b, "  (subpath \"%s\")\n", sandboxEscaper.Replace(root))
 	}
 	b.WriteString(")\n")
 	return b.String(), nil
