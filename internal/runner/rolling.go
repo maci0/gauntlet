@@ -112,8 +112,8 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 				policyBefore = r.policyLoopStart(ctx, targetLoop)
 				r.pendingMu.Lock()
 				ro.policyOpening = false
+				r.wakeLanesLocked()
 				if ctx.Err() != nil || r.soft.Load() || r.finish.Load() {
-					r.wakeLanesLocked()
 					r.pendingMu.Unlock()
 					break
 				}
@@ -121,8 +121,6 @@ func (r *Runner) nextFor(ctx context.Context, lane int) (laneItem, bool) {
 			loopNo, opened := r.openNextLocked(openLane)
 			if opened && track {
 				ro.open[loopNo].policyBefore = policyBefore
-			} else if track {
-				r.wakeLanesLocked()
 			}
 			wait := r.live.lanes && (len(ro.open)+len(ro.queue)+len(ro.running) > 0 ||
 				r.canOpenLocked(ro.next) && r.perLoopLocked() == 0)
