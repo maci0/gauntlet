@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -780,6 +781,34 @@ echo 'RESULT: changed=1'`)
 		if ev.Kind == EvPullRequest && ev.Review == "first-review" {
 			t.Fatal("resumed run published EvPullRequest for already-completed prefix layer")
 		}
+	}
+}
+
+// A resumed pass first looks up the layers its predecessor published. When that
+// fails, the reviews still to run stay queued for whoever resumes next.
+func TestStackedPRsFailedPrefixLookupKeepsTheQueue(t *testing.T) {
+	repo, remote := stackRepo(t)
+	fakeGH(t)
+	cfg := stackConfig(t, repo, []string{"first-review", "second-review"}, `echo 'RESULT: no-changes'`)
+	cfg.ResumeQueue = []string{"second-review"}
+	bus := NewBus()
+	drain(bus)
+	defer bus.Close()
+	r, err := New(t.Context(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(remote); err != nil {
+		t.Fatal(err)
+	}
+
+	r.Run(t.Context())
+
+	if got := r.Stats().Counts(); got.Fail != 1 || got.OK != 0 {
+		t.Fatalf("counts = %+v, want the failed lookup recorded", got)
+	}
+	if got := r.pendingQueue(); !slices.Equal(got, []string{"second-review"}) {
+		t.Fatalf("queue = %v, want the review that never ran", got)
 	}
 }
 

@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/ghx"
 	"github.com/maci0/gauntlet/internal/gitx"
-	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
 )
 
@@ -50,16 +50,7 @@ func (e *StackDirtyError) PathList() string {
 	if e == nil {
 		return ""
 	}
-	shown := make([]string, 0, pathListLimit)
-	for _, group := range [...][]string{e.Tracked, e.Untracked} {
-		for _, p := range group {
-			if len(shown) == pathListLimit {
-				break
-			}
-			shown = append(shown, normalize.Sanitize(p))
-		}
-	}
-	return humanize.ListOf(shown, pathListLimit, len(e.Tracked)+len(e.Untracked))
+	return safePathList(slices.Concat(e.Tracked, e.Untracked), pathListLimit)
 }
 
 // StackPrep is what stacked mode proves before any agent starts, the
@@ -136,18 +127,19 @@ func PrepareStack(ctx context.Context, cfg Config) (*StackPrep, error) {
 	headOwner := ""
 	// Stack branches are pushed to the remote's push URL, while ls-remote and
 	// fetch follow its fetch URL. When the two differ, recovery must read the
-	// branches from where the pushes actually landed.
-	readFromPushURL := false
-	pushURL, pushErr := repo.RemotePushURL(ctx, cfg.PushRemote)
-	if pushErr == nil && pushURL != remoteURL {
-		readFromPushURL = true
+	// branches from where the pushes actually landed, or the stack looks
+	// absent and is pushed a second time.
+	pushURL, err := repo.RemotePushURL(ctx, cfg.PushRemote)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the push URL of %s: %w", cfg.PushRemote, err)
 	}
+	readFromPushURL := pushURL != remoteURL
 	if repoName == "" {
 		repoName, host, err = ghx.ParseRemote(remoteURL)
 		if err != nil {
 			return nil, fmt.Errorf("cannot infer the GitHub repository from %s: %w", cfg.PushRemote, err)
 		}
-		if pushURL != remoteURL {
+		if readFromPushURL {
 			headRepo, _, err := ghx.ParseRemote(pushURL)
 			if err != nil {
 				return nil, fmt.Errorf("cannot infer the PR head repository from the push URL of %s: %w",
@@ -158,13 +150,6 @@ func PrepareStack(ctx context.Context, cfg Config) (*StackPrep, error) {
 				headOwner = ""
 			}
 		}
-	}
-	// An unreadable push URL is refused whatever named the repository. The
-	// stack pushes to it while recovery and the taken-name probe read the
-	// fetch URL, so continuing here has the stack look absent and get pushed
-	// a second time.
-	if pushErr != nil {
-		return nil, fmt.Errorf("cannot read the push URL of %s: %w", cfg.PushRemote, pushErr)
 	}
 	if host == "" {
 		host = "github.com"
@@ -223,38 +208,14 @@ const (
 	shortDisambiguatorLen = 6
 )
 
-// safeTagByte reports whether c survives safeTag untouched: ASCII letter,
-// digit, or hyphen.
-func safeTagByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-'
-}
-
+// safeTag keeps the ASCII letters, digits, and hyphens of tag.
 func safeTag(tag string) string {
-	// One pass with no builder: a run id is already tag-safe, so the common
-	// case returns it untouched instead of copying it byte by byte.
-	for i := 0; i < len(tag); i++ {
-		c := tag[i]
-		if safeTagByte(c) {
-			continue
+	return cmp.Or(strings.Map(func(c rune) rune {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' {
+			return c
 		}
-		var b strings.Builder
-		b.Grow(len(tag))
-		b.WriteString(tag[:i])
-		for ; i < len(tag); i++ {
-			c = tag[i]
-			if safeTagByte(c) {
-				b.WriteByte(c)
-			}
-		}
-		if b.Len() == 0 {
-			return "run"
-		}
-		return b.String()
-	}
-	if tag == "" {
-		return "run"
-	}
-	return tag
+		return -1
+	}, tag), "run")
 }
 
 // runLoopStack builds a linear chain in one worktree. A layer becomes the
@@ -262,7 +223,7 @@ func safeTag(tag string) string {
 // head/base lookup cannot see still leaves that commit in the chain, and
 // the pass keeps scheduling: one layer that cannot publish does not end it.
 func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
-	start := r.stackResumeIndex()
+	start := r.armStackSchedule()
 	parent, parentTip := r.StackHead()
 	// Layer numbers count what was actually published, not schedule position:
 	// a review that changed nothing leaves no branch, so the two diverge as
@@ -270,12 +231,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 	// chain sends its reader looking for branches that do not exist. They
 	// continue across --max-loops passes so a later round's first PR does not
 	// read as the first layer of a new stack.
-	published := max(
-		// A resumed count a handoff can carry past the ceiling (or below zero)
-		// must not wrap the next layer number negative: saturate like the
-		// attempt numbers in attempt.go, so the PR body names the ceiling
-		// rather than a wrapped layer.
-		r.StackPublished(), 0)
+	published := max(r.StackPublished(), 0) // a handoff's count is untrusted
 	// pushed is a layer this pass put on the remote. dropWorktree is set
 	// only when the pass finishes with every such layer's pull request
 	// confirmed. Anything else — nothing pushed, a commit that never left,
@@ -347,12 +303,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		}
 	}
 
-	r.pendingMu.Lock()
-	r.setPendingLocked(r.cfg.Reviews[start:], start)
-	r.restoreStackSkipsLocked()
-	r.pendingMu.Unlock()
 	var err error
-
 	for r.hasPending() {
 		if ctx.Err() != nil || r.soft.Load() {
 			return false
@@ -556,20 +507,22 @@ func (r *Runner) failStackLayer(ctx context.Context, res *Result, loop int, q qu
 	r.recordTaken(*res, q)
 }
 
-// stackResumeIndex maps the hot-reload queue back onto the stable configured
-// order. Stack mode never shuffles, so a legitimate queue is always a suffix.
-func (r *Runner) stackResumeIndex() int {
+// armStackSchedule queues this pass's reviews and returns the schedule index of
+// the first one. A hot-reload queue maps back onto the stable configured order:
+// stack mode never shuffles, so a legitimate one is always a suffix, and one
+// that is not belongs to a different schedule. The queue is armed before the
+// completed prefix is walked, so a walk that fails or is cancelled leaves the
+// reviews behind it to be handed on or recorded.
+func (r *Runner) armStackSchedule() int {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
-	if len(r.resume) == 0 {
-		return 0
-	}
-	// A queue that is not a suffix belongs to a different schedule.
 	start := 0
-	if i := len(r.cfg.Reviews) - len(r.resume); i >= 0 && slices.Equal(r.cfg.Reviews[i:], r.resume) {
+	if i := len(r.cfg.Reviews) - len(r.resume); len(r.resume) > 0 && i >= 0 && slices.Equal(r.cfg.Reviews[i:], r.resume) {
 		start = i
 	}
 	r.resume = nil
+	r.setPendingLocked(r.cfg.Reviews[start:], start)
+	r.restoreStackSkipsLocked()
 	return start
 }
 
