@@ -5,7 +5,10 @@ package gitx
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -277,4 +280,74 @@ func TestMergeLeavesTheUsersOwnMergeOpen(t *testing.T) {
 		t.Errorf("status is %q, was %q", got, before)
 	}
 	gitIn(t, r.Dir, "rev-parse", "--verify", "MERGE_HEAD")
+}
+
+// skipVerb has the git on PATH succeed at verb without doing it, as an option
+// nobody here knows of might.
+func skipVerb(t *testing.T, verb string) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nfor arg; do [ \"$arg\" != " + verb + " ] || exit 0; done\nexec '" + git + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A branch is deleted once it has landed, so a landing that git reports without
+// having done it must not count.
+func TestLandingsAreNotTakenOnTrust(t *testing.T) {
+	ctx := context.Background()
+	r := landingRepo(t)
+	gitIn(t, r.Dir, "branch", "into")
+	wt, err := r.AddWorktree(ctx, "a", "run-l1", gitOut(t, r.Dir, "rev-parse", "main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	landings := map[string]func() error{
+		"Merge":       func() error { return landed(r.Merge(ctx, "review", "land")) },
+		"MergeInto":   func() error { return landed(r.MergeInto(ctx, "into", "review", "land")) },
+		"MergePinned": func() error { return landed(r.MergePinned(ctx, "into", "review", "land")) },
+		"SquashIn":    func() error { _, err := wt.SquashIn(ctx, "review"); return err },
+		"FastForward": func() error { return r.FastForward(ctx, wt.Branch) },
+		"CommitAll": func() error {
+			put(t, "x\n", wt.Dir, "more.txt")
+			_, err := wt.CommitAll(ctx, "more")
+			return err
+		},
+	}
+	put(t, "x\n", wt.Dir, "ahead.txt")
+	if _, err := wt.CommitAll(ctx, "ahead"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		verb     string
+		landings []string
+	}{
+		{"merge", []string{"Merge", "MergeInto", "MergePinned", "SquashIn", "FastForward"}},
+		{"commit", []string{"Merge", "MergePinned", "CommitAll"}},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			skipVerb(t, tc.verb)
+			for _, name := range tc.landings {
+				if err := landings[name](); err == nil {
+					t.Errorf("%s succeeded", name)
+				}
+			}
+			if got := gitOut(t, r.Dir, "status", "--porcelain", "-uno"); got != "" {
+				t.Errorf("the main tree is left with %q", got)
+			}
+		})
+	}
+}
+
+func landed(mr MergeResult) error {
+	if mr.Merged {
+		return nil
+	}
+	return errors.New(mr.Detail)
 }

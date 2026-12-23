@@ -235,27 +235,61 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 		}
 		return mr
 	}
-	// A squash stages; it never commits. Nothing staged means the branch held
-	// nothing this tree does not already have.
-	clean, cErr := r.nothingStaged(ctx)
-	if cErr != nil {
-		// The squash already staged the review, and this is the one exit that
-		// does not put it back: every other failure below aborts for the same
-		// reason, and a tree left holding a foreign index is dirty to the next
-		// review and to the next run.
-		return withAbort(MergeResult{Detail: cErr.Error()}, r.abortMerge(ctx))
+	committed, err := r.commitIndex(ctx, message, nil)
+	if err == nil && !committed {
+		err = r.addsNothing(ctx, branch)
 	}
-	if clean {
-		return MergeResult{Merged: true}
-	}
-	out, err = r.run(ctx, gitNormal,
-		"commit", "--no-verify", "--quiet", "-m", message)
 	if err != nil {
-		// The squash applied cleanly, so whatever failed is bookkeeping and
-		// not a conflict for anyone to resolve.
-		return withAbort(MergeResult{Detail: mergeNarration(out, err)}, r.abortMerge(ctx))
+		// The squash applied cleanly, so this is not a conflict for anyone to
+		// resolve.
+		return withAbort(MergeResult{Detail: err.Error()}, r.abortMerge(ctx))
 	}
 	return MergeResult{Merged: true}
+}
+
+// commitIndex commits what is staged, and reports false when nothing is. The
+// caller gives up a branch or a checkout once its work is committed, so the
+// index has to bear out what the exit status says.
+func (r *Repo) commitIndex(ctx context.Context, message string, env []string, config ...string) (bool, error) {
+	clean, err := r.nothingStaged(ctx)
+	if err != nil || clean {
+		return false, err
+	}
+	args := append(config, "commit", "--no-verify", "--quiet", "-m", message)
+	if out, err := r.runEnv(ctx, nil, env, gitNormal, args...); err != nil {
+		return false, withDetail(fmt.Errorf("git commit: %w", err), out)
+	}
+	if clean, err = r.nothingStaged(ctx); err == nil && !clean {
+		err = errors.New("git commit succeeded without a commit")
+	}
+	return err == nil, err
+}
+
+// addsNothing fails unless a merge of branch into HEAD would change nothing,
+// which is what a squash with nothing staged claims. Git before 2.38 cannot
+// tell, and is believed.
+func (r *Repo) addsNothing(ctx context.Context, branch string) error {
+	tree, err := r.Tip(ctx, "HEAD^{tree}")
+	if err != nil {
+		return err
+	}
+	out, err := r.run(ctx, gitSlow, "merge-tree", "--write-tree", "--no-messages", "HEAD", branch)
+	if merged, _, _ := strings.Cut(string(out), "\n"); err == nil && merged != tree || exitsWith(err, 1) {
+		return fmt.Errorf("git merge staged nothing of %s, which has changes to land", branch)
+	}
+	if exitsWith(err, 129) {
+		return nil
+	}
+	return err
+}
+
+// headHolds fails unless HEAD's history has commit, which is what the merge that
+// was to put it there claims.
+func (r *Repo) headHolds(ctx context.Context, commit string) error {
+	if _, err := r.run(ctx, gitQuick, "merge-base", "--is-ancestor", "--", commit, "HEAD"); err != nil {
+		return fmt.Errorf("git merge succeeded without %s: %w", commit, err)
+	}
+	return nil
 }
 
 // abortMerge takes back what a squash that conflicted or could not be committed
@@ -346,6 +380,9 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 	out, err := sub.run(ctx, gitSlow,
 		"merge", "--no-ff", "--no-verify", "-m", message, "--", branch)
 	if err == nil {
+		if err := sub.headHolds(ctx, branch); err != nil {
+			return MergeResult{Detail: err.Error()}
+		}
 		return MergeResult{Merged: true}
 	}
 	// Classify the same way Merge does, by what the index still holds, before
@@ -484,7 +521,7 @@ func (r *Repo) FastForward(ctx context.Context, tip string) error {
 	if out, err := r.run(ctx, gitSlow, "merge", "--ff-only", "--no-verify", "--", tip); err != nil {
 		return withDetail(fmt.Errorf("git merge --ff-only: %w", err), out)
 	}
-	return nil
+	return r.headHolds(ctx, tip)
 }
 
 func hasControlOrForbidden(s, forbidden string) bool {

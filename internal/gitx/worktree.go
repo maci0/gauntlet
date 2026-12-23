@@ -666,21 +666,8 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	if _, err := sub.run(ctx, gitNormal, "add", "-A"); err != nil {
 		return false, fmt.Errorf("git add: %w", err)
 	}
-	// diff --cached --quiet exits 1 when something is staged. Any other
-	// outcome means the answer was not read off healthy plumbing: committing
-	// then would decide on broken state rather than on what is staged.
-	clean, err := sub.nothingStaged(ctx)
-	if err != nil {
-		return false, err
-	}
-	if clean {
-		return false, nil
-	}
-	if _, err := sub.runEnv(ctx, nil, []string{"GIT_REFLOG_ACTION=" + commitAllReason}, gitNormal,
-		"-c", "core.logAllRefUpdates=true", "commit", "--no-verify", "--quiet", "-m", message); err != nil {
-		return false, fmt.Errorf("git commit: %w", err)
-	}
-	return true, nil
+	return sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
+		"-c", "core.logAllRefUpdates=true")
 }
 
 // commitAllReason is the reflog reason of a CommitAll commit, where git itself
@@ -698,12 +685,22 @@ func (r *Repo) CommittedHere(ctx context.Context, branch string) (bool, error) {
 
 // SquashIn stages another branch's work in this checkout without committing
 // it, and reports the paths git could not merge on its own. An empty list with
-// a nil error means the merge applied cleanly and is staged.
+// a nil error means the merge applied cleanly and is staged, or that the branch
+// is known to add nothing.
 //
 // It is how a conflict gets somewhere private to be resolved: the conflicted
 // state lives in a scratch checkout, never in the tree the user is working in.
 func (w *Worktree) SquashIn(ctx context.Context, branch string) ([]string, error) {
-	return w.mergeIn(ctx, branch, "--ff", "--squash")
+	paths, err := w.mergeIn(ctx, branch, "--ff", "--squash")
+	if err != nil || len(paths) > 0 {
+		return paths, err
+	}
+	sub := w.subRepo()
+	clean, err := sub.nothingStaged(ctx)
+	if err == nil && clean {
+		err = sub.addsNothing(ctx, branch)
+	}
+	return nil, err
 }
 
 // MergeIn starts a true merge of ref into this checkout without committing
