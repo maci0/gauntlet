@@ -1986,6 +1986,11 @@ func TestFastSuggestSeparatesReviewSubjects(t *testing.T) {
 		files, want, absent []string
 	}{
 		{"instructions", []string{"AGENTS.md"}, []string{"agentrules-review"}, []string{"prompt-review", "skills-review", "code-review", "perfectionism-review"}},
+		{"Gemini instructions", []string{"GEMINI.md"}, []string{"agentrules-review"}, []string{"prompt-review", "skills-review"}},
+		{"Cursor rules", []string{".cursor/rules/style.mdc"}, []string{"agentrules-review"}, []string{"prompt-review", "skills-review"}},
+		{"Windsurf rules", []string{".windsurf/rules/style.md"}, []string{"agentrules-review"}, []string{"prompt-review", "skills-review"}},
+		{"Devin rules", []string{".devin/rules/style.md"}, []string{"agentrules-review"}, []string{"prompt-review", "skills-review"}},
+		{"Copilot instructions", []string{".github/instructions/go.instructions.md"}, []string{"agentrules-review"}, []string{"prompt-review", "skills-review"}},
 		{"skill", []string{".claude/skills/example/SKILL.md"}, []string{"skills-review"}, []string{"agentrules-review", "prompt-review", "perfectionism-review"}},
 		{"image", []string{"Dockerfile"}, []string{"pkg-review", "infra-review"}, []string{"container-review"}},
 		{"CLI", []string{"main.py\x00import argparse\np = argparse.ArgumentParser()\n"}, []string{"cli-review", "perfectionism-review"}, []string{"ux-review", "fuzz-review", "numerics-review"}},

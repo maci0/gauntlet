@@ -101,11 +101,13 @@ func (c *reviewCap) spent() (tokens int, tripped bool) {
 // the tally takes the launch's final usage, so a launch with neither counts
 // nothing toward either.
 //
+// step names the launch for the dashboards, in its Text, Review, Loop and Lane.
+//
 // over says how a budget stopped the launch, "" when none did. The caller logs
 // it and reads its launch as failed: the work it did not land, and counting
 // it as landed would free a tree git still sees dirty or merge a resolution
 // nothing finished.
-func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, o procOpts) (pr procResult, over string) {
+func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, step Event, o procOpts) (pr procResult, over string) {
 	launchCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	cap := r.liveReviewCap(stop)
@@ -114,9 +116,14 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, o procOpt
 		cap.reading(u.Reported())
 		poolCap.reading(u.Reported())
 	}
+	step.Dir, step.Agent = r.cfg.Dir, lease.spec.Label()
+	step.Kind = EvStepStart
+	r.bus.Publish(step)
 	started := r.now()
 	pr = r.runBilledProc(launchCtx, lease.spec, o)
 	lease.elapsed = max(r.now().Sub(started), 0)
+	step.Kind = EvStepEnd
+	r.bus.Publish(step)
 	spentTokens, overBudget := cap.spent()
 	poolSpent, overPoolBudget := poolCap.spent()
 	tokens := max(pr.Usage.Reported(), spentTokens, poolSpent, 0)

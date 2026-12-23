@@ -336,7 +336,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 
 	r.log("Running %s step with %s", action, spec.Label())
 	r.st.addCommitRun()
-	pr, over := r.boundedLaunch(ctx, &lease, withACP(ctx,
+	pr, over := r.boundedLaunch(ctx, &lease, Event{Text: "commit"}, withACP(ctx,
 		r.baseProcOpts(spec.Tool, argv, r.cfg.Dir, timeout, r.outputSink("commit", spec.Label(), 0, noLane)),
 		spec, commitPrompt, false, ""))
 	r.repo.Invalidate() // what this agent edited is no review's work

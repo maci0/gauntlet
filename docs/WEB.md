@@ -302,16 +302,21 @@ A `web_state` frame replaces whatever a client has counted: `run_id` (empty
 while the run starts), `argv`, `exit_code` (`null` until the run ends),
 `error` (why it failed when its reviews do not say, else empty), `elapsed_ms`, `total` (reviews per loop), `loop`, `agents`, `done`
 (`{agent, review, status, runs, tokens}` for each combination, latest last)
-and `running` (`{agent, lane, review, attempt, tokens, elapsed_ms}`, oldest
-first; `tokens` is 0 until the agent reports). A `review_end` that is
+`running` (`{agent, lane, review, attempt, tokens, elapsed_ms}`, oldest
+first; `tokens` is 0 until the agent reports) and `steps` (`{agent, lane,
+step, review, elapsed_ms}`: an agent that commits, `step` `commit`, or resolves
+the conflict of `review`, `step` `conflict`). A live step comes as `step_start`
+and `step_end`, with the step in `text`. A `review_end` that is
 `interrupted` with no `prompt_sha256` ends a review that never started; `done`
 leaves those out. A `merge` or `pull_request` that names an `agent` with a
 `status` other than `ok` overturns that agent's `ok` for the review: its work did
 not land. `done` counts it under the new status.
 
 Live events reuse the bus with a bounded buffer per client, and go out at
-most every 100 ms. `output`/`usage` events drop for a slow client (the bus's
-existing `Droppable` rule) rather than stalling the scheduler. A client too
+most every 100 ms. `output`, `usage`, `step_start`, and `step_end` events drop
+for a slow client (the bus's existing `Droppable` rule) rather than stalling
+the scheduler: a `review_start`, `commit`, or `merge` on the same `lane` also
+ends a step. A client too
 slow for the rest is disconnected, and gets `web_state` when it comes back.
 `run()` taps one
 subscription into the server at bus creation and registers the run id,

@@ -305,7 +305,8 @@ func (r *Runner) runConflictAgent(ctx context.Context, review string, paths []st
 	}
 	note("Resolving the %s conflict in %s with %s", review,
 		safePathList(paths, pathListLimit), spec.Label())
-	pr, over := r.boundedLaunch(ctx, &lease, withACP(ctx,
+	step := Event{Text: "conflict", Review: review, Loop: loopNo, Lane: laneIdx + 1}
+	pr, over := r.boundedLaunch(ctx, &lease, step, withACP(ctx,
 		r.baseProcOpts(spec.Tool, argv, wt.Dir, timeout, r.outputSink(review, spec.Label(), loopNo, laneIdx)),
 		spec, conflictPrompt, false, ""))
 	if err := wt.Repair(); err != nil {

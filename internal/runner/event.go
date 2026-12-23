@@ -28,6 +28,8 @@ const (
 	EvCommit      Kind = "commit"
 	EvLoopEnd     Kind = "loop_end"
 	EvRunEnd      Kind = "run_end"
+	EvStepStart   Kind = "step_start" // an agent began a step that is no review
+	EvStepEnd     Kind = "step_end"
 	EvUsage       Kind = "usage"  // an agent reported more tokens mid-run
 	EvLog         Kind = "log"    // runner narration
 	EvOutput      Kind = "output" // one normalized line from an agent
@@ -129,8 +131,10 @@ type Event struct {
 	Base   string `json:"base,omitempty"`
 	URL    string `json:"url,omitempty"`
 
-	// Text carries narration (EvLog), agent output (EvOutput), or a detail
-	// string on other events.
+	// Text carries narration (EvLog), agent output (EvOutput), the step
+	// (EvStepStart, EvStepEnd: "commit", or "conflict" with the Review whose
+	// branch would not merge, "upstream" for the remote's), or a detail string
+	// on other events.
 	Text string `json:"text,omitempty"`
 	// Control carries a live change on an EvLog event.
 	Control *ControlChange `json:"control,omitempty"`
@@ -150,8 +154,8 @@ type Event struct {
 // Bus fans one run's events out to every subscriber (logger, journal, TUI).
 //
 // Publishing must never block the scheduler: an agent that prints thousands of
-// lines per second cannot be allowed to slow the reviews down. Output and live
-// usage ticks are therefore droppable; results are never dropped.
+// lines per second cannot be allowed to slow the reviews down. Output, live
+// usage ticks, and steps are therefore droppable; results are never dropped.
 //
 // Background publishers (the auto-update check, the hot-reload watcher) can
 // still hold a live event when the run ends, so a Publish that lands after
@@ -329,9 +333,17 @@ func (b *Bus) Subscribe(buffer int) <-chan Event {
 
 // Droppable reports whether a full subscriber may miss this event, and
 // whether it is written to the run journal. Output and live usage are
-// high-volume and reconstructible (the final counts ride on review_end);
-// everything else is a result and is delivered and journaled.
-func Droppable(k Kind) bool { return k == EvOutput || k == EvUsage }
+// high-volume and reconstructible (the final counts ride on review_end). A step
+// is drawn while it runs, its result is a log line, and a conflict step holds
+// the merge lock, where no publish may block. Everything else is a result and
+// is delivered and journaled.
+func Droppable(k Kind) bool {
+	switch k {
+	case EvOutput, EvUsage, EvStepStart, EvStepEnd:
+		return true
+	}
+	return false
+}
 
 // Publish delivers an event to every subscriber. Droppable kinds are skipped
 // for a subscriber whose buffer is full; every other kind blocks until

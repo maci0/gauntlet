@@ -292,9 +292,10 @@ the unit of safe parallelism is **the directory**, not the agent.
 - Cancellation is a `context.Context` per review, plus process-group kill
   (SIGTERM, then SIGKILL after 10s).
 - One event bus fans out to a buffered channel per subscriber: the logger,
-  the journal, and the TUI. Output and live usage ticks may be dropped when a
-  subscriber's buffer is full; all other events block until delivered, so
-  subscribers must keep draining until the bus closes.
+  the journal, and the TUI. Output, live usage ticks, and the start and end of
+  a commit or conflict step may be dropped when a subscriber's buffer is full;
+  all other events block until delivered, so subscribers must keep draining
+  until the bus closes.
 - The event bus carries an injectable clock (`Bus.SetClock`) and backoff wait
   (`Bus.SetSleep`). Production derives elapsed time from a monotonic source, so
   wall-clock corrections cannot extend or expire `--runtime`. Event stamps,
@@ -1114,8 +1115,8 @@ state/<run-id>.json              hot-reload handoff, removed after pickup
 state/checkpoints/<run-id>.json  crash checkpoint, removed when the run ends on its own
 ```
 
-The journal subscribes to the same event bus as the dashboard. It omits agent
-output and live usage ticks, retaining outcomes and narration. An open failure
+The journal subscribes to the same event bus as the dashboard. It omits what
+the bus may drop, retaining outcomes and narration. An open failure
 warns and leaves the review running; journaling is not a prerequisite for edits.
 A reload or resume appends to the same stream, and its final process writes the
 summary for the whole logical run.

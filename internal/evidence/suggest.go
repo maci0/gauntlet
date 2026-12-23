@@ -974,8 +974,10 @@ var fastRules = []rule{
 	{"translation files", weightStrong, present(func(s signals) bool {
 		return s.count(".po", ".pot") > 0 || s.anyPath("locale", "locales", "i18n", "translations")
 	}), []string{"i18n-review"}},
-	{"agent instruction files", weightStrong, hasName("claude.md", "agents.md", ".cursorrules", ".windsurfrules", "copilot-instructions.md"),
-		[]string{"agentrules-review"}},
+	{"agent instruction files", weightStrong, present(func(s signals) bool {
+		return s.anyName("claude.md", "agents.md", "gemini.md", ".cursorrules", ".windsurfrules", "copilot-instructions.md") ||
+			s.anyPath(".cursor/rules", ".windsurf/rules", ".devin/rules", ".github/instructions")
+	}), []string{"agentrules-review"}},
 	{"review prompts or prompt templates", weightStrong, present(func(s signals) bool {
 		return s.anyNameFunc(func(r *ruleCache) *memoBool { return &r.promptFiles }, func(n string) bool { return strings.HasSuffix(n, "-review.md") }) ||
 			s.anyPath("prompts")
