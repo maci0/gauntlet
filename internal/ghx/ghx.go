@@ -70,7 +70,8 @@ func ParseRemote(raw string) (repo, host string, err error) {
 		}
 		host, repo = u.Hostname(), u.Path
 	}
-	// The name GitHub answers SSH under on port 443, which gh does not know.
+	// GitHub answers SSH on port 443 under this name. gh is signed in to the
+	// other.
 	if host == "ssh.github.com" {
 		host = "github.com"
 	}
