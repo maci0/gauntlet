@@ -55,8 +55,8 @@ func TestListCheckpointsSeparatesRepeatedWallClock(t *testing.T) {
 	}
 
 	var sb strings.Builder
-	if code := listCheckpoints(&sb, report.Palette{}); code != exitOK {
-		t.Fatalf("listCheckpoints = %d:\n%s", code, sb.String())
+	if code := listCheckpointsAt(&sb, report.Palette{}, false); code != exitOK {
+		t.Fatalf("listCheckpointsAt = %d:\n%s", code, sb.String())
 	}
 	out := sb.String()
 	if want := "2026-10-25 02:30:00+0200"; !strings.Contains(out, want) {
@@ -83,7 +83,7 @@ func TestListCheckpointsFailsWhenOutputCannotBeWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink := &failWriter{remaining: 0}
-	if code := listCheckpoints(sink, report.Palette{}); code != exitFail {
+	if code := listCheckpointsAt(sink, report.Palette{}, false); code != exitFail {
 		t.Fatalf("text exit %d, want %d", code, exitFail)
 	}
 	sink = &failWriter{remaining: 0}
@@ -116,10 +116,41 @@ func TestListCheckpointsCorruptJSONFails(t *testing.T) {
 		t.Fatalf("a failed list must not print a partial document:\n%s", sb.String())
 	}
 	sb.Reset()
-	if code := listCheckpoints(&sb, report.Palette{}); code != exitFail {
+	if code := listCheckpointsAt(&sb, report.Palette{}, false); code != exitFail {
 		t.Fatalf("text exit %d, want %d", code, exitFail)
 	}
 	if sb.Len() != 0 {
 		t.Fatalf("a failed list must not print a partial list:\n%s", sb.String())
+	}
+}
+
+// A run that ends between the directory read and the checkpoint read deletes
+// its checkpoint. That run is no longer resumable, so it leaves the list
+// rather than failing it.
+func TestReadCheckpointsSkipsOneDeletedSinceTheListing(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	dir, err := checkpointDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ended, kept = "20261001T015123Z-1a2b", "20261001T015124Z-1a2c"
+	for _, id := range []string{ended, kept} {
+		if err := saveCheckpoint(checkpoint{Handoff: handoff{RunID: id}, Updated: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dropCheckpoint(ended); err != nil {
+		t.Fatal(err)
+	}
+	cps, err := readCheckpoints(dir, entries)
+	if err != nil {
+		t.Fatalf("a run that ended during the listing failed it: %v", err)
+	}
+	if len(cps) != 1 || cps[0].Handoff.RunID != kept {
+		t.Fatalf("readCheckpoints = %+v, want only %s", cps, kept)
 	}
 }

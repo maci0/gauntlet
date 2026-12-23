@@ -12,11 +12,11 @@ import (
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
-// busyDir names the first directory that blocks a resume, in the same
+// probeBusy names the first directory that blocks a resume, in the same
 // collation the listing beside it uses. Both directories are locked here, so
 // the sort chooses which one gets named: byte order reaches "Ärchi" last,
 // collation files it under A, where the operator expects it.
-func TestBusyDirNamesFirstBusyByCollation(t *testing.T) {
+func TestProbeBusyNamesFirstBusyByCollation(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	root := t.TempDir()
 	zebra := filepath.Join(root, "Zebra")
@@ -36,12 +36,12 @@ func TestBusyDirNamesFirstBusyByCollation(t *testing.T) {
 		}
 		defer lock.Release()
 	}
-	got, err := busyDir(cp)
+	got, _, err := probeBusy(checkpointDirs(cp), false)
 	if err != nil {
-		t.Fatalf("busyDir: %v", err)
+		t.Fatalf("probeBusy: %v", err)
 	}
 	if got != archi {
-		t.Fatalf("busyDir = %q, want %q (collation files Ärchi under A, before Zebra)", got, archi)
+		t.Fatalf("probeBusy = %q, want %q (collation files Ärchi under A, before Zebra)", got, archi)
 	}
 }
 

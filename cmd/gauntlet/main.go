@@ -1620,7 +1620,7 @@ func redactControlText(target string) string {
 // the key on the command line because that is where the agent CLIs read it
 // (`--agent-cmd 'x=y --key sk-…'`, `--agent-cmd 'x=y --api-key $…'`). That
 // argument is written to index.jsonl and printed by "gauntlet runs" — and
-// echoed by "gauntlet resume" and listCheckpoints, which pass it through
+// echoed by "gauntlet resume" and its listing, which pass it through
 // this function for display — all of which outlive the run and are read by
 // people who are not the operator. The resume checkpoint itself stores the
 // argv verbatim, because resume execs it. runx.RedactSecrets is the same
