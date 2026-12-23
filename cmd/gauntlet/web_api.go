@@ -386,8 +386,8 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An agent suggester is launched by planReviews and resolves its
-	// definition from the registry, so this one path configures agents —
-	// targeted to the names this argv defines, restored right after. A live
+	// definition from the registry, so this one path configures agents,
+	// only the names this argv defines, and restores them right after. A live
 	// run reads the same registry each time it launches a review.
 	if opts.suggest && opts.suggestAgent != nil && opts.suggestAgent.Tool != evidence.AgentName {
 		if running && len(webAgentCmdValues(argv)) > 0 {

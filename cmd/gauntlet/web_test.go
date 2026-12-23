@@ -1126,7 +1126,7 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"railAgentsEl.textContent = agentRowsState.length",
 		"`Showing ${fmtCount(shown)} of ${fmtCount(total)}. `",
 		"`weight ${fmtCount(suggestion.weight)}`",
-		"`Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`",
+		"`Feed paused (${fmtCount(waiting)} shown lines): Resume feed`",
 		// The live title, meter text, waiting line, lane cells, run
 		// summary, and elapsed hours are reader-facing counts too: each
 		// named below so a partial conversion cannot leave one raw.

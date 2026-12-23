@@ -348,7 +348,7 @@
       return (
         "Target branch " +
         targetBranchEl.value +
-        " is not checked out here — run the commands in Options → Target branch, or switch back to the current checkout to launch in the browser."
+        " is not checked out here. Run the commands in Options → Target branch, or switch back to the current checkout to launch in the browser."
       );
     }
     var jobs = parseIntOr(jobsEl.value, 1);
@@ -746,7 +746,7 @@
   // renamed per copy so two copies of a logo never share one. logos.js is
   // async (see index.html), so a mark drawn before it lands shows the
   // fallback and is listed with its tool; upgradeMarks swaps the vendor SVG in
-  // when the table arrives, and a failed logos.js leaves the fallback —
+  // when the table arrives, and a failed logos.js leaves the fallback:
   // the mark is decoration beside the agent's name either way.
   var markWraps = [];
   function agentMark(label) {
@@ -1387,7 +1387,7 @@
       text,
       promptStatusEl,
       "Prompt copied.",
-      "Copy failed - select the prompt text and copy it manually.",
+      "Copy failed: select the prompt text and copy it manually.",
     );
   }
 
@@ -1420,7 +1420,7 @@
           suggestApplyBtnEl.disabled = !pendingSuggestions.length;
           if (!pendingSuggestions.length) {
             suggestStatusEl.textContent =
-              "No suggestions for this directory. The file-signal suggester reads project files — point the directory at a repository, then Reload config.";
+              "No suggestions for this directory. The file-signal suggester reads project files: point the directory at a repository, then Reload config.";
           } else if (data.error) {
             suggestStatusEl.textContent = `Some signals could not be read: ${[...data.error].slice(0, 300).join("")}`;
           }
@@ -2326,9 +2326,9 @@
     // under the reader (SC 4.1.2, 3.3.2).
     target.setAttribute(
       "aria-label",
-      choice?.TargetPrompt ? `Target — ${choice.TargetPrompt}` : "Target",
+      choice?.TargetPrompt ? `Target: ${choice.TargetPrompt}` : "Target",
     );
-    value.setAttribute("aria-label", choice?.Prompt ? `Value — ${choice.Prompt}` : "Value");
+    value.setAttribute("aria-label", choice?.Prompt ? `Value: ${choice.Prompt}` : "Value");
     target.value = "";
     value.value = choice ? choice.Value : "";
     commandBox.hidden = true;
@@ -2745,7 +2745,7 @@
       text,
       branchCmdStatusEl,
       "Copied.",
-      "Copy failed — select the commands and copy them manually.",
+      "Copy failed: select the commands and copy them manually.",
     );
   });
 
@@ -2846,7 +2846,7 @@
     // label stays short: it is the state the button is in most of the run.
     if (live.feedPaused) {
       var waiting = live.feed.filter(liveFeedMatches).length;
-      liveFeedPauseBtnEl.textContent = `Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`;
+      liveFeedPauseBtnEl.textContent = `Feed paused (${fmtCount(waiting)} shown lines): Resume feed`;
     } else {
       liveFeedPauseBtnEl.textContent = "Pause feed";
     }

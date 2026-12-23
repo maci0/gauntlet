@@ -2217,7 +2217,7 @@ func clipBlock(lines []string, w, h int) string {
 // helpRowsCache memoizes helpRows's wrap: the overlay re-wraps its whole
 // page every frame (10fps) and on every scroll keypress, though the lines
 // and width only change when one of them does. Keyed by (width, the joined
-// lines) — the join is the identity of the input, and a hit returns the
+// lines): the join is the identity of the input, and a hit returns the
 // cached rows without re-joining or re-wrapping. The mutex serializes
 // builders and drops, as the other per-profile tables do: SetMonochrome
 // clears it under the same lock, so a colored wrap cannot be re-stored
@@ -2504,7 +2504,7 @@ func trim(s string, w int) string {
 	}
 	// cellWidthUpTo counts printable ASCII and braille cells in a byte
 	// scan and stops past w, where uniseg.StringWidth walked the grapheme
-	// state machine for every byte of a name that fits — the common case
+	// state machine for every byte of a name that fits, the common case
 	// per lane, feed prefix, and grid cell per frame. Past its fast path
 	// it falls back to lipgloss.Width unchanged, so the answer and the
 	// cut below are the cellWidthUpTo contract's, not a second measure.

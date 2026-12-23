@@ -115,7 +115,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   diacritic-folded as pick's `/` folds.
   Selecting a row opens a detail column: the layman line, summary,
   membership, origin, full `Desc()` (the prompt's goal lines), an include
-  checkbox, and **Show the exact prompt** — the composed text
+  checkbox, and **Show the exact prompt**: the composed text
   `prompt.Compose` would send that agent (same composition as
   `--show-prompt`, including current timeout/yolo/fix-limit/paths/append settings),
   rendered escaped.

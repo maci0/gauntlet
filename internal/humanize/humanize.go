@@ -50,7 +50,7 @@ func Seconds(secs float64) (time.Duration, bool) {
 	}
 	// Round, do not truncate: secs is a float64 that a nanosecond-exact
 	// Duration produced via Seconds() (see Event.Elapsed), and the float
-	// multiply can land just below the integer the writer measured —
+	// multiply can land just below the integer the writer measured:
 	// 1.001s * 1e9 is 1000999999.9999999, which truncates to 999999999ns,
 	// a nanosecond short of the 1001ms the writer held. Adding 0.5 before
 	// the conversion restores it; at the top of the range the bound above

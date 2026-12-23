@@ -135,7 +135,7 @@ func collectTotals(dirs []Dir) Totals {
 			// Stats.Totals: fold counts an empty-status publication
 			// result's elapsed and tokens in Totals but skips it
 			// before ByAgent, so summing Totals here printed a rate
-			// (and an Agent time average) for work no review ran —
+			// (and an Agent time average) for work no review ran,
 			// units the per-agent rows, summed over the same
 			// directory set, never carry. Saturate like the merge.
 			t.agentTime = addSaturating(t.agentTime, a.Elapsed)
@@ -223,8 +223,8 @@ func failedCount(c runner.Counts) int {
 
 // tokPerSec formats a rate for the summary lines. Empty for no rate (zero,
 // negative, NaN, infinite): callers print no rate then. A positive rate
-// below one token per second must not round to "~0 tok/s" — %.0f printed
-// 0 for 1 token over 3s — so sub-1 rates keep one decimal, and below
+// below one token per second must not round to "~0 tok/s" (%.0f printed
+// 0 for 1 token over 3s), so sub-1 rates keep one decimal, and below
 // 0.05 they print "<0.1", the dashboard's fmtRate rule. Rates at or over
 // 1 keep integer form, as the summary always printed, except the
 // 999.5-and-over band: %.0f there rounds to a unitless "1000" beside
@@ -333,7 +333,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err er
 		// average and must print no Agent time line at all. A run past
 		// the detail cap drops its oldest results: the count then
 		// covers only the retained rows, while agentTime still sums
-		// every row — so no average is printed there either.
+		// every row, so no average is printed there either.
 		fmt.Fprintf(out, "%s %s across %d reviews (avg %s, summed wall)\n", pal.Blue("Agent time:"),
 			humanize.Duration(t.agentTime), t.timed,
 			humanize.Duration(t.agentTime/time.Duration(t.timed)))

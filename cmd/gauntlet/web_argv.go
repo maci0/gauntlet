@@ -302,7 +302,7 @@ func webAbbreviate(name string, reserved []string) string {
 
 // webAgentArgs transcribes pick's pickedAgents() + emission: the ticked
 // installed agents in Installed() order, omitted when all or none are
-// ticked (all means auto-detect) — unless a ticked agent carries a
+// ticked (all means auto-detect), unless a ticked agent carries a
 // model/effort pin, which auto-detect cannot express, so the pin forces
 // an explicit -a naming every ticked agent.
 func webAgentArgs(st webState, ctx webBuildCtx) string {

@@ -171,8 +171,8 @@ const motionTickEvery = 30 * time.Second
 // read (motionStillNow: the variables plus the m key's session override)
 // each time a tick is armed rather than once at startup, so a variable
 // exported after the run began still takes effect on the next tick, and
-// pressing m on the moving screen itself — the one route a reader who
-// exported nothing can take (WCAG 2.2.2) — slows the repaint it asked to
+// pressing m on the moving screen itself, the one route a reader who
+// exported nothing can take (WCAG 2.2.2), slows the repaint it asked to
 // stop, not only the glyph. The override only ever holds true, so reading
 // it here can never speed a screen the variables already stilled.
 func redrawEvery() time.Duration {

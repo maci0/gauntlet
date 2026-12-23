@@ -39,8 +39,8 @@ import (
 )
 
 // The web UI (docs/WEB.md): a loopback HTTP server in the composition
-// root. It launches runs by re-entering run(argv) — the same path pick
-// takes — and serves the Configure screen that builds that argv and the
+// root. It launches runs by re-entering run(argv), the same path pick
+// takes, and serves the Configure screen that builds that argv and the
 // Run screen that follows it. History pages remain a later phase.
 //
 // Security stance, in one paragraph: this server launches agent CLIs that
@@ -332,7 +332,7 @@ func setBrowserOpenTimeout(d time.Duration) {
 }
 
 // openBrowser asks the desktop to open url with the default browser.
-// Argv exec only, no shell; best-effort — the caller reports failure and
+// Argv exec only, no shell; best-effort: the caller reports failure and
 // the server keeps serving. The URL is separated with `--` so a value
 // beginning with `-` cannot be read as an opener flag by either tool.
 // The opener is resolved through runx.LookPath (absolute PATH entries
@@ -491,8 +491,8 @@ func (s *webServer) logWebRequest(next http.Handler) http.Handler {
 }
 
 // api fences an API handler: Host header first (a rebinding page fails
-// here even before auth), then cookie-or-bearer auth, then — for
-// state-changing methods — a cross-site request check. Any other loopback
+// here even before auth), then cookie-or-bearer auth, then, for
+// state-changing methods, a cross-site request check. Any other loopback
 // port is same-site with this origin (site ignores ports), so a page on
 // some other local server could otherwise POST here with the cookie
 // attached and no preflight. Requiring a JSON content type (which the UI
@@ -550,7 +550,7 @@ func (s *webServer) api(h http.HandlerFunc) http.HandlerFunc {
 
 // allowedHost is the DNS-rebinding fence: the authority must name this
 // listener. The bind is loopback-only (enforced at parse), so any
-// loopback spelling — 127.0.0.1, 127.0.0.2, ::1, localhost — reaches a
+// loopback spelling (127.0.0.1, 127.0.0.2, ::1, localhost) reaches a
 // loopback bind; a specific bound address would compare equal instead.
 // A missing port is accepted only on port 80, where browsers omit it.
 func (s *webServer) allowedHost(authority string) bool {
