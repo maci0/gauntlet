@@ -143,23 +143,20 @@ const (
 type webTally struct {
 	started, ended time.Time // started is zero before the first launch
 	total, loop    int
-	dir            string
 	agents         []string
 	done           []webReviewsDone // latest last
 	running        map[webWorker]webReviewRunning
 }
 
-// webWorker is one place a review runs: an agent, its directory, and the worker
-// it is on (0 for none).
+// webWorker is one place a review runs: an agent and the worker it is on (0 for
+// none). A browser launch has one directory.
 type webWorker struct {
 	Agent string `json:"agent"`
-	Dir   string `json:"dir"`
 	Lane  int    `json:"lane"`
 }
 
 type webReviewsDone struct {
 	Agent  string        `json:"agent"`
-	Dir    string        `json:"dir"`
 	Review string        `json:"review"`
 	Status runner.Status `json:"status"`
 	Runs   int           `json:"runs"`
@@ -176,10 +173,10 @@ type webReviewRunning struct {
 }
 
 func (t *webTally) apply(ev runner.Event, now time.Time) {
-	worker := webWorker{Agent: ev.Agent, Dir: ev.Dir, Lane: ev.Lane}
+	worker := webWorker{Agent: ev.Agent, Lane: ev.Lane}
 	switch ev.Kind {
 	case runner.EvRunStart:
-		t.total, t.dir, t.agents = ev.Total, ev.Dir, ev.Agents
+		t.total, t.agents = ev.Total, ev.Agents
 	case runner.EvLoopStart:
 		t.loop, t.total = ev.Loop, cmp.Or(ev.Total, t.total)
 	case runner.EvReviewStart:
@@ -194,9 +191,9 @@ func (t *webTally) apply(ev runner.Event, now time.Time) {
 		}
 	case runner.EvReviewEnd:
 		delete(t.running, worker)
-		end := webReviewsDone{Agent: ev.Agent, Dir: ev.Dir, Review: ev.Review, Status: ev.Status}
+		end := webReviewsDone{Agent: ev.Agent, Review: ev.Review, Status: ev.Status}
 		if i := slices.IndexFunc(t.done, func(d webReviewsDone) bool {
-			return d.Agent == end.Agent && d.Dir == end.Dir && d.Review == end.Review && d.Status == end.Status
+			return d.Agent == end.Agent && d.Review == end.Review && d.Status == end.Status
 		}); i >= 0 {
 			end = t.done[i]
 			t.done = slices.Delete(t.done, i, i+1)
@@ -233,7 +230,6 @@ func (s *webRunState) stateEvent(now time.Time) []byte {
 		"elapsed_ms": end.Sub(t.started).Milliseconds(),
 		"total":      t.total,
 		"loop":       t.loop,
-		"dir":        t.dir,
 		"agents":     nonNil(t.agents),
 		"done":       nonNil(t.done),
 		"running":    running,

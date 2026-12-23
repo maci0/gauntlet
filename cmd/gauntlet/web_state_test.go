@@ -65,7 +65,6 @@ type webStateFrame struct {
 	ElapsedMS int64              `json:"elapsed_ms"`
 	Total     int                `json:"total"`
 	Loop      int                `json:"loop"`
-	Dir       string             `json:"dir"`
 	Agents    []string           `json:"agents"`
 	Done      []webReviewsDone   `json:"done"`
 	Running   []webReviewRunning `json:"running"`
@@ -114,10 +113,10 @@ func TestWebEventsOpenWithTheRunSoFar(t *testing.T) {
 	got := decodeStateFrame(t, next())
 	want := webStateFrame{
 		Ev: "web_state", RunID: "run-1", Argv: []string{"--once"}, ElapsedMS: 5000, Total: 3, Loop: 2,
-		Dir: "/repo", Agents: []string{"claude"},
-		Done: []webReviewsDone{{Agent: "claude", Dir: "/repo", Review: "sec-review", Status: runner.StatusOK, Runs: 2, Tokens: 15}},
+		Agents: []string{"claude"},
+		Done:   []webReviewsDone{{Agent: "claude", Review: "sec-review", Status: runner.StatusOK, Runs: 2, Tokens: 15}},
 		Running: []webReviewRunning{{
-			webWorker: webWorker{Agent: "claude", Dir: "/repo", Lane: 2},
+			webWorker: webWorker{Agent: "claude", Lane: 2},
 			Review:    "doc-review", Attempt: 2, Tokens: 7, ElapsedMS: 5000,
 		}},
 	}
