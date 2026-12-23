@@ -190,11 +190,15 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   selected, `--no-sandbox` or `--yolo` is on, or the run pushes or opens
   pull requests; with a safeguard off its button is red and says so.
   A number the browser rejects (`2.5` fixes, `1e`) blocks the run, by its label,
-  and there is no command to copy until it is fixed.
+  and there is no command to copy until it is fixed. Copying a command or
+  confirming a run waits for the preview of the form as it stands.
+
+A reload keeps the form: the directory, every option, and the ticked reviews and
+agents, in the tab's session storage. A new tab starts from the defaults.
 
 ### Run
 
-Fed by SSE (below): state pill (Starting, Running, Paused, Finishing, Connection
+Fed by SSE (below): state pill (Starting, Running, Paused, Finishing, Stopping, Connection
 lost, Finished, Finished with failures, Ended early, with the exit code),
 "N of M reviews finished" against `total` from `run_start`/`loop_start` times the pass
 number, a progress bar split into finished-without-failure and failed,
@@ -203,8 +207,8 @@ table with fixed columns (one row per agent: mark, agent, oldest running
 review + attempt and `+N` for the others it runs in parallel, time on it,
 done/failed, tokens, tok/s), a Reviews list
 (Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started"), and the Feed
-(retained lines, `!` error mark, repeat counts; all / results-and-errors
-filter, pause button). The tab title carries progress and outcome.
+(retained lines, `!` error mark on what an agent or the runner reports as
+failed, repeat counts; all / results-and-errors filter, pause button). The tab title carries progress and outcome.
 A run that fails before or beside its reviews (the directory is locked by
 another run, a base cannot be fetched) gives its reason under the pill.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
@@ -285,8 +289,8 @@ Phase 3 routes stay unadvertised until they exist.
 | `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept). One runs at a time, and a launch waits for it. `409` when a run is live and an agent suggester is combined with `--agent-cmd`, or is an agent that run defines with it: both launch by name from one set of definitions |
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal. Optional `Idempotency-Key` header: a retry with the same key and argv replays the original `202` instead of launching twice (the ledger keeps the last 128 keys); the same key with a different argv is `409`. The page mints one key per Start click |
 | `POST /runs/current/again` `{argv}` | **Run again**: launch the last run's argv, whatever the form holds now. `argv` is the one the page shows; any other is `409`. Refusals, answer and `Idempotency-Key` are those of `POST /runs` |
-| `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code, and `lastError`, why the run failed when its reviews do not say (else empty) |
-| `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus control frames: `web_state` (the run so far, below), `web_meta` (`run_id`, `running`, `finishing`, `paused`) and `web_done` (`exit_code`, `error`, `run_id`). It opens with `web_state`, once a run has been launched, and `web_meta`; both are sent again at each launch, and `web_meta` at each change; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
+| `GET /runs/current` | live state: running, finishing, stopping, paused, argv, run id, last exit code, and `lastError`, why the run failed when its reviews do not say (else empty) |
+| `GET /runs/current/events` | SSE stream: `runner.Event` JSON, with a `line_kind` on the `log` events that report a failure, plus control frames: `web_state` (the run so far, below), `web_meta` (`run_id`, `running`, `finishing`, `stopping`, `paused`) and `web_done` (`exit_code`, `error`, `run_id`). It opens with `web_state`, once a run has been launched, and `web_meta`; both are sent again at each launch, and `web_meta` at each change; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
 | `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish. Body is strict-decoded `{}`: an unknown field, trailing JSON, or empty body is 400 before the run-state checks. Optional `Idempotency-Key` header: a retry with the same key and action replays the first `200` (the ledger keeps the last 128 keys); the same key with a different action is `409`. The page mints one key per click |
 | `GET /runs/current/controls?section=Reviews&row=memory-review` | runId, dir, finished, menu and history for the selected row. `section` (`Reviews`, `Review sets`, `Agents`, `Workers`, `Settings`) is required: a missing or unknown section is 400. |
 | `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. Missing `runId`, `dir`, or `command.action` is 400. A stale run or directory returns 409. A well-formed command the finished or starting run refuses is 409; a command the run itself rejects (unknown action, bad value) is 400. Copy returns the quoted command. Optional `Idempotency-Key` header: a retry with the same key and body replays the first `200` instead of applying the command twice (the ledger keeps the last 128 keys); the same key with a different body is `409`. The page mints one key per Apply click |

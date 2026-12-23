@@ -137,8 +137,9 @@
   var launchBusy = false;
   var pendingRun = null; // the run the open confirmation asks about
   var dryRunBusy = false;
-  var previewTimer = null;
+  var previewTimer = null; // set while the command shown is older than the form
   var previewSeq = 0;
+  var previewed = Promise.resolve(); // the newest preview, answered
   var reviewEntries = [];
   var agentRowsState = [];
   var selectedEntry = null;
@@ -446,6 +447,72 @@
     };
   }
 
+  // What a reload would take from the reader: the directory, every option, and
+  // the ticked reviews and agents. It stays in this tab's session storage.
+  function formState() {
+    var fields = {};
+    for (var el of optionFields()) {
+      fields[el.getAttribute("id")] = el.type === "checkbox" ? el.checked : el.value;
+    }
+    return {
+      dir: currentConfigDir,
+      fields: fields,
+      reviews: Object.fromEntries(reviewEntries.map((e) => [e.review.name, e.toggleEl.checked])),
+      agents: Object.fromEntries(
+        agentRowsState.map((row) => [
+          row.tool,
+          {
+            include: row.includeEl.checked,
+            model: row.modelEl.value,
+            effort: row.effortEl.value,
+          },
+        ]),
+      ),
+    };
+  }
+
+  // The fields of index.html that shape a run. The rows built from the
+  // configuration have no id.
+  function optionFields() {
+    return ["input", "select", "textarea"]
+      .flatMap((tag) => [...document.querySelectorAll(`[data-panel] ${tag}`)])
+      .filter((el) => el.getAttribute("id") && el !== reviewFilterEl && !panel.contains(el));
+  }
+
+  // Set from a reload until the configuration it needs has loaded.
+  var restored = null;
+
+  function restoreForm() {
+    if (performance.getEntriesByType("navigation")[0]?.type !== "reload") {
+      return;
+    }
+    try {
+      restored = JSON.parse(sessionStorage.getItem("form"));
+    } catch {
+      // Storage is off, so nothing was saved.
+    }
+    if (!restored) {
+      return;
+    }
+    dirInputEl.value = restored.dir;
+    for (var el of optionFields()) {
+      var was = restored.fields[el.getAttribute("id")];
+      if (typeof was === "boolean") {
+        el.checked = was;
+      } else if (was !== undefined) {
+        el.value = was;
+      }
+    }
+  }
+
+  window.addEventListener("pagehide", () => {
+    try {
+      sessionStorage.setItem("form", JSON.stringify(restored ?? formState()));
+    } catch {
+      // Storage is off or full: a reload starts from the defaults.
+    }
+  });
+
   // The header line under the repository field. The tree state in it is
   // re-read with every command preview, so it cannot disagree with a
   // refusal that is about the tree.
@@ -468,10 +535,23 @@
     setText($("configInfo"), parts.join(", "));
   }
 
+  // Called for every change: a note about the form as it was goes too.
   function scheduleArgvPreview() {
+    if (!launchBusy && !dryRunBusy) {
+      footerStatusEl.textContent = "";
+    }
     renderBlocked();
     clearTimeout(previewTimer);
     previewTimer = setTimeout(refreshArgvPreview, 300);
+  }
+
+  // Calls use once the command on screen is the form's.
+  function withCurrentCommand(use) {
+    if (previewTimer) {
+      refreshArgvPreview();
+    }
+    var newest = previewed;
+    newest.then(() => (newest === previewed && !previewTimer ? use() : withCurrentCommand(use)));
   }
 
   function noPreview(reason) {
@@ -482,13 +562,15 @@
   }
 
   function refreshArgvPreview() {
+    clearTimeout(previewTimer);
+    previewTimer = null;
     var seq = ++previewSeq;
     if (badNumber()) {
       noPreview("");
       return;
     }
     var state = collectState();
-    apiPost("/api/v1/runs/argv", { state: state }).then(
+    previewed = apiPost("/api/v1/runs/argv", { state: state }).then(
       (data) => {
         if (seq !== previewSeq) {
           return;
@@ -621,7 +703,7 @@
   }
 
   function repopulateSelect(el, pairs) {
-    var preserved = el.value;
+    var preserved = restored?.fields[el.getAttribute("id")] ?? el.value;
     el.textContent = "";
     var seen = Object.create(null);
     for (var i = 0; i < pairs.length; i++) {
@@ -692,6 +774,7 @@
     buildReviews(cfg);
     buildMergeInto(cfg);
     buildTargetBranches(cfg);
+    restored = null;
     updateSuggestPreviewState();
     serverBlocked = "";
     configLoaded = true;
@@ -868,20 +951,12 @@
   }
 
   function buildAgents(cfg) {
-    var previous = Object.create(null);
-    for (var i = 0; i < agentRowsState.length; i++) {
-      var prev = agentRowsState[i];
-      previous[prev.tool] = {
-        include: prev.includeEl.checked,
-        model: prev.modelEl.value,
-        effort: prev.effortEl.value,
-      };
-    }
+    var previous = new Map(Object.entries((restored ?? formState()).agents));
     agentRowsState = [];
     agentRowsEl.textContent = "";
     for (var agent of cfg.agents) {
       var tool = agent.tool;
-      var prior = previous[tool];
+      var prior = previous.get(tool);
 
       var tr = document.createElement("tr");
       var includeEl = mkCheck(`Include agent ${tool}`, prior ? prior.include : true);
@@ -1130,7 +1205,7 @@
   }
 
   function buildReviews(cfg) {
-    var wasOn = new Map(reviewEntries.map((e) => [e.review.name, e.toggleEl.checked]));
+    var wasOn = new Map(Object.entries((restored ?? formState()).reviews));
     var rememberedName = selectedEntry?.review.name;
     reviewGroupsEl.textContent = "";
     setChipsEl.textContent = "";
@@ -1264,7 +1339,7 @@
   }
 
   function startRun() {
-    if (effectiveBlockedText() || launchBusy) {
+    if (effectiveBlockedText() || launchBusy || confirmDialogEl.open) {
       return;
     }
     var s = summaryParts();
@@ -1536,6 +1611,7 @@
     greeted: false,
     running: false,
     finishing: false,
+    stopping: false,
     paused: false,
     tab: "all",
     worker: 0,
@@ -1810,6 +1886,7 @@
   function applyLiveMeta(ev) {
     live.running = ev.running;
     live.finishing = ev.finishing;
+    live.stopping = ev.stopping;
     live.paused = ev.paused;
     live.runId = ev.run_id;
     // A page opened during a run opens on it.
@@ -1876,17 +1953,14 @@
           endReviews({ ...ev, status: "ok" }, -1);
           endReviews(ev, 1);
         }
-        if (ev.status === "conflict") {
-          pushLiveFeed({
-            lane: ev.lane,
-            text: `${ev.review || ""} (${ev.branch || ""}) unmerged`,
-            kind: "Result",
-            review: ev.review || "",
-          });
-        }
         break;
       case "log":
-        pushLiveFeed({ lane: ev.lane, text: ev.text || "", kind: "Result", review: "runner" });
+        pushLiveFeed({
+          lane: ev.lane,
+          text: ev.text || "",
+          kind: ev.line_kind ? liveKindNames[ev.line_kind] : "Result",
+          review: "runner",
+        });
         break;
       case "output":
         pushLiveFeed({
@@ -2195,6 +2269,9 @@
     if (live.running && live.lost) {
       state = "Connection lost";
       ds = "bad";
+    } else if (live.running && live.stopping) {
+      state = "Stopping";
+      ds = "paused";
     } else if (live.running && live.paused) {
       state = "Paused";
       ds = "paused";
@@ -2220,7 +2297,7 @@
     var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
     runBadgeEl.hidden = !live.running;
     // The tab says how the run is going while the reader is elsewhere.
-    var title = `${hasRun ? `${(live.running ? `(${progress}) ` : "") + state} — ` : ""}gauntlet`;
+    var title = `${hasRun ? `${(live.running ? `(${progress}) ` : "") + state} | ` : ""}gauntlet`;
     if (document.title !== title) {
       document.title = title;
     }
@@ -2241,18 +2318,19 @@
     var focused = document.activeElement;
     var controlFocused =
       [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].includes(focused) || panel.contains(focused);
-    panel.hidden = !live.running || live.finishing;
+    var ending = !live.running || live.finishing || live.stopping;
+    panel.hidden = ending;
     if (panel.hidden && panel.open) {
       panel.open = false;
     }
-    livePauseBtnEl.disabled = !live.running || live.finishing;
+    livePauseBtnEl.disabled = ending;
     setText(livePauseBtnEl, live.paused ? "Resume" : "Pause");
     var pausedAttr = live.paused ? "true" : "false";
     if (livePauseBtnEl.getAttribute("aria-pressed") !== pausedAttr) {
       livePauseBtnEl.setAttribute("aria-pressed", pausedAttr);
     }
-    liveFinishBtnEl.disabled = !live.running || live.finishing;
-    liveStopBtnEl.disabled = !live.running;
+    liveFinishBtnEl.disabled = ending;
+    liveStopBtnEl.disabled = !live.running || live.stopping;
     if (!live.stopArmed) {
       setText(liveStopBtnEl, "Stop now");
       liveStopBtnEl.classList.remove("armed");
@@ -2270,7 +2348,7 @@
     // screen saying so.
     liveRerunBtnEl.hidden = !hasRun || live.running;
     if (controlFocused && (focused.disabled || !focused.offsetParent)) {
-      (live.running ? liveStopBtnEl : liveBackBtnEl).focus();
+      (!live.running ? liveBackBtnEl : live.stopping ? liveStatusEl : liveStopBtnEl).focus();
     }
 
     setText(
@@ -2801,18 +2879,18 @@
     renderBranchCommands();
     scheduleArgvPreview();
   });
-  $("branchCopyBtn").addEventListener("click", () => {
-    var text = branchCmdPreEl.textContent || "";
-    if (!text) {
-      return;
-    }
-    copyToStatus(
-      text,
-      branchCmdStatusEl,
-      "Copied.",
-      "Copy failed: select the commands and copy them manually.",
-    );
-  });
+  $("branchCopyBtn").addEventListener("click", () =>
+    withCurrentCommand(() => {
+      if (branchCmdPreEl.textContent) {
+        copyToStatus(
+          branchCmdPreEl.textContent,
+          branchCmdStatusEl,
+          "Copied.",
+          "Copy failed: select the commands and copy them manually.",
+        );
+      }
+    }),
+  );
 
   $("reviewsAllOn").addEventListener("click", () => setAllReviews(true));
   $("reviewsAllOff").addEventListener("click", () => setAllReviews(false));
@@ -2858,10 +2936,10 @@
     var want = parseIntOr(jobsEl.value, 1) + delta;
     var clamped = clampJobs(want);
     jobsEl.value = String(clamped);
+    scheduleArgvPreview();
     if (stackedEl.checked || clamped !== want) {
       noteJobsBound(want);
     }
-    scheduleArgvPreview();
   }
   $("jobsDec").addEventListener("click", () => stepJobs(-1));
   $("jobsInc").addEventListener("click", () => stepJobs(1));
@@ -2931,7 +3009,7 @@
     }
   });
 
-  launchBtnEl.addEventListener("click", startRun);
+  launchBtnEl.addEventListener("click", () => withCurrentCommand(startRun));
   dryRunBtnEl.addEventListener("click", dryRun);
   // A dialog opened over a disabled or hidden trigger (a failed launch's
   // result over the busy Start, a dry run's over its busy button) restores
@@ -2960,14 +3038,19 @@
     launchRun(pendingRun);
   });
   argvCopyEl.addEventListener("click", () =>
-    copyToStatus(
-      argvPreviewEl.textContent,
-      footerStatusEl,
-      "Command copied.",
-      "Copy failed: select the command and copy it manually.",
-    ),
+    withCurrentCommand(() => {
+      if (!argvCopyEl.disabled) {
+        copyToStatus(
+          argvPreviewEl.textContent,
+          footerStatusEl,
+          "Command copied.",
+          "Copy failed: select the command and copy it manually.",
+        );
+      }
+    }),
   );
   buildLiveTabs();
+  restoreForm();
   syncSwitches();
   // logos.js is async: when it lands after agent marks were drawn with
   // the fallback, swap the vendor SVGs in. When the table is already

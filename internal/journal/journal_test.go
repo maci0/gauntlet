@@ -2208,6 +2208,88 @@ func TestSummarizeFileCountsAReviewThatEndsTwiceOnce(t *testing.T) {
 	}
 }
 
+// A review ends ok before its work is merged or published. When that fails, the
+// run counts the failure in place of the pass (runner.Event.NotLanded), and so
+// does the row rebuilt from its journal.
+func TestSummarizeFileCountsAReviewThatDidNotLandByItsPublication(t *testing.T) {
+	end := func(review string, lane int, branch, status string) map[string]any {
+		return map[string]any{"ev": "review_end", "dir": "/w", "loop": 1, "review": review,
+			"agent": "claude", "lane": lane, "branch": branch, "status": status}
+	}
+	publish := func(kind, review string, lane int, branch, agent, status string) map[string]any {
+		ev := map[string]any{"ev": kind, "dir": "/w", "loop": 1, "review": review,
+			"lane": lane, "branch": branch, "status": status}
+		if agent != "" {
+			ev["agent"] = agent
+		}
+		return ev
+	}
+	run := map[string]any{"ev": "run_start"}
+	for _, tt := range []struct {
+		name   string
+		events []map[string]any
+		want   Summary
+	}{
+		{"conflict", []map[string]any{
+			end("a", 1, "b1", "ok"), end("b", 2, "b2", "ok"),
+			publish("merge", "a", 1, "b1", "claude", "conflict"), publish("merge", "b", 2, "b2", "", "ok"),
+		}, Summary{Reviews: 2, OK: 1, Conflicts: 1}},
+		{"commit that failed", []map[string]any{
+			end("a", 1, "b1", "ok"), publish("merge", "a", 1, "b1", "claude", "fail"),
+		}, Summary{Reviews: 1, Failed: 1}},
+		{"layer renamed before its push failed", []map[string]any{
+			end("a", 0, "provisional", "ok"), publish("pull_request", "a", 0, "final", "claude", "fail"),
+		}, Summary{Reviews: 1, Failed: 1}},
+		{"layer whose push was interrupted", []map[string]any{
+			end("a", 0, "b1", "ok"), publish("pull_request", "a", 0, "b1", "claude", "interrupted"),
+		}, Summary{Reviews: 1, Interrupted: 1}},
+		{"one review on two workers", []map[string]any{
+			end("a", 1, "b1", "ok"), end("a", 2, "b2", "fail"),
+			publish("merge", "a", 1, "b1", "claude", "conflict"),
+		}, Summary{Reviews: 2, Failed: 1, Conflicts: 1}},
+		{"failure recorded twice", []map[string]any{
+			end("a", 1, "b1", "ok"), end("a", 1, "b2", "ok"),
+			publish("merge", "a", 1, "b2", "claude", "conflict"), publish("merge", "a", 1, "b2", "claude", "conflict"),
+		}, Summary{Reviews: 2, OK: 1, Conflicts: 1}},
+		{"branch that does not merge into another", []map[string]any{
+			end("work", 0, "", "ok"), publish("merge", "work", 0, "main", "", "conflict"),
+		}, Summary{Reviews: 1, OK: 1}},
+		{"layer that never ran", []map[string]any{
+			end("a", 0, "", "fail"), publish("pull_request", "a", 0, "b1", "", "fail"),
+		}, Summary{Reviews: 1, Failed: 1}},
+		{"replay of a review that landed", []map[string]any{
+			run, end("a", 1, "b1", "ok"), publish("merge", "a", 1, "b1", "", "ok"),
+			run, end("a", 1, "b1", "ok"), publish("merge", "a", 1, "b1", "claude", "conflict"),
+		}, Summary{Reviews: 1, OK: 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stream []byte
+			at := time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC)
+			for i, ev := range tt.events {
+				ev["ts"] = at.Add(time.Duration(i) * time.Second)
+				line, err := json.Marshal(ev)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream = append(append(stream, line...), '\n')
+			}
+			path := filepath.Join(t.TempDir(), "run.jsonl")
+			if err := os.WriteFile(path, stream, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := summarizeFile("run", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := Summary{Reviews: s.Reviews, OK: s.OK, Failed: s.Failed, Timeouts: s.Timeouts, Skipped: s.Skipped,
+				Conflicts: s.Conflicts, Interrupted: s.Interrupted, Other: s.Other}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("rebuilt row counts %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
 // The counterpart of the replay case above, and the one a review scheduled
 // twice depends on. A weighted review is one name on the schedule twice, so
 // one loop runs it twice, and in place the two passes share every field the

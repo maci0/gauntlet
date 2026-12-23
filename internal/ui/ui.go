@@ -1223,7 +1223,7 @@ func (m *model) apply(ev runner.Event) {
 		m.reloading = true
 		m.pushFeed(feedLine{text: ev.Text, kind: normalize.Result})
 	case runner.EvLog:
-		m.pushFeed(feedLine{text: ev.Text, kind: logKind(ev.Text), review: "runner", lane: ev.Lane, dir: ev.Dir})
+		m.pushFeed(feedLine{text: ev.Text, kind: LogKind(ev.Text), review: "runner", lane: ev.Lane, dir: ev.Dir})
 	case runner.EvOutput:
 		m.outputSeen = true
 		m.pendingRate++

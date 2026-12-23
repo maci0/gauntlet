@@ -17,6 +17,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
+	"github.com/maci0/gauntlet/internal/ui"
 )
 
 // webControlSections are the live-controls sections handleWebControls
@@ -74,6 +75,7 @@ type webRunState struct {
 	mu        sync.Mutex
 	running   bool
 	finishing bool
+	stopping  bool
 	paused    bool
 	argv      []string
 	runID     string
@@ -95,7 +97,7 @@ func newWebRunState() *webRunState {
 func (s *webRunState) start(argv []string, gate *runner.PauseGate, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.running, s.finishing, s.paused = true, false, false
+	s.running, s.finishing, s.stopping, s.paused = true, false, false, false
 	s.argv, s.runID, s.lastCode, s.lastError = slices.Clone(argv), "", nil, ""
 	s.gate, s.finishFn, s.cancelFn = gate, nil, nil
 	s.tally = webTally{started: now}
@@ -107,7 +109,7 @@ func (s *webRunState) start(argv []string, gate *runner.PauseGate, now time.Time
 func (s *webRunState) finish(code int, reason string, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.running, s.finishing, s.paused = false, false, false
+	s.running, s.finishing, s.stopping, s.paused = false, false, false, false
 	s.controls = dashboardControls{}
 	s.lastCode, s.lastError, s.finishFn, s.cancelFn = &code, normalize.Document(reason), nil, nil
 	s.tally.ended = now
@@ -256,6 +258,7 @@ func (s *webRunState) snapshot() map[string]any {
 	return map[string]any{
 		"running":   s.running,
 		"finishing": s.finishing,
+		"stopping":  s.stopping,
 		"paused":    s.isPaused(),
 		"argv":      nonNil(s.argv),
 		"runId":     s.runID,
@@ -305,6 +308,7 @@ func (s *webRunState) metaEvent() []byte {
 		"run_id":    s.runID,
 		"paused":    s.isPaused(),
 		"finishing": s.finishing,
+		"stopping":  s.stopping,
 		"running":   s.running,
 	})
 	return b
@@ -320,6 +324,9 @@ func (s *webServer) onRunEvent(ev runner.Event) {
 	webRun.tally.apply(ev, now)
 	if len(webRun.subs) == 0 {
 		return
+	}
+	if ev.Kind == runner.EvLog {
+		ev.LineKind = ui.LogKind(ev.Text)
 	}
 	if b, err := json.Marshal(ev); err == nil {
 		webRun.send(b, runner.Droppable(ev.Kind))
@@ -490,6 +497,7 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 				return
 			}
 			cancelFn()
+			setIfSameRun(func() { webRun.stopping = true })
 		}
 		webRun.publishMeta()
 		s.answerOnce(w, &s.toolbar, key, fp, webRun.snapshot())
