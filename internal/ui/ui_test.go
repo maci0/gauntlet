@@ -3920,6 +3920,9 @@ func TestLogKindKeepsFailuresThatDoNotStartTheLine(t *testing.T) {
 		{"Push after code-review failed: rejected", normalize.Error},
 		{"Keeping the code-review resolution on branch gauntlet/x/code-review (conflict)", normalize.Error},
 		{"Keeping the upstream merge on branch gauntlet/x/code-review; land it with git merge --ff-only gauntlet/x/code-review", normalize.Error},
+		{"LAYER FAILED: code-review: push: rejected", normalize.Error},
+		{"Stopping: the run works on main, and the checkout moved to side", normalize.Error},
+		{"Stopping after consecutive unchanged loops", normalize.Plain},
 		{"Running commit step with codex", normalize.Plain},
 		{"code-review step done (codex)", normalize.Plain},
 	} {

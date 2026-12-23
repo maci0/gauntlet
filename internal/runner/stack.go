@@ -981,7 +981,7 @@ func (r *Runner) publishPullRequest(loop int, review, branch, base, prURL string
 // publishStackFailure names an agent only when the failure overturns the end its
 // review published: see Event.NotLanded.
 func (r *Runner) publishStackFailure(ev Event, err error) {
-	r.log("STACK STOPPED after %s: %v", ev.Review, err)
+	r.log("LAYER FAILED: %s: %v", ev.Review, err)
 	ev.Kind, ev.Dir, ev.Text = EvPullRequest, r.cfg.Dir, err.Error()
 	r.bus.Publish(ev)
 }

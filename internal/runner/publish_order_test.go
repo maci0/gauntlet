@@ -48,6 +48,29 @@ func TestOutcomeIsPublishedBeforeItIsRecorded(t *testing.T) {
 	}
 }
 
+// Display drops a newline, which would run two joined errors together.
+func TestJoinedErrorsStayApart(t *testing.T) {
+	bus := NewBus()
+	events := bus.Subscribe(16)
+	r := &Runner{bus: bus, st: &Stats{}}
+	err := errors.Join(errors.New("push failed"), errors.New("rename failed"))
+	r.failStackLayer(t.Context(), &Result{Review: "a-review"}, 1, queued{review: "a-review", seq: -1}, "branch", "main", err)
+	r.logReview(1, 0, "a-review", "Cannot land: %v", err)
+	bus.Close()
+	for _, want := range []string{"LAYER FAILED: a-review: push failed; rename failed", "Cannot land: push failed; rename failed"} {
+		ev := <-events
+		for ev.Kind != EvLog {
+			ev = <-events
+		}
+		if ev.Text != want {
+			t.Errorf("logged %q, want %q", ev.Text, want)
+		}
+	}
+	if got := r.Stats().Results()[0].Detail; got != "push failed; rename failed" {
+		t.Errorf("the summary says %q", got)
+	}
+}
+
 func TestStackPublicationPrecedesItsRecord(t *testing.T) {
 	repo, _ := stackRepo(t)
 	fakeGH(t)

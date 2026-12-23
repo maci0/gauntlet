@@ -16,6 +16,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -399,8 +400,11 @@ func resolveTools(reviews []string) map[string]string {
 // rather than one lane's work. Lane narration goes through logReview, which
 // names the review it belongs to.
 func (r *Runner) log(format string, args ...any) {
-	r.bus.Publish(Event{Kind: EvLog, Dir: r.cfg.Dir, Text: fmt.Sprintf(format, args...)})
+	r.bus.Publish(Event{Kind: EvLog, Dir: r.cfg.Dir, Text: oneLine(fmt.Sprintf(format, args...))})
 }
+
+// oneLine keeps joined errors apart: display drops the newline between them.
+func oneLine(s string) string { return strings.ReplaceAll(s, "\n", "; ") }
 
 // logReview is narration about one review in one lane. A --jobs run publishes
 // it from every lane at once, so which lane's line lands first is the
@@ -408,7 +412,7 @@ func (r *Runner) log(format string, args ...any) {
 // and review is what lets a reader (the journal, a test) put a line back in
 // the same place twice. Sequential reviews use noLane.
 func (r *Runner) logReview(loopNo, laneIdx int, review, format string, args ...any) {
-	ev := Event{Kind: EvLog, Dir: r.cfg.Dir, Review: review, Text: fmt.Sprintf(format, args...)}
+	ev := Event{Kind: EvLog, Dir: r.cfg.Dir, Review: review, Text: oneLine(fmt.Sprintf(format, args...))}
 	if laneIdx != noLane {
 		ev.Loop, ev.Lane = loopNo, laneIdx+1
 	}

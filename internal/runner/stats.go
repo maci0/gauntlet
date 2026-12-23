@@ -382,6 +382,7 @@ func (s *Stats) Add(r Result) {
 	s.mu.Lock()
 	s.fold(r)
 	kept := cloneResult(r)
+	kept.Detail = oneLine(kept.Detail)
 	kept.tallied = false // this tally's, not one the row is seeded into
 	s.keepDetail(kept)
 	s.mu.Unlock()
