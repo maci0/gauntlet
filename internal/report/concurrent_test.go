@@ -5,6 +5,7 @@ package report
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,10 +15,10 @@ import (
 )
 
 // Two Consume goroutines sharing one Reporter, plus Logf from other
-// goroutines, must not race on the tag/prefix memo or tear a line.
+// goroutines, must not race on the prefix memo or tear a line.
 //
 // --jobs lanes interleave their output lines on one Reporter, so two
-// directories and reviews alternate per line. The tag/prefix memo must
+// directories and reviews alternate per line. The prefix memo must
 // hold a slot per key, not a single last slot that misses on every
 // alternation, and the bytes must match the one-key-at-a-time form.
 func TestReporterMemoSurvivesLaneInterleave(t *testing.T) {
@@ -126,7 +127,7 @@ func TestReporterConcurrentConsumeAndLogf(t *testing.T) {
 }
 
 // TestReporterMemoEvictionRecomputesByteExact pins the bound past
-// memoMaxEntries keys: lanes naming more than sixteen directories and
+// prefixMemoMax keys: lanes naming more than sixteen directories and
 // reviews cycle keys through the bounded memo, and a miss after eviction must
 // recompute the same bytes the one-thread (unmemoized) form writes. Hits
 // renew the entry, so eviction follows least recent use, not insertion.
@@ -144,26 +145,26 @@ func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 	for i := range 20 {
 		send(i)
 	}
-	if len(r.prefixes) != memoMaxEntries {
-		t.Fatalf("memo holds %d prefixes past the bound, want %d", len(r.prefixes), memoMaxEntries)
+	if len(r.prefixes) != prefixMemoMax {
+		t.Fatalf("memo holds %d prefixes past the bound, want %d", len(r.prefixes), prefixMemoMax)
 	}
 	// The first twenty fill sixteen slots (e..t). A hit on e renews it,
 	// so the next new key u evicts f, the least recently used survivor.
-	key := func(i int) prefixKey {
-		letter := string(rune('a' + i))
-		return prefixKey{review: "rev-" + letter, tag: "[d" + letter + "] "}
+	memoized := func(i int) bool {
+		review := "rev-" + string(rune('a'+i))
+		return slices.ContainsFunc(r.prefixes, func(p linePrefix) bool { return p.review == review })
 	}
 	send(4)
 	send(20)
-	if _, ok := r.lookupPrefix(key(5)); ok {
+	if memoized(5) {
 		t.Fatal("least recently used key df survived, want it evicted for u")
 	}
-	if _, ok := r.lookupPrefix(key(4)); !ok {
+	if !memoized(4) {
 		t.Fatal("renewed key de was evicted, want only the least recently used key evicted")
 	}
 	// Key a was evicted by the first fill; asking again recomputes it.
 	send(0)
-	if _, ok := r.lookupPrefix(key(0)); !ok {
+	if !memoized(0) {
 		t.Fatal("evicted key da was not recomputed and re-memoized")
 	}
 	want := map[string]int{}

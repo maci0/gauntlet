@@ -74,7 +74,7 @@ type PickReview struct {
 // when the user left without launching anything.
 func Pick(cfg PickConfig) (argv []string, ok bool, err error) {
 	p := newPicker(cfg)
-	out, err := tea.NewProgram(p, tea.WithAltScreen()).Run()
+	out, err := tea.NewProgram(p, tea.WithAltScreen(), tea.WithFPS(screenFPS)).Run()
 	if err != nil {
 		return nil, false, err
 	}
@@ -232,7 +232,7 @@ func newPicker(cfg PickConfig) *picker {
 	}
 	p := &picker{
 		cfg:          cfg,
-		hues:         newHueMap(),
+		hues:         &hueMap{},
 		open:         make([]bool, len(cfg.Groups)),
 		selected:     map[string]bool{},
 		agents:       make([]bool, len(cfg.Agents)),
@@ -266,7 +266,7 @@ func newPicker(cfg PickConfig) *picker {
 	// One hue per agent, assigned in the order the dashboard would assign it,
 	// so an agent keeps its color from this screen into the run.
 	for _, a := range cfg.Agents {
-		p.hues.get(a)
+		p.hues.slot(a)
 	}
 	return p
 }
@@ -1076,7 +1076,7 @@ func (p *picker) reviewArgs() string {
 // what remains is a word --reviews reads as something else.
 //
 // A tree carrying security-review.md would otherwise be named as "security",
-// which the parser resolves as the security set -- eight other reviews, and
+// which the parser resolves as the security set: eight other reviews, and
 // not the one that was ticked. The same applies to "suggest", which would turn
 // on the triage agent. Sets and the keyword are resolved before review names,
 // so the full name is the only spelling that means what was selected.

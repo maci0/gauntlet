@@ -19,7 +19,7 @@ type Palette struct{ On bool }
 
 const (
 	ansiBold   = "\x1b[1m"
-	ansiThink  = "\x1b[2;3m"
+	ansiThink  = "\x1b[2;3m" // legible, but subordinate to what the agent wrote
 	ansiDim    = "\x1b[2m"
 	ansiRed    = "\x1b[31m"
 	ansiGreen  = "\x1b[32m"
@@ -42,10 +42,6 @@ func (p Palette) wrapPrefix(prefix, s string) string {
 
 // Bold wraps s in the bold code.
 func (p Palette) Bold(s string) string { return p.wrapPrefix(ansiBold, s) }
-
-// Think renders reasoning: dim and italic, so it stays legible but visibly
-// subordinate to what the agent actually wrote.
-func (p Palette) Think(s string) string { return p.wrapPrefix(ansiThink, s) }
 
 // Dim wraps s in the dim code.
 func (p Palette) Dim(s string) string { return p.wrapPrefix(ansiDim, s) }

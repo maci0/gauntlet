@@ -1303,8 +1303,8 @@ button.primary:hover:not(:disabled) {
   .suggest-list li {
     grid-template-columns: auto minmax(0, 1fr);
   }
-  .suggest-reason,
-  .suggest-weight {
+  .suggestion-reason,
+  .suggestion-weight {
     grid-column: 2;
   }
   .lanes,

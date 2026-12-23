@@ -29,11 +29,6 @@ func TestPanelEqualsLipglossFrame(t *testing.T) {
 			prev := r.ColorProfile()
 			t.Cleanup(func() { r.SetColorProfile(prev) })
 			r.SetColorProfile(profile)
-			// The frame's glyphs are built once against the profile in force
-			// and dropped when the profile changes, which is what
-			// SetMonochrome does. A test drawing in color on a table another
-			// test left in Ascii would be comparing two different frames.
-			frameGlyphs.Store(nil)
 
 			bodies := []struct {
 				name    string
@@ -163,8 +158,7 @@ func TestFrameTableMatchesTheBorderItReplaces(t *testing.T) {
 			prev := r.ColorProfile()
 			t.Cleanup(func() { r.SetColorProfile(prev) })
 			r.SetColorProfile(profile)
-			frameGlyphs.Store(nil)
-			f := frameTable()
+			f := &paletteNow().frame
 
 			// One row of the library's border, corner to corner, is the whole
 			// of it: the glyphs it draws and the sequences around them.
@@ -183,7 +177,7 @@ func TestFrameTableMatchesTheBorderItReplaces(t *testing.T) {
 				t.Errorf("hand-drawn bottom row: %v", err)
 			}
 			mid := row[1]
-			side := f.side + f.pad + f.pad + f.side
+			side := f.left + f.right
 			if !strings.HasPrefix(mid, side) || !strings.HasSuffix(mid, side) {
 				t.Errorf("a body row is not flanked by the border's glyphs: %q", mid)
 			}
@@ -214,7 +208,7 @@ func TestSpacesAndEdgesMatchTheRepeat(t *testing.T) {
 			t.Errorf("spaces(%d) = %q, want %d spaces", n, got, n)
 		}
 	}
-	f := frameTable()
+	f := &paletteNow().frame
 	for _, n := range []int{0, 1, 3, 511, 512, 513, 600} {
 		want := ""
 		if n > 0 {

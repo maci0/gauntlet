@@ -141,45 +141,25 @@
   var agentRowsState = [];
   var selectedEntry = null;
   var pendingSuggestions = [];
-  var pendingSuggestionChecks = [];
-  var hasLoadedReviews = false;
 
   // One browser-locale formatter for every count the page shows: tokens
   // grouped while finished counts did not, and both under a hard-coded
   // en-US that read 1,234,567 to a reader whose digits group as 1.234.567.
-  // A missing Intl (an ancient engine) falls back to the plain digits the
-  // counts showed before. Declared before the first render that can show
-  // a count, so rail, chip, review, and live counts share it too.
-  var countFormat = null;
-  try {
-    countFormat = new Intl.NumberFormat();
-  } catch {
-    countFormat = null;
-  }
+  // Declared before the first render that can show a count, so rail, chip,
+  // review, and live counts share it too.
+  var countFormat = new Intl.NumberFormat();
   function fmtCount(n) {
-    return countFormat ? countFormat.format(n) : String(n);
+    return countFormat.format(n);
   }
 
   // Plural category from the browser's rules, beside the count above:
   // a binary n === 1 pick calls every non-1 count one form, but Russian,
   // Polish, and Arabic split few/many (Arabic also zero/two) and Japanese
   // has only other. Choose the English singular/plural pair by the
-  // reported category; no PluralRules falls back to the binary pick.
-  var pluralRules = null;
-  try {
-    pluralRules = new Intl.PluralRules();
-  } catch {
-    pluralRules = null;
-  }
+  // reported category.
+  var pluralRules = new Intl.PluralRules();
   function pluralCategory(n) {
-    if (!pluralRules) {
-      return n === 1 ? "one" : "other";
-    }
-    try {
-      return pluralRules.select(n);
-    } catch {
-      return n === 1 ? "one" : "other";
-    }
+    return pluralRules.select(n);
   }
   function mkEl(tag, className, text) {
     var el = document.createElement(tag);
@@ -196,8 +176,8 @@
     btn.type = "button";
     return btn;
   }
-  function mkCheck(ariaLabel, checked, className) {
-    var el = mkEl("input", className);
+  function mkCheck(ariaLabel, checked) {
+    var el = mkEl("input");
     el.type = "checkbox";
     el.checked = checked;
     el.setAttribute("aria-label", ariaLabel);
@@ -214,14 +194,9 @@
   // Two-digit field through the browser-locale formatter, so an elapsed
   // clock shows the reader's digits (05 in Arabic-Indic digits, grouped
   // hours in `fmtCount`) instead of ASCII padding beside them.
-  var pad2Format = null;
-  try {
-    pad2Format = new Intl.NumberFormat(undefined, { minimumIntegerDigits: 2 });
-  } catch {
-    pad2Format = null;
-  }
+  var pad2Format = new Intl.NumberFormat(undefined, { minimumIntegerDigits: 2 });
   function fmtPad2(n) {
-    return pad2Format ? pad2Format.format(n) : (n < 10 ? "0" : "") + n;
+    return pad2Format.format(n);
   }
 
   // A role="switch" checkbox must carry aria-checked in step with its
@@ -274,15 +249,10 @@
   }
 
   function splitTrimmed(value, sep) {
-    var out = [];
-    var parts = String(value == null ? "" : value).split(sep);
-    for (var i = 0; i < parts.length; i++) {
-      var s = parts[i].trim();
-      if (s) {
-        out.push(s);
-      }
-    }
-    return out;
+    return value
+      .split(sep)
+      .map((part) => part.trim())
+      .filter(Boolean);
   }
 
   function parseCommaList(value) {
@@ -300,25 +270,11 @@
   // scripts without decomposition still match byte-for-byte after folding.
   // The mark class is every Mn rune, as the Go SearchFold strips, not only
   // the Latin block: "a" plus U+20D0 (or a Hebrew point, a kana voicing
-  // mark) decomposed and searched as "a" in the picker but not here. An
-  // engine too old for property escapes rejects the literal at parse
-  // time, so the class is built by RegExp and the Latin range stands when
-  // the constructor refuses it.
-  var MARK_RE = null;
-  try {
-    // biome-ignore lint/complexity/useRegexLiterals: a literal with property escapes is a parse error on old engines; the constructor is the fallback below.
-    MARK_RE = new RegExp("\\p{Mn}", "gu");
-  } catch {
-    MARK_RE = /[\u0300-\u036f]/g;
-  }
+  // mark) decomposed and searched as "a" in the picker but not here.
   function fold(value) {
-    var s = String(value == null ? "" : value);
-    try {
-      MARK_RE.lastIndex = 0;
-      s = s.normalize("NFD").replace(MARK_RE, "");
-    } catch {
-      /* normalize unavailable: filter on the raw string */
-    }
+    var s = String(value)
+      .normalize("NFD")
+      .replace(/\p{Mn}/gu, "");
     // One fold, spelled the way the Go SearchFold spells it on the
     // dashboard and in `gauntlet pick`: final sigma searches as sigma.
     // toLowerCase maps Σ->σ but leaves ς, so "ΟΣ" found the review and
@@ -327,45 +283,6 @@
     // toLowerCase leaves ſ and µ standing apart from s and μ, so a
     // name spelled with either was unfindable by its ordinary spelling.
     return s.toLowerCase().replace(/ς/g, "σ").replace(/ſ/g, "s").replace(/µ/g, "μ");
-  }
-
-  // Truncate by grapheme cluster, not UTF-16 code unit or code point:
-  // slice(0, n) can cut an astral character in half, leaving a lone
-  // surrogate that renders as U+FFFD, and spreading by code point still
-  // cuts a flag (two regional indicators), a ZWJ emoji sequence, or a
-  // base letter from its combining mark, leaving a dangling half. Cut
-  // between clusters so every kept unit is whole.
-  function truncateCodePoints(s, n) {
-    if ([...s].length <= n) {
-      return s;
-    }
-    var out = "";
-    var count = 0;
-    var segmenter =
-      typeof Intl !== "undefined" && Intl.Segmenter
-        ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
-        : null;
-    if (segmenter) {
-      for (var seg of segmenter.segment(s)) {
-        if (count >= n) {
-          break;
-        }
-        // Multi-code-point clusters (flags, ZWJ sequences, combining
-        // sequences) count once: the Go Clip this mirrors counts code
-        // points of a kept cluster whole or not at all.
-        out += seg.segment;
-        count += [...seg.segment].length;
-        if (count > n) {
-          out = out.slice(0, out.length - seg.segment.length);
-          break;
-        }
-      }
-      return out;
-    }
-    // No Segmenter (older browser): code points, halves of a pair
-    // together, which is still better than a lone surrogate.
-    var points = [...s];
-    return points.slice(0, n).join("");
   }
 
   function showError(message) {
@@ -385,29 +302,20 @@
     dirInputEl.setAttribute("aria-describedby", "dirInputHint");
   }
 
+  // Resolves with the data of the server's {code, msg, data} envelope, and
+  // rejects with its message. The page and the server ship in one binary, so
+  // data always has the fields docs/WEB.md lists.
   function apiFetch(path, options) {
     return fetch(path, options).then((res) =>
-      res.json().then(
-        (body) => {
-          if (!body || typeof body.code !== "number") {
-            if (!res.ok) {
-              throw new Error(`Request failed (${res.status})`);
-            }
-            return body;
-          }
-          if (body.code !== 0) {
-            var err = new Error(body.msg || `Request failed (${res.status})`);
-            err.code = body.code;
-            err.status = res.status;
-            err.data = body.data;
-            throw err;
+      res
+        .json()
+        .catch(() => null)
+        .then((body) => {
+          if (body?.code !== 0) {
+            throw new Error(body?.msg || `Request failed (${res.status})`);
           }
           return body.data;
-        },
-        () => {
-          throw new Error(`Request failed (${res.status})`);
-        },
-      ),
+        }),
     );
   }
 
@@ -418,15 +326,9 @@
   function apiPost(path, payload, headers) {
     return apiFetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(headers || {}) },
+      headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify(payload),
     });
-  }
-
-  function newIdempotencyKey(prefix) {
-    return window.crypto && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   }
 
   function clampJobs(n) {
@@ -441,14 +343,14 @@
   }
 
   function clientBlockedText() {
-    if (live?.running) {
+    if (live.running) {
       return "A run is already in progress: open Run to watch, pause, or stop it.";
     }
     if (targetBranchEl.value) {
       return (
         "Target branch " +
         targetBranchEl.value +
-        " is not checked out here — run the commands in Options → Target branch, or switch back to the current checkout to launch in the browser."
+        " is not checked out here. Run the commands in Options → Target branch, or switch back to the current checkout to launch in the browser."
       );
     }
     var jobs = parseIntOr(jobsEl.value, 1);
@@ -480,6 +382,8 @@
     blockedMsgEl.hidden = !text;
     launchBtnEl.disabled = !!text || launchBusy;
     dryRunBtnEl.disabled = !!text || launchBusy || dryRunBusy || !configLoaded;
+    liveRerunBtnEl.disabled = launchBtnEl.disabled;
+    liveRerunBtnEl.title = text ? "Fix the blocked reason in Configure, then run again." : "";
     renderSummary();
   }
 
@@ -563,12 +467,11 @@
   // The header line under the repository field. The tree state in it is
   // re-read with every command preview, so it cannot disagree with a
   // refusal that is about the tree.
-  var infoBranch = "";
   var infoWarnings = 0;
   function renderConfigInfo() {
     var parts = [];
-    if (infoBranch) {
-      parts.push(`branch ${infoBranch}`);
+    if (currentBranch) {
+      parts.push(`branch ${currentBranch}`);
     }
     parts.push(currentDirty ? "uncommitted changes in the working tree" : "working tree clean");
     if (currentCpus > 0) {
@@ -585,37 +488,29 @@
 
   function scheduleArgvPreview() {
     renderBlocked();
-    if (previewTimer) {
-      clearTimeout(previewTimer);
-    }
+    clearTimeout(previewTimer);
     previewTimer = setTimeout(refreshArgvPreview, 300);
   }
 
   function refreshArgvPreview() {
     var seq = ++previewSeq;
-    var state;
-    try {
-      state = collectState();
-    } catch {
-      return;
-    }
+    var state = collectState();
     apiPost("/api/v1/runs/argv", { state: state }).then(
       (data) => {
         if (seq !== previewSeq) {
           return;
         }
-        var argv = data?.argv || [];
-        lastPreviewArgv = argv;
+        lastPreviewArgv = data.argv;
         renderBranchCommands();
-        argvPreviewEl.textContent = `gauntlet ${argv.join(" ")}`;
+        argvPreviewEl.textContent = commandLine(data.argv);
         // The preview truncates with an ellipsis; the full command is the
         // one thing a reader copies to replay, so it stays reachable
         // whole on hover and to the copy button beside it.
         argvPreviewEl.title = argvPreviewEl.textContent;
-        serverBlocked = data?.blocked || "";
+        serverBlocked = data.blocked;
         // The answer is about the directory in the field; the header is about
         // the one last loaded. Only when they are the same does it apply.
-        if (data && typeof data.dirty === "boolean" && state.dir === currentConfigDir) {
+        if (state.dir === currentConfigDir) {
           currentDirty = data.dirty;
           renderConfigInfo();
         }
@@ -627,7 +522,7 @@
         }
         argvPreviewEl.textContent = "gauntlet ";
         argvPreviewEl.title = argvPreviewEl.textContent;
-        serverBlocked = err?.message || "Command preview failed.";
+        serverBlocked = err.message;
         renderBlocked();
       },
     );
@@ -636,18 +531,16 @@
   function loadMeta() {
     return apiGet("/api/v1/meta").then(
       (data) => {
-        metaVersionEl.textContent = data?.version ? String(data.version) : "n/a";
-        protocolVersionEl.textContent = data?.protocol_version
-          ? `protocol ${String(data.protocol_version)}`
-          : "";
-        protocolVersionEl.hidden = !data?.protocol_version;
-        if (data?.dir && !dirInputEl.value.trim()) {
-          dirInputEl.value = String(data.dir);
+        metaVersionEl.textContent = data.version;
+        protocolVersionEl.textContent = `protocol ${data.protocol_version}`;
+        protocolVersionEl.hidden = false;
+        if (!dirInputEl.value.trim()) {
+          dirInputEl.value = data.dir;
         }
       },
       (err) => {
         metaVersionEl.textContent = "n/a";
-        showError(`Could not load server info: ${err?.message || "request failed"}`);
+        showError(`Could not load server info: ${err.message}`);
       },
     );
   }
@@ -659,23 +552,19 @@
     renderBlocked();
     disableKeepingFocus(reloadConfigEl, errorTextEl);
     reloadConfigEl.textContent = "Loading...";
-    if (reviewsLoadingEl) {
-      reviewsLoadingEl.hidden = false;
-      reviewsLoadingEl.textContent = "Loading reviews…";
-    }
+    reviewsLoadingEl.hidden = false;
+    reviewsLoadingEl.textContent = "Loading reviews…";
     return apiGet(`/api/v1/config${qs}`)
       .then(
         (data) => {
-          applyConfig(data || {});
+          applyConfig(data);
           hideError();
         },
         (err) => {
           configFailed = true;
-          if (reviewsLoadingEl) {
-            reviewsLoadingEl.textContent =
-              "Could not load reviews. Fix the directory above and choose Reload config.";
-          }
-          showError(`Could not load configuration: ${err?.message || "request failed"}`);
+          reviewsLoadingEl.textContent =
+            "Could not load reviews. Fix the directory above and choose Reload config.";
+          showError(`Could not load configuration: ${err.message}`);
         },
       )
       .then(() => {
@@ -686,16 +575,20 @@
   }
 
   function shellQuote(s) {
-    s = String(s);
     if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s)) {
       return s;
     }
     return `'${s.replace(/'/g, "'\\''")}'`;
   }
 
+  // The command line for argv, as a reader can paste it into a shell.
+  function commandLine(argv) {
+    return ["gauntlet", ...argv].map(shellQuote).join(" ");
+  }
+
   function branchWorktreePath(dir, branch) {
-    var slug = String(branch).replace(/[^A-Za-z0-9._-]+/g, "-");
-    return `${String(dir).replace(/\/+$/, "")}-web-${slug}`;
+    var slug = branch.replace(/[^A-Za-z0-9._-]+/g, "-");
+    return `${dir.replace(/\/+$/, "")}-web-${slug}`;
   }
 
   // Target-branch helper: gauntlet has no review-a-branch-ref mode (it
@@ -732,8 +625,7 @@
       " " +
       shellQuote(branch) +
       "\n" +
-      "gauntlet " +
-      argv.map(shellQuote).join(" ");
+      commandLine(argv);
     branchCmdsEl.hidden = false;
     branchCmdStatusEl.textContent = "";
   }
@@ -754,17 +646,11 @@
   }
 
   function branchPairs(firstLabel, branches) {
-    var pairs = [["", firstLabel]];
-    for (var i = 0; i < (branches || []).length; i++) {
-      var b = String(branches[i]);
-      pairs.push([b, b]);
-    }
-    return pairs;
+    return [["", firstLabel], ...branches.map((b) => [b, b])];
   }
 
   function clearPendingSuggestions() {
     pendingSuggestions = [];
-    pendingSuggestionChecks = [];
     suggestListEl.textContent = "";
     suggestResultsEl.hidden = true;
     suggestApplyBtnEl.disabled = true;
@@ -772,7 +658,6 @@
   }
 
   function buildTargetBranches(cfg) {
-    currentBranch = cfg.branch ? String(cfg.branch) : "";
     repopulateSelect(
       targetBranchEl,
       branchPairs(
@@ -786,51 +671,31 @@
   function applyConfig(cfg) {
     // Previewed suggestions describe the repository they were read from:
     // Apply must not carry them over to another one.
-    if (cfg.dir && String(cfg.dir) !== currentConfigDir) {
+    if (cfg.dir !== currentConfigDir) {
       clearPendingSuggestions();
     }
-    if (cfg.dir) {
-      dirInputEl.value = String(cfg.dir);
-      currentConfigDir = String(cfg.dir);
-    }
-    promptDirEl.placeholder = cfg.promptDir ? String(cfg.promptDir) : "";
-    if (cfg.defaults?.timeout) {
-      timeoutEl.placeholder = String(cfg.defaults.timeout);
-    }
-    if (cfg.defaults?.suggestTimeout) {
-      suggestTimeoutEl.placeholder = String(cfg.defaults.suggestTimeout);
-    }
-    if (cfg.defaults && cfg.defaults.retries != null) {
-      retriesEl.placeholder = String(cfg.defaults.retries);
-    }
-    if (cfg.defaults && cfg.defaults.keepRuns != null) {
-      keepRunsEl.placeholder = String(cfg.defaults.keepRuns);
-    }
-    if (cfg.defaults && cfg.defaults.maxFixes != null) {
-      maxFixesEl.placeholder = String(cfg.defaults.maxFixes);
-    }
-    if (cfg.defaults && cfg.defaults.maxFixLines != null) {
-      maxFixLinesEl.placeholder = String(cfg.defaults.maxFixLines);
-    }
-    currentCpus = cfg.cpus ? parseIntOr(cfg.cpus, 0) : 0;
-    if (currentCpus > 0) {
-      jobsEl.max = String(currentCpus);
-      jobsHintEl.textContent = `Maximum ${fmtCount(currentCpus)} (CPUs).`;
-    } else {
-      jobsEl.removeAttribute("max");
-      jobsHintEl.textContent = "";
-    }
-    jobsEl.value = String(clampJobs(parseIntOr(jobsEl.value, 1)));
-    currentDirty = !!cfg.dirty;
-    infoBranch = cfg.branch ? String(cfg.branch) : "";
-    var warnings = (cfg.warnings || []).map(String);
-    infoWarnings = warnings.length;
+    dirInputEl.value = cfg.dir;
+    currentConfigDir = cfg.dir;
+    promptDirEl.placeholder = cfg.promptDir;
+    timeoutEl.placeholder = cfg.defaults.timeout;
+    suggestTimeoutEl.placeholder = cfg.defaults.suggestTimeout;
+    retriesEl.placeholder = cfg.defaults.retries;
+    keepRunsEl.placeholder = cfg.defaults.keepRuns;
+    maxFixesEl.placeholder = cfg.defaults.maxFixes;
+    maxFixLinesEl.placeholder = cfg.defaults.maxFixLines;
+    currentCpus = cfg.cpus;
+    jobsEl.max = currentCpus;
+    jobsHintEl.textContent = `Maximum ${fmtCount(currentCpus)} (CPUs).`;
+    jobsEl.value = clampJobs(parseIntOr(jobsEl.value, 1));
+    currentDirty = cfg.dirty;
+    currentBranch = cfg.branch;
+    infoWarnings = cfg.warnings.length;
     renderConfigInfo();
     // The warnings are the reason a review may be missing or overridden, so
     // they are shown as text: a title tooltip is hover-only, and the CLI
     // prints the same lines to stderr.
-    configWarningsEl.replaceChildren(...warnings.map((w) => mkEl("li", "", w)));
-    configWarningsEl.hidden = warnings.length === 0;
+    configWarningsEl.replaceChildren(...cfg.warnings.map((w) => mkEl("li", "", w)));
+    configWarningsEl.hidden = infoWarnings === 0;
 
     buildSuggestOptions(cfg);
     buildAgents(cfg);
@@ -840,42 +705,17 @@
     updateSuggestPreviewState();
     serverBlocked = "";
     configLoaded = true;
-    if (reviewsLoadingEl) {
-      reviewsLoadingEl.hidden = true;
-    }
+    reviewsLoadingEl.hidden = true;
     scheduleArgvPreview();
   }
 
   function buildSuggestOptions(cfg) {
-    var agents = cfg.agents || [];
-    fileSignalName = cfg.suggest?.fileSignalName ? String(cfg.suggest.fileSignalName) : "gauntlet";
-    var pairs = [
+    fileSignalName = cfg.suggest.fileSignalName;
+    repopulateSelect(suggestAgentEl, [
       ["", "Default"],
       [fileSignalName, fileSignalName],
-    ];
-    var labels = cfg.suggest?.agents || [];
-    for (var k = 0; k < labels.length; k++) {
-      var entry = labels[k];
-      var labelText = "";
-      var valueText = "";
-      if (typeof entry === "string") {
-        labelText = entry;
-        valueText = entry;
-        for (var a = 0; a < agents.length; a++) {
-          if (agents[a].label === entry && agents[a].tool) {
-            valueText = String(agents[a].tool);
-            break;
-          }
-        }
-      } else if (entry && typeof entry === "object") {
-        labelText = String(entry.label || entry.tool || "");
-        valueText = String(entry.tool || entry.label || "");
-      }
-      if (labelText) {
-        pairs.push([valueText, labelText]);
-      }
-    }
-    repopulateSelect(suggestAgentEl, pairs);
+      ...cfg.suggest.agents.map((label) => [label, label]),
+    ]);
   }
 
   function updateSuggestPreviewState() {
@@ -883,12 +723,7 @@
     // so previewing is available before anything is selected.
     var isFileSignal = suggestAgentEl.value === "" || suggestAgentEl.value === fileSignalName;
     suggestPreviewBtnEl.disabled = !isFileSignal;
-    if (isFileSignal) {
-      suggestNoteEl.hidden = true;
-    } else {
-      suggestNoteEl.hidden = false;
-      suggestNoteEl.textContent = "Agent suggesters run at launch; preview uses file signals.";
-    }
+    suggestNoteEl.hidden = isFileSignal;
   }
 
   // Agent marks: still, at every size. A mark is identity, never a status
@@ -916,8 +751,8 @@
   // (tool:model@effort); the tool picks the logo. Gradient and mask ids are
   // renamed per copy so two copies of a logo never share one. logos.js is
   // async (see index.html), so a mark drawn before it lands shows the
-  // fallback and records its tool; upgradeMarks swaps the vendor SVG in
-  // when the table arrives, and a failed logos.js leaves the fallback —
+  // fallback and is listed with its tool; upgradeMarks swaps the vendor SVG in
+  // when the table arrives, and a failed logos.js leaves the fallback:
   // the mark is decoration beside the agent's name either way.
   var markWraps = [];
   function agentMark(label) {
@@ -927,8 +762,10 @@
     var wrap = document.createElement("span");
     wrap.className = "agent-ic";
     wrap.appendChild(logoSvg(tool) || fallbackMarkSvg());
-    markWraps.push({ tool: tool, el: wrap });
-    return { el: wrap, svg: wrap.firstChild };
+    if (!window.LOGO_SVG) {
+      markWraps.push({ tool: tool, el: wrap });
+    }
+    return wrap;
   }
   function logoSvg(tool) {
     var logos = window.LOGO_SVG || {};
@@ -971,16 +808,13 @@
     return svg;
   }
   function upgradeMarks() {
-    for (var i = 0; i < markWraps.length; i++) {
-      var m = markWraps[i];
-      if (!m.el.isConnected) {
-        continue;
-      }
-      var svg = logoSvg(m.tool);
+    for (var mark of markWraps) {
+      var svg = logoSvg(mark.tool);
       if (svg) {
-        m.el.replaceChildren(svg);
+        mark.el.replaceChildren(svg);
       }
     }
+    markWraps = [];
   }
 
   // A count is reported, not performed: it takes the value the run
@@ -1044,7 +878,7 @@
   }
 
   function buildAgents(cfg) {
-    var previous = {};
+    var previous = Object.create(null);
     for (var i = 0; i < agentRowsState.length; i++) {
       var prev = agentRowsState[i];
       previous[prev.tool] = {
@@ -1055,41 +889,28 @@
     }
     agentRowsState = [];
     agentRowsEl.textContent = "";
-    var agents = cfg.agents || [];
-    for (var idx = 0; idx < agents.length; idx++) {
-      var agent = agents[idx];
-      var tool = agent.tool ? String(agent.tool) : "";
-      var label = agent.label ? String(agent.label) : "";
-      var shown = tool || label || "n/a";
-      var prior = previous[tool] || null;
+    for (var agent of cfg.agents) {
+      var tool = agent.tool;
+      var prior = previous[tool];
 
       var tr = document.createElement("tr");
-      var includeEl = mkCheck(`Include agent ${shown}`, prior ? prior.include : true);
+      var includeEl = mkCheck(`Include agent ${tool}`, prior ? prior.include : true);
       tr.appendChild(tdWith(includeEl));
 
       var nameTd = document.createElement("td");
-      nameTd.appendChild(agentMark(tool).el);
-      nameTd.appendChild(mkEl("span", "a-name", shown));
-      if (label && label !== tool) {
-        nameTd.appendChild(mkEl("span", "a-label", label));
+      nameTd.append(agentMark(tool), mkEl("span", "a-name", tool));
+      if (agent.label !== tool) {
+        nameTd.appendChild(mkEl("span", "a-label", agent.label));
       }
       if (agent.custom) {
         nameTd.appendChild(mkEl("span", "tag", "custom"));
-      }
-      var hasTemplate = !!agent.argvTemplate?.length;
-      if (hasTemplate || agent.custom) {
-        nameTd.appendChild(
-          mkEl(
-            "code",
-            "a-template",
-            `Argv template: ${hasTemplate ? agent.argvTemplate.join(" ") : "n/a"}`,
-          ),
-        );
+        var template = agent.argvTemplate?.join(" ") || "n/a";
+        nameTd.appendChild(mkEl("code", "a-template", `Argv template: ${template}`));
       }
       tr.appendChild(nameTd);
 
-      var modelEl = agentInput("Model", shown, prior ? prior.model : "");
-      var effortEl = agentInput("Effort", shown, prior ? prior.effort : "");
+      var modelEl = agentInput("Model", tool, prior ? prior.model : "");
+      var effortEl = agentInput("Effort", tool, prior ? prior.effort : "");
       tr.append(tdWith(modelEl), tdWith(effortEl));
 
       agentRowsEl.appendChild(tr);
@@ -1101,7 +922,7 @@
         effortEl: effortEl,
       });
     }
-    $("agentsEmpty").hidden = agents.length > 0;
+    $("agentsEmpty").hidden = agentRowsState.length > 0;
     renderRail();
   }
 
@@ -1115,7 +936,7 @@
   // phrases, layman line). Token order and extra words do not matter.
   function semanticMatch(entry, tokens, joined) {
     return (
-      !!entry.phraseFolds?.some((p) => p.includes(joined)) ||
+      entry.phraseFolds.some((p) => p.includes(joined)) ||
       tokens.every((t) => entry.searchFold.includes(t))
     );
   }
@@ -1167,7 +988,7 @@
       }
     }
     reviewsEmptyEl.hidden = !(reviewEntries.length > 0 && !anyVisible);
-    if (!reviewsEmptyEl.hidden && reviewsEmptyTextEl) {
+    if (!reviewsEmptyEl.hidden) {
       // Name which narrowing hid every row, and give the way out on the
       // same line: clearing the search alone still hides rows a set chip
       // holds back, so the recovery clears both.
@@ -1232,14 +1053,14 @@
 
   function selectReview(entry) {
     markSelectedRow(entry);
-    var review = entry.review || {};
-    detailNameEl.textContent = review.name ? String(review.name) : "n/a";
-    detailLaymanEl.textContent = review.layman ? String(review.layman) : "";
+    var review = entry.review;
+    detailNameEl.textContent = review.name;
+    detailLaymanEl.textContent = review.layman;
     detailLaymanEl.hidden = !review.layman;
-    $("detailSummary").textContent = review.summary ? String(review.summary) : "n/a";
-    $("detailDesc").textContent = review.desc ? String(review.desc) : "n/a";
-    $("detailOrigin").textContent = review.origin ? String(review.origin) : "n/a";
-    $("detailSets").textContent = entry.groups.length ? entry.groups.join(", ") : "n/a";
+    $("detailSummary").textContent = review.summary || "n/a";
+    $("detailDesc").textContent = review.desc || "n/a";
+    $("detailOrigin").textContent = review.origin;
+    $("detailSets").textContent = entry.groups.join(", ");
     detailIncludeEl.checked = entry.toggleEl.checked;
     promptOutputEl.textContent = "";
     promptOutputEl.hidden = true;
@@ -1265,39 +1086,75 @@
     setChipButtons.push({ name: name, el: btn });
   }
 
-  function buildReviews(cfg) {
-    var previousSelection = {};
-    if (hasLoadedReviews) {
-      for (var p = 0; p < reviewEntries.length; p++) {
-        previousSelection[reviewEntries[p].review.name] = reviewEntries[p].toggleEl.checked;
+  function buildReviewRow(entry, checked) {
+    var review = entry.review;
+    var rowEl = document.createElement("li");
+    var toggleEl = mkCheck(`Include review ${review.name}`, checked);
+
+    // The name is a real button: it is the keyboard's way into the detail.
+    var nameEl = mkBtn("r-name", review.name);
+    nameEl.title = review.name;
+
+    // The summary is a real button, not a span with a click handler: the row's
+    // click area already opened the detail for a pointer, but a span gave a
+    // keyboard reader no way in from the text they were reading (SC 2.1.1).
+    // The accessible name carries the action and the full summary (SC 4.1.2,
+    // 1.4.13), since the visible text may be cut with an ellipsis.
+    var summaryEl = mkBtn("r-sum", review.summary || "n/a");
+    summaryEl.title = summaryEl.textContent;
+    summaryEl.setAttribute(
+      "aria-label",
+      `Show details for ${review.name}: ${summaryEl.textContent}`,
+    );
+    rowEl.append(toggleEl, nameEl, summaryEl);
+
+    entry.toggleEl = toggleEl;
+    entry.rowEl = rowEl;
+    entry.nameEl = nameEl;
+    entry.searchFold = fold(
+      [
+        ...entry.groups,
+        review.name,
+        review.summary,
+        review.desc,
+        ...review.sets,
+        ...review.keywords,
+        ...review.phrases,
+        review.layman,
+      ].join(" "),
+    );
+    entry.phraseFolds = review.phrases.map(fold);
+
+    rowEl.addEventListener("click", (ev) => {
+      if (ev.target === toggleEl) {
+        return;
       }
-    }
-    var rememberedName = selectedEntry ? selectedEntry.review.name : "";
-    reviewEntries = [];
-    selectedEntry = null;
+      selectReview(entry);
+      // The detail sits after the whole list in tab order: the name and the
+      // summary take the reader there, and Close brings them back.
+      if (ev.target === nameEl || ev.target === summaryEl) {
+        detailNameEl.focus();
+      }
+    });
+    reviewGroupsEl.appendChild(rowEl);
+  }
+
+  function buildReviews(cfg) {
+    var wasOn = new Map(reviewEntries.map((e) => [e.review.name, e.toggleEl.checked]));
+    var rememberedName = selectedEntry?.review.name;
     reviewGroupsEl.textContent = "";
     setChipsEl.textContent = "";
     setChipButtons = [];
 
-    // A review appears once per set in the config; fold those into one entry
-    // that remembers every set naming it.
-    var byName = {};
-    var groups = cfg.reviewGroups || [];
-    var groupCounts = [];
-    for (var gi = 0; gi < groups.length; gi++) {
-      var groupName = groups[gi].name ? String(groups[gi].name) : "n/a";
-      var reviews = groups[gi].reviews || [];
-      groupCounts.push({ name: groupName, count: reviews.length });
-      for (var ri = 0; ri < reviews.length; ri++) {
-        var name = reviews[ri].name ? String(reviews[ri].name) : "";
-        if (!name) {
-          continue;
+    // A review appears once per set in the config, the first time with its
+    // text; fold those into one entry that remembers every set naming it.
+    var byName = new Map();
+    for (var group of cfg.reviewGroups) {
+      for (var review of group.reviews) {
+        if (!byName.has(review.name)) {
+          byName.set(review.name, { review: review, groups: [] });
         }
-        if (!Object.hasOwn(byName, name)) {
-          byName[name] = { review: reviews[ri], groups: [] };
-          reviewEntries.push(byName[name]);
-        }
-        byName[name].groups.push(groupName);
+        byName.get(review.name).groups.push(group.name);
       }
     }
     // Locale-aware collation, as the CLI lists get from root collation:
@@ -1305,99 +1162,21 @@
     // non-Latin name after every ASCII one, and never returns 0, so two
     // spellings of one name order arbitrarily. localeCompare has no
     // locale argument here: the browser's own, next to the digits.
-    reviewEntries.sort((a, b) => String(a.review.name).localeCompare(String(b.review.name)));
+    reviewEntries = [...byName.values()].sort((a, b) => a.review.name.localeCompare(b.review.name));
 
-    var groupStillThere = false;
     setChip("", "All", reviewEntries.length);
-    for (var gc = 0; gc < groupCounts.length; gc++) {
-      setChip(groupCounts[gc].name, groupCounts[gc].name, groupCounts[gc].count);
-      if (groupCounts[gc].name === activeSet) {
-        groupStillThere = true;
-      }
+    for (var set of cfg.reviewGroups) {
+      setChip(set.name, set.name, set.reviews.length);
     }
-    if (!groupStillThere) {
+    if (!cfg.reviewGroups.some((g) => g.name === activeSet)) {
       activeSet = "";
     }
-
-    for (var e = 0; e < reviewEntries.length; e++) {
-      var entry = reviewEntries[e];
-      var review = entry.review;
-      var reviewName = String(review.name);
-
-      var rowEl = document.createElement("li");
-      var toggleEl = mkCheck(
-        `Include review ${reviewName}`,
-        hasLoadedReviews && Object.hasOwn(previousSelection, reviewName)
-          ? previousSelection[reviewName]
-          : true,
-      );
-
-      // The name is a real button: it is the keyboard's way into the detail.
-      var nameBtn = mkBtn("r-name", reviewName);
-      nameBtn.title = reviewName;
-
-      // The summary is a real button, not a span with a click handler:
-      // the row's click area already opened the detail for a pointer, but
-      // a span gave a keyboard reader no way in from the text they were
-      // reading (SC 2.1.1). A native button carries Enter/Space, focus,
-      // and its name for free; the click opens the detail the row click
-      // does. The visible text stays pure — wrapping it in when it is
-      // truncated would clip the ellipsis line the grid budgets for —
-      // and the accessible name names the action and the full summary
-      // (SC 4.1.2), which is also the full text, no hover required
-      // (SC 1.4.13).
-      var summaryEl = document.createElement("button");
-      summaryEl.type = "button";
-      summaryEl.className = "r-sum";
-      summaryEl.textContent = review.summary ? String(review.summary) : "n/a";
-      summaryEl.title = summaryEl.textContent;
-      summaryEl.setAttribute(
-        "aria-label",
-        `Show details for ${reviewName}: ${summaryEl.textContent}`,
-      );
-      rowEl.append(toggleEl, nameBtn, summaryEl);
-
-      var haystack = [
-        entry.groups.join(" "),
-        reviewName,
-        review.summary ? String(review.summary) : "",
-        review.desc ? String(review.desc) : "",
-        (review.sets || []).join(" "),
-        (review.keywords || []).join(" "),
-        (review.phrases || []).join(" "),
-        review.layman ? String(review.layman) : "",
-      ].join(" ");
-      entry.toggleEl = toggleEl;
-      entry.rowEl = rowEl;
-      entry.nameEl = nameBtn;
-      entry.summaryEl = summaryEl;
-      entry.searchFold = fold(haystack);
-      entry.phraseFolds = (review.phrases || []).map((ph) => fold(String(ph)));
-
-      rowEl.addEventListener(
-        "click",
-        ((en) => (ev) => {
-          if (ev.target === en.toggleEl) {
-            return;
-          }
-          selectReview(en);
-          // The detail sits after the whole list in tab order; the name
-          // button takes the reader there, and Close brings them back.
-          // The summary is the same door: it moves focus to the detail
-          // heading too, so a pointer click on the summary lands the
-          // keyboard reader where the name button would have.
-          if (ev.target === en.nameEl || ev.target === en.summaryEl) {
-            detailNameEl.focus();
-          }
-        })(entry),
-      );
-
-      reviewGroupsEl.appendChild(rowEl);
+    for (var entry of reviewEntries) {
+      buildReviewRow(entry, wasOn.get(entry.review.name) ?? true);
     }
 
-    hasLoadedReviews = true;
-    if (rememberedName && Object.hasOwn(byName, rememberedName)) {
-      selectReview(byName[rememberedName]);
+    if (byName.has(rememberedName)) {
+      selectReview(byName.get(rememberedName));
     } else {
       clearSelection();
     }
@@ -1532,15 +1311,15 @@
     var entry = selectedEntry;
     var state = collectState();
     var params = new URLSearchParams();
-    params.set("name", String(selectedEntry.review.name || ""));
-    params.set("dir", state.dir || "");
-    params.set("prompt_dir", state.promptDir || "");
-    params.set("timeout", state.timeout || "");
+    params.set("name", entry.review.name);
+    params.set("dir", state.dir);
+    params.set("prompt_dir", state.promptDir);
+    params.set("timeout", state.timeout);
     params.set("yolo", state.yolo ? "1" : "0");
-    params.set("max_fixes", String(state.maxFixes ?? ""));
-    params.set("max_fix_lines", String(state.maxFixLines ?? ""));
-    params.set("paths", (state.paths || []).join(","));
-    params.set("append", state.append || "");
+    params.set("max_fixes", state.maxFixes ?? "");
+    params.set("max_fix_lines", state.maxFixLines ?? "");
+    params.set("paths", state.paths.join(","));
+    params.set("append", state.append);
     disableKeepingFocus(promptPreviewBtnEl, promptStatusEl);
     promptStatusEl.textContent = "Loading prompt...";
     apiGet(`/api/v1/config/prompt?${params.toString()}`)
@@ -1549,11 +1328,10 @@
           if (selectedEntry !== entry) {
             return;
           }
-          var prompt = data?.prompt ? String(data.prompt) : "";
-          promptOutputEl.textContent = prompt;
-          promptOutputEl.hidden = !prompt;
-          promptCopyBtnEl.disabled = !prompt;
-          promptStatusEl.textContent = prompt ? "" : "No prompt returned.";
+          promptOutputEl.textContent = data.prompt;
+          promptOutputEl.hidden = false;
+          promptCopyBtnEl.disabled = false;
+          promptStatusEl.textContent = "";
         },
         (err) => {
           if (selectedEntry !== entry) {
@@ -1562,7 +1340,7 @@
           promptOutputEl.textContent = "";
           promptOutputEl.hidden = true;
           promptCopyBtnEl.disabled = true;
-          promptStatusEl.textContent = `Could not load prompt: ${err?.message ? err.message : "request failed"}`;
+          promptStatusEl.textContent = `Could not load prompt: ${err.message}`;
         },
       )
       .then(() => {
@@ -1615,7 +1393,7 @@
       text,
       promptStatusEl,
       "Prompt copied.",
-      "Copy failed - select the prompt text and copy it manually.",
+      "Copy failed: select the prompt text and copy it manually.",
     );
   }
 
@@ -1626,47 +1404,36 @@
     apiPost("/api/v1/config/suggest-preview", {
       dir: state.dir,
       prompt_dir: state.promptDir,
-      exclude: state.exclude || [],
+      exclude: state.exclude,
     })
       .then(
         (data) => {
-          var suggestions = data?.suggestions || [];
-          pendingSuggestions = [];
-          pendingSuggestionChecks = [];
-          suggestListEl.textContent = "";
-          for (var i = 0; i < suggestions.length; i++) {
-            var suggestion = suggestions[i] || {};
-            var name = suggestion.name ? String(suggestion.name) : "n/a";
-            pendingSuggestions.push(name);
+          clearPendingSuggestions();
+          for (var suggestion of data.suggestions) {
+            var includeEl = mkCheck(`Include ${suggestion.name}`, true);
+            pendingSuggestions.push({ name: suggestion.name, el: includeEl });
             var li = document.createElement("li");
-            var includeEl = mkCheck(`Include ${name}`, true, "suggestion-include");
-            pendingSuggestionChecks.push({ name: name, el: includeEl });
-            li.append(includeEl, mkEl("span", "suggestion-name", name));
+            li.append(includeEl, mkEl("span", "suggestion-name", suggestion.name));
             if (suggestion.reason) {
-              li.appendChild(mkEl("span", "suggestion-reason", String(suggestion.reason)));
+              li.appendChild(mkEl("span", "suggestion-reason", suggestion.reason));
             }
             li.appendChild(
-              mkEl(
-                "span",
-                "suggestion-weight",
-                "weight " + (suggestion.weight == null ? "n/a" : fmtCount(suggestion.weight)),
-              ),
+              mkEl("span", "suggestion-weight", `weight ${fmtCount(suggestion.weight)}`),
             );
             suggestListEl.appendChild(li);
           }
           suggestResultsEl.hidden = false;
-          suggestApplyBtnEl.disabled = suggestions.length === 0;
-          suggestStatusEl.textContent = suggestions.length
-            ? ""
-            : data?.error
-              ? `No suggestions returned: ${truncateCodePoints(String(data.error), 300)}`
-              : "No suggestions for this directory. The file-signal suggester reads project files — point the directory at a repository, then Reload config.";
+          suggestApplyBtnEl.disabled = !pendingSuggestions.length;
+          if (!pendingSuggestions.length) {
+            suggestStatusEl.textContent =
+              "No suggestions for this directory. The file-signal suggester reads project files: point the directory at a repository, then Reload config.";
+          } else if (data.error) {
+            suggestStatusEl.textContent = `Some signals could not be read: ${[...data.error].slice(0, 300).join("")}`;
+          }
         },
         (err) => {
-          pendingSuggestions = [];
-          suggestResultsEl.hidden = true;
-          suggestApplyBtnEl.disabled = true;
-          suggestStatusEl.textContent = `Could not preview suggestions: ${err?.message || "request failed"}`;
+          clearPendingSuggestions();
+          suggestStatusEl.textContent = `Could not preview suggestions: ${err.message}`;
         },
       )
       .then(updateSuggestPreviewState);
@@ -1676,13 +1443,8 @@
     if (!pendingSuggestions.length) {
       return;
     }
-    var wanted = {};
-    for (var i = 0; i < pendingSuggestionChecks.length; i++) {
-      if (pendingSuggestionChecks[i].el.checked) {
-        wanted[pendingSuggestionChecks[i].name] = true;
-      }
-    }
-    if (!Object.keys(wanted).length) {
+    var wanted = new Set(pendingSuggestions.filter((p) => p.el.checked).map((p) => p.name));
+    if (!wanted.size) {
       suggestStatusEl.textContent = "Tick at least one suggestion to apply.";
       return;
     }
@@ -1690,14 +1452,14 @@
     // checked reviews and everything else is cleared. A suggestion the list
     // does not hold cannot be checked, and if none of them is in the list
     // the selection is left alone: clearing it would run the default set.
-    var matched = reviewEntries.filter((e) => wanted[e.review.name]).length;
+    var matched = reviewEntries.filter((e) => wanted.has(e.review.name)).length;
     if (!matched) {
       suggestStatusEl.textContent =
         "None of the ticked suggestions is in the review list; the selection is unchanged.";
       return;
     }
-    for (var j = 0; j < reviewEntries.length; j++) {
-      reviewEntries[j].toggleEl.checked = !!wanted[reviewEntries[j].review.name];
+    for (var entry of reviewEntries) {
+      entry.toggleEl.checked = wanted.has(entry.review.name);
     }
     refreshReviews();
     scheduleArgvPreview();
@@ -1707,9 +1469,8 @@
       " and cleared the rest.";
   }
 
-  // Live run panel: an SSE mirror of the TUI dashboard's event state,
-  // plus pause/resume/finish/stop controls against the server's run.
-  var live = null;
+  // Live run panel: the run as the server's event stream tells it, plus
+  // pause/resume/finish/stop controls against that run.
   var liveKindNames = [
     "Plain",
     "Tool",
@@ -1722,53 +1483,47 @@
     "Thinking",
   ];
 
-  function newLiveState() {
+  // One run's figures, which a web_state frame replaces whole.
+  function newRunState() {
     return {
-      es: null,
-      pollTimer: null,
-      tickTimer: null,
-      renderTimer: null,
-      argv: [],
       runId: "",
-      running: false,
-      finishing: false,
-      paused: false,
+      argv: [],
       lastCode: null,
-      startedAt: 0,
-      startedAtMono: 0,
-      endedAtMono: 0,
+      // Both on monoNow().
+      startedAt: null,
+      endedAt: null,
       total: 0,
       loop: 0,
-      tab: "all",
-      lanes: {},
-      laneOrd: [],
-      reviews: {},
-      reviewOrd: [],
+      lanes: new Map(),
+      reviews: new Map(),
       counts: {},
       tokens: 0,
-      feed: [],
-      feedPaused: false,
-      feedFilter: "all",
-      stopArmed: false,
     };
   }
 
-  function ensureLive() {
-    if (!live) {
-      live = newLiveState();
-    }
-    return live;
-  }
+  // The rest belongs to the page and outlives a run.
+  var live = {
+    ...newRunState(),
+    es: null,
+    // The stream dropped and the browser is reconnecting.
+    lost: false,
+    // Set by the first web_meta.
+    greeted: false,
+    running: false,
+    finishing: false,
+    paused: false,
+    tab: "all",
+    worker: 0,
+    feed: [],
+    feedMissed: false,
+    feedPaused: false,
+    feedFilter: "all",
+    stopArmed: false,
+  };
 
-  // Elapsed spans are measured on the monotonic clock, never Date.now():
-  // a wall-clock step (NTP correction, manual change, laptop sleep across a
-  // DST transition with a changed offset) would jump a lane's running time
-  // by the step, or freeze it backwards, while the run itself took the
-  // monotonic span. performance.now() has no epoch and no zone, which is
-  // all an elapsed reading needs. Date.now() stays only where a wall
-  // instant is the value itself (the launch idempotency fallback wants
-  // uniqueness); every measured span, including the token-rate windows,
-  // runs on this clock at arrival.
+  // Every span is measured on the monotonic clock, never Date.now(): a
+  // wall-clock step (NTP correction, manual change, laptop sleep across a DST
+  // transition) would jump a lane's running time by the step.
   function monoNow() {
     return performance.now();
   }
@@ -1784,30 +1539,15 @@
     return h > 0 ? `${fmtCount(h)}:${fmtPad2(m)}:${fmtPad2(sec)}` : `${fmtPad2(m)}:${fmtPad2(sec)}`;
   }
 
-  function liveLaneKey(ev) {
-    return `${ev.agent || ""}|${ev.dir || ""}`;
-  }
-
-  function liveLane(ev) {
-    var k = liveLaneKey(ev);
-    if (!live.lanes[k]) {
-      live.lanes[k] = {
-        agent: ev.agent || "",
-        dir: ev.dir || "",
-        review: "",
-        attempt: 0,
-        start: 0,
-        done: 0,
-        failed: 0,
-        tokens: 0,
-        liveTokens: 0,
-        rate: 0,
-        lastTokens: 0,
-        lastAt: 0,
-      };
-      live.laneOrd.push(k);
+  // One row per agent. Parallel workers can run the same agent, so a row holds
+  // the review each worker is on, oldest first.
+  function liveLane(agent) {
+    var lane = live.lanes.get(agent);
+    if (!lane) {
+      lane = { agent: agent, done: 0, failed: 0, tokens: 0, runs: new Map() };
+      live.lanes.set(agent, lane);
     }
-    return live.lanes[k];
+    return lane;
   }
 
   function liveFailed(status) {
@@ -1815,25 +1555,83 @@
   }
 
   function liveMarkReview(name, status, agent) {
-    if (!name) {
-      return;
+    var rev = live.reviews.get(name);
+    if (!rev) {
+      rev = { runs: 0 };
+      live.reviews.set(name, rev);
     }
-    if (!live.reviews[name]) {
-      live.reviews[name] = { status: status, runs: 0, agent: agent || "" };
-      live.reviewOrd.push(name);
-    } else {
-      live.reviews[name].status = status;
-      if (agent) {
-        live.reviews[name].agent = agent;
-      }
-    }
+    rev.status = status;
+    rev.agent = agent || rev.agent;
+    return rev;
   }
 
-  function liveKindName(k) {
-    if (typeof k === "number") {
-      return liveKindNames[k] || "Plain";
+  function startReview(ev, elapsed) {
+    var now = monoNow();
+    var tokens = ev.tokens || 0;
+    var runs = liveLane(ev.agent).runs;
+    runs.delete(ev.lane || 0);
+    runs.set(ev.lane || 0, {
+      review: ev.review,
+      attempt: ev.attempt || 1,
+      start: now - elapsed,
+      tokens: tokens,
+      rate: 0,
+      // The rate window opens with the review, or now for one that had already
+      // reported before this page connected.
+      lastTokens: tokens,
+      lastAt: tokens ? now : now - elapsed,
+    });
+    liveMarkReview(ev.review, "running", ev.agent);
+  }
+
+  // Counts a review that ended runs times with one outcome. Publication metadata
+  // recovered without an agent has no status and no agent: it is no outcome, so
+  // only its tokens count, as on the terminal dashboard.
+  function endReviews(ev, runs) {
+    var lane = ev.agent ? liveLane(ev.agent) : { done: 0, failed: 0, tokens: 0 };
+    lane.tokens += ev.tokens || 0;
+    live.tokens += ev.tokens || 0;
+    if (!ev.status) {
+      return;
     }
-    return k ? String(k) : "Plain";
+    lane.done += runs;
+    if (liveFailed(ev.status)) {
+      lane.failed += runs;
+    }
+    live.counts[ev.status] = (live.counts[ev.status] || 0) + runs;
+    liveMarkReview(ev.review, ev.status, ev.agent).runs += runs;
+  }
+
+  // The agent running name now, or "". A split or weighted review is on several
+  // workers at once.
+  function agentRunning(name) {
+    for (var lane of live.lanes.values()) {
+      for (var run of lane.runs.values()) {
+        if (run.review === name) {
+          return lane.agent;
+        }
+      }
+    }
+    return "";
+  }
+
+  // Tokens per second over the last half second or more, blended as the
+  // terminal's sampleRate does. A report that shows no growth measures nothing,
+  // so the last rate stands. The window is this page's clock at arrival: the
+  // server's stamps step with its wall clock.
+  function sampleRate(run, tokens) {
+    run.tokens = tokens;
+    var t = monoNow();
+    var span = (t - run.lastAt) / 1000;
+    if (span < 0.5) {
+      return;
+    }
+    if (tokens > run.lastTokens) {
+      var rate = (tokens - run.lastTokens) / span;
+      run.rate = run.rate > 0 ? 0.6 * run.rate + 0.4 * rate : rate;
+    }
+    run.lastTokens = tokens;
+    run.lastAt = t;
   }
 
   var liveFeedSeq = 0;
@@ -1842,38 +1640,24 @@
     line.seq = ++liveFeedSeq;
     live.feed.push(line);
     if (live.feed.length > 300) {
-      live.feed.splice(0, live.feed.length - 300);
+      live.feed.shift();
     }
-    scheduleFeedRender();
   }
 
-  var feedRenderTimer = null;
-  function scheduleFeedRender() {
-    if (!live || live.feedPaused || feedRenderTimer) {
-      return;
-    }
-    feedRenderTimer = setTimeout(() => {
-      feedRenderTimer = null;
-      renderLiveFeed();
-    }, 120);
-  }
-
-  // The feed rows already built, keyed by monotonic seq id, so a render
-  // removes only evicted head nodes and appends only new tail lines instead
-  // of rebuilding the whole list: rebuilding destroys any row a reader's
-  // focus or selection sits on and forces a screen reader to re-announce or
-  // drop its place (WCAG 2.4.3, 4.1.3).
+  // The feed rows on screen, keyed by seq, so a render removes only evicted
+  // head rows and appends only new tail lines. Rebuilding the list would
+  // destroy any row a reader's focus or selection sits on and force a screen
+  // reader to re-announce or drop its place (WCAG 2.4.3, 4.1.3).
   var liveFeedRows = new Map();
   var liveFeedKey = "";
+  // The last seq a render has seen.
+  var liveFeedDrawn = 0;
 
   function liveFeedMatches(line) {
-    if (live.worker && line.lane !== live.worker) {
-      return false;
-    }
-    if (live.feedFilter === "err" && line.kind !== "Error" && line.kind !== "Result") {
-      return false;
-    }
-    return true;
+    return (
+      (!live.worker || line.lane === live.worker) &&
+      (live.feedFilter !== "err" || line.kind === "Error" || line.kind === "Result")
+    );
   }
 
   function feedLineText(line) {
@@ -1885,230 +1669,181 @@
     );
   }
 
-  function syncFeedRow(line) {
-    var seq = line.seq;
-    var li = liveFeedRows.get(seq);
-    if (!li) {
-      li = document.createElement("li");
-      li.appendChild(mkEl("span", "who"));
-      li.appendChild(mkEl("span", "txt"));
-      liveFeedRows.set(seq, li);
-      liveFeedEl.appendChild(li);
+  // The feed follows its tail until the reader scrolls away from it: moving the
+  // scroll position under them makes earlier lines unreadable (WCAG 2.2.2). A
+  // list behind Configure has no height, and says nothing about the reader.
+  var liveFeedFollow = true;
+  liveFeedEl.addEventListener("scroll", () => {
+    if (liveFeedEl.clientHeight) {
+      liveFeedFollow =
+        liveFeedEl.scrollHeight - liveFeedEl.scrollTop - liveFeedEl.clientHeight < 48;
     }
-    // The same seq with new text (a repeated line folds into its
-    // count) updates in place; untouched rows keep their nodes, so a
-    // reader browsing them keeps their place.
-    setText(li.firstChild, line.review || "");
-    setText(li.lastChild, feedLineText(line));
-    if (li.getAttribute("data-k") !== line.kind) {
-      li.setAttribute("data-k", line.kind);
+  });
+
+  function drawLiveFeed(rebuild) {
+    if (rebuild) {
+      liveFeedEl.textContent = "";
+      liveFeedRows.clear();
+      liveFeedDrawn = 0;
+      liveFeedFollow = true;
     }
+    var firstSeq = live.feed.length ? live.feed[0].seq : Number.POSITIVE_INFINITY;
+    for (var [seq, row] of liveFeedRows) {
+      if (seq >= firstSeq) {
+        break;
+      }
+      row.remove();
+      liveFeedRows.delete(seq);
+    }
+    for (var line of live.feed) {
+      if (line.seq > liveFeedDrawn && liveFeedMatches(line)) {
+        var li = document.createElement("li");
+        li.setAttribute("data-k", line.kind);
+        li.append(mkEl("span", "who", line.review), mkEl("span", "txt", feedLineText(line)));
+        liveFeedRows.set(line.seq, li);
+        liveFeedEl.appendChild(li);
+      }
+    }
+    liveFeedDrawn = liveFeedSeq;
   }
 
   function renderLiveFeed() {
-    if (!live || live.feedPaused) {
+    if (live.feedPaused) {
       return;
     }
-    // The feed is Run-panel list chrome: painting up to 300 rows
-    // (every 120ms while a run streams) behind Configure paints
-    // nothing anyone can see. State alone drives the next visible
-    // render, which renderSection supplies on entry to Run — the
-    // same skip renderLiveReviews already takes. Rows keep their
-    // nodes across a hidden stretch, so focus/selection survives it.
-    if (currentSection !== "live") {
-      return;
-    }
-    // A changed filter or worker, or a reset feed, is a new list: rebuild
-    // it. An ordinary render only drops evicted head nodes and appends.
-    var key = `${String(live.feedFilter)}|${String(live.worker || 0)}`;
-    var atBottom = liveFeedEl.scrollHeight - liveFeedEl.scrollTop - liveFeedEl.clientHeight < 48;
-    var shown = 0;
-    if (key !== liveFeedKey) {
-      liveFeedEl.textContent = "";
-      liveFeedRows.clear();
+    // A changed filter or worker is a new list, and so is another run's feed,
+    // which clears the key.
+    var key = `${live.feedFilter}|${live.worker}`;
+    if (key !== liveFeedKey || liveFeedDrawn !== liveFeedSeq) {
+      drawLiveFeed(key !== liveFeedKey);
       liveFeedKey = key;
     }
-    var firstSeq = live.feed.length > 0 ? live.feed[0].seq : Number.POSITIVE_INFINITY;
-    for (var [seq, row] of liveFeedRows) {
-      if (seq < firstSeq) {
-        row.remove();
-        liveFeedRows.delete(seq);
-      }
-    }
-    for (var i = 0; i < live.feed.length; i++) {
-      var line = live.feed[i];
-      if (!liveFeedMatches(line)) {
-        continue;
-      }
-      shown++;
-      syncFeedRow(line);
+    if (liveFeedFollow) {
+      liveFeedEl.scrollTop = liveFeedEl.scrollHeight;
     }
     // A narrowed feed that matches nothing is blank under a heading that
     // promises lines: name the narrowing and the way back, as the Reviews
     // empty state does, instead of leaving the reader to guess whether
     // agents are quiet or the filter hid every line.
-    if (shown === 0 && live.feed.length > 0) {
-      setText(
-        liveFeedEmptyEl,
-        live.worker
+    var empty = "";
+    if (liveFeedRows.size === 0) {
+      if (live.feed.length > 0) {
+        empty = live.worker
           ? "No lines from this worker yet. Show all workers to see every line."
-          : "No results or errors yet. Show All to see every line.",
-      );
-      liveFeedEmptyEl.hidden = false;
-    } else if (shown === 0) {
-      setText(liveFeedEmptyEl, live.running ? "No agent output yet." : "No agent output this run.");
-      liveFeedEmptyEl.hidden = false;
-    } else {
-      liveFeedEmptyEl.hidden = true;
+          : "No results or errors yet. Show All to see every line.";
+      } else if (live.feedMissed) {
+        empty = "Lines from before this page connected are not shown.";
+      } else {
+        empty = live.running ? "No agent output yet." : "No agent output this run.";
+      }
     }
-    // Follow the tail only when the reader was already at it: yanking the
-    // scroll position on every render (every 120ms while a run streams)
-    // makes earlier lines unreadable (WCAG 2.2.2).
-    if (atBottom || liveFeedEl.scrollTop === 0) {
-      liveFeedEl.scrollTop = liveFeedEl.scrollHeight;
+    setText(liveFeedEmptyEl, empty);
+    liveFeedEmptyEl.hidden = !empty;
+  }
+
+  // The stream's first frames, and the first ones of every launch: the run as it
+  // stands, in place of whatever this page counted. A page that opens, reloads
+  // or reconnects during a run gets its figures here.
+  function applyLiveState(st) {
+    if (!st.run_id || st.run_id !== live.runId) {
+      // Another run: what the reader set up for the last one goes with it.
+      live.feed = [];
+      liveFeedKey = "";
+      live.feedMissed = st.done.length + st.running.length > 0;
+      live.worker = 0;
+      $("clearWorker").hidden = true;
+      live.feedPaused = false;
+      liveFeedPauseBtnEl.textContent = "Pause feed";
+      setPressed(liveFeedPauseBtnEl, false);
+      setLiveFeedFilter("all");
+      liveReviewRows.clear();
+      liveStatusEl.textContent = "";
+      panel.open = false;
+    }
+    var now = monoNow();
+    Object.assign(live, newRunState(), {
+      runId: st.run_id,
+      argv: st.argv,
+      lastCode: st.exit_code,
+      startedAt: now - st.elapsed_ms,
+      endedAt: st.exit_code === null ? null : now,
+      total: st.total,
+      loop: st.loop,
+    });
+    liveAgentsBodyEl.textContent = "";
+    for (var agent of st.agents) {
+      liveLane(agent);
+    }
+    for (var done of st.done) {
+      endReviews(done, done.runs);
+    }
+    for (var run of st.running) {
+      startReview(run, run.elapsed_ms);
     }
   }
 
-  function scheduleLiveRender() {
-    if (!live || live.renderTimer) {
-      return;
+  function applyLiveMeta(ev) {
+    live.running = ev.running;
+    live.finishing = ev.finishing;
+    live.paused = ev.paused;
+    live.runId = ev.run_id;
+    // A page opened during a run opens on it.
+    if (live.running && !live.greeted) {
+      switchSection("live");
     }
-    live.renderTimer = setTimeout(() => {
-      live.renderTimer = null;
-      renderLiveAgents();
-      renderLiveReviews();
-      renderLive();
-    }, 150);
+    live.greeted = true;
+    renderBlocked();
+    renderLive();
   }
 
   function applyLiveEvent(ev) {
-    if (!ev?.ev) {
-      return;
-    }
-    var L = ensureLive();
-    if (ev.ev === "web_meta") {
-      applyLiveMeta(ev);
-      return;
-    }
-    if (ev.ev === "web_done") {
-      L.running = false;
-      L.finishing = false;
-      L.paused = false;
-      if (typeof ev.exit_code === "number") {
-        L.lastCode = ev.exit_code;
-      }
-      if (ev.run_id) {
-        L.runId = ev.run_id;
-      }
-      // The transient "Stopping…" / "Finishing…" note has served its
-      // purpose; the state pill carries the outcome now.
-      liveStatusEl.textContent = "";
-      // "Run started." under Start run would outlive the run otherwise.
-      footerStatusEl.textContent = "";
-      renderLive();
-      renderLiveAgents();
-      return;
-    }
-    // startedAt is the run's wall instant from the server event (presence
-    // only: whether a run exists and has ended). The elapsed clock runs on
-    // startedAtMono, the local monotonic reading at first sight, so a
-    // server/client clock step between the two clocks cannot stretch it.
-    if (!L.startedAt && ev.ts) {
-      var parsed = Date.parse(ev.ts);
-      if (!Number.isNaN(parsed)) {
-        L.startedAt = parsed;
-        if (!L.startedAtMono) {
-          L.startedAtMono = monoNow();
-        }
-      }
-    }
     switch (ev.ev) {
-      case "run_start":
-        L.running = true;
-        if (ev.total) {
-          L.total = ev.total;
+      case "web_state":
+        applyLiveState(ev);
+        break;
+      case "web_meta":
+        applyLiveMeta(ev);
+        break;
+      case "web_done":
+        live.lastCode = ev.exit_code;
+        live.endedAt = monoNow();
+        // The transient "Stopping…" / "Finishing…" note has served its
+        // purpose; the state pill carries the outcome now. "Run started."
+        // under Start run would outlive the run otherwise.
+        liveStatusEl.textContent = "";
+        footerStatusEl.textContent = "";
+        // The run may have left the tree dirty, which a launch can refuse.
+        if (configLoaded) {
+          scheduleArgvPreview();
         }
-        if (ev.agents) {
-          for (var a = 0; a < ev.agents.length; a++) {
-            liveLane({ agent: String(ev.agents[a]), dir: ev.dir || "" });
-          }
+        break;
+      case "run_start":
+        live.total = ev.total || 0;
+        for (var agent of ev.agents || []) {
+          liveLane(agent);
         }
         break;
       case "loop_start":
-        if (ev.loop) {
-          L.loop = ev.loop;
-        }
-        if (ev.total) {
-          L.total = ev.total;
-        }
+        live.loop = ev.loop || live.loop;
+        live.total = ev.total || live.total;
         break;
-      case "review_start": {
-        var ls = liveLane(ev);
-        ls.review = ev.review || "";
-        ls.attempt = ev.attempt || 1;
-        ls.start = monoNow();
-        ls.liveTokens = 0;
-        ls.rate = 0;
-        ls.lastTokens = 0;
-        ls.lastAt = 0;
-        liveMarkReview(ev.review, "running", ev.agent);
+      case "review_start":
+        startReview(ev, 0);
         break;
-      }
       case "usage": {
-        var lu = liveLane(ev);
-        lu.liveTokens = ev.tokens || 0;
-        // The rate window is measured on this page's monotonic clock at
-        // arrival, not on the server's wall stamp (ev.ts): the two clocks
-        // step independently, so an NTP correction or a DST offset shift
-        // on either host would stretch or rewind the denominator (and a
-        // replayed journal's stamps compress it to nothing). Arrival
-        // time is the span the tokens actually accrued over as seen here.
-        var t = monoNow();
-        if (lu.lastAt && t - lu.lastAt >= 500) {
-          // Only growth over the window is a rate: a smaller cumulative
-          // report (retry reset, replay) would round to a negative rate
-          // the cell reads as unmeasured anyway (rate > 0), yet it would
-          // stand as lu.rate until a later window overwrites it, and a
-          // non-finite delta (Infinity tokens) likewise. Keep the last
-          // measured rate, as the terminal lane does. Mirrors Ui sampleRate.
-          var delta = lu.liveTokens - lu.lastTokens;
-          if (delta > 0 && Number.isFinite(delta)) {
-            lu.rate = Math.round(delta / ((t - lu.lastAt) / 1000));
-          } else if (!Number.isFinite(lu.rate) || lu.rate < 0) {
-            lu.rate = 0;
-          }
-        }
-        lu.lastTokens = lu.liveTokens;
-        lu.lastAt = t;
-        break;
-      }
-      case "review_end": {
-        var lr = liveLane(ev);
-        lr.review = "";
-        // An empty status is publication metadata, not an outcome: the Go
-        // tallies skip it, so it must not count, grow runs, or mark the review.
-        var statusKey = ev.status || "";
-        if (statusKey) {
-          lr.done++;
-        }
-        lr.tokens += ev.tokens || 0;
-        lr.liveTokens = 0;
-        lr.rate = 0;
-        if (liveFailed(ev.status)) {
-          lr.failed++;
-        }
-        if (statusKey) {
-          L.counts[statusKey] = (L.counts[statusKey] || 0) + 1;
-        }
-        L.tokens += ev.tokens || 0;
-        if (statusKey) {
-          liveMarkReview(ev.review, statusKey, ev.agent);
-        }
-        if (statusKey && live.reviews[ev.review]) {
-          live.reviews[ev.review].runs++;
+        var run = live.lanes.get(ev.agent)?.runs.get(ev.lane || 0);
+        if (run) {
+          sampleRate(run, ev.tokens || 0);
         }
         break;
       }
+      case "review_end":
+        live.lanes.get(ev.agent)?.runs.delete(ev.lane || 0);
+        endReviews(ev, 1);
+        if (agentRunning(ev.review)) {
+          liveMarkReview(ev.review, "running", agentRunning(ev.review));
+        }
+        break;
       case "merge":
         if (ev.status === "conflict") {
           pushLiveFeed({
@@ -2126,29 +1861,16 @@
         pushLiveFeed({
           lane: ev.lane,
           text: ev.text || "",
-          kind: liveKindName(ev.line_kind),
+          kind: liveKindNames[ev.line_kind || 0] || "Plain",
           review: ev.review || "",
           repeat: ev.repeat || 0,
         });
         break;
-      default:
-        break;
     }
-    scheduleLiveRender();
-  }
-
-  function laneDisplay(lane, agentCounts) {
-    var label = lane.agent || "agent";
-    var same = agentCounts
-      ? agentCounts.get(lane.agent) || 0
-      : live.laneOrd.filter((k) => live.lanes[k].agent === lane.agent).length;
-    if (same > 1 && lane.dir) {
-      var base = lane.dir.split("/").filter(Boolean).pop();
-      if (base) {
-        label += ` @${base}`;
-      }
+    // Out of sight only the tab title is drawn, which these never change.
+    if (runShown() || (ev.ev !== "output" && ev.ev !== "usage")) {
+      scheduleLiveRender();
     }
-    return label;
   }
 
   function setText(el, text) {
@@ -2158,69 +1880,69 @@
   }
 
   // A lane's row is built once and then only its text changes, so the
-  // columns hold their place and the mark keeps its animation between ticks.
+  // columns hold their place between ticks.
   function laneRow(lane) {
     if (lane.ui) {
       return lane.ui;
     }
     var tr = document.createElement("tr");
-    var ui = {
-      tr: tr,
-      mark: agentMark(lane.agent),
-      cells: [],
-    };
+    var cells = [];
     for (var c = 0; c < 7; c++) {
-      var td = document.createElement("td");
-      if (c >= 2) {
-        td.className = "num";
-      }
+      var td = mkEl("td", c >= 2 ? "num" : "");
       tr.appendChild(td);
-      ui.cells.push(td);
+      cells.push(td);
     }
-    ui.cells[0].appendChild(ui.mark.el);
-    ui.label = document.createElement("span");
-    ui.cells[0].appendChild(ui.label);
+    cells[0].append(agentMark(lane.agent), mkEl("span", "", lane.agent));
     liveAgentsBodyEl.appendChild(tr);
-    lane.ui = ui;
-    return ui;
+    lane.ui = { tr: tr, cells: cells };
+    return lane.ui;
+  }
+
+  // A measured rate always shows a figure: rounding one to 0 would read as an
+  // idle agent.
+  function fmtRate(rate) {
+    if (!(rate > 0)) {
+      return "n/a";
+    }
+    return fmtCount(rate >= 10 ? Math.round(rate) : Math.max(Math.round(rate * 10) / 10, 0.1));
   }
 
   function renderLiveAgents() {
-    if (!live) {
-      return;
-    }
-    // Lane rows are Run-panel chrome too (ticked every second):
-    // behind Configure they paint nothing, and state alone drives
-    // the visible repaint renderSection makes on entry to Run.
-    // The first build is exempt — it creates the lane.ui records
-    // that repaint updates — so the skip needs an existing row.
-    if (currentSection !== "live" && live.laneOrd.length > 0 && live.lanes[live.laneOrd[0]]?.ui) {
-      return;
-    }
-    var agentCounts = new Map();
-    for (var j = 0; j < live.laneOrd.length; j++) {
-      var ag = live.lanes[live.laneOrd[j]].agent;
-      agentCounts.set(ag, (agentCounts.get(ag) || 0) + 1);
-    }
-    for (var i = 0; i < live.laneOrd.length; i++) {
-      var lane = live.lanes[live.laneOrd[i]];
+    for (var lane of live.lanes.values()) {
       var ui = laneRow(lane);
-      var work = lane.review
-        ? lane.review + (lane.attempt > 1 ? ` ↻${fmtCount(lane.attempt)}` : "")
-        : "—";
-      setText(ui.label, laneDisplay(lane, agentCounts));
-      setText(ui.cells[1], work);
-      if (ui.cells[1].title !== work) {
-        ui.cells[1].title = work;
+      var runs = [...lane.runs.values()];
+      var oldest = runs[0];
+      var work = "—";
+      if (oldest) {
+        work =
+          oldest.review +
+          (oldest.attempt > 1 ? ` ↻${fmtCount(oldest.attempt)}` : "") +
+          (runs.length > 1 ? ` +${fmtCount(runs.length - 1)}` : "");
       }
-      setText(ui.cells[2], lane.review && lane.start ? fmtElapsed(monoNow() - lane.start) : "—");
+      var tokens = lane.tokens;
+      var rate = 0;
+      for (var run of runs) {
+        tokens += run.tokens;
+        rate += run.rate;
+      }
+      setText(ui.cells[1], work);
+      var title = runs.length > 1 ? runs.map((r) => r.review).join(", ") : work;
+      if (ui.cells[1].title !== title) {
+        ui.cells[1].title = title;
+      }
+      setText(ui.cells[2], oldest ? fmtElapsed(monoNow() - oldest.start) : "—");
       setText(ui.cells[3], fmtCount(lane.done));
       setText(ui.cells[4], fmtCount(lane.failed));
       ui.cells[4].classList.toggle("bad", lane.failed > 0);
-      setText(ui.cells[5], fmtCount(lane.tokens + lane.liveTokens));
-      setText(ui.cells[6], lane.rate > 0 ? fmtCount(lane.rate) : "n/a");
-      ui.tr.classList.toggle("idle", !lane.review);
+      setText(ui.cells[5], fmtTokens(tokens));
+      setText(ui.cells[6], fmtRate(rate));
+      ui.tr.classList.toggle("idle", !oldest);
     }
+  }
+
+  // An agent that reports no tokens has not used none.
+  function fmtTokens(n) {
+    return n > 0 ? fmtCount(n) : "n/a";
   }
 
   var STATUS_TEXT = {
@@ -2259,9 +1981,6 @@
       btn.addEventListener(
         "click",
         ((key) => () => {
-          if (!live) {
-            return;
-          }
           live.tab = key;
           renderLiveReviews();
         })(LIVE_TABS[i][0]),
@@ -2271,31 +1990,18 @@
     }
   }
 
-  // Rows already built, keyed by review name, as the feed keeps its
-  // rows: a render every 150ms while a run streams updates each shown
-  // row in place instead of destroying and recreating every node, so
-  // focus or selection on a row survives and no layout pass reflows a
-  // fresh list. A row hidden by the tab filter leaves the DOM but
-  // keeps its nodes for when its tab shows it again; resetLiveUi
-  // clears the cache with the list it empties.
+  // Rows already built, keyed by review name, as the feed keeps its rows: a
+  // render updates each shown row in place instead of destroying and recreating
+  // every node, so focus or selection on a row survives and no layout pass
+  // reflows a fresh list. A row hidden by the tab filter leaves the DOM but
+  // keeps its nodes for when its tab shows it again.
   var liveReviewRows = new Map();
 
   function renderLiveReviews() {
-    if (!live) {
-      return;
-    }
-    // Spending a render while the Run panel is hidden behind
-    // Configure paints nothing anyone can see. State alone drives the
-    // next visible render, so skipping here loses no update.
-    if (currentSection !== "live") {
-      return;
-    }
     var tally = { all: 0, running: 0, failed: 0, ok: 0 };
     var shown = 0;
     var cursor = liveReviewListEl.firstElementChild;
-    for (var r = 0; r < live.reviewOrd.length; r++) {
-      var name = live.reviewOrd[r];
-      var rev = live.reviews[name];
+    for (var [name, rev] of live.reviews) {
       var bucket = liveBucket(rev.status);
       tally.all++;
       if (Object.hasOwn(tally, bucket)) {
@@ -2315,9 +2021,8 @@
         row = { li: li, st: st, nm: nm, by: by };
         liveReviewRows.set(name, row);
       }
-      var statusAttr = rev.status || "";
-      if (row.li.getAttribute("data-s") !== statusAttr) {
-        row.li.setAttribute("data-s", statusAttr);
+      if (row.li.getAttribute("data-s") !== rev.status) {
+        row.li.setAttribute("data-s", rev.status);
       }
       var rowClass = bucket === "failed" ? "bad" : "";
       if (row.li.className !== rowClass) {
@@ -2325,7 +2030,7 @@
       }
       setText(
         row.st,
-        Object.hasOwn(STATUS_TEXT, rev.status) ? STATUS_TEXT[rev.status] : rev.status || "n/a",
+        Object.hasOwn(STATUS_TEXT, rev.status) ? STATUS_TEXT[rev.status] : rev.status,
       );
       setText(row.nm, name);
       var byText = (rev.agent || "") + (rev.runs > 1 ? ` ×${fmtCount(rev.runs)}` : "");
@@ -2333,7 +2038,7 @@
       if (row.by.title !== byText) {
         row.by.title = byText;
       }
-      // Cursor-diff in reviewOrd order: skip already-positioned nodes and
+      // Cursor-diff in list order: skip already-positioned nodes and
       // only move/insert nodes that differ from cursor.
       if (cursor === row.li) {
         cursor = cursor.nextElementSibling;
@@ -2354,7 +2059,7 @@
     // same line, the way the Configure empty state names its filter.
     if (tally.all > 0 && shown === 0) {
       var activeTab = liveTabButtons[live.tab];
-      var tabName = activeTab ? activeTab.el.childNodes[0].textContent : live.tab;
+      var tabName = activeTab.el.childNodes[0].textContent;
       setText(
         liveReviewEmptyEl,
         `No ${tabName.toLocaleLowerCase()} reviews. Show All to see every review.`,
@@ -2381,16 +2086,10 @@
   }
 
   function renderLiveElapsed() {
-    if (!live?.startedAtMono) {
-      setText(liveElapsedEl, "");
-      return;
-    }
-    // The clock stops with the run; the tick keeps firing after it.
-    if (!live.running && live.endedAtMono) {
-      setText(liveElapsedEl, fmtElapsed(live.endedAtMono - live.startedAtMono));
-      return;
-    }
-    setText(liveElapsedEl, fmtElapsed(monoNow() - live.startedAtMono));
+    setText(
+      liveElapsedEl,
+      live.startedAt === null ? "n/a" : fmtElapsed((live.endedAt ?? monoNow()) - live.startedAt),
+    );
   }
 
   // Finished, failed and running counts, and the denominator when the run
@@ -2404,12 +2103,11 @@
         t.failed += live.counts[k];
       }
     }
-    for (var i = 0; i < live.laneOrd.length; i++) {
-      var lane = live.lanes[live.laneOrd[i]];
-      if (lane.review) {
-        t.running++;
+    for (var lane of live.lanes.values()) {
+      t.running += lane.runs.size;
+      for (var run of lane.runs.values()) {
+        t.tokens += run.tokens;
       }
-      t.tokens += lane.liveTokens;
     }
     if (live.total > 0) {
       t.of = Math.max(live.total * Math.max(live.loop, 1), t.done);
@@ -2417,74 +2115,109 @@
     return t;
   }
 
-  var lastDocTitle = "";
+  // Nothing is drawn behind Configure or in a background tab, where it paints
+  // nothing anyone can see: the next visible render draws from state, which
+  // renderSection and the visibilitychange listener supply.
+  function runShown() {
+    return currentSection === "live" && !document.hidden;
+  }
 
-  function resetLiveUi() {
-    liveAgentsBodyEl.textContent = "";
-    liveReviewListEl.textContent = "";
-    liveReviewRows.clear();
-    liveFeedEl.textContent = "";
-    liveFeedRows.clear();
-    liveFeedKey = "";
-    liveFeedEmptyEl.hidden = true;
-    setMeter(0, 0);
+  var liveRenderTimer = null;
+  function scheduleLiveRender() {
+    if (liveRenderTimer) return;
+    liveRenderTimer = setTimeout(() => {
+      liveRenderTimer = null;
+      renderLive();
+    }, 120);
+  }
+
+  // The clocks on screen need a tick between events, and an open controls panel
+  // the run's current settings. Nothing else does, so with no live run in view
+  // no timer runs.
+  var liveTickTimer = null;
+  var liveTicks = 0;
+  function armLiveTick() {
+    var on = live.running && !live.lost && runShown();
+    if (on && !liveTickTimer) {
+      liveTickTimer = setInterval(() => {
+        renderLiveElapsed();
+        renderLiveAgents();
+        if (++liveTicks % 2 === 0) {
+          refreshControls(false);
+        }
+      }, 1000);
+    } else if (!on && liveTickTimer) {
+      clearInterval(liveTickTimer);
+      liveTickTimer = null;
+    }
   }
 
   function renderLive() {
-    var L = ensureLive();
     var t = liveTotals();
     var state = "No run";
     var ds = "";
-    if (L.running && L.paused) {
+    if (live.running && live.lost) {
+      state = "Connection lost";
+      ds = "bad";
+    } else if (live.running && live.paused) {
       state = "Paused";
       ds = "paused";
-    } else if (L.running && L.finishing) {
+    } else if (live.running && live.finishing) {
       state = "Finishing";
       ds = "paused";
-    } else if (L.running) {
+    } else if (live.running) {
       state = "Running";
       ds = "running";
-    } else if (L.lastCode !== null && L.startedAt) {
-      if (!L.endedAtMono) {
-        L.endedAtMono = monoNow();
-      }
+    } else if (live.lastCode !== null) {
       if (t.failed > 0) {
-        state = `Finished with failures (exit ${L.lastCode})`;
+        state = `Finished with failures (exit ${live.lastCode})`;
         ds = "bad";
-      } else if (L.lastCode !== 0) {
-        state = `Ended early (exit ${L.lastCode})`;
+      } else if (live.lastCode !== 0) {
+        state = `Ended early (exit ${live.lastCode})`;
         ds = "bad";
       } else {
         state = "Finished";
         ds = "done";
       }
     }
+    var hasRun = live.running || live.startedAt !== null;
+    var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
+    runBadgeEl.hidden = !live.running;
+    // The tab says how the run is going while the reader is elsewhere.
+    var title = `${hasRun ? `${(live.running ? `(${progress}) ` : "") + state} — ` : ""}gauntlet`;
+    if (document.title !== title) {
+      document.title = title;
+    }
+    armLiveTick();
+    if (!runShown()) {
+      return;
+    }
+
     setText(liveStateEl, state);
     if (liveStateEl.getAttribute("data-state") !== ds) {
       liveStateEl.setAttribute("data-state", ds);
     }
-    setText(liveRunIdEl, L.runId ? `run ${L.runId}` : "");
-    setText(liveArgvEl, L.argv.length ? `gauntlet ${L.argv.join(" ")}` : "");
-    var hasRun = L.running || L.startedAt > 0;
+    setText(liveRunIdEl, live.runId ? `run ${live.runId}` : "");
+    setText(liveArgvEl, live.argv.length ? commandLine(live.argv) : "");
     liveEmptyEl.hidden = hasRun;
     liveBodyEl.hidden = !hasRun;
     // Read before the controls are disabled: a disabled button can lose focus.
     var controlFocused =
-      !L.running &&
+      !live.running &&
       [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].indexOf(document.activeElement) !== -1;
-    panel.hidden = !L.running || L.finishing;
+    panel.hidden = !live.running || live.finishing;
     if (panel.hidden && panel.open) {
       panel.open = false;
     }
-    livePauseBtnEl.disabled = !L.running || L.finishing;
-    setText(livePauseBtnEl, L.paused ? "Resume" : "Pause");
-    var pausedAttr = L.paused ? "true" : "false";
+    livePauseBtnEl.disabled = !live.running || live.finishing;
+    setText(livePauseBtnEl, live.paused ? "Resume" : "Pause");
+    var pausedAttr = live.paused ? "true" : "false";
     if (livePauseBtnEl.getAttribute("aria-pressed") !== pausedAttr) {
       livePauseBtnEl.setAttribute("aria-pressed", pausedAttr);
     }
-    liveFinishBtnEl.disabled = !L.running || L.finishing;
-    liveStopBtnEl.disabled = !L.running;
-    if (!L.stopArmed) {
+    liveFinishBtnEl.disabled = !live.running || live.finishing;
+    liveStopBtnEl.disabled = !live.running;
+    if (!live.stopArmed) {
       setText(liveStopBtnEl, "Stop now");
       liveStopBtnEl.classList.remove("armed");
     }
@@ -2492,28 +2225,18 @@
     // outcome only ask to be clicked. Hiding the focused one would drop
     // keyboard focus to the page (SC 2.4.3), so it moves to the button
     // that replaces them.
-    livePauseBtnEl.hidden = liveFinishBtnEl.hidden = liveStopBtnEl.hidden = !L.running;
-    liveBackBtnEl.hidden = L.running;
+    livePauseBtnEl.hidden = liveFinishBtnEl.hidden = liveStopBtnEl.hidden = !live.running;
+    liveBackBtnEl.hidden = live.running;
     // A finished run is the ordinary case for the same command again, the
     // same ask the dashboard makes with r/y: Back to Configure edits the
     // form, Run again relaunches it as-is. Navigating back first would
     // leave the obvious next action a tab click away with nothing on
     // screen saying so.
-    var rerunVisible = !L.running && L.startedAt > 0;
-    liveRerunBtnEl.hidden = !rerunVisible;
-    liveRerunBtnEl.disabled = launchBusy || !!effectiveBlockedText();
-    var rerunTitle = liveRerunBtnEl.disabled
-      ? "Fix the blocked reason in Configure, then run again."
-      : "";
-    if (liveRerunBtnEl.title !== rerunTitle) {
-      liveRerunBtnEl.title = rerunTitle;
-    }
+    liveRerunBtnEl.hidden = !hasRun || live.running;
     if (controlFocused) {
       liveBackBtnEl.focus();
     }
-    runBadgeEl.hidden = !L.running;
 
-    var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
     setText(
       liveTitleEl,
       progress +
@@ -2540,52 +2263,45 @@
     setText(statFailEl, fmtCount(t.failed));
     statFailEl.classList.toggle("bad", t.failed > 0);
     setText(statRunEl, fmtCount(t.running));
-    setText(statTokEl, fmtCount(t.tokens));
+    setText(statTokEl, fmtTokens(t.tokens));
     var left = t.of - t.done - t.running;
-    setText(liveWaitingEl, L.running && left > 0 ? `${fmtCount(left)} not started yet.` : "");
-    // The tab says how the run is going while the reader is elsewhere.
-    var nextTitle = `${hasRun ? `${(L.running ? `(${progress}) ` : "") + state} — ` : ""}gauntlet`;
-    if (nextTitle !== lastDocTitle) {
-      lastDocTitle = nextTitle;
-      document.title = nextTitle;
-    }
+    setText(liveWaitingEl, live.running && left > 0 ? `${fmtCount(left)} not started yet.` : "");
     renderLiveElapsed();
-    renderBlocked();
+    renderLiveAgents();
+    renderLiveReviews();
+    renderLiveFeed();
   }
 
+  // One stream per page, held open between runs. Every connection starts with
+  // the run as it stands, so reconnecting loses nothing but feed lines.
   function connectLive() {
-    var L = ensureLive();
-    if (L.es) {
+    if (live.es) {
       return;
     }
-    L.es = new EventSource("/api/v1/runs/current/events");
-    L.es.onmessage = (msg) => {
-      try {
-        applyLiveEvent(JSON.parse(msg.data));
-      } catch {
-        /* ignore malformed frames */
+    live.es = new EventSource("/api/v1/runs/current/events");
+    live.es.onopen = () => {
+      live.lost = false;
+    };
+    live.es.onmessage = (msg) => applyLiveEvent(JSON.parse(msg.data));
+    live.es.onerror = () => {
+      live.lost = true;
+      renderLive();
+      // The browser retries a dropped connection itself, but not a refused one.
+      if (live.es.readyState === EventSource.CLOSED) {
+        live.es = null;
+        if (!document.hidden) {
+          setTimeout(connectLive, 5000);
+        }
       }
     };
-    if (!L.pollTimer) {
-      L.pollTimer = setInterval(() => {
-        if (document.hidden) {
-          return;
-        }
-        syncLiveState();
-      }, 2000);
-    }
-    if (!L.tickTimer) {
-      L.tickTimer = setInterval(() => {
-        if (!live || document.hidden) {
-          return;
-        }
-        renderLiveElapsed();
-        if (live.running) {
-          renderLiveAgents();
-        }
-      }, 1000);
-    }
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      connectLive();
+    }
+    renderLive();
+  });
 
   var panel = $("liveControls"),
     row = $("controlRow"),
@@ -2626,7 +2342,7 @@
 
   function editAction() {
     disarmControlConfirm();
-    var choice = menuState && (menuState.menu.Actions || [])[action.selectedIndex];
+    var choice = menuState?.menu.Actions[action.selectedIndex];
     apply.disabled = !choice || sending || menuState.finished;
     target.parentElement.hidden = !choice?.TargetPrompt;
     value.parentElement.hidden = !choice?.Prompt;
@@ -2637,9 +2353,9 @@
     // under the reader (SC 4.1.2, 3.3.2).
     target.setAttribute(
       "aria-label",
-      choice?.TargetPrompt ? `Target — ${choice.TargetPrompt}` : "Target",
+      choice?.TargetPrompt ? `Target: ${choice.TargetPrompt}` : "Target",
     );
-    value.setAttribute("aria-label", choice?.Prompt ? `Value — ${choice.Prompt}` : "Value");
+    value.setAttribute("aria-label", choice?.Prompt ? `Value: ${choice.Prompt}` : "Value");
     target.value = "";
     value.value = choice ? choice.Value : "";
     commandBox.hidden = true;
@@ -2654,20 +2370,19 @@
       $("controlDetails").textContent = "";
       $("controlFeed").hidden = true;
     }
-    if (!panel.open || panel.hidden || sending || currentSection !== "live") {
+    var request = ++revision;
+    if (!panel.open || panel.hidden || sending || !runShown()) {
       return;
     }
-    var request = ++revision,
-      run = live;
     var query = new URLSearchParams({ section: controlSection(), row: row.value });
     apiGet(`${controlPath}?${query}`)
       .then((data) => {
-        if (request !== revision || live !== run || panel.hidden) {
+        if (request !== revision || panel.hidden) {
           return;
         }
         var menu = data.menu,
-          rows = menu.Rows || [],
-          actions = menu.Actions || [];
+          rows = menu.Rows,
+          actions = menu.Actions;
         var changed =
           !menuState || data.runId !== menuState.runId || menu.Selected !== menuState.menu.Selected;
         menuState = data;
@@ -2687,9 +2402,9 @@
         row.disabled = !rows.length;
         $("controlFeed").hidden = section !== "Workers" || !menu.Selected;
         $("controlDetails").textContent =
-          (menu.Details || []).join("\n") ||
+          menu.Details.join("\n") ||
           (section === "Workers" ? "No isolated workers. Choose jobs to change concurrency." : "");
-        $("controlHistory").textContent = (data.history || []).join("\n") || "No changes yet.";
+        $("controlHistory").textContent = data.history.join("\n") || "No changes yet.";
         if (changed) {
           action.replaceChildren(...actions.map((item) => new Option(item.Label, item.Action)));
           editAction();
@@ -2737,7 +2452,6 @@
       return;
     }
     var state = menuState,
-      sentRevision = revision,
       choice = state.menu.Actions[action.selectedIndex];
     var cmd = {
       action: choice.Action,
@@ -2766,6 +2480,7 @@
     confirming = null;
     apply.textContent = "Apply";
     apply.classList.remove("unsafe");
+    // A refresh still under way would put the old menu back.
     revision++;
     sending = true;
     // The submit button holds focus on this path; disabling it in place
@@ -2777,14 +2492,14 @@
     // One key per Apply click, as the launch key: a retry of this POST
     // after a lost response replays the server's first answer instead
     // of applying an additive command (extend, review-once) twice.
-    var controlKey = newIdempotencyKey("control");
+    var controlKey = crypto.randomUUID();
     apiPost(
       controlPath,
       { runId: state.runId, dir: state.dir, command: cmd },
       { "Idempotency-Key": controlKey },
     )
       .then((result) => {
-        if (menuState !== state || sentRevision !== revision) {
+        if (menuState !== state) {
           return;
         }
         controlStatus.textContent = `${choice.Label} applied.`;
@@ -2801,13 +2516,13 @@
         }
       })
       .catch((err) => {
-        if (menuState === state && sentRevision === revision) {
+        if (menuState === state) {
           controlStatus.textContent = err.message;
         }
       })
       .finally(() => {
         sending = false;
-        syncLiveState();
+        refreshControls(false);
       });
   });
 
@@ -2827,89 +2542,6 @@
     renderLiveFeed();
   });
 
-  function applyLiveMeta(d) {
-    var L = ensureLive();
-    if (!d) {
-      return;
-    }
-    if (typeof d.running === "boolean") {
-      L.running = d.running;
-    }
-    if (typeof d.finishing === "boolean") {
-      L.finishing = d.finishing;
-    }
-    if (typeof d.paused === "boolean") {
-      L.paused = d.paused;
-    }
-    var runId = d.runId || d.run_id;
-    if (runId) {
-      L.runId = runId;
-    }
-    if (d.argv?.length) {
-      L.argv = d.argv;
-    }
-    if (d.lastCode != null) {
-      L.lastCode = d.lastCode;
-    }
-    renderLive();
-  }
-
-  function syncLiveState() {
-    return apiGet("/api/v1/runs/current").then(
-      (d) => {
-        if (!d) {
-          return;
-        }
-        var L = ensureLive();
-        applyLiveMeta(d);
-        refreshControls(false);
-        if (d.running) {
-          if (!L.startedAtMono) {
-            L.startedAtMono = monoNow();
-            L.startedAt = Date.now();
-          }
-          connectLive();
-        }
-      },
-      () => {
-        /* next poll retries */
-      },
-    );
-  }
-
-  function resetLiveForLaunch(argv) {
-    // The stream and the timers belong to the page, not to the run state:
-    // dropping the old object without releasing them leaves one open
-    // EventSource and two intervals behind per launch, and the server keeps
-    // an SSE subscriber for each connection. The connection itself stays up
-    // between runs (web_done does not close it), so only a new launch resets.
-    if (live) {
-      live.es?.close();
-      clearInterval(live.pollTimer);
-      clearInterval(live.tickTimer);
-      clearTimeout(live.renderTimer);
-    }
-    resetLiveUi();
-    $("clearWorker").hidden = true;
-    panel.open = false;
-    live = newLiveState();
-    live.argv = (argv || []).slice();
-    live.running = true;
-    // startedAt (wall) marks presence for the finished-state branches; the
-    // elapsed reading itself runs on startedAtMono.
-    live.startedAt = Date.now();
-    live.startedAtMono = monoNow();
-    // A new run starts with no transient note: the previous run's
-    // "Stopping…" or "Finishing…" outlived its state object otherwise.
-    liveStatusEl.textContent = "";
-    // The new state shows every line, live: the feed buttons say so too.
-    liveFeedPauseBtnEl.textContent = "Pause feed";
-    setPressed(liveFeedPauseBtnEl, false);
-    setLiveFeedFilter("all");
-    renderLive();
-    connectLive();
-  }
-
   function liveControl(action) {
     // Pause and Resume are the only live controls with no immediate note:
     // Finish and Stop say "Finishing…" / "Stopping…" before the POST
@@ -2922,27 +2554,22 @@
     }
     // One key per click: a retried POST (lost response, proxy retry)
     // replays the first application instead of toggling a second time.
-    var controlKey = newIdempotencyKey("toolbar");
+    var controlKey = crypto.randomUUID();
     return apiPost(`/api/v1/runs/current/${action}`, {}, { "Idempotency-Key": controlKey }).then(
-      (d) => {
+      () => {
+        // The new state itself arrives on the event stream.
         if (pendingNote && liveStatusEl.textContent === pendingNote) {
           liveStatusEl.textContent = "";
         }
-        applyLiveMeta(d);
         refreshControls(false);
-        renderLiveAgents();
-        renderLiveReviews();
       },
       (err) => {
-        liveStatusEl.textContent = err?.message ? err.message : "Control failed.";
+        liveStatusEl.textContent = err.message;
       },
     );
   }
 
   function setLiveFeedFilter(f) {
-    if (!live) {
-      return;
-    }
     live.feedFilter = f;
     setPressed(liveFeedAllBtnEl, f === "all");
     setPressed(liveFeedErrBtnEl, f === "err");
@@ -2959,22 +2586,16 @@
     // One key per Start click: a retry of this POST after a lost response
     // replays the server's acceptance instead of starting the run twice.
     // A fresh click (launchBusy cleared) mints a new key.
-    apiPost(
-      "/api/v1/runs",
-      { state: collectState() },
-      { "Idempotency-Key": newIdempotencyKey("launch") },
-    )
+    apiPost("/api/v1/runs", { state: collectState() }, { "Idempotency-Key": crypto.randomUUID() })
       .then(
-        (data) => {
-          resetLiveForLaunch(data?.argv || []);
+        () => {
+          // The run itself arrives on the event stream.
+          connectLive();
           switchSection("live", true);
           footerStatusEl.textContent = "Run started.";
         },
         (err) => {
-          showResult(
-            "The run did not start",
-            err?.message ? err.message : "The server refused the run.",
-          );
+          showResult("The run did not start", err.message);
           footerStatusEl.textContent = "The run did not start.";
         },
       )
@@ -2994,13 +2615,11 @@
     apiPost("/api/v1/runs/dry-run", { state: collectState() })
       .then(
         (data) => {
-          var output = data?.output ? String(data.output) : "";
-          var argv = data?.argv || [];
-          showResult("Dry run", output || `gauntlet ${argv.join(" ")}`);
+          showResult("Dry run", data.output || commandLine(data.argv));
           footerStatusEl.textContent = "Dry run complete.";
         },
         (err) => {
-          showResult("Dry run failed", err?.message ? err.message : "Dry run failed.");
+          showResult("Dry run failed", err.message);
           footerStatusEl.textContent = "Dry run failed.";
         },
       )
@@ -3043,14 +2662,8 @@
     document.querySelectorAll("[data-panel]").forEach((panelEl) => {
       panelEl.hidden = panelEl.getAttribute("data-panel") !== name;
     });
-    // Returning to Run repaints from state: renders that fired while
-    // it was hidden were skipped (renderLiveReviews, renderLiveFeed,
-    // renderLiveAgents).
-    if (name === "live" && live) {
-      renderLiveReviews();
-      renderLiveFeed();
-      renderLiveAgents();
-    }
+    // Entering Run repaints it from state, and leaving it stops the clocks.
+    renderLive();
     syncDetail();
     // The heading of the panel just shown takes focus when the switch was the
     // reader's own action: hiding the old panel can strand focus, and a
@@ -3088,7 +2701,8 @@
       applyFilter();
       return;
     }
-    if (ev.target === dirInputEl) {
+    // Neither does a field that acts on the live run.
+    if (ev.target === dirInputEl || panel.contains(ev.target)) {
       return;
     }
     if (isChange) {
@@ -3159,7 +2773,7 @@
       text,
       branchCmdStatusEl,
       "Copied.",
-      "Copy failed — select the commands and copy them manually.",
+      "Copy failed: select the commands and copy them manually.",
     );
   });
 
@@ -3168,7 +2782,7 @@
 
   suggestAgentEl.addEventListener("change", () => {
     updateSuggestPreviewState();
-    if (suggestAgentEl.value !== fileSignalName) {
+    if (suggestPreviewBtnEl.disabled) {
       clearPendingSuggestions();
     }
   });
@@ -3211,20 +2825,20 @@
   });
 
   livePauseBtnEl.addEventListener("click", () => {
-    if (!live?.running) {
+    if (!live.running) {
       return;
     }
     liveControl(live.paused ? "resume" : "pause");
   });
   liveFinishBtnEl.addEventListener("click", () => {
-    if (!live?.running) {
+    if (!live.running) {
       return;
     }
     liveStatusEl.textContent = "Finishing after current reviews…";
     liveControl("finish");
   });
   liveStopBtnEl.addEventListener("click", () => {
-    if (!live?.running) {
+    if (!live.running) {
       return;
     }
     if (!live.stopArmed) {
@@ -3238,10 +2852,8 @@
         if (liveStatusEl.textContent === armedNote) {
           liveStatusEl.textContent = "";
         }
-        if (live) {
-          live.stopArmed = false;
-          renderLive();
-        }
+        live.stopArmed = false;
+        renderLive();
       }, 3000);
       return;
     }
@@ -3256,17 +2868,13 @@
   liveFeedAllBtnEl.addEventListener("click", () => setLiveFeedFilter("all"));
   liveFeedErrBtnEl.addEventListener("click", () => setLiveFeedFilter("err"));
   liveFeedPauseBtnEl.addEventListener("click", () => {
-    if (!live) {
-      return;
-    }
     live.feedPaused = !live.feedPaused;
-    // Say how many lines are waiting behind the pause, so a screen-reader
-    // user who paused to read is not left guessing whether new output
-    // arrived while they read (WCAG 4.1.3). The unpaused label stays
-    // short: it is the state the button is in most of the run.
+    // Name the pause and the lines it holds still, so a screen-reader user
+    // who paused to read knows what stays put (WCAG 4.1.3). The unpaused
+    // label stays short: it is the state the button is in most of the run.
     if (live.feedPaused) {
       var waiting = live.feed.filter(liveFeedMatches).length;
-      liveFeedPauseBtnEl.textContent = `Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`;
+      liveFeedPauseBtnEl.textContent = `Feed paused (${fmtCount(waiting)} shown lines): Resume feed`;
     } else {
       liveFeedPauseBtnEl.textContent = "Pause feed";
     }
@@ -3282,25 +2890,26 @@
   // result over the busy Start, a dry run's over its busy button) restores
   // focus to <body> on close, stranding a keyboard user at the document top
   // (SC 2.4.3). Return it to the opener's live successor instead: Start for
-  // the confirm dialog, and the run controls for a result.
+  // the confirm dialog, and the run controls for a result. Escape closes a
+  // dialog without a click, so this answers the close, not the button.
   var dialogReturnFocus = null;
   function openDialog(dialog, ret) {
     dialogReturnFocus = ret;
     dialog.showModal();
   }
-  function closeDialog(dialog) {
-    dialog.close();
+  function returnDialogFocus() {
     var ret = dialogReturnFocus;
     dialogReturnFocus = null;
-    // biome-ignore lint/complexity/useOptionalChain: ret may be null; ?. drops the null guard.
-    if (ret && ret.isConnected && !ret.disabled && ret.offsetParent !== null) {
+    if (ret?.isConnected && !ret.disabled && ret.offsetParent !== null) {
       ret.focus();
     }
   }
-  resultCloseEl.addEventListener("click", () => closeDialog(resultPanelEl));
-  confirmCancelEl.addEventListener("click", () => closeDialog(confirmDialogEl));
+  confirmDialogEl.addEventListener("close", returnDialogFocus);
+  resultPanelEl.addEventListener("close", returnDialogFocus);
+  resultCloseEl.addEventListener("click", () => resultPanelEl.close());
+  confirmCancelEl.addEventListener("click", () => confirmDialogEl.close());
   confirmGoEl.addEventListener("click", () => {
-    closeDialog(confirmDialogEl);
+    confirmDialogEl.close();
     launchRun();
   });
   $("argvCopy").addEventListener("click", () =>
@@ -3333,16 +2942,10 @@
   updateSuggestPreviewState();
   renderBlocked();
 
-  (async function init() {
-    renderSection(sectionFromHash());
-    // Meta, config, and live state are independent fetches (config with
-    // no dir asks the server for its start directory, the same value meta
-    // reports), so they run together instead of queueing behind the
-    // slowest. Each loader handles its own failure, so none rejects here.
-    await Promise.all([loadMeta(), loadConfig(), syncLiveState()]);
-    connectLive();
-    if (live?.running) {
-      switchSection("live");
-    }
-  })();
+  renderSection(sectionFromHash());
+  connectLive();
+  // Independent (config with no dir asks the server for its start directory,
+  // the same value meta reports), so neither waits for the other.
+  loadMeta();
+  loadConfig();
 })();

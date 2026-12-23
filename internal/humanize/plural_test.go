@@ -5,12 +5,9 @@ package humanize
 
 import "testing"
 
-// TestPluralFastPathMatchesCount pins Plural's no-separator fast path
-// (0 <= n < 1000) against the Count-based spelling it skips, including
-// the boundary values a digit typo would flip; the table in
-// humanize_test covers only one fast-path value (0). Every fast-path
-// input must read exactly as Count(n)+" "+many.
-func TestPluralFastPathMatchesCount(t *testing.T) {
+// TestPluralMatchesCount pins Plural to Count's spelling on both sides of the
+// first separator: every count but one reads exactly as Count(n)+" "+many.
+func TestPluralMatchesCount(t *testing.T) {
 	for _, n := range []int{0, 1, 2, 9, 10, 11, 19, 20, 42, 99, 100, 101, 109, 110, 119, 200, 999} {
 		want := Count(n) + " journals"
 		if n == 1 {

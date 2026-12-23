@@ -135,7 +135,7 @@ func collectTotals(dirs []Dir) Totals {
 			// Stats.Totals: fold counts an empty-status publication
 			// result's elapsed and tokens in Totals but skips it
 			// before ByAgent, so summing Totals here printed a rate
-			// (and an Agent time average) for work no review ran —
+			// (and an Agent time average) for work no review ran,
 			// units the per-agent rows, summed over the same
 			// directory set, never carry. Saturate like the merge.
 			t.agentTime = addSaturating(t.agentTime, a.Elapsed)
@@ -223,8 +223,8 @@ func failedCount(c runner.Counts) int {
 
 // tokPerSec formats a rate for the summary lines. Empty for no rate (zero,
 // negative, NaN, infinite): callers print no rate then. A positive rate
-// below one token per second must not round to "~0 tok/s" — %.0f printed
-// 0 for 1 token over 3s — so sub-1 rates keep one decimal, and below
+// below one token per second must not round to "~0 tok/s" (%.0f printed
+// 0 for 1 token over 3s), so sub-1 rates keep one decimal, and below
 // 0.05 they print "<0.1", the dashboard's fmtRate rule. Rates at or over
 // 1 keep integer form, as the summary always printed, except the
 // 999.5-and-over band: %.0f there rounds to a unitless "1000" beside
@@ -261,24 +261,13 @@ func formatReasoning(thinking, tokens int) string {
 	return fmt.Sprintf(", %s reasoning (%d%%)", humanize.Count(thinking), humanize.Share(thinking, tokens))
 }
 
-// Summary prints the end-of-run statistics block. It returns the final
-// write's error (nil for a strings.Builder destination in tests): a caller
-// handing it stdout can fail the run on a broken pipe instead of exiting 0
-// with the statistics, including the failed-review list, silently dropped.
-// Existing callers that ignore the result keep the old behavior; the
-// composition root checks it.
-func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err error) {
+// Summary prints the end-of-run statistics block. It returns the write's
+// error, so a broken pipe fails the run instead of silently dropping the
+// statistics and the failed-review list.
+func Summary(dst io.Writer, pal Palette, dirs []Dir, wall time.Duration) error {
 	t := collectTotals(dirs)
-	// Every line below is one Fprintf; a run with many pull requests,
-	// agents, or failures pays one Write call (and, on a terminal or
-	// pipe, one syscall and formatting pass) per line. Buffer the block
-	// and hand the caller one write: bytes are unchanged, and the
-	// per-line formatting stays.
-	var buf strings.Builder
-	buf.Grow(1024)
-	dst := out
-	out = &buf
-	defer func() { _, err = io.WriteString(dst, buf.String()) }()
+	// One write for the whole block, not one a line.
+	out := &strings.Builder{}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, pal.Bold("=== Review loop stopped ==="))
 
@@ -333,7 +322,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err er
 		// average and must print no Agent time line at all. A run past
 		// the detail cap drops its oldest results: the count then
 		// covers only the retained rows, while agentTime still sums
-		// every row — so no average is printed there either.
+		// every row, so no average is printed there either.
 		fmt.Fprintf(out, "%s %s across %d reviews (avg %s, summed wall)\n", pal.Blue("Agent time:"),
 			humanize.Duration(t.agentTime), t.timed,
 			humanize.Duration(t.agentTime/time.Duration(t.timed)))
@@ -377,7 +366,7 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err er
 				{"other", a.Counts.Other},
 			} {
 				if part.n > 0 {
-					counts.WriteString(fmt.Sprintf(" %s=%d", part.key, part.n))
+					fmt.Fprintf(&counts, " %s=%d", part.key, part.n)
 				}
 			}
 			// The reasoning share rides the same disclosure rule as the run
@@ -395,7 +384,8 @@ func Summary(out io.Writer, pal Palette, dirs []Dir, wall time.Duration) (err er
 			fmt.Fprintf(out, "  - %s (%s): %s\n", f.Review, f.Agent.Label(), FailureDetail(f))
 		}
 	}
-	return nil
+	_, err := io.WriteString(dst, out.String())
+	return err
 }
 
 // FailureDetail is the one-line reason a review did not pass: what the agent

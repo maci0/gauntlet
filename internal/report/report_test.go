@@ -309,7 +309,14 @@ func TestReporterSanitizesTheOutputPrefix(t *testing.T) {
 	}
 }
 
-// paint is how a headless run's output lines are told apart once color is
+// paint is one output line as writePainted styles it, without its prefix.
+func (r *Reporter) paint(k normalize.Kind, text string) string {
+	r.outBuf.Reset()
+	r.writePainted(k, text)
+	return r.outBuf.String()
+}
+
+// Styling is how a headless run's output lines are told apart once color is
 // off: a diff removal, a diff header, and a reasoning line each carry their
 // own style even monochrome, and the palette is the only place that choice
 // lives. Pinning every branch means a swap (red for bold, green for dim)
@@ -668,7 +675,6 @@ func TestPaletteColors(t *testing.T) {
 		fn   func(Palette, string) string
 		want string
 	}{
-		{"think", Palette.Think, "\x1b[2;3mtext\x1b[0m"},
 		{"bold", Palette.Bold, "\x1b[1mtext\x1b[0m"},
 		{"dim", Palette.Dim, "\x1b[2mtext\x1b[0m"},
 		{"red", Palette.Red, "\x1b[31mtext\x1b[0m"},

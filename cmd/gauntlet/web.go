@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -26,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,8 +40,8 @@ import (
 )
 
 // The web UI (docs/WEB.md): a loopback HTTP server in the composition
-// root. It launches runs by re-entering run(argv) — the same path pick
-// takes — and serves the Configure screen that builds that argv and the
+// root. It launches runs by re-entering run(argv), the same path pick
+// takes, and serves the Configure screen that builds that argv and the
 // Run screen that follows it. History pages remain a later phase.
 //
 // Security stance, in one paragraph: this server launches agent CLIs that
@@ -52,7 +54,14 @@ import (
 //go:embed webassets
 var webAssets embed.FS
 
-const webCookieName = "gauntlet-web"
+// webCookiePrefix, with the port after it, names the cookie. A browser sends one
+// host's cookies to every port, so two servers on one name would each sign the
+// other's page out.
+const webCookiePrefix = "gauntlet-web-"
+
+// webCookiesKept is how many of those cookies a browser holds on to: each server
+// takes a free port, so a browser left open would collect one for every start.
+const webCookiesKept = 8
 
 // webAssetContents lists the shell assets handleWebRoot serves, by URL path.
 var webAssetContents = map[string]string{
@@ -99,14 +108,24 @@ type webServer struct {
 	bindIP     string
 	defaultDir string
 
-	// mu guards running (the single-flight launch slot) and serializes
-	// the dry-run pipeline. Plain argv validation is pure (parseFlagsMode
-	// without agent configure) and needs no lock. It also guards
-	// launches, the Idempotency-Key ledgers for POST /api/v1/runs,
-	// POST /api/v1/runs/current/controls and the toolbar controls.
+	// pipeline is held by a dry run from start to end, which an agent
+	// suggester makes minutes, and by a launch while it claims its slot: both
+	// put agent definitions in the one registry. Taken before mu, so a dry run
+	// holds up neither the live run's controls nor the argv preview.
+	pipeline sync.Mutex
+
+	// mu guards running (the single-flight launch slot), openNonce, and the
+	// Idempotency-Key ledgers for POST /api/v1/runs, POST
+	// /api/v1/runs/current/controls and the toolbar controls. The flag parser
+	// runs under it too, since it writes its usage errors to stderr.
 	mu      sync.Mutex
 	running bool
 	out     io.Writer
+
+	// openNonce stands in for the token in the one URL handed to the browser
+	// opener, whose argv every local user can read. The first request that
+	// presents it spends it.
+	openNonce string
 
 	// launches deduplicates launches by Idempotency-Key: a retry of a
 	// launch whose 202 was lost (proxy, browser retry, double-click)
@@ -141,16 +160,6 @@ func (s *webServer) clock() func() time.Time {
 		return s.now
 	}
 	return time.Now
-}
-
-// webTimer is the paired timer for clock: a caller with an injected clock
-// but no timer (a test that pinned only stamps) still gets a real timer
-// rather than a nil one the suggest launch would dereference.
-func (s *webServer) webTimer() runner.TimerFn {
-	if s != nil && s.after != nil {
-		return s.after
-	}
-	return nil
 }
 
 func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
@@ -193,8 +202,13 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 	if opts.wantsJSON() {
 		logW = os.Stderr
 	}
+	nonce, err := webNewToken()
+	if err != nil {
+		return failExit("failed", fmt.Sprintf("cannot mint a web token: %v", err))
+	}
 	srv := &webServer{
 		token:      token,
+		openNonce:  nonce,
 		addr:       ln.Addr().String(),
 		port:       port,
 		bindIP:     opts.webHost,
@@ -209,6 +223,9 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		// Shutdown waits for handlers and cancels none, and an open page
+		// always has one: its event stream. This ends them with the server.
+		BaseContext: func(net.Listener) context.Context { return ctx },
 		// No WriteTimeout: a dry-run with an agent suggester legitimately
 		// runs for minutes inside one handler.
 	}
@@ -232,7 +249,7 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 		_ = ln.Close()
 		return failExit("failed", fmt.Sprintf("cannot write the web ready line: %v", err))
 	}
-	maybeOpenBrowser(out, opts, url)
+	maybeOpenBrowser(out, opts, origin+"/?open="+nonce, url)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.Serve(ln) }()
@@ -245,8 +262,6 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		// Shutdown never cancels a request context, so an open event
-		// stream outlasts it; Close drops what is still connected.
 		if httpSrv.Shutdown(shutdownCtx) != nil {
 			_ = httpSrv.Close()
 		}
@@ -263,58 +278,36 @@ func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
 
 const webProtocolVersion = 1
 
+// browserOpenTimeout bounds one xdg-open/open helper, as the ACP capability
+// probes bound a `--help` exec: one that waits for a browser handshake would
+// otherwise hold a child and the goroutine reaping it forever.
+const browserOpenTimeout = 5 * time.Second
+
 // openBrowserFunc is the startup browser opener, a var so tests stub it
 // instead of launching a real browser.
-var openBrowserFunc = openBrowser
+var openBrowserFunc = func(url string) error { return openBrowser(url, browserOpenTimeout) }
 
-// webShouldOpenBrowser: opening is the default desktop behavior (kimi web
-// and dsh web both open), suppressed by --no-open or by --json, whose
-// ready line is for machine consumers that must not spawn a browser.
-func webShouldOpenBrowser(o *options) bool {
-	return !o.webNoOpen && !o.json && !o.wantsJSON()
-}
-
-func maybeOpenBrowser(out io.Writer, o *options, url string) {
-	if !webShouldOpenBrowser(o) {
+// maybeOpenBrowser opens the one-time openURL, unless --no-open or JSON output
+// was asked for: the JSON ready line is for programs, which must not spawn a
+// browser. The token URL is only printed.
+func maybeOpenBrowser(out io.Writer, o *options, openURL, url string) {
+	if o.webNoOpen || o.wantsJSON() {
 		return
 	}
-	if err := openBrowserFunc(url); err != nil {
+	if err := openBrowserFunc(openURL); err != nil {
 		fmt.Fprintf(out, "gauntlet web: could not open a browser (%v); open this URL yourself: %s\n", err, url)
 	}
 }
 
-// browserOpenTimeout bounds one xdg-open/open helper. It is the same 5s the
-// ACP capability probes allow a `--help` exec, which is the same kind of
-// fire-and-forget launcher; without it a helper that waits for a browser
-// handshake holds a child and the Wait goroutine below forever. Tests write
-// it through setBrowserOpenTimeout: openBrowser runs on the launch goroutine
-// while a test may still be holding the old value, so a plain write races
-// that read.
-var browserOpenTimeout = 5 * time.Second
-
-var browserOpenTimeoutMu sync.RWMutex
-
-func getBrowserOpenTimeout() time.Duration {
-	browserOpenTimeoutMu.RLock()
-	defer browserOpenTimeoutMu.RUnlock()
-	return browserOpenTimeout
-}
-
-func setBrowserOpenTimeout(d time.Duration) {
-	browserOpenTimeoutMu.Lock()
-	defer browserOpenTimeoutMu.Unlock()
-	browserOpenTimeout = d
-}
-
 // openBrowser asks the desktop to open url with the default browser.
-// Argv exec only, no shell; best-effort — the caller reports failure and
+// Argv exec only, no shell; best-effort: the caller reports failure and
 // the server keeps serving. The URL is separated with `--` so a value
 // beginning with `-` cannot be read as an opener flag by either tool.
 // The opener is resolved through runx.LookPath (absolute PATH entries
 // only) before exec, never by exec's ambient-PATH lookup: a reviewed
 // tree's environment must not plant an `open`/`xdg-open` that runs
 // unsandboxed at web startup, the same rule every agent launch follows.
-func openBrowser(url string) error {
+func openBrowser(url string, timeout time.Duration) error {
 	bin, args := browserArgv(runtime.GOOS, url)
 	if bin == "" {
 		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
@@ -323,7 +316,7 @@ func openBrowser(url string) error {
 	if resolved == "" {
 		return fmt.Errorf("%s not found on PATH", bin)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), getBrowserOpenTimeout())
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Env = runx.AbsPATHEnv()
 	runx.Guard(cmd, runx.WaitGrace)
@@ -386,8 +379,8 @@ func (s *webServer) routes() http.Handler {
 	mux.HandleFunc("/api/v1/runs/current/stop", s.api(s.handleWebRunControl("stop")))
 	// The catch-all is fenced like the API: an unregistered path must not
 	// answer 404 ahead of the host and auth checks, or an unauthenticated
-	// caller can probe which API paths exist. Only the token exchange
-	// (?token= on the document) and the assets it unlocks pass through
+	// caller can probe which API paths exist. Only the exchange (?token= or
+	// ?open= on the document) and the assets it unlocks pass through
 	// handleWebRoot. The pattern is the API prefix's parent so /api/v1 and
 	// every /api/v1/<unknown> land here rather than on a bare mux 404.
 	mux.HandleFunc("/api/", s.api(s.handleWebNotFound))
@@ -401,7 +394,6 @@ func (s *webServer) routes() http.Handler {
 type webStatusWriter struct {
 	http.ResponseWriter
 	status int
-	head   bool
 }
 
 func (w *webStatusWriter) WriteHeader(status int) {
@@ -410,8 +402,6 @@ func (w *webStatusWriter) WriteHeader(status int) {
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
-
-func (w *webStatusWriter) headRequest() bool { return w.head }
 
 // Flush forwards to the wrapped writer: the events stream asserts
 // http.Flusher on the writer it is handed, and through routes() that
@@ -442,7 +432,7 @@ func (w *webStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter
 func (s *webServer) logWebRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &webStatusWriter{ResponseWriter: w, head: r.Method == http.MethodHead}
+		sw := &webStatusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
 		if s.out == nil || s.logLine == nil {
 			return
@@ -451,23 +441,14 @@ func (s *webServer) logWebRequest(next http.Handler) http.Handler {
 		if status == 0 {
 			status = http.StatusOK
 		}
-		// Pattern is the matched route ("GET /api/v1/meta"); empty on a
-		// 404 the mux answered itself. The verb is logged separately, so
-		// strip it to keep one line saying both.
-		pattern := r.Pattern
-		if _, p, ok := strings.Cut(pattern, " "); ok {
-			pattern = p
-		}
-		if pattern == "" {
-			pattern = "unmatched"
-		}
-		s.logLine(fmt.Sprintf("gauntlet web: %s %s %d %dms", r.Method, pattern, status, time.Since(start).Milliseconds()))
+		// The mux leaves the pattern empty on a request it answers itself.
+		s.logLine(fmt.Sprintf("gauntlet web: %s %s %d %dms", r.Method, cmp.Or(r.Pattern, "unmatched"), status, time.Since(start).Milliseconds()))
 	})
 }
 
 // api fences an API handler: Host header first (a rebinding page fails
-// here even before auth), then cookie-or-bearer auth, then — for
-// state-changing methods — a cross-site request check. Any other loopback
+// here even before auth), then cookie-or-bearer auth, then, for
+// state-changing methods, a cross-site request check. Any other loopback
 // port is same-site with this origin (site ignores ports), so a page on
 // some other local server could otherwise POST here with the cookie
 // attached and no preflight. Requiring a JSON content type (which the UI
@@ -525,7 +506,7 @@ func (s *webServer) api(h http.HandlerFunc) http.HandlerFunc {
 
 // allowedHost is the DNS-rebinding fence: the authority must name this
 // listener. The bind is loopback-only (enforced at parse), so any
-// loopback spelling — 127.0.0.1, 127.0.0.2, ::1, localhost — reaches a
+// loopback spelling (127.0.0.1, 127.0.0.2, ::1, localhost) reaches a
 // loopback bind; a specific bound address would compare equal instead.
 // A missing port is accepted only on port 80, where browsers omit it.
 func (s *webServer) allowedHost(authority string) bool {
@@ -576,6 +557,34 @@ func (s *webServer) waitForRunEnd(timeout time.Duration) bool {
 	}
 }
 
+func (s *webServer) cookieName() string { return webCookiePrefix + strconv.Itoa(s.port) }
+
+// spendOpenNonce reports whether r presents the nonce the opener was given, and
+// retires it. A HEAD is a probe of the URL, not the browser.
+func (s *webServer) spendOpenNonce(r *http.Request) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Method != http.MethodGet || !webTokenEqual(r.URL.Query().Get("open"), s.openNonce) {
+		return false
+	}
+	s.openNonce = ""
+	return true
+}
+
+// signIn sets the operator cookie and drops the oldest ones other servers left,
+// which a browser lists first.
+func (s *webServer) signIn(w http.ResponseWriter, r *http.Request) {
+	cookie := http.Cookie{Name: s.cookieName(), Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	http.SetCookie(w, &cookie)
+	others := slices.DeleteFunc(r.Cookies(), func(c *http.Cookie) bool {
+		return !strings.HasPrefix(c.Name, webCookiePrefix) || c.Name == cookie.Name
+	})
+	for _, old := range others[:max(len(others)-(webCookiesKept-1), 0)] {
+		cookie.Name, cookie.Value, cookie.MaxAge = old.Name, "", -1
+		http.SetCookie(w, &cookie)
+	}
+}
+
 func (s *webServer) authorized(r *http.Request) bool {
 	// An empty configured token authorizes nothing: ConstantTimeCompare
 	// reports two empty values equal, so a zero-value server (a failed
@@ -584,7 +593,7 @@ func (s *webServer) authorized(r *http.Request) bool {
 	if s.token == "" {
 		return false
 	}
-	if c, err := r.Cookie(webCookieName); err == nil && c.Value != "" && webTokenEqual(c.Value, s.token) {
+	if c, err := r.Cookie(s.cookieName()); err == nil && webTokenEqual(c.Value, s.token) {
 		return true
 	}
 	auth := r.Header.Get("Authorization")
@@ -617,21 +626,22 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	if !webGetOnly(w, r) {
 		return
 	}
-	// Assets sit behind the same fence as the API: the exchange below
-	// (a valid ?token= on the document) and a cookie or bearer already
-	// in hand are the only doors. A page on another loopback port is
-	// same-site and its fetches carry the cookie, so refuse a labelled
-	// cross-site fetch here too, as api() does; a browser navigation to
-	// the printed URL is same-origin or none and passes.
-	if tok := r.URL.Query().Get("token"); tok == "" || r.URL.Path != "/" && r.URL.Path != "/index.html" {
-		if !s.authorized(r) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
-			writeWebError(w, http.StatusUnauthorized, "unauthorized")
-			return
-		}
-		if webCrossSiteRefused(w, r) {
-			return
-		}
+	// Assets sit behind the same fence as the API: the exchange below (a
+	// ?token= or ?open= on the document) and a cookie or bearer already in
+	// hand are the only doors.
+	q := r.URL.Query()
+	exchange := (r.URL.Path == "/" || r.URL.Path == "/index.html") && (q.Get("token") != "" || q.Get("open") != "")
+	if !exchange && !s.authorized(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
+		writeWebError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	// A page on another loopback port is same-site and its fetches carry the
+	// cookie, so refuse a labelled cross-site fetch here too, as api() does. It
+	// also keeps a page that got hold of a URL from trading it for the cookie.
+	// Following the printed URL is same-origin, none, or unlabelled.
+	if webCrossSiteRefused(w, r) {
+		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -641,27 +651,13 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if tok := r.URL.Query().Get("token"); tok != "" && (r.URL.Path == "/" || r.URL.Path == "/index.html") {
-		if !webTokenEqual(tok, s.token) {
+	if exchange {
+		// A signed-in browser that comes back with a spent opener URL is let in.
+		if !webTokenEqual(q.Get("token"), s.token) && !s.spendOpenNonce(r) && (q.Get("open") == "" || !s.authorized(r)) {
 			writeWebError(w, http.StatusForbidden, "invalid token")
 			return
 		}
-		// The exchange mints the operator cookie, so it takes the same
-		// cross-site refusal api() applies: a page on another loopback
-		// port (same-site) or any foreign origin (cross-site) that got
-		// the printed token must not turn it into that cookie with a
-		// labelled fetch or navigation. Following the printed URL is
-		// same-origin, none, or unlabelled, and still exchanges.
-		if webCrossSiteRefused(w, r) {
-			return
-		}
-		http.SetCookie(w, &http.Cookie{
-			Name:     webCookieName,
-			Value:    s.token,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-		})
+		s.signIn(w, r)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -673,23 +669,7 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	serveWebFile(w, r, f, name, webContentTypes[name])
 }
 
-// webGzipMinBytes is the floor below which gzip overhead and CPU buy
-// nothing. It sits below the smallest shipped asset: mark.svg is 700
-// bytes identity against 356 gzipped at BestCompression, a halving on
-// the favicon/brand every session requests, so the old 1024 floor
-// serving it as identity spent more wire bytes than compressing it
-// costs. webGzipped still keeps a body only when gzip shrinks it, so
-// a small incompressible asset under the floor serves identity.
-const webGzipMinBytes = 512
-
-// webGzipped returns the BestCompression bytes for one embedded asset,
-// computed once per asset inside loadWebFiles (webFiles = sync.OnceValue).
-// The assets change only with the binary, so the compressed form is as fixed
-// as the identity bytes: recompressing per request spent a measured 8.4 ms
-// for app.js (21,256 gzipped after the comment strip, 29,901 before it)
-// before the first byte could go out, on every load and every reload. A nil
-// result means compression failed or did not shrink the body, so the
-// caller serves identity.
+// webGzipped returns b at BestCompression, or nil when that is no smaller.
 func webGzipped(b []byte) []byte {
 	var buf bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
@@ -702,35 +682,31 @@ func webGzipped(b []byte) []byte {
 	return buf.Bytes()
 }
 
-// webAcceptsGzip reports whether Accept-Encoding lists gzip as a token
-// with q not zero. The shell is the only response this gates; the JSON
-// API and the SSE stream are left uncompressed (streaming responses must
-// not buffer for compression, and loopback JSON is costlier to compress
-// per poll than to send).
+// webAcceptsGzip reports whether Accept-Encoding admits gzip: by name, or by *
+// where gzip is not named, and with a weight above zero (RFC 9110 §12.5.3). The
+// shell is the only response this gates; the JSON API and the SSE stream are
+// left uncompressed (streaming responses must not buffer for compression, and
+// loopback JSON is costlier to compress than to send).
 func webAcceptsGzip(r *http.Request) bool {
-	for part := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
-		tok := strings.TrimSpace(part)
-		if tok == "gzip" || tok == "*" {
-			return true
+	accepts := false
+	for part := range strings.SplitSeq(strings.ToLower(r.Header.Get("Accept-Encoding")), ",") {
+		coding, params, _ := strings.Cut(part, ";")
+		coding = strings.TrimSpace(coding)
+		if coding != "gzip" && coding != "*" {
+			continue
 		}
-		for _, prefix := range [...]string{"gzip;", "*;"} {
-			if after, ok := strings.CutPrefix(tok, prefix); ok {
-				switch strings.TrimSpace(after) {
-				case "q=0", "q=0.0", "q=0.00", "q=0.000":
-				default:
-					return true
-				}
-			}
+		weight, weighted := strings.CutPrefix(strings.TrimSpace(params), "q=")
+		q, err := strconv.ParseFloat(weight, 64)
+		accepts = !weighted || err != nil || q > 0
+		if coding == "gzip" {
+			break
 		}
 	}
-	return false
+	return accepts
 }
 
-// webFile is one embedded shell asset, prepared once: identity bytes, their
-// ETag, and the BestCompression gzip body. The assets change only with the
-// binary, so preparing them per request paid a SHA-256 and a gzip pass over
-// every byte on every load for a result that cannot differ; the gzip body is
-// kept only when it is smaller, as before, and nil otherwise.
+// webFile is one embedded shell asset. It changes only with the binary, so it is
+// hashed and compressed once, not on every load.
 type webFile struct {
 	identity []byte
 	etag     string
@@ -745,282 +721,65 @@ func loadWebFile(sub fs.FS, name string) (webFile, error) {
 	}
 	b = webStripComments(name, b)
 	sum := sha256.Sum256(b)
-	f := webFile{identity: b, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
-	if len(b) >= webGzipMinBytes {
-		f.gzipped = webGzipped(b)
-	}
-	return f, nil
+	return webFile{identity: b, etag: `"` + hex.EncodeToString(sum[:16]) + `"`, gzipped: webGzipped(b)}, nil
 }
 
-// webStripComments drops comments from the text shell assets before they
-// are hashed, gzipped, and served: the embedded source stays readable and
-// lint-checked in the tree, but a comment is bytes on the wire that no
-// browser executes. Measured at BestCompression: app.js 29,901 -> 21,256
-// gzipped (111,282 -> 92,885 raw), logos.js 5,328 -> 4,392, app.css 6,406
-// -> 5,096, so every web session downloads roughly 10 KB less gzipped
-// shell. The stdlib-only constraint in docs/WEB.md rules out a bundler,
-// so this is a small scanner, not a minifier: it removes comments only,
-// never whitespace or identifiers, and strings, template literals, and
-// regex literals pass through byte-identical. A biome-ignore directive
-// stays (the shipped CSS is not linted, but keeping it costs nine bytes
-// and preserves the suppression if the file is ever linted as served).
-// HTML comments go too, biome-ignore ones included: the served document
-// is never linted, and the directives annotate source lines the browser
-// does not need. SVG and any other asset ship as embedded.
+// webStripComments drops comments from a text asset before it is hashed,
+// compressed and served, which takes about a quarter off the gzipped shell. The
+// tree keeps the readable source.
 func webStripComments(name string, b []byte) []byte {
-	var out []byte
 	switch name {
 	case "app.js", "logos.js":
-		out = stripJSComments(b)
+		return stripJSComments(b)
 	case "app.css":
-		out = stripCSSComments(b)
+		return stripCSSComments(b)
 	case "index.html":
-		out = stripHTMLComments(b)
+		return stripBlocks(b, "<!--", "-->", "")
 	}
-	if len(out) == 0 {
-		return b
-	}
-	return out
+	return b
 }
 
-// stripJSComments removes // and block comments from JavaScript source.
-// It tracks quoted strings, template literals (whose ${} expressions are
-// copied verbatim, comments inside them included: keeping a comment is
-// safe, dropping code is not), and regex literals, so a comment marker
-// inside any of them is never mistaken for a comment. A '/' opens a regex
-// when the previous significant byte cannot end an expression, the usual
-// heuristic; a misread there keeps bytes (a regex scanned as division
-// still copies its slashes) rather than deleting code, because comment
-// openers are only recognised outside those spans. Newlines inside a
-// removed block comment are kept, and one space replaces the comment, so
-// line structure and token separation survive.
+// stripJSComments blanks each line that holds only a // comment, so line numbers
+// match the source. Our scripts keep every template literal on one line, so no
+// such line is text; TestWebShellShipsCommentFree holds them to it.
 func stripJSComments(src []byte) []byte {
 	var out bytes.Buffer
 	out.Grow(len(src))
-	prev := byte(0)
-	i := 0
-	for i < len(src) {
-		c := src[i]
-		var next byte
-		if i+1 < len(src) {
-			next = src[i+1]
+	for line := range bytes.Lines(src) {
+		if bytes.HasPrefix(bytes.TrimLeft(line, " \t"), []byte("//")) {
+			line = []byte("\n")
 		}
-		switch {
-		case c == '/' && next == '/':
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-			continue
-		case c == '/' && next == '*':
-			end, closed := scanBlockComment(src, i)
-			if !closed {
-				// Unterminated: copy the rest verbatim rather than guess.
-				out.Write(src[i:])
-				return out.Bytes()
-			}
-			writeNewlinesAndSpace(&out, src[i:end])
-			i = end
-			continue
-		case c == '"' || c == '\'':
-			i = copyJSQuoted(&out, src, i, c)
-			prev = c
-			continue
-		case c == '`':
-			i = copyJSTemplate(&out, src, i)
-			prev = '`'
-			continue
-		case c == '/' && webRegexCanStart(prev):
-			i = copyJSRegex(&out, src, i)
-			prev = '/'
-			continue
-		}
-		out.WriteByte(c)
-		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
-			prev = c
-		}
-		i++
+		out.Write(line)
 	}
 	return out.Bytes()
 }
 
-func webRegexCanStart(prev byte) bool {
-	switch prev {
-	case 0, '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+', '-', '*', '%', '<', '>', '^', '~':
-		return true
-	}
-	return false
-}
-
-func copyJSQuoted(out *bytes.Buffer, src []byte, i int, q byte) int {
-	out.WriteByte(src[i])
-	i++
-	for i < len(src) {
-		ch := src[i]
-		out.WriteByte(ch)
-		i++
-		if ch == '\\' && i < len(src) {
-			out.WriteByte(src[i])
-			i++
-			continue
-		}
-		if ch == q {
-			break
-		}
-	}
-	return i
-}
-
-func copyJSTemplate(out *bytes.Buffer, src []byte, i int) int {
-	out.WriteByte(src[i])
-	i++
-	depth := 0
-	for i < len(src) {
-		ch := src[i]
-		if depth == 0 && ch == '\\' {
-			out.WriteByte(ch)
-			i++
-			if i < len(src) {
-				out.WriteByte(src[i])
-				i++
-			}
-			continue
-		}
-		if depth == 0 && ch == '$' && i+1 < len(src) && src[i+1] == '{' {
-			depth++
-			out.WriteString("${")
-			i += 2
-			continue
-		}
-		if depth > 0 && ch == '{' {
-			depth++
-		}
-		if ch == '}' && depth > 0 {
-			depth--
-			out.WriteByte(ch)
-			i++
-			continue
-		}
-		out.WriteByte(ch)
-		i++
-		if depth == 0 && ch == '`' {
-			break
-		}
-	}
-	return i
-}
-
-func copyJSRegex(out *bytes.Buffer, src []byte, i int) int {
-	out.WriteByte(src[i])
-	i++
-	inClass := false
-	for i < len(src) {
-		ch := src[i]
-		out.WriteByte(ch)
-		i++
-		if ch == '\\' && i < len(src) {
-			out.WriteByte(src[i])
-			i++
-			continue
-		}
-		switch ch {
-		case '[':
-			inClass = true
-		case ']':
-			inClass = false
-		case '/':
-			if !inClass {
-				goto flags
-			}
-		case '\n':
-			return i
-		}
-	}
-flags:
-	for i < len(src) && src[i] >= 'a' && src[i] <= 'z' {
-		out.WriteByte(src[i])
-		i++
-	}
-	return i
-}
-
-func scanBlockComment(src []byte, start int) (int, bool) {
-	j := start + 2
-	for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
-		j++
-	}
-	if j+1 >= len(src) {
-		return len(src), false
-	}
-	return j + 2, true
-}
-
-func writeNewlinesAndSpace(out *bytes.Buffer, seg []byte) {
-	for _, ch := range seg {
-		if ch == '\n' {
-			out.WriteByte('\n')
-		}
-	}
-	out.WriteByte(' ')
-}
-
-// stripCSSComments removes block comments from CSS, keeping biome-ignore
-// directives (the one suppression the shipped file's lint would need).
-// Quoted strings pass through byte-identical, so a comment opener inside
-// one is never mistaken for a comment.
+// stripCSSComments keeps a biome-ignore directive.
 func stripCSSComments(src []byte) []byte {
-	var out bytes.Buffer
-	out.Grow(len(src))
-	i := 0
-	for i < len(src) {
-		if src[i] == '/' && i+1 < len(src) && src[i+1] == '*' {
-			end, closed := scanBlockComment(src, i)
-			if !closed {
-				out.Write(src[i:])
-				return out.Bytes()
-			}
-			seg := src[i:end]
-			if bytes.Contains(seg, []byte("biome-ignore")) {
-				out.Write(seg)
-			} else {
-				writeNewlinesAndSpace(&out, seg)
-			}
-			i = end
-			continue
-		}
-		if src[i] == '"' || src[i] == '\'' {
-			i = copyJSQuoted(&out, src, i, src[i])
-			continue
-		}
-		out.WriteByte(src[i])
-		i++
-	}
-	return out.Bytes()
+	return stripBlocks(src, "/*", "*/", "biome-ignore")
 }
 
-// stripHTMLComments removes HTML comments. The shell carries no script
-// text that could hold a comment opener, and its one attribute-shaped
-// false friend (a URL is not an HTML comment) cannot occur: the document
-// has no comment opener in attribute values. An unterminated comment
-// copies the rest verbatim.
-func stripHTMLComments(src []byte) []byte {
+// stripBlocks replaces each comment between open and end with its line breaks
+// and a space, but for one that says keep. An unterminated comment is copied.
+func stripBlocks(src []byte, open, end, keep string) []byte {
 	var out bytes.Buffer
 	out.Grow(len(src))
-	s := src
 	for {
-		i := bytes.Index(s, []byte("<!--"))
-		if i < 0 {
-			out.Write(s)
-			break
+		before, rest, _ := bytes.Cut(src, []byte(open))
+		comment, after, closed := bytes.Cut(rest, []byte(end))
+		if !closed {
+			out.Write(src)
+			return out.Bytes()
 		}
-		j := bytes.Index(s[i+4:], []byte("-->"))
-		if j < 0 {
-			out.Write(s)
-			break
+		out.Write(before)
+		if keep != "" && bytes.Contains(comment, []byte(keep)) {
+			out.Write(src[len(before) : len(src)-len(after)])
+		} else {
+			out.Write(bytes.Repeat([]byte("\n"), bytes.Count(comment, []byte("\n"))))
+			out.WriteByte(' ')
 		}
-		out.Write(s[:i])
-		s = s[i+4+j+3:]
+		src = after
 	}
-	return out.Bytes()
 }
 
 func serveWebFile(w http.ResponseWriter, r *http.Request, f webFile, name, contentType string) {
@@ -1034,7 +793,6 @@ func serveWebFile(w http.ResponseWriter, r *http.Request, f webFile, name, conte
 	w.Header().Set("Vary", "Accept-Encoding")
 	if f.gzipped != nil && webAcceptsGzip(r) {
 		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Del("Content-Length")
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(f.gzipped))
 		return
 	}
@@ -1082,24 +840,8 @@ func writeWebEnvelope(w http.ResponseWriter, status, code int, msg string, data 
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
 	w.WriteHeader(status)
-	// HEAD carries GET's headers and no body (RFC 9110 §9.3.2); the Go
-	// server drops a GET handler's body on HEAD itself, but writing it
-	// would spend the bytes the caller asked not to receive.
-	if !webIsHead(w) {
-		_, _ = w.Write(append(body, '\n'))
-	}
-}
-
-// webIsHead reports whether the request being answered is a HEAD, read
-// off the writer the access logger wrapped: the status writer carries
-// the request, so the JSON writers need no signature change. A writer
-// without one (a test recorder) answers as GET, body included.
-func webIsHead(w http.ResponseWriter) bool {
-	type headReporter interface{ headRequest() bool }
-	if h, ok := w.(headReporter); ok {
-		return h.headRequest()
-	}
-	return false
+	// net/http sends a HEAD these headers and drops the body.
+	_, _ = w.Write(append(body, '\n'))
 }
 
 // writeWebMethodNotAllowed answers a route with the methods it serves.

@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
+	"github.com/maci0/gauntlet/internal/humanize"
 )
 
 // filterMissedMsg is what a filter that matched nothing says where the
@@ -151,6 +152,15 @@ func (p *picker) renderHeader() string {
 	return spreadW(strings.Join(left, "  "), leftW, right, rightW, p.w)
 }
 
+// command is argv with each word quoted as a shell needs it.
+func (p *picker) command() []string {
+	words := p.argv()
+	for i, word := range words {
+		words[i] = humanize.ShellWord(word)
+	}
+	return words
+}
+
 // renderCommand is the command this screen composes, at rest. It is cut on a
 // token boundary rather than at a column: a cut that lands inside a flag
 // leaves "--sugge…" on screen, which is not a flag, and a reader cannot tell
@@ -159,7 +169,7 @@ func (p *picker) renderHeader() string {
 // marker says the line stops there.
 func (p *picker) renderCommand() string {
 	const prompt = "$ "
-	argv := p.argv()
+	argv := p.command()
 	// Width past the prompt, minus a column so the marker never fuses with the
 	// last argument kept.
 	room := p.w - cellWidth(prompt) - 1
@@ -569,8 +579,7 @@ const panelBorderColumns = 4
 // "/ fi" names a key that does not exist. It is the small-terminal fallback's
 // version of joinSegs, which does the same over the styled legend.
 func fitSegments(segs []string, gap string, w int) string {
-	s, _ := fitJoined(segs, gap, "…", w)
-	return s
+	return fitJoined(segs, gap, "…", w)
 }
 
 // renderNarrow is the fallback for a terminal too small for the panels: the
@@ -578,7 +587,7 @@ func fitSegments(segs []string, gap string, w int) string {
 // the pane for the same reason the dashboard's fallback does: a wrapped
 // fallback is a taller broken screen, not a smaller one.
 func (p *picker) renderNarrow() string {
-	command := renderPalette(paletteValue, "gauntlet "+strings.Join(p.argv(), " "))
+	command := renderPalette(paletteValue, "gauntlet "+strings.Join(p.command(), " "))
 	rows := []string{
 		wordmark() + renderPalette(paletteDim, "  compose a run"),
 		// A fallback that only says it is the fallback leaves the reader on a
@@ -670,7 +679,7 @@ func (p *picker) renderNarrow() string {
 }
 
 func (p *picker) renderHelp() string {
-	return renderHelpPageMotion(p.helpLines(), p.helpScroll, p.w, p.h, false)
+	return renderHelpPage(p.helpLines(), p.helpScroll, p.w, p.h, false)
 }
 
 // qLeave is how leaving is spelled: one press arms, a second throws the run
@@ -924,7 +933,7 @@ func (p *picker) reviewPanel(w, h int) string {
 			right := ""
 			if p.suggest {
 				if a := p.suggestAgent(); a != "" {
-					right = styled(p.hues.get(a), a)
+					right = p.hues.paint(a)
 				} else {
 					right = renderPalette(paletteDim, "any agent")
 				}
@@ -950,7 +959,7 @@ func (p *picker) reviewPanel(w, h int) string {
 			name := renderPalette(paletteValue, g.Name) + renderPalette(paletteDim, " ("+state+")")
 			lines = append(lines, pickLine(cur, inner,
 				renderPalette(paletteDim, mark)+" "+name,
-				count+" "+meter(float64(on)/float64(max(len(g.Reviews), 1)), 6, cMark)))
+				count+" "+meter(float64(on)/float64(max(len(g.Reviews), 1)), 6, &paletteNow().mark)))
 		case rowReview:
 			rev := r.review
 			name := reviewLabel(rev)
@@ -1026,7 +1035,7 @@ func (p *picker) agentPanel(w, h int) string {
 		cur := p.focus == paneAgents && i == p.cursor[paneAgents]
 		label := p.cfg.Agents[i]
 		lines = append(lines, pickLine(cur, inner,
-			checkbox(p.agents[i])+" "+styled(p.hues.get(label), label), ""))
+			checkbox(p.agents[i])+" "+p.hues.paint(label), ""))
 	}
 	segs := []string{"AGENTS"}
 	if hidden := paneHidden(from, to, len(p.cfg.Agents)); hidden != "" {
@@ -1065,7 +1074,7 @@ func (p *picker) runPanel(w, h int) string {
 			// the unlit remainder is the headroom left.
 			frac := float64(o.n) / float64(max(p.cfg.CPUs, 1))
 			value := renderPalette(paletteValue, fmt.Sprint(o.n)) + renderPalette(paletteDim, fmt.Sprintf("/%d cpu", p.cfg.CPUs))
-			right = meter(frac, 8, heatColor(frac)) + " " + value
+			right = meter(frac, 8, &paletteNow().heat[heatIndex(frac)]) + " " + value
 			if cellWidth(left)+cellWidth(right)+1 > inner-2 {
 				right = value
 			}
@@ -1077,7 +1086,7 @@ func (p *picker) runPanel(w, h int) string {
 			// A cycle row that cannot apply yet is drawn inert: the suggest
 			// agent without suggest, a merge target without commits.
 			value := o.values[o.idx]
-			chosen := styled(p.hues.get(value), value)
+			chosen := p.hues.paint(value)
 			if o.flag == "--merge-into" {
 				chosen = renderPalette(paletteValue, value)
 			}

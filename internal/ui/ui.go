@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -34,22 +35,6 @@ import (
 // would silence the plain reporter yet leave the TUI fully colored.
 func SetMonochrome() {
 	lipgloss.SetColorProfile(termenv.Ascii)
-	// The chart's glyphs and the frame's border are rendered once against the
-	// profile they were drawn under, so a table built in color would outlive
-	// this call and leave color on the screen the flag asked to be plain.
-	// Hold each builder's lock across the drop: a Store(nil) racing a builder
-	// that already passed its nil check re-stores a colored table after
-	// this call returns, so the drop has to wait the builders out.
-	chartGlyphs.reset()
-	frameGlyphs.reset()
-	styledStyles.reset()
-	wordmarkGlyphs.reset()
-	plainFormats.reset()
-	paletteFormats.reset(func() { paletteLast.Store(nil) })
-	hueStyleTables.reset(func() { hueStyleLast.Store(nil) })
-	helpRowsMu.Lock()
-	helpRowsCache = nil
-	helpRowsMu.Unlock()
 }
 
 // Config describes the run the dashboard is watching.
@@ -96,7 +81,60 @@ func (c Config) now() func() time.Time {
 // New builds a dashboard fed by one subscription to the run's event bus.
 func New(cfg Config, events <-chan runner.Event) *Dashboard {
 	return newDashboard(events,
-		tea.NewProgram(newModel(cfg), tea.WithAltScreen()))
+		tea.NewProgram(newPaced(newModel(cfg)), tea.WithAltScreen(), tea.WithFPS(screenFPS)))
+}
+
+// screenFPS is how often the renderer wakes to look for a new frame, which it
+// does whether or not there is one, on both screens. The dashboard's frames come
+// at tickEvery and the launcher's from the keyboard, so this only bounds how
+// long a keypress waits to show.
+const screenFPS = 20
+
+// paced is the model the program runs. Bubble Tea calls View after every
+// message, so each line of a burst of agent output would draw a frame the next
+// one replaces before it is shown. Here an event only marks the frame stale and
+// the tick draws it; every other message (a key, a resize, the end of the run)
+// draws at once.
+type paced struct {
+	*model
+	frame string
+	stale bool // an event arrived after frame was drawn
+	armed bool // a frameMsg is on its way
+}
+
+// frameMsg draws a stale frame where no tick is due soon: a still screen ticks
+// twice a minute, and a finished run not at all.
+type frameMsg struct{}
+
+func newPaced(m *model) *paced { return &paced{model: m, frame: m.View()} }
+
+func (p *paced) View() string { return p.frame }
+
+func (p *paced) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	sampled := p.lastSample
+	_, cmd := p.model.Update(msg)
+	switch msg.(type) {
+	case eventMsg:
+		p.stale = true
+		if !p.armed && (p.done || motionStillNow()) {
+			p.armed = true
+			cmd = tea.Batch(cmd, tea.Tick(tickEvery, func(time.Time) tea.Msg { return frameMsg{} }))
+		}
+		return p, cmd
+	case frameMsg:
+		p.armed = false
+		if !p.stale {
+			return p, cmd
+		}
+	case tickMsg:
+		// The meters, the chart and the clock move with the sample. A tick
+		// between two samples has nothing new to draw.
+		if !p.stale && p.lastSample.Equal(sampled) {
+			return p, cmd
+		}
+	}
+	p.frame, p.stale = p.model.View(), false
+	return p, cmd
 }
 
 // tickEvery drives the redraw. Ten frames a second is enough to feel alive
@@ -117,8 +155,8 @@ const motionTickEvery = 30 * time.Second
 // read (motionStillNow: the variables plus the m key's session override)
 // each time a tick is armed rather than once at startup, so a variable
 // exported after the run began still takes effect on the next tick, and
-// pressing m on the moving screen itself — the one route a reader who
-// exported nothing can take (WCAG 2.2.2) — slows the repaint it asked to
+// pressing m on the moving screen itself, the one route a reader who
+// exported nothing can take (WCAG 2.2.2), slows the repaint it asked to
 // stop, not only the glyph. The override only ever holds true, so reading
 // it here can never speed a screen the variables already stilled.
 func redrawEvery() time.Duration {
@@ -180,21 +218,12 @@ func (r *reviewState) gridStatus() runner.Status {
 }
 
 type laneState struct {
-	// label is the lane's key as drawn, and labelRaw the key it was
-	// sanitized from. A lane's key never changes after lane() appends it
-	// to laneOrd, so renderLanes reads the sanitized form back instead
-	// of re-running Sanitize(trim) per lane per frame; a test that
-	// rewrites laneOrd in place misses on labelRaw and re-sanitizes.
-	labelRaw   string
-	label      string
-	labelASCII bool
-	review     string
-	start      time.Time
-	done       int
-	failed     int
-	tokens     int       // finished reviews only
-	lines      []float64 // output lines per second, newest last
-	pending    float64
+	label   string // the lane's key as drawn
+	done    int
+	failed  int
+	tokens  int       // finished reviews only
+	lines   []float64 // output lines per second, newest last
+	pending float64
 	// lineRate is the last sampled output rate, the figure the lane's
 	// sparkline draws. A sparkline is a shape, so the number beside it is
 	// what says the same thing in text (SC 1.1.1); it stays zero for a lane
@@ -202,19 +231,79 @@ type laneState struct {
 	// samples yet shows neither.
 	lineRate float64
 
-	// liveTokens is what the running review has reported so far, and
+	thinkTokens int       // finished reviews' reasoning share
+	lastThinkAt time.Time // when the reasoning share last grew
+
+	// runs are the reviews in flight, longest-running first: --jobs gives one
+	// agent one per worker. fold derives the figures below from them.
+	runs []laneRun
+
+	// review, start and attempt are the longest-running review's, and more
+	// counts the others beside it.
+	review  string
+	start   time.Time
+	attempt int // 1, or which retry of this review is running
+	more    int
+	// liveTokens is what the running reviews have reported so far, and
 	// tokenRate is the measured throughput. Both are zero for agents that
 	// only report usage when they exit: no rate is shown rather than a
 	// made-up one.
 	liveTokens   int
-	liveReported bool // the running review has reported usage; until then a count is not a reading
+	liveReported bool // a running review has reported usage; until then a count is not a reading
 	liveThinking int
-	thinkTokens  int // finished reviews' reasoning share
+	tokenRate    float64
+}
+
+// laneRun is one review in flight on an agent's row. Its counts are the
+// review's own running totals, so two of them must never share a baseline: the
+// difference between two reviews' totals is not a rate.
+type laneRun struct {
+	worker       int // runner.Event.Lane
+	agent        string
+	review       string
+	start        time.Time
+	attempt      int
+	liveTokens   int
+	liveReported bool
+	liveThinking int
 	lastTokens   int
 	lastAt       time.Time
-	lastThinkAt  time.Time // when the reasoning share last grew
 	tokenRate    float64
-	attempt      int // 1, or which retry of this review is running
+}
+
+// run returns the worker's review in flight, opening one for a worker that
+// has none.
+func (l *laneState) run(worker int) *laneRun {
+	i := slices.IndexFunc(l.runs, func(r laneRun) bool { return r.worker == worker })
+	if i < 0 {
+		i = len(l.runs)
+		l.runs = append(l.runs, laneRun{worker: worker})
+	}
+	return &l.runs[i]
+}
+
+// endRun forgets the worker's review in flight, if it has one.
+func (l *laneState) endRun(worker int) {
+	l.runs = slices.DeleteFunc(l.runs, func(r laneRun) bool { return r.worker == worker })
+}
+
+// fold derives the row's live figures from the reviews in flight.
+func (l *laneState) fold() {
+	l.review, l.start, l.attempt, l.more = "", time.Time{}, 0, 0
+	l.liveTokens, l.liveReported, l.liveThinking, l.tokenRate = 0, false, 0, 0
+	for _, r := range l.runs {
+		switch {
+		case r.review == "": // usage reported ahead of its review_start
+		case l.review == "":
+			l.review, l.start, l.attempt = r.review, r.start, r.attempt
+		default:
+			l.more++
+		}
+		l.liveTokens = boundedToken(l.liveTokens, r.liveTokens)
+		l.liveReported = l.liveReported || r.liveReported
+		l.liveThinking = boundedToken(l.liveThinking, r.liveThinking)
+		l.tokenRate += r.tokenRate
+	}
 }
 
 // feedFilter is how much of the feed is worth the screen right now. Four
@@ -241,11 +330,7 @@ func isSignalKind(k normalize.Kind) bool {
 }
 
 // keep reports whether a line survives the current filter.
-func (f feedFilter) keep(l feedLine) bool {
-	return f.keepKind(l.kind)
-}
-
-func (f feedFilter) keepKind(k normalize.Kind) bool {
+func (f feedFilter) keep(k normalize.Kind) bool {
 	return f == feedAll || isSignalKind(k)
 }
 
@@ -354,6 +439,7 @@ type model struct {
 	pendingRate      float64
 	lastSample       time.Time
 	now              time.Time
+	tickOff          *atomic.Bool // drops the armed redraw tick
 }
 
 // program is the part of a tea.Program the dashboard drives.
@@ -396,7 +482,7 @@ func newModel(cfg Config) *model {
 	// start they are measured from, for no gain.
 	now := cfg.now()()
 	m := &model{
-		cfg: cfg, hues: newHueMap(),
+		cfg: cfg, hues: &hueMap{},
 		reviews: map[string]*reviewState{},
 		lanes:   map[string]*laneState{},
 		counts:  map[string]int{},
@@ -534,11 +620,24 @@ type eventMsg runner.Event
 type tickMsg time.Time
 type doneMsg struct{}
 
-func tick() tea.Cmd {
-	return tea.Tick(redrawEvery(), func(t time.Time) tea.Msg { return tickMsg(t) })
+// tick arms the next redraw and drops the one already armed. The m key calls
+// it too: a screen set moving again would otherwise sit out the rest of the
+// still screen's half minute first.
+func (m *model) tick() tea.Cmd {
+	if m.tickOff != nil {
+		m.tickOff.Store(true)
+	}
+	off := new(atomic.Bool)
+	m.tickOff = off
+	return tea.Tick(redrawEvery(), func(t time.Time) tea.Msg {
+		if off.Load() {
+			return nil
+		}
+		return tickMsg(t)
+	})
 }
 
-func (m *model) Init() tea.Cmd { return tea.Batch(tick(), m.refreshControls()) }
+func (m *model) Init() tea.Cmd { return tea.Batch(m.tick(), m.refreshControls()) }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -553,9 +652,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.now = time.Time(msg)
 		m.sampleActivity()
 		if !m.now.Before(m.controls.nextPoll) {
-			return m, tea.Batch(tick(), m.refreshControls())
+			return m, tea.Batch(m.tick(), m.refreshControls())
 		}
-		return m, tick()
+		return m, m.tick()
 
 	case doneMsg:
 		if !m.done {
@@ -568,6 +667,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case eventMsg:
 		ev := runner.Event(msg)
+		if motionStillNow() {
+			// The still screen's clock stands for up to motionTickEvery, and
+			// apply reads a review's start and every token rate from it.
+			m.now = m.cfg.now()()
+		}
 		m.apply(ev)
 		if p := m.controlDirs[ev.Dir]; p != nil {
 			if ev.Kind == runner.EvRunEnd {
@@ -632,6 +736,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.help = false
 			case "m":
 				toggleMotionStill()
+				return m, m.tick()
 			default:
 				m.helpScroll = scrollHelp(m.helpScroll, msg.String(), m.helpLines(), m.w, m.h)
 			}
@@ -722,7 +827,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// never forces motion on a run whose shell asked for still, so a
 			// second press clears only the session override.
 			toggleMotionStill()
-			return m, nil
+			return m, m.tick()
 		case "?", "h":
 			m.help, m.helpScroll = !m.help, 0
 			return m, nil
@@ -824,9 +929,7 @@ func boundedToken(total, add int) int {
 
 // maxTokenFigure is the parsers' per-figure bound as a value, so the
 // comparison and the saturation stay int64 on every word size. A const,
-// not a var: boundedToken runs from Update and from View, which bubbletea
-// drives as separate goroutines' work, so a mutable package variable here
-// would be shared mutable state with no synchronization.
+// not a var, so nothing can move the bound under two dashboards in one process.
 const maxTokenFigure int64 = 1 << 40
 
 // maxTokenFigureValue is the bound as an int value: int(constant) is a
@@ -855,6 +958,19 @@ func appendRing(vals []float64, v float64, maxLen int) []float64 {
 		return vals
 	}
 	return append(vals, v)
+}
+
+// runningOn names an agent the review is still running on, or "": another
+// directory or worker can hold the same review when one of them ends.
+func (m *model) runningOn(review string) string {
+	for _, key := range m.laneOrd {
+		for _, r := range m.lanes[key].runs {
+			if r.review == review {
+				return r.agent
+			}
+		}
+	}
+	return ""
 }
 
 func (m *model) apply(ev runner.Event) {
@@ -890,14 +1006,17 @@ func (m *model) apply(ev runner.Event) {
 			// reading, so an NTP step during a review empties the meter and
 			// rewinds the elapsed column on a run the timer has not touched.
 			// The tick that last refreshed m.now bounds the error at one redraw.
-			l.review, l.start, l.attempt = ev.Review, m.now, ev.Attempt
-			l.liveTokens, l.liveThinking, l.lastTokens, l.tokenRate = 0, 0, 0, 0
-			l.liveReported = false
+			//
 			// lastAt seeds on the same clock sampleRate reads (m.now in
 			// EvUsage), not ev.Time, so the first window is not measured
 			// across two clocks. Zero when m.now is unset: sampleRate
-			// treats a zero baseline as no measurement, as before.
-			l.lastAt, l.lastThinkAt = m.now, time.Time{}
+			// treats a zero baseline as no measurement.
+			l.endRun(ev.Lane)
+			if len(l.runs) == 0 {
+				l.lastThinkAt = time.Time{}
+			}
+			*l.run(ev.Lane) = laneRun{worker: ev.Lane, agent: ev.Agent, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now}
+			l.fold()
 			m.liveRate = m.aggregateRate()
 		}
 
@@ -914,19 +1033,21 @@ func (m *model) apply(ev runner.Event) {
 			if at.IsZero() {
 				at = ev.Time
 			}
+			r := l.run(ev.Lane)
 			// A figure past the parser bound is no measurement: storing it
 			// would make the next delta overflow into a phantom rate.
-			if ev.Thinking > l.liveThinking && boundedToken(0, ev.Thinking) == ev.Thinking {
-				l.liveThinking = ev.Thinking
+			if ev.Thinking > r.liveThinking && boundedToken(0, ev.Thinking) == ev.Thinking {
+				r.liveThinking = ev.Thinking
 				l.lastThinkAt = at
 			}
 			tokens := ev.Tokens
 			if boundedToken(0, tokens) != tokens {
-				tokens = l.lastTokens
+				tokens = r.lastTokens
 			}
-			l.liveTokens = tokens
-			l.liveReported = true
-			l.sampleRate(tokens, at)
+			r.liveTokens = tokens
+			r.liveReported = true
+			r.sampleRate(tokens, at)
+			l.fold()
 			m.liveRate = m.aggregateRate()
 		}
 	case runner.EvReviewEnd:
@@ -942,7 +1063,6 @@ func (m *model) apply(ev runner.Event) {
 			r.runs++
 			m.maxRuns = max(m.maxRuns, r.runs)
 		}
-		r.agentLbl = ev.Agent
 		// Cleared first, so a run that reports no usable duration (zero, a
 		// NaN, a value past the nanosecond range) does not leave the previous
 		// run of the same name standing: agentTime would then carry that
@@ -973,29 +1093,27 @@ func (m *model) apply(ev runner.Event) {
 			m.timedTokens = boundedToken(m.timedTokens, ev.Tokens)
 		}
 		if l := m.lane(m.laneKey(ev)); l != nil {
-			l.review = ""
+			l.endRun(ev.Lane)
+			l.fold()
 			if ev.Status != "" {
 				l.done++
 			}
 			l.tokens = boundedToken(l.tokens, ev.Tokens)
 			l.thinkTokens = boundedToken(l.thinkTokens, ev.Thinking)
-			l.liveTokens, l.liveThinking, l.tokenRate = 0, 0, 0
-			l.liveReported = false
 			if ev.Status.Failed() {
 				l.failed++
 			}
 			m.liveRate = m.aggregateRate()
 		}
-	case runner.EvMerge, runner.EvPullRequest:
-		if ev.Kind == runner.EvMerge && ev.Status == runner.StatusConflict {
-			entry := ev.Review + " (" + ev.Branch + ")"
-			if !slices.Contains(m.conflicts, entry) {
+		if agent := m.runningOn(ev.Review); agent != "" {
+			r.status, r.agentLbl = statusRunning, agent
+		}
+	case runner.EvMerge:
+		if ev.Status == runner.StatusConflict {
+			if entry := ev.Review + " (" + ev.Branch + ")"; !slices.Contains(m.conflicts, entry) {
 				m.conflicts = append(m.conflicts, entry)
 				if len(m.conflicts) > maxConflicts {
-					drop := len(m.conflicts) - maxConflicts
-					copy(m.conflicts, m.conflicts[drop:])
-					clear(m.conflicts[maxConflicts:])
-					m.conflicts = m.conflicts[:maxConflicts]
+					m.conflicts = slices.Delete(m.conflicts, 0, 1)
 					m.conflictsDropped++
 				}
 			}
@@ -1030,23 +1148,23 @@ const (
 	rateWeightNew  = 0.4
 )
 
-// sampleRate folds one usage report into the lane's measured throughput. The
+// sampleRate folds one usage report into the review's measured throughput. The
 // first report, and any report whose clock runs backwards, only moves the
 // baseline: there is nothing to measure a rate against. A poisoned seed is
 // also cleared on that baseline move, not only on the next positive delta:
-// view and aggregateRate read tokenRate between reports, so a NaN or +Inf
+// fold and aggregateRate read tokenRate between reports, so a NaN or +Inf
 // left standing renders "n/a tok/s live" (or suppresses every other lane's
 // live rate) for a lane with nothing to measure.
-func (l *laneState) sampleRate(tokens int, at time.Time) {
-	poisoned := l.tokenRate <= 0 || math.IsNaN(l.tokenRate) || math.IsInf(l.tokenRate, 0)
+func (r *laneRun) sampleRate(tokens int, at time.Time) {
+	poisoned := r.tokenRate <= 0 || math.IsNaN(r.tokenRate) || math.IsInf(r.tokenRate, 0)
 	if poisoned {
-		l.tokenRate = 0
+		r.tokenRate = 0
 	}
-	if l.lastAt.IsZero() || at.Before(l.lastAt) {
-		l.lastTokens, l.lastAt = tokens, at
+	if r.lastAt.IsZero() || at.Before(r.lastAt) {
+		r.lastTokens, r.lastAt = tokens, at
 		return
 	}
-	dt := at.Sub(l.lastAt).Seconds()
+	dt := at.Sub(r.lastAt).Seconds()
 	if dt < rateWindow.Seconds() {
 		return
 	}
@@ -1055,16 +1173,16 @@ func (l *laneState) sampleRate(tokens int, at time.Time) {
 	// growth, and int64 widening wraps at the same corner (MaxInt64+5).
 	// The growth arm below then only sees a delta in [1, MaxInt64],
 	// whose float conversion cannot overflow.
-	if tokens <= l.lastTokens {
+	if tokens <= r.lastTokens {
 		// No growth is no measurement, not a zero: keep the last measured
 		// rate standing. A poisoned seed was already cleared above.
-		l.lastTokens, l.lastAt = tokens, at
+		r.lastTokens, r.lastAt = tokens, at
 		return
 	}
 	// Smooth just enough that the number is readable without hiding a
 	// real change. The weights say how much of the new reading the
 	// number carries.
-	rate := float64(int64(tokens)-int64(l.lastTokens)) / dt
+	rate := float64(int64(tokens)-int64(r.lastTokens)) / dt
 	// Reseed rather than smooth on any reading no measurement yields:
 	// a non-finite or negative seed would otherwise carry through
 	// every later blend, since none of the weights is zero, and the
@@ -1072,11 +1190,11 @@ func (l *laneState) sampleRate(tokens int, at time.Time) {
 	// here: dt >= rateWindow and the guarded delta is at most
 	// MaxInt64, so the quotient stays far below +Inf.
 	if poisoned {
-		l.tokenRate = rate
+		r.tokenRate = rate
 	} else {
-		l.tokenRate = rateWeightPrev*l.tokenRate + rateWeightNew*rate
+		r.tokenRate = rateWeightPrev*r.tokenRate + rateWeightNew*rate
 	}
-	l.lastTokens, l.lastAt = tokens, at
+	r.lastTokens, r.lastAt = tokens, at
 }
 
 // aggregateRate sums the measured throughput of every lane that reports it.
@@ -1136,10 +1254,10 @@ func (m *model) lane(label string) *laneState {
 	if l, ok := m.lanes[label]; ok {
 		return l
 	}
-	l := &laneState{labelRaw: label, label: normalize.Sanitize(label)}
+	l := &laneState{label: normalize.Sanitize(label)}
 	m.lanes[label] = l
 	m.laneOrd = append(m.laneOrd, label)
-	m.hues.get(label)
+	m.hues.slot(label)
 	return l
 }
 
@@ -1181,10 +1299,10 @@ func (m *model) pushFeed(l feedLine) {
 	// prior line: one keep check on the new line (and on the evicted oldest
 	// line when full) replaces invalidating the cache and rescanning all
 	// feedMax lines on the next frame.
-	keepNew := m.keepFeedLine(l)
+	keepNew := m.keepFeedLine(&l)
 	switch {
 	case trimmed && !m.feedDirty && m.feedViewSeen == len(m.feed) && (m.filter != feedAll || m.feedLane != 0):
-		if m.keepFeedLine(evicted) {
+		if m.keepFeedLine(&evicted) {
 			if len(m.feedView) == 0 || m.feedView[0] != evicted {
 				m.feedDirty, m.feedViewSeen = true, 0
 				break

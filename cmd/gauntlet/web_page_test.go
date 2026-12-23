@@ -1,0 +1,108 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/runner"
+)
+
+// TestWebPage runs the page's script as the server sends it, against the
+// server's own answers and event frames. node stands in for the browser, and
+// the checks are in testdata/page_test.cjs.
+func TestWebPage(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node runs the page's script: %v", err)
+	}
+	freshWebRun(t)
+	base, token, srv := startWebTestServer(t, t.TempDir())
+	now := time.Now()
+	srv.now = func() time.Time { return now }
+
+	page := make(chan []byte, webEventBuffer)
+	webRun.mu.Lock()
+	webRun.subs[page] = struct{}{}
+	webRun.mu.Unlock()
+	frames := map[string][]string{}
+	step := func(name string, do func()) {
+		do()
+		for range len(page) {
+			frames[name] = append(frames[name], string(bytes.TrimSpace(bytes.TrimPrefix(<-page, []byte("data: ")))))
+		}
+	}
+	events := func(evs ...runner.Event) func() {
+		return func() {
+			for _, ev := range evs {
+				srv.onRunEvent(ev)
+			}
+		}
+	}
+	onLane := func(kind runner.Kind, lane int) runner.Event {
+		return runner.Event{Kind: kind, Dir: "/repo", Review: "doc-review", Agent: "claude", Lane: lane, Attempt: 1}
+	}
+	firstEnd, lastEnd := onLane(runner.EvReviewEnd, 1), onLane(runner.EvReviewEnd, 2)
+	firstEnd.Status, firstEnd.Tokens = runner.StatusOK, 10
+	lastEnd.Status = runner.StatusFail
+	usage, moreUsage := onLane(runner.EvUsage, 2), onLane(runner.EvUsage, 2)
+	usage.Tokens, moreUsage.Tokens = 1000, 2000
+
+	step("connect", webRun.publishMeta)
+	step("start", func() {
+		webRun.start([]string{"--append", "don't stop", "--once"}, runner.NewPauseGate(), now)
+		setWebRunControls(func() {}, func() {}, "run-1")
+		events(
+			runner.Event{Kind: runner.EvRunStart, Dir: "/repo", Total: 3, Agents: []string{"claude", "codex"}},
+			runner.Event{Kind: runner.EvLoopStart, Loop: 1},
+			onLane(runner.EvReviewStart, 1), onLane(runner.EvReviewStart, 2),
+		)()
+	})
+	now = now.Add(5 * time.Minute)
+	step("first ends", events(firstEnd))
+	step("open late", func() {
+		webRun.mu.Lock()
+		defer webRun.mu.Unlock()
+		webRun.send(webRun.stateEvent(now), false)
+		webRun.send(webRun.metaEvent(), false)
+	})
+	step("usage", events(usage))
+	step("more usage", events(moreUsage))
+	step("last ends", events(lastEnd))
+	step("finish", func() { webRun.finish(1, now) })
+	step("restart", func() {
+		webRun.start([]string{"--once"}, runner.NewPauseGate(), now)
+		setWebRunControls(func() {}, func() {}, "run-2")
+	})
+	webRun.finish(0, now) // the server the page asks has no run
+
+	dir := t.TempDir()
+	script, err := json.Marshal(frames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{
+		"index.html":  webFiles()["index.html"].identity,
+		"app.js":      webFiles()["app.js"].identity,
+		"frames.json": script,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, filepath.Join("testdata", "page_test.cjs"), dir)
+	cmd.Env = append(os.Environ(), "NODE_OPTIONS=", "LC_ALL=en_US.UTF-8", "PAGE_BASE="+base, "PAGE_TOKEN="+token)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the page's checks: %v\n%s", err, out)
+	}
+}
