@@ -417,59 +417,19 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 
 	// Live usage tracking. Counters an agent prints are cumulative within a
-	// run, so the maximum seen so far is the current value.
+	// run, so the maximum seen so far is the current value. Usage and Envelope
+	// run under usageMu, so two streams cannot deliver readings out of order.
 	var usageMu sync.Mutex
 	live := agent.Usage{Output: -1, Thinking: -1, Total: -1}
-	// emitting is cleared once the result is being assembled, so a pump that
-	// outlives drainGrace cannot publish usage or output for a review that
-	// has already ended: those events are keyed by agent, and would land on
-	// whatever that agent starts next. The flag is cleared under usageMu, and
-	// callbacks is incremented under the same lock, so a Sink or Usage call
-	// cannot start after the clear, and in-flight ones finish before return.
-	var emitting atomic.Bool
-	emitting.Store(true)
-	var callbacks sync.WaitGroup
-	var usageReportMu sync.Mutex
-	// deliver runs f under the same gate every callback goes through: no call
-	// starts once emitting is cleared, and the wait for the in-flight ones
-	// happens before the result is assembled.
-	deliver := func(f func()) {
-		if !emitting.Load() {
-			return
-		}
-		usageMu.Lock()
-		if !emitting.Load() {
-			usageMu.Unlock()
-			return
-		}
-		callbacks.Add(1)
-		usageMu.Unlock()
-		defer callbacks.Done()
-		f()
-	}
 	report := func(u agent.Usage) {
-		if !u.Known() {
-			return
-		}
 		usageMu.Lock()
-		if !emitting.Load() {
-			usageMu.Unlock()
-			return
+		defer usageMu.Unlock()
+		if next := maxUsage(live, u); next != live {
+			live = next
+			if o.Usage != nil {
+				o.Usage(live)
+			}
 		}
-		next := maxUsage(live, u)
-		grew := next != live
-		live = next
-		snapshot := live
-		if !grew || o.Usage == nil {
-			usageMu.Unlock()
-			return
-		}
-		usageMu.Unlock()
-		deliver(func() {
-			usageReportMu.Lock()
-			defer usageReportMu.Unlock()
-			o.Usage(snapshot)
-		})
 	}
 	observe := func(line string) {
 		if o.Usage == nil || !agent.MayCarryUsage(line) {
@@ -487,17 +447,17 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// outbid a figure.
 	var reported = agent.Usage{Output: -1, Thinking: -1, Total: -1}
 	reportEnvelope := func(u agent.Usage) {
-		if u.Known() {
-			usageMu.Lock()
-			reported = maxUsage(reported, u)
-			snapshot := reported
-			usageMu.Unlock()
-			// The provider's own figure, and the only one a caller may act on:
-			// report below is also fed the numbers scraped out of prose.
-			if o.Envelope != nil {
-				deliver(func() { o.Envelope(snapshot) })
-			}
+		if !u.Known() {
+			return
 		}
+		usageMu.Lock()
+		reported = maxUsage(reported, u)
+		// The provider's own figure, and the only one a caller may act on:
+		// report below is also fed the numbers scraped out of prose.
+		if o.Envelope != nil {
+			o.Envelope(reported)
+		}
+		usageMu.Unlock()
 		report(u)
 	}
 	// ACP reports this figure in the final prompt response. It counts toward
@@ -529,11 +489,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		if o.Sink == nil {
 			return
 		}
-		deliver(func() {
-			sinkMu.Lock()
-			defer sinkMu.Unlock()
-			o.Sink(l)
-		})
+		sinkMu.Lock()
+		defer sinkMu.Unlock()
+		o.Sink(l)
 	}
 	var streamCost streamBilling // owned by the stdout pump
 	var acpCost billingReport    // owned by the ACP goroutine
@@ -723,7 +681,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	// EOF follows the child and, via the group kill, its children. A
 	// grandchild that somehow holds a pipe open only costs this grace period:
 	// the closes below evict any read or prompt write still parked on these
-	// descriptors, so neither the pumps nor this function outlive it.
+	// descriptors, so neither the pumps nor this function outlive it. No
+	// callback runs after the drain: Sink and Usage events are keyed by agent,
+	// and a late one would land on whatever that agent starts next.
 	drained := make(chan struct{})
 	go func() { wg.Wait(); close(drained) }()
 	drainC, stopDrain := o.after(getDrainGrace())
@@ -737,10 +697,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		<-drained
 	}
 	stopDrain()
-	usageMu.Lock()
-	emitting.Store(false)
-	usageMu.Unlock()
-	callbacks.Wait()
 
 	final := tail.Bytes()
 	res.Subject = agent.ParseSubject(final)
@@ -748,7 +704,6 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	res.SkipReason, res.Skipped = agent.ParseSkip(final)
 	res.Note = lastNote(final)
 	tailUsage := agent.ParseUsage(final)
-	usageMu.Lock()
 	// An agent that reported its counters reports them here, and the two text
 	// scrapings are only what an agent without that mode leaves behind. A run
 	// bills what it recorded against --token-budget and reports it as what the
@@ -759,10 +714,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	} else {
 		res.Usage = maxUsage(live, tailUsage)
 	}
-	usageMu.Unlock()
-	streamMu.Lock()
 	res.StreamErr = streamErr
-	streamMu.Unlock()
 	if o.ACPPrompt != nil {
 		res.Billing = acpCost
 	} else {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -908,4 +909,34 @@ func TestChildMetrics(t *testing.T) {
 			t.Errorf("%q: %q", input, got)
 		}
 	}
+}
+
+// agentLines is an agent that prints n distinct lines, and the launch options
+// a review in a run gives it.
+func agentLines(tb testing.TB, n int, now func() time.Time, sink func(normalize.Line)) procOpts {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "lines.txt")
+	var text strings.Builder
+	for i := range n {
+		fmt.Fprintf(&text, "internal/pkg/file%d.go: checked the bounds before copy %d\n", i, i)
+	}
+	if err := os.WriteFile(path, []byte(text.String()), 0o644); err != nil {
+		tb.Fatal(err)
+	}
+	return procOpts{
+		Argv: []string{"cat", path}, NoSandbox: true, Timeout: time.Minute, Now: now,
+		Stream: true, MaxLinesPerSec: outputRateLimit, Sink: sink, Usage: func(agent.Usage) {},
+	}
+}
+
+func BenchmarkAgentOutput(b *testing.B) {
+	const lines = 200_000
+	start := time.Now()
+	o := agentLines(b, lines, func() time.Time { return start.Add(time.Since(start)) }, func(normalize.Line) {})
+	for b.Loop() {
+		if res := runProc(b.Context(), o); res.Err != nil || res.ExitCode != 0 {
+			b.Fatalf("launch = %+v", res)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/lines, "ns/line")
 }
