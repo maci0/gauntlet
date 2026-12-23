@@ -111,7 +111,7 @@ func maskNonCode(dst, head []byte, rust bool) []byte {
 			}
 			continue
 		}
-		if rust && c == '\'' && i+1 < n && isWordStartByte(head[i+1]) && (i+2 == n || head[i+2] != '\'') {
+		if c == '\'' && rust && i+1 < n && isWordStartByte(head[i+1]) && (i+2 == n || head[i+2] != '\'') {
 			out = append(out, c)
 			i++
 			continue
