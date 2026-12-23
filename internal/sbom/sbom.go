@@ -3,9 +3,8 @@
 
 // Package sbom renders the modules a built binary links as a CycloneDX 1.5
 // document. The inventory is read out of the binary's own build info, so it
-// describes what shipped rather than what the current tree would resolve to,
-// and it is produced with the standard library alone: a supply-chain artifact
-// must not add a supply-chain dependency.
+// describes what shipped. It uses the standard library alone: a supply-chain
+// artifact must not add a supply-chain dependency.
 package sbom
 
 import (
@@ -31,10 +30,9 @@ type Module struct {
 	License string
 }
 
-// Document is a CycloneDX 1.5 software bill of materials. Only the fields
-// this inventory can fill truthfully are declared: a release knows the
-// modules, their versions, their go.sum hashes, and the license each one
-// ships, and claims nothing about the files a module contributed.
+// Document is a CycloneDX 1.5 software bill of materials, with only the
+// fields a release can fill truthfully: modules, versions, go.sum hashes,
+// and licenses.
 type Document struct {
 	BOMFormat    string      `json:"bomFormat"`
 	SpecVersion  string      `json:"specVersion"`
@@ -62,24 +60,21 @@ type Component struct {
 	Properties []Property      `json:"properties,omitempty"`
 }
 
-// LicenseChoice is the CycloneDX wrapper around one license entry. The
-// licenses field is a list because a component may carry more than one grant,
-// and a single-element list is how CycloneDX 1.5 spells one.
+// LicenseChoice is the CycloneDX wrapper around one license entry; a
+// component may carry several.
 type LicenseChoice struct {
 	License License `json:"license"`
 }
 
-// License is the SPDX identifier of a module's grant, which is what a
-// scanner resolves a component by. A module whose grant was not resolved
-// carries no license field at all rather than a name this package guessed.
+// License is an SPDX identifier, which is what a scanner resolves a license
+// by.
 type License struct {
 	ID string `json:"id"`
 }
 
 // Property carries a value CycloneDX has no field for. The go.sum hash is
-// one: h1 is a dirhash over the module zip, not one of the hash algorithms
-// CycloneDX names, so writing it into hashes would be a claim a scanner
-// cannot verify.
+// one: h1 is a dirhash over the module zip, not a hash algorithm CycloneDX
+// names.
 type Property struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
@@ -92,10 +87,8 @@ const (
 	// sumProperty names the go.sum hash of a module's zip.
 	sumProperty = "go:go.sum"
 
-	// subjectLicense is the grant the CLI itself ships under, the same one
-	// every file in this repository carries in its SPDX header. The subject
-	// component is the one a consumer reads the terms of the artifact they
-	// installed from, so it carries them like every component below it.
+	// subjectLicense is the grant the CLI itself ships under, the one in
+	// every file's SPDX header.
 	subjectLicense = "AGPL-3.0-or-later"
 )
 
@@ -112,20 +105,15 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 	return info.Main.Path, modulesOf(info), nil
 }
 
-// modulesOf is FromBinary's policy over a build info value: follow a
-// replace to the module the binary actually contains, and skip a nil
-// dependency rather than inventorying an empty path. Split out so the
-// replace and nil cases are pinned by a unit test: no binary present in this
-// suite carries a replaced dependency for FromBinary to read.
+// modulesOf lists the modules of a build info value, following a replace to
+// the module the binary contains and skipping a nil dependency. No binary in
+// the tests has either, so they call this directly.
 func modulesOf(info *buildinfo.BuildInfo) []Module {
 	var mods []Module
 	for _, dep := range info.Deps {
 		if dep == nil {
 			continue
 		}
-		// A replaced module records the replacement under Replace and the
-		// original path under Path, so the inventory has to follow it or it
-		// names a version no binary contains.
 		if dep.Replace != nil {
 			dep = dep.Replace
 		}
@@ -135,14 +123,9 @@ func modulesOf(info *buildinfo.BuildInfo) []Module {
 }
 
 // Merge unions the per-binary module lists of a release, sorted by module
-// path. Two binaries of the same release differ only by platform, so a
-// module that links into one but not the other is still part of what the
-// release ships. One path recorded at two versions means the binaries were
-// not built from one tree, and picking either would put a version in the
-// inventory that no binary carries. The same rule holds for the go.sum hash
-// and the license: a path recorded with two different hashes (or two
-// licenses) was not built from one tree either, and first-wins would ship
-// whichever binary happened to be named first as the release's hash.
+// path: binaries of one release differ by platform, and a module only one of
+// them links still ships. One path at two versions, hashes, or licenses
+// means the binaries were not built from one tree, which is an error.
 func Merge(perBinary [][]Module) ([]Module, error) {
 	seen := make(map[string]Module)
 	for _, mods := range perBinary {
@@ -167,17 +150,10 @@ func Merge(perBinary [][]Module) ([]Module, error) {
 	return out, nil
 }
 
-// New builds the document for a release: the CLI at the given version, and
-// the given modules. modulePath is the main module the binaries were built
-// from, so the subject carries the same package URL the components do, and
-// the grant this repository ships under, which cmd/sbom fails a run over for
-// the modules and would have nothing to say about for the subject. The
-// serial number is derived from the contents, not drawn at random, so two
-// runs over the same binaries write the same bytes and a rebuilt release
-// produces a comparable inventory. Components are sorted by PURL here, not
-// left to the caller: Merge sorts, but a caller handing New a differently
-// ordered slice (a future path that skips Merge) would otherwise write a
-// different document, with a different serial, for the same module set.
+// New builds the document for a release: the CLI at the given version, built
+// from modulePath, and the given modules. The serial number is derived from
+// the contents and the components are sorted here, so one module set in any
+// order writes the same bytes and a rebuilt release a comparable inventory.
 func New(name, modulePath, version string, mods []Module) *Document {
 	subjectPURL := purlOf(modulePath, version)
 	subject := Component{
@@ -192,8 +168,8 @@ func New(name, modulePath, version string, mods []Module) *Document {
 	}
 	components := make([]Component, 0, len(mods))
 	for _, m := range mods {
-		// CycloneDX carries the major version as the component's version, not
-		// as part of the name or the group, so the /vN goes before the split.
+		// CycloneDX carries the major version as the component's version, so
+		// the /vN goes before the split.
 		path := stripMajorVersion(m.Path)
 		group, module, found := strings.CutLast(path, "/")
 		if !found {
@@ -230,8 +206,7 @@ func New(name, modulePath, version string, mods []Module) *Document {
 	return doc
 }
 
-// Write encodes the document as indented JSON with a trailing newline, the
-// shape a file a release ships is read as.
+// Write encodes the document as indented JSON with a trailing newline.
 func (d *Document) Write(w io.Writer) error {
 	b, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {
@@ -244,9 +219,9 @@ func (d *Document) Write(w io.Writer) error {
 }
 
 // serialNumber is the CycloneDX document identifier, a UUID in the urn:uuid
-// namespace. A release must be byte-reproducible, so the bytes are hashed
-// rather than generated. The version and variant bits are those of a version 4
-// UUID: the name-based versions 3 and 5 promise MD5 and SHA-1.
+// namespace hashed from the contents, since a release must be reproducible.
+// The version and variant bits are those of a version 4 UUID: the name-based
+// versions 3 and 5 promise MD5 and SHA-1.
 func serialNumber(d *Document) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s@%s\n", d.Metadata.Component.Name, d.Metadata.Component.Version)
@@ -268,20 +243,14 @@ func serialNumber(d *Document) string {
 	return "urn:uuid:" + hexed[0:8] + "-" + hexed[8:12] + "-" + hexed[12:16] + "-" + hexed[16:20] + "-" + hexed[20:32]
 }
 
-// purlOf is the package URL a scanner resolves a Go module by: the module
-// path is the namespace and the name, and the version follows an @.
+// purlOf is the package URL a scanner resolves a Go module by.
 func purlOf(path, version string) string {
 	return "pkg:golang/" + path + "@" + version
 }
 
-// stripMajorVersion drops a trailing /vN segment (N of at least 2), which
-// CycloneDX carries as the component version rather than the name. The
-// suffix is the whole last segment: 'v' then decimal digits with no leading
-// zero, and the numeric value at least 2, so /v10 and /v100 strip like /v2
-// while /v0, /v1, /v02, and /v2x stay. The value is compared by length
-// first, so a major version past int range (/v followed by a thousand
-// digits) still strips without overflowing an atoi. Checked byte by byte
-// rather than by a regexp compiled for the one call New makes per module.
+// stripMajorVersion drops a trailing /vN segment, N at least 2 without a
+// leading zero, which CycloneDX carries as the component version. The digits
+// are compared as text, so a major version past the int range strips too.
 func stripMajorVersion(path string) string {
 	base, suffix, found := strings.CutLast(path, "/")
 	if !found || len(suffix) < 2 || suffix[0] != 'v' {
@@ -293,8 +262,7 @@ func stripMajorVersion(path string) string {
 			return path
 		}
 	}
-	// No leading zero (the Go module rule), and at least 2: a single digit
-	// is 2-9, a longer digit string is at least 10.
+	// A single digit is 2-9, a longer digit string at least 10.
 	if digits[0] == '0' || (len(digits) == 1 && digits[0] < '2') {
 		return path
 	}

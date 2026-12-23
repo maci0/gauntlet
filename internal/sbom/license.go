@@ -18,33 +18,27 @@ import (
 	"github.com/maci0/gauntlet/internal/runx"
 )
 
-// licenseFileNames are the names a module ships its grant under, in the order
-// they are read. A module that carries none of them has no grant to record.
+// licenseFileNames are the names a module ships its grant under, in the
+// order they are read.
 var licenseFileNames = []string{"LICENSE", "LICENSE.txt", "LICENSE.md", "LICENCE", "COPYING"}
 
 // LicenseFileNames returns the names a grant is read from, in order. The
-// license gate on the pull request reads the same list rather than a list of
-// its own: it runs long before the release does, and a module whose grant is
-// filed under a name only the release knew about passed that gate and then
-// stopped the tag with an inventory that could not name its license.
+// license gate on a pull request reads the same list, so a module cannot
+// pass it and then stop the release over a grant under another name.
 func LicenseFileNames() []string {
 	return slices.Clone(licenseFileNames)
 }
 
-// goListTimeout bounds the `go list` that locates the module directories.
-// It answers from the module cache the release build just filled; the bound
-// is there so a wedged toolchain fails the inventory instead of hanging the
-// release.
+// goListTimeout bounds the `go list` that locates the module directories. It
+// answers from the module cache; a wedged toolchain fails the inventory
+// instead of hanging the release.
 const goListTimeout = 2 * time.Minute
 
 // goListEnv is the environment moduleDirs hands its `go list` child. The
-// release build already downloaded and verified every module against
-// go.sum, so the listing reads the cache alone: the proxy is off, the
-// checksum database is the public one, no module path is private to any of
-// the overrides that would skip a check, and no workspace, appended flag, or
-// ambient `go env` file repoints the lookup. An ambient GOPROXY=off left by
-// a maintainer's `go env -w` is the one value here that agrees with the
-// pin; every other ambient value is replaced, not inherited.
+// release build already downloaded and verified every module against go.sum,
+// so the listing reads the cache alone: no proxy, the public checksum
+// database, no private path that skips a check, and no workspace, appended
+// flag, or `go env` file.
 var goListEnv = []string{
 	"GOENV=off",
 	"GOFLAGS=-mod=readonly",
@@ -57,28 +51,21 @@ var goListEnv = []string{
 	"GOVCS=*:off",
 	"GOWORK=off",
 	"GOTOOLCHAIN=local",
-	// The two that relocate the lookup itself, closed the way the Makefile
-	// closes them: GO111MODULE=off would drop go.mod into GOPATH mode and
-	// resolve nothing here, and an ambient GOROOT points the toolchain at
-	// another standard library (an empty GOROOT is the documented "derive
-	// it from the binary" spelling, so the child finds its own root).
-	// GOEXPERIMENT and GOFIPS140 are closed empty/off for the same reason:
-	// either changes which toolchain runs the listing.
+	// GO111MODULE=off would resolve nothing, and an ambient GOROOT,
+	// GOEXPERIMENT, or GOFIPS140 would run another toolchain. An empty
+	// GOROOT means the one the binary belongs to.
 	"GO111MODULE=on",
 	"GOROOT=",
 	"GOEXPERIMENT=",
 	"GOFIPS140=off",
 }
 
-// goListMaxBytes caps what `go list` may print. One line per module path and
-// directory, so a graph with thousands of modules stays far below the cap; a
-// module path the toolchain echoes back arbitrarily long is a corrupt graph,
-// and the inventory says so rather than building a map out of it.
+// goListMaxBytes caps what `go list` may print: one line per module, so only
+// a corrupt graph reaches it.
 const goListMaxBytes = 8 << 20
 
-// licenseFileMax caps a grant read whole: a LICENSE is a few tens of
-// kilobytes, and a module shipping something else is not carrying a license
-// this can classify.
+// licenseFileMax caps the part of a license file that is read. A real one is
+// a few tens of kilobytes.
 const licenseFileMax = 1 << 20
 
 // licenseSep joins the identifiers of a module that carries several grants, the
@@ -86,11 +73,9 @@ const licenseFileMax = 1 << 20
 const licenseSep = " AND "
 
 // ResolveLicenses returns mods with License set to the SPDX identifiers of
-// each module's grant, read from the LICENSE file in the module directory the
-// toolchain reports. A module whose grant is missing, or is not one of the
-// identifiers in spdxID, comes back with License empty: the inventory then
-// carries no license claim for it rather than a guessed one, and the caller
-// names the modules that are missing so a release cannot pass unnoticed.
+// each module's grant, read from the module directory the toolchain reports.
+// A grant that is missing or that spdxID does not know leaves License empty,
+// for the caller to report.
 func ResolveLicenses(mods []Module) ([]Module, error) {
 	if len(mods) == 0 {
 		return mods, nil
@@ -118,9 +103,8 @@ func ResolveLicenses(mods []Module) ([]Module, error) {
 }
 
 // moduleRoot walks up from the working directory to the go.mod of the module
-// the binaries were built from, the same way the release Makefile reaches the
-// tree. A build started outside any module has no graph to ask, and asking
-// anyway would resolve licenses against whatever module happened to be there.
+// the binaries were built from. Outside any module it is an error: there is
+// no graph to read licenses from.
 func moduleRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -138,17 +122,12 @@ func moduleRoot() (string, error) {
 	}
 }
 
-// moduleDirs maps each module path to the directory its sources are in. The
-// toolchain owns that mapping: the module cache is escaped and versioned, so
-// a path spelled out here would be a guess about a layout the tool defines.
-// A module in the graph that was never downloaded reports no directory, and
-// the caller leaves its license empty.
+// moduleDirs maps each module path to the directory its sources are in, as
+// the toolchain reports it: the layout of the module cache is its own. A
+// module that was never downloaded has no directory.
 //
-// The child gets the same treatment every other subprocess in this tree gets,
-// through runx: its own process group so the deadline kill takes any
-// grandchild with it, a WaitDelay so a grandchild holding the output pipe
-// cannot park this call past the kill, and a cap so a listing the toolchain
-// would keep extending costs a reported failure instead of memory.
+// The child runs through runx like every other one: its own process group
+// for the deadline kill, a bounded wait for its pipes, and capped output.
 func moduleDirs(root string, paths []string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), goListTimeout)
 	defer cancel()
@@ -184,15 +163,8 @@ func moduleDirs(root string, paths []string) (map[string]string, error) {
 	return dirs, nil
 }
 
-// readLicenseFile returns the contents of the module's grant, or "" when it
-// ships none. A missing file is the answer "no grant recorded", not a failure
-// to read: the module may carry its terms in a README instead, and there is
-// nothing this package can call a license from that.
-//
-// The read is capped because the answer is a substring match against a short
-// table: a file past the cap cannot classify any better than its first
-// licenseFileMax bytes, so reading the rest buys nothing and lets whatever the
-// module ships decide how much memory the inventory uses.
+// readLicenseFile returns up to licenseFileMax bytes of the module's grant,
+// or "" when it ships none.
 func readLicenseFile(dir string) string {
 	for _, name := range licenseFileNames {
 		f, err := os.Open(filepath.Join(dir, name))
@@ -241,10 +213,8 @@ func spdxID(body string) string {
 	return strings.Join(ids, licenseSep)
 }
 
-// nonEndorsement reports the third BSD condition, the one that separates
-// BSD-3-Clause from BSD-2-Clause. Projects word it with a singular or a
-// plural name, so the marker is the endorsement clause, not the count of
-// bullets: "neither the name(s) of", case-insensitively.
+// nonEndorsement reports the third BSD condition, which separates
+// BSD-3-Clause from BSD-2-Clause: "neither the name(s) of", in any case.
 func nonEndorsement(body string) bool {
 	body = strings.ToLower(body)
 	return strings.Contains(body, "neither the name of") || strings.Contains(body, "neither the names of")
