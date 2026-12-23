@@ -100,7 +100,7 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 	}
 	argv = append(inPlace(argv, dir), everyCommandFlags(opts)...)
 	fmt.Fprintln(out, commandLine(argv))
-	return run(argv)
+	return runArgs(argv)
 }
 
 // inPlace is argv without the "-C dir" the launcher begins it with, when the run

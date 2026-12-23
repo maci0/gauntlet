@@ -17,6 +17,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/termbg"
 )
 
@@ -389,6 +390,35 @@ func TestPickRunsWhereItWasStarted(t *testing.T) {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 			exitWithin(t, cmd, "it was told to stop")
 		})
+	}
+}
+
+// A composed run that fails ends pick with the error object JSON output
+// promises, naming one of the errors the schema lists for pick.
+func TestPickReportsTheErrorOfTheRunItStarted(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repo, _ := gitRepo(t, "package main\n")
+	lock, err := runner.Acquire(runner.LockPath(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	term := newTerminal(t, answersDark)
+	cmd := childCLI(t, t.TempDir(), "--json", "pick")
+	cmd.Dir = repo
+	cmd.Env = append(without(cmd.Env, "PATH="), "PATH="+bin+":/usr/local/bin:/usr/bin:/bin")
+	term.start(t, cmd)
+	waitFor(t, "the launcher", func() bool { return strings.Contains(term.output(), "GAUNTLET") })
+	term.press(t, "\r")
+	if code := exitWithin(t, cmd, "its checkout was locked"); code != exitLocked {
+		t.Errorf("exit code %d, want %d", code, exitLocked)
+	}
+	waitFor(t, "the error object", func() bool { return strings.Contains(term.output(), `{"error":{"kind":"locked",`) })
+	if n := strings.Count(term.output(), `{"error":`); n != 1 {
+		t.Errorf("%d error objects, want 1:\n%s", n, term.output())
 	}
 }
 

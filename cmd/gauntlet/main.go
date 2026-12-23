@@ -279,6 +279,12 @@ func (d *dirRun) scanDir() string {
 func run(argv []string) (code int) {
 	resetExit()
 	defer func() { writeExitEnvelope(code) }()
+	return runArgs(argv)
+}
+
+// runArgs is run without the exit envelope, which stays the caller's: pick
+// starts what it composed inside its own run.
+func runArgs(argv []string) (code int) {
 	var feed *ndjsonText
 	defer func() {
 		if feed == nil {
