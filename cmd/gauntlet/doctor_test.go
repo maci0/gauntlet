@@ -93,6 +93,25 @@ func TestDoctorCustomAgentCounting(t *testing.T) {
 	}
 }
 
+// With no agent to detect, installing one the message names has to end the
+// refusal, and doctor has to say which installed agents need --agents.
+func TestOnlyDetectedAgentsAreOfferedForInstall(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	_, _, msg := resolveRunAgents(&options{})
+	_, list, _ := strings.Cut(msg, "Install one of: ")
+	list, _, _ = strings.Cut(list, ", or name")
+	offered := strings.Split(list, ", ")
+	for _, name := range agent.AllNames() {
+		optIn := agent.IsOptIn(name)
+		if slices.Contains(offered, name) == optIn {
+			t.Errorf("%s: opt-in %v, offered in %q", name, optIn, msg)
+		}
+		if note := buildDoctorAgentRow(name, nil, nil).Note; strings.Contains(note, "opt-in: name it with --agents") != optIn {
+			t.Errorf("%s: opt-in %v, doctor says %q", name, optIn, note)
+		}
+	}
+}
+
 func TestDoctorDshViaBunxExitsOneWhenNoAutoDetectableAgent(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	dir := t.TempDir()

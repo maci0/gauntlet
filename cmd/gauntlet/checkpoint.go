@@ -241,7 +241,9 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 		return failExit("locked", fmt.Sprintf("run %s cannot resume: a gauntlet is running in %s", runID,
 			normalize.Sanitize(normalize.RedactHome(busyDir))))
 	}
-	if err := os.Chdir(cp.Cwd); err != nil {
+	// PWD too: a working directory reached through a symlink has two names, and
+	// the successor finds its progress only under the one the run used.
+	if err := errors.Join(os.Chdir(cp.Cwd), os.Setenv("PWD", cp.Cwd)); err != nil {
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
 	}
 	h := cp.Handoff

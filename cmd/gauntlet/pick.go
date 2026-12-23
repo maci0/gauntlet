@@ -109,8 +109,23 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		}
 		return exitOK
 	}
+	argv = append(argv, everyCommandFlags(opts)...)
 	fmt.Fprintln(out, commandLine(argv))
 	return run(argv)
+}
+
+// everyCommandFlags is the part of pick's own command line that the run it
+// starts must repeat: the log file and the color choice. The output format
+// stays behind: the schema says a launched run is not re-encoded.
+func everyCommandFlags(opts *options) []string {
+	var out []string
+	if opts.logFile != "" {
+		out = append(out, "--log="+opts.logFile)
+	}
+	if opts.noColor {
+		out = append(out, "--no-color")
+	}
+	return out
 }
 
 // commandLine is the command that starts the CLI with argv, quoted so that a

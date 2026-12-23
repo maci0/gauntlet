@@ -516,6 +516,30 @@ func TestBuiltinSuggestWithNoSignalIsAUsageErrorNotAFailedAgent(t *testing.T) {
 	}
 }
 
+// With a review named beside it, an empty suggestion does not stop the run. The
+// preview still has to say that nothing was suggested and what runs instead.
+func TestEmptySuggestionReportsWhatRunsInstead(t *testing.T) {
+	d, opts := suggestFixture(t, "exit 99")
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	d.dir = t.TempDir() // no source, so no signal
+	opts.suggestAgent = &agent.Spec{Tool: evidence.AgentName}
+	opts.reviews, opts.reviewsSet = "sec", true
+	var out bytes.Buffer
+
+	if err := planReviews(t.Context(), []*dirRun{d}, opts,
+		[]agent.Spec{{Tool: "claude"}}, &out, report.Palette{}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d.reviews, []string{"sec-review"}) {
+		t.Fatalf("schedule %v, want the named review alone", d.reviews)
+	}
+	for _, want := range []string{"no review matched anything", "only sec-review, named on the command line"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the preview does not say %q:\n%s", want, out.String())
+		}
+	}
+}
+
 // The lane ceiling the picker offers must stay inside what --jobs
 // accepts and inside the CPUs the process may run on. An explicit
 // GOMAXPROCS above the affinity count must not raise the offer past

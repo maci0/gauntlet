@@ -159,6 +159,9 @@ func buildDoctorAgentRow(name string, found map[string]string, overrides map[str
 			ok = true
 		}
 		note = "defined"
+		if agent.IsOptIn(name) {
+			note += ", opt-in: name it with --agents"
+		}
 		if def.Note != "" {
 			note += ": " + def.Note
 		}

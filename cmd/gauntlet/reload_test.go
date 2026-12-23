@@ -192,8 +192,9 @@ func TestHandoffCarriesTheSeed(t *testing.T) {
 // not valid UTF-8 to U+FFFD in both directions, so a raw key would come back
 // under a name that is not the one it was written with: every lookup misses,
 // the successor repeats the loops it had finished, and a resumed stack
-// refetches a base it was pinned to. The same applies to a name the filesystem
-// holds in a decomposed spelling, which JSON would carry through unchanged.
+// refetches a base it was pinned to. A decomposed spelling goes through JSON
+// unchanged and has to stay what it is: on Linux the composed one names another
+// directory.
 func TestHandoffFindsADirectoryWhoseNameDoesNotSurviveJSON(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	dir := string([]byte{'/', 't', 'm', 'p', 0xff, 0x65, '/'}) + "cafe\xcc\x81"

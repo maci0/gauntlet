@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/text/unicode/norm"
-
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
@@ -82,18 +80,14 @@ type handoff struct {
 	Dirs           map[string]dirHandoff `json:"dirs"`
 }
 
-// handoffKey is the name one directory's progress is filed under. A path is a
-// filesystem string and a filesystem may hold any byte outside NUL and the
-// separator, but the handoff is written as JSON, and encoding/json rewrites
-// every byte that is not valid UTF-8 to U+FFFD in both directions. Keyed by
-// the raw path, such a directory therefore comes back under a name that is not
-// the one it was written with, every lookup misses, and the successor repeats
-// the loops it had already finished and refetches the base commit a resumed
-// stack was pinned to. Repairing and composing on both sides puts the same
-// spelling on the way out and the way back in.
-func handoffKey(dir string) string {
-	return norm.NFC.String(normalize.Repair(dir))
-}
+// handoffKey is the name one directory's progress is filed under: its path,
+// which `gauntlet resume` also locks. A path may hold bytes that are not valid
+// UTF-8, and JSON rewrites those to U+FFFD in both directions. Written raw,
+// such a directory would come back under another name, every lookup would miss,
+// and the successor would repeat the loops it had finished and refetch the base
+// commit a resumed stack was pinned to. Repairing on both sides gives the two
+// lookups one spelling.
+func handoffKey(dir string) string { return normalize.Repair(dir) }
 
 // Dir returns what the interrupted process recorded for dir, or the zero
 // dirHandoff when it recorded nothing.
@@ -208,14 +202,19 @@ func effectiveSeed(flagSeed, priorSeed uint64, now func() time.Time) uint64 {
 
 // pendingReload is the new binary to hand the run to once its runners return,
 // "" for none. A confirmed rerun is a new run with the same arguments, and a
-// finish request (`s`, Ctrl-C, SIGQUIT) asked this run to end, so neither is
-// carried forward into a successor, whichever came first.
-func pendingReload(path *atomic.Pointer[string], rerun, finishing bool) string {
-	if p := path.Load(); p != nil && !rerun && !finishing {
+// request to finish (`s`, Ctrl-C, SIGQUIT) or to stop (`q`, SIGTERM) asked this
+// run to end, so none of them is carried forward into a successor, whichever
+// came first.
+func pendingReload(path *atomic.Pointer[string], rerun, ending bool) string {
+	if p := path.Load(); p != nil && !rerun && !ending {
 		return *p
 	}
 	return ""
 }
+
+// reloadPoll is how often the watcher looks at the executable. A variable so a
+// test's process can look sooner.
+var reloadPoll = 5 * time.Second
 
 // startReloadWatch arms the hot-reload watcher. When the executable changes,
 // every runner is asked to stop at its next quiescent point; the exec happens
@@ -232,7 +231,7 @@ func startReloadWatch(ctx context.Context, opts *options, runs []*dirRun, bus *r
 	if !opts.hotReload {
 		return &pending
 	}
-	w, err := selfupdate.Watch(ctx, 5*time.Second)
+	w, err := selfupdate.Watch(ctx, reloadPoll)
 	if err != nil {
 		// The run can proceed without reloads; staying silent would leave the
 		// user assuming a safety net that is not there.

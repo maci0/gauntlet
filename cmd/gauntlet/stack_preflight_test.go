@@ -20,6 +20,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/maci0/gauntlet/internal/prompt"
+	"github.com/maci0/gauntlet/internal/selfupdate"
 )
 
 // preflightRepo builds a repo whose origin is configured as a GitHub URL but
@@ -170,6 +171,29 @@ func TestStackDiscoveryReadsTheBaseSnapshotNotTheCheckout(t *testing.T) {
 		if _, ok := set.Get(name); ok {
 			t.Fatalf("%s reached stacked discovery from the checkout", name)
 		}
+	}
+}
+
+// `r` on the dashboard starts the command again by exec, which runs no deferred
+// call. The successor is a run of its own and never looks for this one's
+// snapshot, a full checkout of the reviewed repository.
+func TestRerunLeavesNoSnapshotBehind(t *testing.T) {
+	preflightGH(t)
+	d := &dirRun{dir: preflightRepo(t)}
+	if err := stackPreflight(t.Context(), d, &options{pushRemote: "origin", prBase: "main"}, dirHandoff{}, false,
+		"test-run", nil, bufio.NewReader(strings.NewReader("")), false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := d.snapshot.Dir
+	reexec = func(_, _ string, _ []string) error {
+		if _, err := os.Stat(snapshot); !os.IsNotExist(err) {
+			t.Errorf("the snapshot %s is still there when the successor starts (stat err=%v)", snapshot, err)
+		}
+		return nil
+	}
+	t.Cleanup(func() { reexec = selfupdate.Reexec })
+	if err := startAgain([]*dirRun{d}, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 

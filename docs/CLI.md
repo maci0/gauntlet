@@ -383,7 +383,7 @@ before changing code.
 |---|---|---|
 | `-a, --agents LIST` | auto-detect | `tool`, `tool:model`, `tool@effort`, or `tool:model@effort` entries (`claude:opus-5@xhigh`, `codex@medium`); `mixed` (also `all` or `random`) means every installed agent eligible for auto-detection; opt-in agents must be named explicitly. The model id and effort level are passed to the agent verbatim: gauntlet cannot know which pairs a third-party agent serves, so an unserved value fails at launch. The part after the **last** `@` is the effort, since `:` and `/` occur inside model ids; a model id that itself ends in `@something` therefore cannot be written without an effort. Only `claude`, `codex`, `opencode`, `microagent`, and defined agents with an `effort` list (or an `{effort}` placeholder) accept an effort; the rest refuse at startup. OpenCode 2 requires a model when an effort is specified. Repeatable. |
 | `--bin TOOL=PATH` | none | Run an agent from a specific executable. Repeatable, or comma-separated: a comma ends an entry only when another `TOOL=` follows it, so a path may hold one. |
-| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, for example `pi='pi -p {prompt}'`. Repeatable, or comma-separated by the rule `--bin` follows, so an argv may hold commas; `~/.local/state/gauntlet/agents.json` makes it permanent. |
+| `--agent-cmd NAME=ARGV` | none | Define an agent gauntlet does not ship, for example `myagent='myagent -p {prompt}'`. Repeatable, or comma-separated by the rule `--bin` follows, so an argv may hold commas; `~/.local/state/gauntlet/agents.json` makes it permanent. |
 | `--continue-sessions` | off | Resume each agent's session between reviews (reuses context, bleeds context). Conflicts with `--jobs > 1` and `--stacked-prs`, which require fresh agent sessions for isolated reviews. |
 
 #### Selecting the model for `zcode`
@@ -554,8 +554,8 @@ runs.
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--hot-reload` | on | When this binary is replaced during a run (by `gauntlet update`, `make install`, or a rebuild), finish the reviews in flight and hand the rest of the loop to the new binary instead of exiting. A finish request (`s`, Ctrl-C, SIGQUIT) made before the swap ends the run on the current binary instead. `--hot-reload=false` watches for nothing, so the run finishes on the binary it started with whatever replaces it on disk. |
-| `--auto-update` | off | During a run, check for a new release shortly after start and every six hours, install it, and hand over at the next safe point like a hot reload. A failed check is reported and the run goes on. |
+| `--hot-reload` | on | When this binary is replaced during a run (by `gauntlet update`, `make install`, or a rebuild), finish the reviews in flight and hand the rest of the loop to the new binary instead of exiting. A request to finish (`s`, Ctrl-C, SIGQUIT) or to stop (`q`, SIGTERM) made before the swap ends the run on the current binary instead. `--hot-reload=false` watches for nothing, so the run finishes on the binary it started with whatever replaces it on disk. |
+| `--auto-update` | off | During a run, check for a new release shortly after start and every six hours, install it, and hand over at the next safe point like a hot reload (with `--hot-reload=false` the run finishes on the binary it started with). A failed check is reported and the run goes on. |
 | `--update-repo REPO` | `maci0/gauntlet` | GitHub repository `gauntlet update` and `--auto-update` fetch releases from, as `owner/repo`. A URL or extra path segment is a usage error, and so is the flag on a run without `--auto-update`. |
 | `--check` | off | Report the latest release without installing. |
 
@@ -633,7 +633,7 @@ None is required; unset, everything lives under `~/.local/state/gauntlet`, the X
 | `OTEL_SERVICE_NAME` | Resource `service.name`; default `gauntlet`. Outranks a `service.name` in `OTEL_RESOURCE_ATTRIBUTES`. |
 | `OTEL_RESOURCE_ATTRIBUTES` | Comma-separated `key=value` resource attributes, values percent-decoded. `service.version` is always the binary's version. |
 | `OTEL_SDK_DISABLED` | `true` (any case) turns the metrics endpoint and the OTLP push off whatever else is set, and skips every check in this table. `false` (any case), `0`, `no`, or `off` name the enabled answer explicitly. Any other non-empty value (`1`, `yes`) is a startup error, so a mistyped off-switch fails loudly instead of exporting anyway. Empty counts as unset. |
-| `OTEL_METRICS_EXPORTER` | Comma-separated list. `prometheus`: a review run serves its metrics at `http://127.0.0.1:9464/metrics` (Prometheus text format 0.0.4; any other path is 404). `otlp`: they are pushed when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. `none`, alone: neither. Unset means both. Any other value, or `none` beside another, is a startup error. |
+| `OTEL_METRICS_EXPORTER` | Comma-separated list. `prometheus`: a review run serves its metrics at `http://127.0.0.1:9464/metrics` (Prometheus text format 0.0.4, or OpenMetrics 1.0.0 when spans are exported and the scraper asks for it; any other path is 404). `otlp`: they are pushed when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. `none`, alone: neither. Unset means both. Any other value, or `none` beside another, is a startup error. |
 | `OTEL_TRACES_EXPORTER` | `otlp`, the default: spans are pushed when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. `none`: no spans, and agents get no `TRACEPARENT` from the run. Any other value is a startup error. |
 | `OTEL_EXPORTER_PROMETHEUS_PORT` | Port of the metrics endpoint, 1 to 65535; default 9464. A port already taken, such as by another run on the machine, is one warning and the run goes on without the endpoint. The run holds the port, and agents inherit this variable unchanged, so an agent told `OTEL_METRICS_EXPORTER=prometheus` finds it taken: give that agent its own port in its own configuration rather than expecting the two to share one. |
 | `OTEL_EXPORTER_PROMETHEUS_HOST` | The endpoint listens on `127.0.0.1` only. That value (or an empty one, which counts as unset) is accepted; any other non-empty value is refused at startup. |
@@ -746,10 +746,12 @@ switches the reader to subtracting a per-session baseline, for a format whose
 counters only ever grow across the whole file rather than resetting per record;
 `usage.header_cwd` says the working directory appears once at the top of a
 session file rather than on every record. `model` (for example
-`["--model", "{model}"]`) is appended when a spec pins a model, and `effort`
+`["--model", "{model}"]`) is added when a spec pins a model, and `effort`
 (for example `["--effort", "{effort}"]`) likewise when a spec pins a reasoning
 effort; without an `effort` list (or an `{effort}` placeholder in `argv`),
-`name:model@effort` is refused at startup. When specified, `model` must contain
+`name:model@effort` is refused at startup. The `stream`, `continue`, `model`,
+and `effort` arguments go before the argument that holds `{prompt}`, and before
+an option that takes it (`-p {prompt}`). When specified, `model` must contain
 the `{model}` placeholder, and `effort` must contain `{effort}`; neither `model`,
 `effort`, `stream`, nor `continue` may contain `{prompt}`; `model` cannot be
 specified when `argv` contains `{model}`, and `effort` cannot be specified when
@@ -775,14 +777,16 @@ comments, trailing commas, unknown keys, and duplicate keys within an object
 are refused at startup rather than half-read. Field names match without regard
 to case, so `opt_in` and `OPT_IN` in the same definition are duplicates too.
 Duplicate agent names are also refused; definitions must not rely on JSON key
-order to override values. A name gauntlet ships is refused the same way, by
-`--agent-cmd` and by the file: a definition of a built-in name is a startup
-error, not a silent override, because the compiled-in flags are the ones the
-agent is launched with. An entry that named a built-in before that name shipped
-(`microagent` is the one added in 1.27.0) has to be deleted on upgrade; the file
-is the only place it can have come from, and `gauntlet doctor` names the file it
-read. `gauntlet doctor` lists every agent it knows, defined ones included, and
-the file it read them from.
+order to override values. A name gauntlet ships is refused in the file the same
+way, except `copilot`. `--agent-cmd` replaces the shipped definition of
+`copilot`, `feynman`, `omp`, `pi`, or `prime-agent` for its run, and gives only
+an argv: the shipped `model`, `effort`, `stream`, `continue`, and `usage`
+settings do not apply. It refuses every other built-in name, because the
+compiled-in flags are the ones that agent is launched with. An entry that named
+a built-in before that name shipped (`microagent` is the one added in 1.27.0)
+has to be deleted on upgrade; the file is the only place it can have come from,
+and `gauntlet doctor` names the file it read. `gauntlet doctor` lists every
+agent it knows, defined ones included, and the file it read them from.
 
 ## Filesystem write sandbox
 

@@ -1101,11 +1101,17 @@ func run(argv []string) (code int) {
 	consumers.Wait()
 	closeTelemetry()
 
+	// Without a dashboard, nothing cancels the context on the way out but a
+	// signal, so the two are the same question.
+	if dash == nil {
+		cutShort = ctx.Err() != nil
+	}
+
 	// A pending reload takes over before anything final is printed: the
 	// successor continues this run, and it writes the one summary that covers
 	// all of it. pendingReload says when it does not.
 	reloadFailed := false
-	if path := pendingReload(reloadPath, rerun.Load(), graceful.asking()); path != "" {
+	if path := pendingReload(reloadPath, rerun.Load(), graceful.asking() || cutShort); path != "" {
 		// The quiet close's failure rides the handoff to the successor:
 		// a successful exec ends this process before any Close could
 		// report what the journal dropped, and a silent short journal
@@ -1142,11 +1148,6 @@ func run(argv []string) (code int) {
 		fmt.Fprintf(stdout, "Run %s saved. Replay it with: gauntlet show %s\n", runID, runID)
 	}
 
-	// Without a dashboard, nothing cancels the context on the way out but a
-	// signal, so the two are the same question.
-	if dash == nil {
-		cutShort = ctx.Err() != nil
-	}
 	code = exitCode(cutShort, runs)
 	if reloadFailed {
 		code = exitFail
@@ -1170,20 +1171,27 @@ func run(argv []string) (code int) {
 		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
 	}
 	// The summary and the checkpoint are settled, so a successor is a new run
-	// and `gauntlet resume` does not offer this one. Locks go before the exec:
-	// the successor takes them, and an exec that fails still leaves.
+	// and `gauntlet resume` does not offer this one.
 	if rerun.Load() {
-		releaseAll(runs)
-		exe, err := os.Executable()
-		if err == nil {
-			err = reexec(exe, "", argv)
-		}
-		if err != nil {
+		if err := startAgain(runs, argv); err != nil {
 			fmt.Fprintf(os.Stderr, "Rerun failed: %v\n", err)
 		}
-		return code
 	}
 	return code
+}
+
+// startAgain replaces this process with a new run of argv, and returns only
+// when that failed. What the run defers does not happen across an exec: the
+// snapshots go here, named after a run the successor is not, and the locks go
+// after them, because the successor takes its own.
+func startAgain(runs []*dirRun, argv []string) error {
+	cleanupSnapshots(runs)
+	releaseAll(runs)
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return reexec(exe, "", argv)
 }
 
 // recordEvents writes the run's events to its journal until events closes. A
@@ -1355,8 +1363,9 @@ func resolveRunAgents(opts *options) (agents []agent.Spec, autoDetected bool, er
 		return opts.agents, false, ""
 	}
 	if agents = agent.Installed(); len(agents) == 0 {
+		detected := slices.DeleteFunc(agent.AllNames(), agent.IsOptIn)
 		return nil, true, fmt.Sprintf("No auto-detectable agents found in PATH. Install one of: %s, "+
-			"or name an agent explicitly with --agents.", strings.Join(agent.Valid, ", "))
+			"or name an agent explicitly with --agents.", strings.Join(detected, ", "))
 	}
 	return agents, true, ""
 }

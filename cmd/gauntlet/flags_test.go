@@ -10,12 +10,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/selfupdate"
@@ -57,6 +59,37 @@ func TestHelpMatchesTheRealFlags(t *testing.T) {
 	for name := range doc {
 		if !real[name] {
 			t.Errorf("help screen documents -%s, which is not a real flag", name)
+		}
+	}
+}
+
+// The --agent-cmd examples define an agent the CLI does not ship. Written for a
+// shipped name, they replaced its definition and lost its model, stream, and
+// session settings. docs/CLI.md names the definitions the flag can replace.
+func TestAgentCmdExamplesDefineANewAgent(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "CLI.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var help strings.Builder
+	printHelp(&help, report.Palette{}, 1000, "")
+	example := regexp.MustCompile(`([\w-]+)='[^']*\{prompt\}'`)
+	for from, text := range map[string]string{"help": help.String(), "docs/CLI.md": string(doc)} {
+		found := example.FindAllStringSubmatch(text, -1)
+		if len(found) == 0 {
+			t.Errorf("%s: no --agent-cmd example", from)
+		}
+		for _, m := range found {
+			if agent.Shipped(m[1]) || slices.Contains(agent.Valid, m[1]) {
+				t.Errorf("%s: %s redefines an agent the CLI ships", from, m[0])
+			}
+		}
+	}
+	_, replaceable, _ := strings.Cut(string(doc), "`--agent-cmd` replaces the shipped definition of")
+	replaceable, _, _ = strings.Cut(replaceable, "for its run")
+	for _, name := range agent.CustomNames() {
+		if agent.Shipped(name) && !strings.Contains(replaceable, "`"+name+"`") {
+			t.Errorf("docs/CLI.md does not say that --agent-cmd can replace %s", name)
 		}
 	}
 }

@@ -108,21 +108,15 @@ func waitForCheckpoint(t *testing.T) checkpoint {
 	return cp
 }
 
-// A run killed while its second review runs leaves a checkpoint; `gauntlet
-// resume` continues it under the same run id, launches only the two reviews
-// it had not finished, and closes the run with one index row for all three.
-// SIGKILL cannot be sent to an in-process run, so the kill is staged: the
-// checkpoint is copied while the review blocks, the run is let finish, and
-// what a kill would have left is put back (the checkpoint) or taken away (the
-// index row, which a killed run never writes).
-func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("GAUNTLET_HOME", home)
-	t.Chdir(t.TempDir())
-	f := newResumeFixture(t)
-
+// cutOff runs argv in f and leaves behind what a kill during the second review
+// would have: the checkpoint, and no index row. SIGKILL cannot be sent to an
+// in-process run, so the kill is staged: the checkpoint is copied while the
+// review blocks, the run is let finish, and the rest is put back or taken away.
+// It returns that checkpoint and the reviews the run launched, in order.
+func (f resumeFixture) cutOff(t *testing.T, home string, argv []string) (checkpoint, []string) {
+	t.Helper()
 	firstDone := make(chan int, 1)
-	go func() { firstDone <- run(f.argv()) }()
+	go func() { firstDone <- run(argv) }()
 	waitFor(t, "the second review to start", func() bool {
 		_, err := os.Stat(f.started)
 		return err == nil
@@ -157,24 +151,46 @@ func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
 	if err := os.Remove(f.log); err != nil {
 		t.Fatal(err)
 	}
+	return cp, first
+}
 
-	var successor int
+// resumeInProcess resumes the run with its successor in this process, and
+// fails the test unless both end well and launch exactly the reviews the run
+// had not finished.
+func (f resumeFixture) resumeInProcess(t *testing.T, runID string, first []string) {
+	t.Helper()
+	successor := -1
 	reexec = func(_, statePath string, args []string) error {
 		t.Setenv("GAUNTLET_STATE", statePath)
 		successor = run(args)
 		return nil
 	}
 	t.Cleanup(func() { reexec = selfupdate.Reexec })
-	if code := run([]string{"resume", cp.Handoff.RunID}); code != exitOK || successor != exitOK {
+	if code := run([]string{"resume", runID}); code != exitOK || successor != exitOK {
 		t.Fatalf("resume exited %d, its successor %d", code, successor)
 	}
-
 	second := f.launches(t)
 	slices.Sort(second)
 	unfinished := slices.Clone(first[1:])
 	slices.Sort(unfinished)
 	if !slices.Equal(second, unfinished) {
 		t.Errorf("resume launched %v, want only the unfinished %v (first run launched %v)", second, unfinished, first)
+	}
+}
+
+// A run killed while its second review runs leaves a checkpoint; `gauntlet
+// resume` continues it under the same run id, launches only the two reviews
+// it had not finished, and closes the run with one index row for all three.
+func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	t.Chdir(t.TempDir())
+	f := newResumeFixture(t)
+	cp, first := f.cutOff(t, home, f.argv())
+	f.resumeInProcess(t, cp.Handoff.RunID, first)
+	cpPath, err := checkpointPath(cp.Handoff.RunID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(cpPath); !os.IsNotExist(err) {
 		t.Errorf("the resumed run kept its checkpoint after finishing (stat err=%v)", err)
@@ -199,6 +215,43 @@ func TestResumeContinuesARunCutOffMidReview(t *testing.T) {
 	// launcher or the web server composed start with a different one.
 	if got, want := fmt.Sprint(row["args"]), fmt.Sprint(journaledArgs(f.argv())); got != want {
 		t.Errorf("the row records args %s, want %s", got, want)
+	}
+}
+
+// A run is resumed from wherever the operator happens to be, and its progress
+// is filed under the path of each directory as the run knew it.
+func TestResumeFindsTheDirectoryAsTheRunNamedIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// argv is what the run is started with, after moving the fixture's
+		// repository or the working directory.
+		argv func(t *testing.T, f *resumeFixture) []string
+	}{
+		{"started in a symlinked directory", func(t *testing.T, f *resumeFixture) []string {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(f.repo, link); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(link)
+			return f.argv()[2:]
+		}},
+		{"decomposed directory name", func(t *testing.T, f *resumeFixture) []string {
+			decomposed := filepath.Join(t.TempDir(), "cafe\u0301")
+			if err := os.Rename(f.repo, decomposed); err != nil {
+				t.Fatal(err)
+			}
+			f.repo = decomposed
+			return f.argv()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("GAUNTLET_HOME", home)
+			f := newResumeFixture(t)
+			cp, first := f.cutOff(t, home, tc.argv(t, &f))
+			t.Chdir(t.TempDir())
+			f.resumeInProcess(t, cp.Handoff.RunID, first)
+		})
 	}
 }
 
