@@ -53,6 +53,9 @@ type Result struct {
 	// has no result: nothing was published, and the caller puts it back on
 	// the queue the stop hands over, drops, or records as interrupted.
 	unstarted bool
+	// tallied marks tokens already in the run tally: an attempt's join it when
+	// its launch ends, whether or not its result is the one recorded.
+	tallied bool
 }
 
 // MaxDetailResults bounds the per-result detail a Stats keeps. A run with
@@ -270,11 +273,10 @@ func (s *Stats) addCommitFail() {
 	s.mu.Unlock()
 }
 
-// addTokens records one non-review launch's spend (a commit step, a
-// conflict resolution) in the run tally the token budget reads. It is the
-// tally half of Add without the result: those launches have no review row,
-// so nothing joins Counts or ByAgent, but the ceiling is one for the run
-// and their tokens spend against it exactly as a review's do.
+// addTokens records one launch's spend in the run tally the token budget
+// reads. It is the tally half of Add without the result: a commit step, a
+// conflict resolution, and an attempt that a retry replaces have no row, so
+// nothing joins Counts or ByAgent, but their tokens spend against the ceiling.
 func (s *Stats) addTokens(tokens, thinking int) {
 	if tokens <= 0 && thinking <= 0 {
 		return
@@ -288,8 +290,10 @@ func (s *Stats) addTokens(tokens, thinking int) {
 
 // fold adds one result to the running aggregates. The caller holds s.mu.
 func (s *Stats) fold(r Result) {
-	addBounded(&s.tokens, r.Tokens)
-	addBounded(&s.thinking, r.Thinking)
+	if !r.tallied {
+		addBounded(&s.tokens, r.Tokens)
+		addBounded(&s.thinking, r.Thinking)
+	}
 	if r.HaveLines {
 		addBounded(&s.ins, r.Ins)
 		addBounded(&s.del, r.Del)
@@ -376,9 +380,25 @@ func cloneResult(r Result) Result {
 func (s *Stats) Add(r Result) {
 	s.mu.Lock()
 	s.fold(r)
-	s.keepDetail(cloneResult(r))
+	kept := cloneResult(r)
+	kept.tallied = false // this tally's, not one the row is seeded into
+	s.keepDetail(kept)
 	s.mu.Unlock()
-	s.run.Add(r.Tokens)
+	if !r.tallied {
+		s.run.Add(r.Tokens)
+	}
+}
+
+// unlisted is the part of the run tally that no row in Results accounts for:
+// the launches addTokens recorded alone, and the rows past the detail bound.
+func (s *Stats) unlisted() (tokens, thinking int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.detail() {
+		addBounded(&tokens, r.Tokens)
+		addBounded(&thinking, r.Thinking)
+	}
+	return max(s.tokens-tokens, 0), max(s.thinking-thinking, 0)
 }
 
 // Seed pre-loads results carried over from an earlier process. A hot reload

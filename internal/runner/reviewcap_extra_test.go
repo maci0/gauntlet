@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"slices"
 	"sync"
@@ -209,5 +210,67 @@ func TestCountsTotalsSaturateInsteadOfWrapping(t *testing.T) {
 	}
 	if got, want := (Counts{OK: 1, Fail: 2, Timeout: 3, Skipped: 4, Interrupted: 5, Conflict: 6, Other: 7}).Total(), 28; got != want {
 		t.Errorf("Total ordinary = %d, want %d", got, want)
+	}
+}
+
+// An attempt that fails and is retried has spent its tokens: the budget reads
+// them before the next attempt starts, and the run's total keeps them.
+func TestTokenBudgetCountsAttemptsThatWereRetried(t *testing.T) {
+	oldBase, oldMax := retryDelays()
+	setRetryDelays(time.Millisecond, time.Millisecond)
+	t.Cleanup(func() { setRetryDelays(oldBase, oldMax) })
+	set, _ := promptSet(t, "a-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+echo '{"usage":{"output_tokens":1000}}'
+exit 1`)
+	cfg := baseConfig(t, testRepo(t), set, []string{"a-review"}, bin)
+	cfg.Stream, cfg.TokenBudget, cfg.Retries = true, 1500, 3
+
+	r, events := runRecorded(t, cfg)
+
+	if n := countKind(events, EvReviewStart); n != 2 {
+		t.Errorf("started %d attempts, want the 2 the budget allows", n)
+	}
+	if got := r.Stats().Tokens(); got != 2000 {
+		t.Errorf("run total = %d tokens, want 2000", got)
+	}
+	if c := r.Stats().Counts(); c.Fail != 1 || c.Total() != 1 {
+		t.Errorf("counts = %+v, want one failed review", c)
+	}
+}
+
+// The successor of a hot reload seeds the carried rows, which name neither the
+// commit steps nor the retried attempts nor the rows past the detail bound.
+func TestHandoffCarriesTokensNoResultAccountsFor(t *testing.T) {
+	r := &Runner{st: NewStats(time.Time{}, nil)}
+	r.st.addTokens(700, 50)
+	r.st.addTokens(30, 3)
+	r.st.Add(Result{Review: "a-review", Status: StatusOK, Tokens: 30, Thinking: 3, tallied: true})
+	for range MaxDetailResults {
+		r.st.Add(Result{Review: "b-review", Status: StatusOK, Tokens: 1})
+	}
+	encoded, err := json.Marshal(ControlHandoff{Settings: r.settingsHandoff()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var h ControlHandoff
+	if err := json.Unmarshal(encoded, &h); err != nil {
+		t.Fatal(err)
+	}
+
+	run := &Tokens{}
+	next := &Runner{st: NewStats(time.Time{}, run)}
+	next.restoreSettings(h)
+	next.st.Seed(r.st.Results(), 0, 0)
+
+	if want := 700 + 30 + MaxDetailResults; r.st.Tokens() != want || next.st.Tokens() != want {
+		t.Errorf("tokens = %d before and %d after the reload, want %d", r.st.Tokens(), next.st.Tokens(), want)
+	}
+	if want := 50 + 3; r.st.Thinking() != want || next.st.Thinking() != want {
+		t.Errorf("thinking = %d before and %d after the reload, want %d", r.st.Thinking(), next.st.Thinking(), want)
+	}
+	again, _ := next.st.unlisted()
+	if first, _ := r.st.unlisted(); again != first {
+		t.Errorf("a second reload would carry %d tokens, want %d", again, first)
 	}
 }

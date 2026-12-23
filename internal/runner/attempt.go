@@ -460,6 +460,8 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	poolSpent, overPoolBudget := poolCap.spent()
 	res.Tokens = max(res.Tokens, spentTokens, poolSpent)
 	r.releaseAgent(&lease, pr, res.Tokens, overBudget || overPoolBudget)
+	r.st.addTokens(res.Tokens, res.Thinking)
+	res.tallied = true
 	r.wakeBudgetWaiters()
 	switch {
 	case overBudget:

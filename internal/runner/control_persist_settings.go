@@ -28,6 +28,9 @@ type settingsHandoff struct {
 	Memory           bool                     `json:"memory,omitempty"`
 	StopUnchanged    int                      `json:"stop_unchanged,omitempty"`
 	Unchanged        int                      `json:"unchanged,omitempty"`
+	// The token spend that no carried result accounts for.
+	OtherTokens   int `json:"other_tokens,omitempty"`
+	OtherThinking int `json:"other_thinking,omitempty"`
 }
 
 type limitsHandoff struct {
@@ -52,6 +55,9 @@ func (r *Runner) settingsHandoff() settingsHandoff {
 	}
 	if l := s.limits; l != nil {
 		h.Limits = &limitsHandoff{l.timeout, l.runtime, l.retries, l.tokens, l.cost}
+	}
+	if r.st != nil {
+		h.OtherTokens, h.OtherThinking = r.st.unlisted()
 	}
 	return h
 }
@@ -118,4 +124,5 @@ func (r *Runner) restoreSettings(ch ControlHandoff) {
 	}
 	s.adaptive, s.frequency, s.skipPaths, s.memory = h.Adaptive, h.Frequency, h.SkipPaths, h.Memory
 	s.stopUnchanged, s.unchanged = max(h.StopUnchanged, 0), max(h.Unchanged, 0)
+	r.st.addTokens(h.OtherTokens, h.OtherThinking)
 }
