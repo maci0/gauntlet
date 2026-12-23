@@ -178,8 +178,14 @@ func checkpointDirs(cp checkpoint) []string {
 // to release; a listing passes false, and each lock is released as it goes.
 func probeBusy(dirs []string, holdLocks bool) (string, []*runner.Lock, error) {
 	var held []*runner.Lock
+	seen := map[string]bool{}
 	for _, dir := range dirs {
-		lock, err := runner.Acquire(runner.LockPath(dir))
+		path := runner.LockPath(dir)
+		if seen[path] {
+			continue // two directories of one checkout, which releases up to 1.69.0 accepted
+		}
+		seen[path] = true
+		lock, err := runner.Acquire(path)
 		if err != nil {
 			if errors.Is(err, runner.ErrLocked) {
 				err = nil
@@ -238,7 +244,7 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: cannot tell whether %s is busy: %v",
 			runID, normalize.Sanitize(normalize.RedactHome(busyDir)), lerr))
 	case busyDir != "":
-		return failExit("locked", fmt.Sprintf("run %s cannot resume: a gauntlet is running in %s", runID,
+		return failExit("locked", fmt.Sprintf("run %s cannot resume: a gauntlet is running in the checkout of %s", runID,
 			normalize.Sanitize(normalize.RedactHome(busyDir))))
 	}
 	// PWD too: a working directory reached through a symlink has two names, and
@@ -396,7 +402,7 @@ func resumeItemFrom(cp checkpoint) resumeItem {
 	case err != nil:
 		it.State = "unknown: cannot read the lock in " + normalize.Sanitize(normalize.RedactHome(dir))
 	case dir != "":
-		it.State = "busy: a gauntlet holds its directory"
+		it.State = "busy: a gauntlet holds its checkout"
 	}
 	for i, d := range it.Dirs {
 		// Saturate like Loops: a corrupt checkpoint's total must not wrap

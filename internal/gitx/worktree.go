@@ -69,8 +69,9 @@ func (w *Worktree) subRepo() *Repo {
 // Base returns the commit this worktree was cut from (or advanced to).
 func (w *Worktree) Base() string { return w.base }
 
-// LockName is the run lock gauntlet writes in the directory it reviews. It
-// lives here so the ignore rules and the runner agree on one spelling.
+// LockName is the run lock gauntlet writes at the root of the checkout it
+// reviews. It lives here so the ignore rules and the runner agree on one
+// spelling.
 const LockName = ".gauntlet.lock"
 
 // worktreeRoot is where per-review checkouts live, relative to the repo.
@@ -210,8 +211,7 @@ func lockExclude(path string) (unlock func(), err error) {
 // are anchored at the root of the working tree, which a run started in a
 // subdirectory is below.
 func (at place) wantedEntries() []string {
-	prefix := "/" + excludeEscaper.Replace(at.prefix)
-	return []string{prefix + worktreeRoot + "/", prefix + LockName}
+	return []string{"/" + excludeEscaper.Replace(at.prefix) + worktreeRoot + "/", "/" + LockName}
 }
 
 // excludeEscaper keeps a directory's name from being read as a pattern.

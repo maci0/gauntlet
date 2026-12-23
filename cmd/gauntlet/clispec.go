@@ -461,7 +461,7 @@ func buildSchema() schemaDoc {
 			{Kind: "conflict", ExitCode: exitUsage, Description: "A restore named a run held in both the listing and the quarantine, or one that has a crash checkpoint."},
 			{Kind: "failed", ExitCode: exitFail, Description: "The command ran and did not succeed."},
 			{Kind: "internal", ExitCode: exitFail, Description: "The process failed in a way that has no more specific kind."},
-			{Kind: "locked", ExitCode: exitLocked, Retryable: true, Description: "Another instance holds the directory lock."},
+			{Kind: "locked", ExitCode: exitLocked, Retryable: true, Description: "Another instance holds the lock of the checkout."},
 			{Kind: "interrupted", ExitCode: exitInterrupted, Description: "The process was interrupted."},
 		},
 		Extensions: map[string]any{

@@ -105,7 +105,7 @@ func refuseSharedCheckout(dirs []string) error {
 	}
 	first := make(map[string]string, len(dirs))
 	for _, dir := range dirs {
-		root := checkoutRoot(dir)
+		root := gitx.CheckoutRoot(dir)
 		if root == "" {
 			continue
 		}
@@ -116,29 +116,6 @@ func refuseSharedCheckout(dirs []string) error {
 		first[root] = dir
 	}
 	return nil
-}
-
-// checkoutRoot is the root of the git checkout that holds dir, or "" outside
-// one: the nearest directory with a repository in .git, or with the .git file
-// of a linked worktree or a submodule.
-func checkoutRoot(dir string) string {
-	dir = gitx.RealPath(dir)
-	for {
-		dotGit := filepath.Join(dir, ".git")
-		if fi, err := os.Stat(dotGit); err == nil {
-			if !fi.IsDir() {
-				return dir
-			}
-			if _, err := os.Lstat(filepath.Join(dotGit, "HEAD")); err == nil {
-				return dir
-			}
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return ""
-		}
-		dir = parent
-	}
 }
 
 // isGlob reports whether a path needs expansion. filepath.Match's

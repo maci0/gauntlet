@@ -617,7 +617,7 @@ func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	put(t, "held\n", dir, LockName)
+	put(t, "held\n", top, LockName)
 	put(t, "x\n", dir, worktreeRoot, "lane", "file")
 	own := map[string]bool{RealPath(filepath.Join(dir, "report.log")): true}
 	if got, err := r.DirtyPaths(ctx, own); err != nil || len(got) > 0 {
@@ -640,7 +640,7 @@ func TestSubdirectoryLaunchOwnsItsArtifacts(t *testing.T) {
 	if _, err := os.Stat(outside); err == nil {
 		t.Fatal("Restore kept a file the attempt created outside the launch directory")
 	}
-	if _, err := os.Stat(filepath.Join(dir, LockName)); err != nil {
+	if _, err := os.Stat(filepath.Join(top, LockName)); err != nil {
 		t.Fatalf("Restore deleted the run lock: %v", err)
 	}
 }

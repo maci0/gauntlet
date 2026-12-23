@@ -426,10 +426,10 @@ Continue one with: gauntlet resume <run-id>
   then the ones not started. A review with a recorded result never runs
   twice; one that finished in the instant before the kill may, because the
   checkpoint counts it unfinished until its result is on disk.
-- **What it will not do.** A directory a gauntlet still holds is refused
-  (exit 75): the listing says `busy`. A `--jobs` run without a pinned
-  target still needs a clean tree and offers to commit pending changes
-  as it would on a fresh run.
+- **What it will not do.** A checkout a gauntlet still holds, in whichever of
+  its directories, is refused (exit 75): the listing says `busy`. A `--jobs`
+  run without a pinned target still needs a clean tree and offers to commit
+  pending changes as it would on a fresh run.
 - **Branches.** A resumed run starts its lane and review branch names with
   `gauntlet/<run-id>-g<N>-l<loop>`, `N` counting the processes before it,
   so it never collides with what the killed one left. Without a pinned
@@ -611,7 +611,7 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 | `presets/<name>.json` | saved dashboard presets (`gauntlet --preset NAME`) | written by the dashboard's `save preset`; back the directory up beside the journals: a restore without it means rebuilding each preset by hand; `history.presets` counts them |
 | `state/<id>.json` | hot-reload handoff | ephemeral, deleted and the deletion synced after pickup, so a power cut cannot bring a handoff back and resume a run that already finished; a lost one aborts the successor (see [Updating and hot reload](#updating-and-hot-reload)) |
 | `state/checkpoints/<id>.json` | crash checkpoint | rewritten after every recorded result and finished loop, deleted when the run ends on its own; one still on disk is a run `gauntlet resume` can continue |
-| `<repo>/.gauntlet.lock` | directory lock | persistent inode; holder note cleared on release; do not remove while runs can start |
+| `<repo>/.gauntlet.lock` | lock of the checkout, at its root; outside git, of the directory reviewed | persistent inode; holder note cleared on release; do not remove while runs can start |
 | `<repo>/.gauntlet/worktrees/` | isolated checkouts, `0700` | ephemeral; unmerged review branches stay in git |
 | `--log FILE` contents | every line the run wrote, tee'd beside the journal | synced on close and, when this run creates the file, its directory entry synced at open, not replicated: back the file up beside `GAUNTLET_HOME` if its retention matters beyond the machine |
 | `$XDG_CACHE_HOME/gauntlet/dsh/` (`~/.cache/gauntlet/dsh` by default) | `dsh` overlay configs written per agent spec | regenerable cache: a loss rebuilds it on the next run; never back it up |

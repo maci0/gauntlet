@@ -281,3 +281,26 @@ func (r *Repo) subRepo(dir string) *Repo {
 	}
 	return sub
 }
+
+// CheckoutRoot is the root of the git checkout that holds dir, or "" outside
+// one: the nearest directory with a repository in .git, or with the .git file
+// of a linked worktree or a submodule.
+func CheckoutRoot(dir string) string {
+	dir = RealPath(dir)
+	for {
+		dotGit := filepath.Join(dir, ".git")
+		if fi, err := os.Stat(dotGit); err == nil {
+			if !fi.IsDir() {
+				return dir
+			}
+			if _, err := os.Lstat(filepath.Join(dotGit, "HEAD")); err == nil {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}

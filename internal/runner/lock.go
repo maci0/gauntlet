@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -27,13 +28,17 @@ const (
 	noteLimit = 4*noteRunes + 8 // its worst case in bytes, plus room for the newline
 )
 
-// ErrLocked means another gauntlet holds this directory's lock.
+// ErrLocked means another gauntlet holds the lock of this checkout.
 var ErrLocked = errors.New("another gauntlet is already running here")
 
-// LockPath is the per-directory lock file that keeps two runs apart.
-func LockPath(dir string) string { return filepath.Join(dir, gitx.LockName) }
+// LockPath is the lock file of the checkout dir is in, or of dir itself outside
+// one. A run works on the whole checkout wherever in it the run started: a
+// retry resets all of it and a commit step commits all of it.
+func LockPath(dir string) string {
+	return filepath.Join(cmp.Or(gitx.CheckoutRoot(dir), dir), gitx.LockName)
+}
 
-// Lock is an exclusive, advisory lock on one review directory.
+// Lock is an exclusive, advisory lock on one checkout.
 type Lock struct {
 	mu   sync.Mutex
 	fd   int    // -1 once released; guarded by mu
@@ -71,7 +76,7 @@ func unhold(path string) {
 	delete(heldLocks.byPath, path)
 }
 
-// Acquire takes the directory lock. The descriptor stays open for the lifetime
+// Acquire takes the lock at path. The descriptor stays open for the lifetime
 // of the process: closing it would release the flock.
 //
 // O_NOFOLLOW rejects a symlinked lock path and O_NONBLOCK keeps a planted FIFO

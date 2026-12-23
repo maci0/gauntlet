@@ -1238,13 +1238,14 @@ name programs, so the port blanks every execution-bearing key it can reach.
   but is not one of those (a variation selector and its default-ignorable
   peers): a name that displays as another review's name would be a second
   key only one of the two answers to.
-- A `flock` on `.gauntlet.lock` prevents concurrent runs in one directory.
-  The process also records the paths it holds, because `flock` alone does not
-  refuse a second lock in one process on every platform: Linux ties a lock to
-  the open file description and macOS to the process. Release clears the holder
-  note but keeps the inode: unlinking it could leave
-  an opener locking the old inode while another run locks a newly created one.
-  Do not remove the file while runs can start.
+- A `flock` on `.gauntlet.lock`, at the root of the checkout or in the
+  directory itself outside git, prevents concurrent runs in one checkout,
+  whichever of its directories each started in. The process also records the
+  paths it holds, because `flock` alone does not refuse a second lock in one
+  process on every platform: Linux ties a lock to the open file description and
+  macOS to the process. Release clears the holder note but keeps the inode:
+  unlinking it could leave an opener locking the old inode while another run
+  locks a newly created one. Do not remove the file while runs can start.
 
 ## Agent filesystem sandbox
 
