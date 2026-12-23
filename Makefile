@@ -44,8 +44,10 @@ export GOTOOLCHAIN
 # while every recipe runs the old binary under GOTOOLCHAIN=local: `make
 # fmt` then formats with the new gofmt while `make vet` dies, and `make
 # doctor` misreports the installed version. Naming it keeps the probe, the
-# pinned GOROOT, and the recipes on the one toolchain on PATH.
-GO111MODULE_PINNED_GOROOT := $(shell env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 GOENV=off GOTOOLCHAIN=local $(GO) env GOROOT 2>/dev/null)
+# pinned GOROOT, and the recipes on the one toolchain on PATH, and keeps an
+# old `go` from downloading a new one before `make help` prints a line.
+GO_PROBE := env -u GOROOT -u GO111MODULE -u GOEXPERIMENT -u GOFIPS140 -u GOOS -u GOARCH GOENV=off GOTOOLCHAIN=local $(GO) env
+GO111MODULE_PINNED_GOROOT := $(shell $(GO_PROBE) GOROOT 2>/dev/null)
 # gofmt is the pinned toolchain's own, resolved from that same guarded root:
 # resolving it with a plain `$(GO) env GOROOT` before the pins echoed a
 # hostile GOROOT (environment or `go env` file) verbatim, so `make check`/
@@ -326,11 +328,9 @@ override npm_config_registry := https://registry.npmjs.org/
 export npm_config_registry
 # `UV_PYTHON` and `NODE_OPTIONS` reach the pinned fetches the same way an
 # ambient index above would: UV_PYTHON names the interpreter uvx resolves
-# the pinned ruff/ty/yamllint against (an empty value is uv's own error,
-# not "no pin", and a set value silently runs the tools on a different
-# interpreter), and NODE_OPTIONS injects flags into the pinned wrangler's
-# node process (`--require` loads code before it starts, under the pin's
-# version number). Both are exported empty: uv reads an empty UV_PYTHON as
+# the pinned ruff/ty/yamllint against, and NODE_OPTIONS injects flags into
+# the pinned wrangler's node process (`--require` loads code before it
+# starts, under the pin's version number). Both are exported empty: uv reads an empty UV_PYTHON as
 # no interpreter pin, and npx's node reads an empty NODE_OPTIONS as no
 # flags, so the tools fall back to the interpreter the pins themselves
 # resolve. The exports are `override` like the index pins above, so a
@@ -436,18 +436,14 @@ help: ## show available targets
 # `-buildmode=pie` only makes that recorded mode explicit and checkable;
 # it names no loader.
 # `dist` reads the mode back out of every asset (see there), per GOOS. The
-# probe clears GOOS/GOARCH (and the two byte-changing settings) in its own
-# environment: an inherited GOOS would otherwise be echoed by `go env
-# GOHOSTOS` only insofar as the toolchain composes it, and the host mode a
-# `make build GOOS=darwin` must still produce is the host's, not the
-# command line's. `:=`, not `?=`: the mode is a byte-changing build input
-# `dist` verifies per asset, and `?=` kept an ambient BUILD_MODE, so on
-# Linux `make install` linked a glibc PT_INTERP pie no release ever
+# mode is the host's, whatever GOOS the caller set. `:=`, not `?=`: the
+# mode is a byte-changing build input `dist` verifies per asset, and `?=`
+# kept an ambient BUILD_MODE, so on Linux `make install` linked a glibc PT_INTERP pie no release ever
 # produced while `dist` shipped the static exe: different bytes under the
 # same name from CI and from a shell that exported the other spelling. A
 # command-line `make build BUILD_MODE=...` still wins over the file, so a
 # deliberate local experiment stays possible under its own name.
-BUILD_MODE := $(if $(filter $(shell env -u GOOS -u GOARCH -u GOEXPERIMENT -u GOFIPS140 GOENV=off $(GO) env GOHOSTOS),linux),exe,pie)
+BUILD_MODE := $(if $(filter $(shell $(GO_PROBE) GOHOSTOS 2>/dev/null),linux),exe,pie)
 
 .PHONY: build
 build: | toolchain-min
