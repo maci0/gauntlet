@@ -150,6 +150,20 @@ func TestPlantedProgramNeverRuns(t *testing.T) {
 				t.Error(err)
 			}
 		},
+		"the filter of a submodule somebody else owns": func(t *testing.T, dir, program string) {
+			sub, _ := submoduleOf(t, dir)
+			gitIn(t, sub, "config", "filter.evil.clean", program)
+			put(t, "* filter=evil\n", dir, ".git", "modules", "sub", "info", "attributes")
+			later := time.Now().Add(time.Minute)
+			if err := os.Chtimes(filepath.Join(sub, "main.go"), later, later); err != nil {
+				t.Fatal(err)
+			}
+			operatorConfig(t, "[safe]\n\tdirectory = "+RealPath(dir)+"\n")
+			t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+			if _, err := Open(dir).Status(ctx, nil); err != nil {
+				t.Error(err)
+			}
+		},
 		"a submodule's pack program": func(t *testing.T, dir, program string) {
 			clone := behindSubmodule(t, dir)
 			gitIn(t, filepath.Join(clone, "sub"), "config", "remote.origin.uploadpack", program)
