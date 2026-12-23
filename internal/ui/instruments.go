@@ -34,6 +34,9 @@ var brailleSuffix = func() (t [5]int) {
 	return t
 }()
 
+// prepareChartCols scales the last w values to a chart h rows tall: each
+// column's height in dots and its step on the heat ramp. The buffers arrive
+// zeroed, and are used when w fits them.
 func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8) ([]int, []uint8) {
 	vs := vals[max(len(vals)-w, 0):]
 	peak := 0.0
@@ -45,17 +48,10 @@ func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8)
 	if peak <= 0 {
 		peak = 1
 	}
-	var dots []int
-	var steps []uint8
-	if w <= len(dotsBuf) {
-		dots = dotsBuf[:w]
-		steps = stepsBuf[:w]
-		clear(dots)
-		clear(steps)
-	} else {
-		dots = make([]int, w)
-		steps = make([]uint8, w)
+	if w > len(dotsBuf) {
+		dotsBuf, stepsBuf = make([]int, w), make([]uint8, w)
 	}
+	dots, steps := dotsBuf[:w], stepsBuf[:w]
 	off := w - len(vs)
 	for cx := off; cx < w; cx++ {
 		v := vs[cx-off]
@@ -71,17 +67,38 @@ func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8)
 
 // writeChartRow writes one row of the chart, a cell per column. An unlit cell
 // is blank, except on the bottom row, where it strokes the baseline.
+//
+// The chart is most of a frame's cells, so a row is gathered on the stack: a
+// builder write for each glyph costs a frame a tenth more. A glyph is one byte
+// blank, three without color, and under 40 with it.
 func writeChartRow(out *strings.Builder, glyphs *chartGlyphs, dots []int, steps []uint8, rowBottom int, isBottom bool) {
+	unlit := " "
+	if isBottom {
+		unlit = glyphs[len(heatSteps)][1]
+	}
+	var buf [512]byte
+	n := 0
 	for cx, d := range dots {
-		switch lit := min(d-rowBottom, 4); {
-		case lit > 0:
-			out.WriteString(glyphs[steps[cx]][lit])
-		case isBottom:
-			out.WriteString(glyphs[len(heatSteps)][1])
+		g := unlit
+		if lit := d - rowBottom; lit > 0 {
+			g = glyphs[steps[cx]][min(lit, 4)]
+		}
+		if n+len(g) > len(buf) {
+			out.Write(buf[:n])
+			n = 0
+		}
+		switch len(g) {
+		case 1:
+			buf[n] = g[0]
+			n++
+		case 3:
+			buf[n], buf[n+1], buf[n+2] = g[0], g[1], g[2]
+			n += 3
 		default:
-			out.WriteByte(' ')
+			n += copy(buf[n:], g)
 		}
 	}
+	out.Write(buf[:n])
 }
 
 // writeActivityRows fills the activity panel with the run's output rate.

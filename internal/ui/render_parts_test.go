@@ -38,6 +38,7 @@ func chart(vals []float64, w, h int) string {
 		return row.String()
 	}
 	var b strings.Builder
+	b.Grow(h * (w*max(len(paletteNow().chart[0][1]), 1) + 1))
 	var dotsBuf [256]int
 	var stepsBuf [256]uint8
 	dots, steps := prepareChartCols(vals, w, h, dotsBuf[:], stepsBuf[:])
