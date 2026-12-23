@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -19,8 +20,10 @@ import (
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/journal"
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/runner"
+	"github.com/maci0/gauntlet/internal/runx"
 )
 
 func probeTools() (map[string]string, func(string) bool) {
@@ -57,346 +60,288 @@ func ratioLabel(pal report.Palette, n, total int) string {
 	}
 }
 
-// doctor reports which agent CLIs and helper tools are installed. It returns
-// exitFail when no agent can be launched at all, when the state root cannot be
-// written to, or when the report cannot be written.
-func doctor(out io.Writer, pal report.Palette, overrides map[string]string, width int) (code int) {
-	w := report.ErrWriter{Out: out}
-	defer func() {
-		if w.Err != nil {
-			code = failExit("failed", fmt.Sprintf("cannot write doctor report: %v", w.Err))
-		}
-	}()
+// doctorProbe is one reading of this machine. The text report prints it as
+// read; the JSON one redacts it, because that copy is pasted into issues.
+type doctorProbe struct {
+	agents []doctorAgentRow
+	// runnable is whether a run here could launch an agent.
+	runnable bool
+	have     func(string) bool
+	// gitVersion is the `git --version` line, empty when none was read.
+	gitVersion    string
+	sandbox       string
+	sandboxErr    error
+	root, problem string
+	// The counts behind a restore drill. Each failure is kept beside its zero,
+	// so an unreadable file never reads as an absent one.
+	history                          journal.Status
+	customAgents, presets            int
+	historyErr, agentsErr, presetErr error
+	unlanded                         []string
+	unlandedErr                      error
+}
 
-	// One parallel probe for every binary, instead of one blocking lookup per
-	// question. A blocking lookup per question costs repeated stat calls on a
-	// cold cache.
+func probeDoctor(overrides map[string]string) *doctorProbe {
 	found, have := probeTools()
-	mark := func(ok bool, missing string) string {
+	root, _ := gauntlethome.Dir()
+	p := &doctorProbe{have: have, root: root, problem: stateRootProblem(root)}
+	for _, a := range agent.AllNames() {
+		row := buildDoctorAgentRow(a, found, overrides)
+		// An explicit --bin is the user vouching for one exact file, so a
+		// runnable override counts even when nothing auto-detects.
+		p.runnable = p.runnable || row.Usable || binRunnable(overrides[a])
+		p.agents = append(p.agents, row)
+	}
+	if have("git") {
+		p.gitVersion = gitx.Version(context.Background())
+	}
+	p.sandbox, _, p.sandboxErr = runner.SandboxSupport()
+	p.history, p.historyErr = journal.Inspect()
+	p.customAgents, p.agentsErr = agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
+	p.presets, p.presetErr = presetsOnDisk(filepath.Join(root, "presets"))
+	p.unlanded, p.unlandedErr = laneBranches()
+	return p
+}
+
+// code is exitFail when no agent can be launched at all or the state root
+// cannot hold a journal.
+func (p *doctorProbe) code() int {
+	if p.runnable && p.problem == "" {
+		return exitOK
+	}
+	return exitFail
+}
+
+// doctor prints which agent CLIs and helper tools are installed and returns
+// the probe's code, or exitFail when the report cannot be written.
+func doctor(out io.Writer, pal report.Palette, overrides map[string]string, width int) int {
+	p := probeDoctor(overrides)
+	var w bytes.Buffer
+	line := func(s string) { fmt.Fprintln(&w, s) }
+	mark := func(ok bool, missing func(string) string) string {
 		if ok {
 			return pal.Green("✓")
 		}
-		if missing == "yellow" {
-			return pal.Yellow("✗")
-		}
-		return pal.Dim("✗")
+		return missing("✗")
 	}
-	ratio := func(n, total int) string {
-		return ratioLabel(pal, n, total)
-	}
+	tool := func(mark, name, detail string) { fmt.Fprintf(&w, "  %s %-24s %s\n", mark, name, detail) }
 
-	// Defined agents (the pi family, and anything in the state root's agents.json)
-	// are as real as the compiled-in ones and belong in the inventory.
-	agents := agent.AllNames()
-
-	w.Println(pal.Bold("Agent CLIs") +
-		pal.Dim("  (✓ installed, ✗ missing; at least one required)"))
-	installed, usable := 0, 0
-	for _, a := range agents {
-		row := buildDoctorAgentRow(a, found, overrides)
-		note := ""
-		if row.Note != "" {
-			if row.NoteKind == "red" {
-				note = pal.Red("  " + row.Note)
-			} else {
-				note = pal.Dim("  " + row.Note)
-			}
-		}
-		if row.Installed {
+	line(pal.Bold("Agent CLIs") + pal.Dim("  (✓ installed, ✗ missing; at least one required)"))
+	installed := 0
+	for _, a := range p.agents {
+		if a.Installed {
 			installed++
-			if row.Usable {
-				usable++
-			}
 		}
-		w.Printf("  %s %s%s\n", mark(row.Installed, "dim"), a, note)
+		note := ""
+		if a.Note != "" {
+			style := pal.Dim
+			if a.broken {
+				style = pal.Red
+			}
+			note = style("  " + normalize.Sanitize(a.Note))
+		}
+		fmt.Fprintf(&w, "  %s %s%s\n", mark(a.Installed, pal.Dim), a.Name, note)
 	}
 
-	w.Println()
-	w.Println(pal.Bold("Core tools") + pal.Dim("  (used by every review)"))
+	line("\n" + pal.Bold("Core tools") + pal.Dim("  (used by every review)"))
 	coreHave := 0
 	for _, c := range agent.CoreTools {
-		ok := have(c.Name)
+		ok := p.have(c.Name)
 		if ok {
 			coreHave++
 		}
-		label := strings.ReplaceAll(c.Name, "|", " or ")
-		w.Printf("  %s %-24s %s\n", mark(ok, "yellow"), label, pal.Dim(c.Purpose))
+		tool(mark(ok, pal.Yellow), strings.ReplaceAll(c.Name, "|", " or "), pal.Dim(c.Purpose))
 	}
 	// git's floor is a documented requirement, and an older one fails every
 	// review with "unknown option: --end-of-options" rather than anything that
-	// names the cause. Report the version beside the tool that has one, only
-	// when git resolved: a missing git is already the line above. A resolved
-	// git whose --version probe prints nothing (it hangs past its deadline,
-	// exits without a line, or cannot start) is named unreadable rather than
-	// omitted: no line at all reads as a floor check that passed, and the
-	// first run then fails on the option error the floor exists to pre-empt.
-	if have("git") {
-		line := gitx.Version(context.Background())
-		below, known := gitx.BelowFloor(line)
+	// names the cause. A resolved git whose version cannot be read is named too:
+	// no line at all reads as a floor check that passed.
+	if p.have("git") {
+		below, known := gitx.BelowFloor(p.gitVersion)
 		switch {
-		case line == "":
-			w.Printf("  %s %-24s %s\n", pal.Yellow("✗"), "git version",
+		case p.gitVersion == "":
+			tool(pal.Yellow("✗"), "git version",
 				pal.Yellow("no version read from git --version; floor "+gitx.MinVersion+" not checked"))
-		case known && below:
-			w.Printf("  %s %-24s %s\n", pal.Red("✗"), "git version",
-				pal.Red(line+" is older than "+gitx.MinVersion+", which every review needs"))
-		case known:
-			w.Printf("  %s %-24s %s\n", pal.Green("✓"), "git version", pal.Dim(line))
+		case !known:
+			tool(pal.Yellow("✗"), "git version", pal.Yellow("no version in "+strconv.Quote(p.gitVersion)))
+		case below:
+			tool(pal.Red("✗"), "git version",
+				pal.Red(p.gitVersion+" is older than "+gitx.MinVersion+", which every review needs"))
 		default:
-			w.Printf("  %s %-24s %s\n", pal.Yellow("✗"), "git version",
-				pal.Yellow("no version in "+strconv.Quote(line)))
+			tool(pal.Green("✓"), "git version", pal.Dim(p.gitVersion))
 		}
 	}
-
 	// Whether this host can confine filesystem writes decides whether a
-	// default (non---no-sandbox) run starts; the answer comes from probing
-	// this host, not its platform name: a kernel without Landlock
-	// (too old, or built without CONFIG_SECURITY_LANDLOCK) or a macOS
-	// without /usr/bin/sandbox-exec leaves every default launch with no
-	// confinement to apply. Reported beside the git version because both
-	// are floors the probe checks before a run starts.
-	if detail, ok, err := runner.SandboxSupport(); err != nil {
-		w.Printf("  %s %-24s %s\n", pal.Red("✗"), "filesystem sandbox",
-			pal.Red("unavailable ("+err.Error()+"); runs need --no-sandbox here"))
-	} else if ok {
-		w.Printf("  %s %-24s %s\n", pal.Green("✓"), "filesystem sandbox", pal.Dim(detail))
+	// default (non---no-sandbox) run starts, so it sits beside the git floor.
+	if p.sandboxErr != nil {
+		tool(pal.Red("✗"), "filesystem sandbox",
+			pal.Red("unavailable ("+p.sandboxErr.Error()+"); runs need --no-sandbox here"))
+	} else {
+		tool(pal.Green("✓"), "filesystem sandbox", pal.Dim(p.sandbox))
 	}
 
-	w.Println()
-	w.Println(pal.Bold("Per-review helpers") + pal.Dim("  (* = worth installing anywhere)"))
+	line("\n" + pal.Bold("Per-review helpers") + pal.Dim("  (* = worth installing anywhere)"))
 	reviews := agent.AllReviews()
 	fuzzy.Sort(reviews)
-	// Cells, not bytes and not runes: a CJK review name is two columns per
-	// character, so a nameCol counted either other way is short by the width
-	// of the double-width glyphs in the longest name and every column after
-	// it lands further left than the header above.
 	nameCol := report.ReviewNameColumn(reviews)
-
 	// Tallies are over unique binaries: many tools serve more than one review.
-	seenRec := map[string]bool{}
-	seenOpt := map[string]bool{}
+	seen := map[string]bool{}
 	for _, review := range reviews {
 		tools := agent.ReviewTools[review]
 		if len(tools) == 0 {
-			w.Printf("  %s %s\n", report.PadCells(review, nameCol), pal.Dim("no external tools"))
+			line("  " + report.PadCells(review, nameCol) + " " + pal.Dim("no external tools"))
 			continue
 		}
 		n := 0
-		var cells []string
-		for _, t := range tools {
+		cells := make([]string, len(tools))
+		for i, t := range tools {
 			// An entry with alternatives is present when any of its binaries
 			// resolved, and is named by its primary, the way SplitTools
-			// hands the same entry to the prompt. Looking the whole entry up
-			// would never match: the probe is per binary.
-			primary, _, _ := strings.Cut(t, "|")
-			ok, rec := have(t), agent.RecommendedTools[primary]
+			// hands the same entry to the prompt.
+			label, _, _ := strings.Cut(t, "|")
+			ok := p.have(t)
 			if ok {
 				n++
 			}
-			if rec {
-				seenRec[primary] = ok || seenRec[primary]
-			} else {
-				seenOpt[primary] = ok || seenOpt[primary]
+			seen[label] = ok || seen[label]
+			// The '*' carries the recommended distinction when color is off;
+			// styling only reinforces it.
+			missing, emphasis := pal.Dim, pal.Dim
+			if agent.RecommendedTools[label] {
+				label += "*"
+				missing, emphasis = pal.Yellow, pal.Bold
 			}
-			star := ""
-			if rec {
-				star = "*"
-			}
-			label := primary + star
 			if !ok {
-				// The '*' carries the recommended distinction when color is
-				// off; styling only reinforces it.
-				if rec {
-					label = pal.Bold(label)
-				} else {
-					label = pal.Dim(label)
-				}
+				label = emphasis(label)
 			}
-			missing := "dim"
-			if rec {
-				missing = "yellow"
-			}
-			cells = append(cells, mark(ok, missing)+" "+label)
+			cells[i] = mark(ok, missing) + " " + label
 		}
-		head := fmt.Sprintf("  %s %s ", report.PadCells(review, nameCol), ratio(n, len(tools)))
-		w.Println(head + strings.Join(cells, "  "))
+		line("  " + report.PadCells(review, nameCol) + " " + ratioLabel(pal, n, len(tools)) + " " +
+			strings.Join(cells, "  "))
 	}
 
-	recHave, optHave := 0, 0
-	var missingRec []string
-	for t, ok := range seenRec {
-		if ok {
-			recHave++
-		} else {
-			missingRec = append(missingRec, t)
+	var recHave, recAll, optHave int
+	for t, ok := range seen {
+		rec := agent.RecommendedTools[t]
+		if rec {
+			recAll++
 		}
-	}
-	for _, ok := range seenOpt {
-		if ok {
+		switch {
+		case ok && rec:
+			recHave++
+		case ok:
 			optHave++
 		}
 	}
-	fuzzy.Sort(missingRec)
+	fmt.Fprintf(&w, "\n%s %s   %s %s   %s %s   %s %s\n",
+		pal.Bold("Agents"), ratioLabel(pal, installed, len(p.agents)),
+		pal.Bold("Core"), ratioLabel(pal, coreHave, len(agent.CoreTools)),
+		pal.Bold("Recommended"), ratioLabel(pal, recHave, recAll),
+		pal.Bold("Stack-specific"), ratioLabel(pal, optHave, len(seen)-recAll))
 
-	w.Println()
-	w.Printf("%s %s   %s %s   %s %s   %s %s\n",
-		pal.Bold("Agents"), ratio(installed, len(agents)),
-		pal.Bold("Core"), ratio(coreHave, len(agent.CoreTools)),
-		pal.Bold("Recommended"), ratio(recHave, len(seenRec)),
-		pal.Bold("Stack-specific"), ratio(optHave, len(seenOpt)))
-
-	// An explicit --bin is the user vouching for one exact file, so a
-	// runnable override counts as an agent even when nothing auto-detects.
-	// A broken override vouches for nothing: with no working agent anywhere,
-	// this is the empty box again and gets its answer.
-	pinned := false
-	for _, path := range overrides {
-		if binRunnable(path) {
-			pinned = true
-			break
-		}
-	}
 	// Which tree this process reads, and where the answer came from, plus
-	// where persistent definitions are read from. Neither is shown anywhere
-	// else on the screen, so a run that wrote somewhere unexpected cannot be
-	// told apart from one that did not. Printed before the verdict, because a
-	// box with no agent CLI is exactly the box whose state root is in
-	// question. The definitions file is named only when it exists: missing is
-	// missing.
-	var stateBad bool
-	root, _ := gauntlethome.Dir()
-	w.Println(pal.Dim("State: " + root + "  (" + gauntlethome.Source() + ")"))
-	if p := agent.CustomFilePath(); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			w.Println(pal.Dim("Definitions: " + p))
+	// where persistent definitions are read from: a run that wrote somewhere
+	// unexpected cannot otherwise be told apart from one that did not. Printed
+	// before the verdict, because a box with no agent CLI is exactly the box
+	// whose state root is in question. The definitions file is named only when
+	// it exists.
+	line(pal.Dim("State: " + p.root + "  (" + gauntlethome.Source() + ")"))
+	if f := agent.CustomFilePath(); f != "" {
+		if _, err := os.Stat(f); err == nil {
+			line(pal.Dim("Definitions: " + f))
 		}
 	}
-	for _, line := range envSettingLines() {
-		w.Println(pal.Dim(line))
+	line(pal.Dim(envSettingLine()))
+	// A run that cannot journal says so in one warning that scrolls past
+	// mid-run. Here it is the finding, before the verdict.
+	if p.problem != "" {
+		line(pal.Red("State root unusable: " + p.problem))
 	}
-	// A root that cannot be written loses the run journal, and a run that
-	// cannot journal is only reported by one line of a warning that scrolls
-	// past mid-run. Here it is the finding, before the verdict.
-	if problem := stateRootProblem(root); problem != "" {
-		w.Println(pal.Red("State root unusable: " + problem))
-		stateBad = true
-	}
-	// What the state tree holds, so a restore is checked rather than assumed:
-	// a journal without its index row is a run a listing will reconstruct,
-	// and an index row without its journal is a run nothing can read back.
-	// Neither changes the verdict, both change what the operator believes they
-	// have.
-	if st, err := journal.Inspect(); err != nil {
-		w.Println(pal.Yellow("Run history unreadable: " + err.Error()))
-	} else {
-		if st.Journals > 0 || st.Pruned > 0 || st.Rows > 0 {
-			line := fmt.Sprintf("Run history: %s", humanize.Plural(st.Journals, "journal", "journals"))
-			if st.Disagreed > 0 {
-				w.Println(pal.Yellow(line + ", " + unmatchedRuns(st)))
-			} else {
-				w.Println(pal.Dim(line + ", index agrees"))
-			}
-			if st.Pruned > 0 {
-				w.Println(pal.Dim(fmt.Sprintf(
-					"  %s still recoverable: gauntlet runs --restore <run-id>",
-					humanize.Plural(st.Pruned, "pruned run", "pruned runs"))))
-			}
-			// A journal cut mid-line is the one loss the counts above cannot show:
-			// the half-line is not JSON, so the run replays as a shorter run that
-			// looks whole, and a restored archive is checked by its counts.
-			if st.Truncated > 0 {
-				w.Println(pal.Yellow(fmt.Sprintf(
-					"  %s mid-line: its last events are missing, so it lists as a shorter run",
-					humanize.Plural(st.Truncated, "journal ends", "journals end"))))
-			}
-		}
-		// The two counts a journal comparison cannot see: a tree that restored
-		// without agents.json or presets/ lists its history whole and has lost
-		// both anyway, which is why runs --json counts them from the tree it
-		// reports on. Doctor is the other half of that drill, so it carries
-		// them too; a file that cannot be parsed is named, never read as the
-		// zero an absent one reports. No journals is not no state either.
-		stateCountsLine(&w, pal, root)
-	}
-	// The one output no copy of the state tree holds. A run deletes a lane
-	// branch once its review lands and keeps it when the merge did not, and
-	// then the commits are in the reviewed repository, under a branch the
-	// journal names but cannot replace. A machine retired with them on it
-	// loses the review itself, so they are named here, beside the counts an
-	// operator checks a restored tree against.
-	if branches, err := laneBranches(); err != nil {
-		w.Println(pal.Yellow("Unlanded reviews unreadable: " + err.Error()))
-	} else if len(branches) > 0 {
-		w.Println(pal.Yellow(fmt.Sprintf("Unlanded reviews: %s a run kept after a merge that did not land",
-			humanize.Plural(len(branches), "branch", "branches"))))
-		for _, name := range branches[:min(len(branches), unlandedShown)] {
-			w.Println("  " + name)
-		}
-		if rest := len(branches) - unlandedShown; rest > 0 {
-			w.Println(pal.Dim(fmt.Sprintf("  and %d more", rest)))
-		}
-		w.Println(pal.Dim("  nothing else holds their commits: " + laneBundleHint))
-	}
-	if usable == 0 && !pinned {
+	p.printHistory(line, pal)
+	p.printUnlanded(line, pal)
+	if !p.runnable {
 		msg := "No agent CLI found: install one to run reviews."
 		if installed > 0 {
 			msg = "No auto-detectable agent CLI found: install one, or name an opt-in agent with --agents."
 		}
-		w.Println(pal.Red(msg))
-		return exitFail
+		line(pal.Red(msg))
+	} else {
+		if missing := missingRecommended(p.have); len(missing) > 0 {
+			line(pal.Dim("Worth installing: ") + report.WrapIndent(strings.Join(missing, " "), width, 2))
+		}
+		line(pal.Dim(tokenSourceLine))
+		line(pal.Dim("Stack-specific tools only matter for the languages you review."))
 	}
-	if len(missingRec) > 0 {
-		w.Println(pal.Dim("Worth installing: ") + report.WrapIndent(strings.Join(missingRec, " "), width, 2))
+	if _, err := out.Write(w.Bytes()); err != nil {
+		return failExit("failed", fmt.Sprintf("cannot write doctor report: %v", err))
 	}
-	w.Println(pal.Dim(tokenSourceLine))
-	w.Println(pal.Dim("Stack-specific tools only matter for the languages you review."))
-	if stateBad {
-		return exitFail
-	}
-	return exitOK
+	return p.code()
 }
 
-// stateCountsLine prints the agents and presets counts for the tree at root:
-// the two state-tree members no journal count names, so losing either in a
-// restore is invisible to a journals-only drill. Absent reads as zero (a
-// fresh install's answer); unreadable is an error line, never a zero, because
-// `runs --json` fails its whole document on the same bytes.
-func stateCountsLine(w *report.ErrWriter, pal report.Palette, root string) {
-	definitions, defErr := agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
-	if defErr != nil {
-		w.Println(pal.Yellow("Agent definitions unreadable: " + defErr.Error()))
-	} else if definitions > 0 {
-		w.Println(pal.Dim("  " + humanize.Plural(definitions, "custom agent definition", "custom agent definitions")))
+// printHistory reports what the state tree holds, so a restore is checked
+// rather than assumed: a journal without its index row is a run a listing will
+// reconstruct, and an index row without its journal is a run nothing can read
+// back. None of it changes the verdict.
+func (p *doctorProbe) printHistory(line func(string), pal report.Palette) {
+	if p.historyErr != nil {
+		line(pal.Yellow("Run history unreadable: " + p.historyErr.Error()))
+		return
 	}
-	presets, presetErr := presetsOnDisk(filepath.Join(root, "presets"))
-	if presetErr != nil {
-		w.Println(pal.Yellow("Dashboard presets unreadable: " + presetErr.Error()))
-	} else if presets > 0 {
-		w.Println(pal.Dim("  " + humanize.Plural(presets, "saved dashboard preset", "saved dashboard presets")))
+	st := p.history
+	if st.Journals > 0 || st.Pruned > 0 || st.Rows > 0 {
+		held := "Run history: " + humanize.Plural(st.Journals, "journal", "journals")
+		if st.Disagreed > 0 {
+			line(pal.Yellow(held + ", " + unmatchedRuns(st)))
+		} else {
+			line(pal.Dim(held + ", index agrees"))
+		}
+	}
+	if st.Pruned > 0 {
+		line(pal.Dim("  " + humanize.Plural(st.Pruned, "pruned run", "pruned runs") +
+			" still recoverable: gauntlet runs --restore <run-id>"))
+	}
+	// A journal cut mid-line replays as a shorter run that looks whole, and
+	// the counts above cannot show it.
+	if st.Truncated > 0 {
+		line(pal.Yellow("  " + humanize.Plural(st.Truncated, "journal ends", "journals end") +
+			" mid-line: its last events are missing, so it lists as a shorter run"))
+	}
+	// A tree restored without agents.json or presets/ lists its history whole
+	// and has lost both anyway.
+	if p.agentsErr != nil {
+		line(pal.Yellow("Agent definitions unreadable: " + normalize.Sanitize(p.agentsErr.Error())))
+	} else if p.customAgents > 0 {
+		line(pal.Dim("  " + humanize.Plural(p.customAgents, "custom agent definition", "custom agent definitions")))
+	}
+	if p.presetErr != nil {
+		line(pal.Yellow("Dashboard presets unreadable: " + p.presetErr.Error()))
+	} else if p.presets > 0 {
+		line(pal.Dim("  " + humanize.Plural(p.presets, "saved dashboard preset", "saved dashboard presets")))
 	}
 }
 
-// countsErr reports a state-tree count a restore drill compares across two
-// trees but cannot read: the DefinitionsOnDisk or presetsOnDisk error for
-// root, or "" when neither failed. Used only where no count was read (the
-// Inspect-error branch), so it reads here; doctorDocument's other branch
-// names its already-read errors via countsErrOf.
-func countsErr(root string) string {
-	_, agentsErr := agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
-	_, presetsErr := presetsOnDisk(filepath.Join(root, "presets"))
-	return countsErrOf(agentsErr, presetsErr)
-}
-
-// countsErrOf names the first of two already-read count errors, for
-// agents_json_error.
-func countsErrOf(agentsErr, presetsErr error) string {
-	if agentsErr != nil {
-		return agentsErr.Error()
+// printUnlanded names the lane branches a run kept because their merge did not
+// land. Their commits are in the reviewed repository and in no copy of the
+// state tree, so a machine retired with them on it loses the review itself.
+// The names come from that repository: they are sanitized here.
+func (p *doctorProbe) printUnlanded(line func(string), pal report.Palette) {
+	if p.unlandedErr != nil {
+		line(pal.Yellow("Unlanded reviews unreadable: " + normalize.Sanitize(p.unlandedErr.Error())))
+		return
 	}
-	if presetsErr != nil {
-		return presetsErr.Error()
+	if len(p.unlanded) == 0 {
+		return
 	}
-	return ""
+	line(pal.Yellow("Unlanded reviews: " + humanize.Plural(len(p.unlanded), "branch", "branches") +
+		" a run kept after a merge that did not land"))
+	shown := p.unlanded[:min(len(p.unlanded), unlandedShown)]
+	for _, name := range shown {
+		line("  " + normalize.Sanitize(name))
+	}
+	if rest := len(p.unlanded) - len(shown); rest > 0 {
+		line(pal.Dim(fmt.Sprintf("  and %d more", rest)))
+	}
+	line(pal.Dim("  nothing else holds their commits: " + laneBundleHint))
 }
 
 // unlandedShown is how many branch names the unlanded-review line prints.
@@ -421,39 +366,34 @@ func laneBranches() ([]string, error) {
 	return gitx.Open(".").LaneBranches(context.Background())
 }
 
-// envSettingLines reports which documented variables this process actually
-// saw, so an operator can tell a knob that is unset from one set to empty
-// without reading the source. Presence, not meaning: the value of a variable
-// is printed as the operator set it, and nothing here interprets it, because
-// the rules differ per variable (NO_COLOR counts at any value but empty after trimming, the
-// motion and color-force names count as on above empty, 0, false, no, off (trimmed and case-folded, internal/envx),
-// and TERM is compared trimmed and case-folded against dumb).
+// envSettingLine reports which documented variables this process actually
+// saw, so an operator can tell a knob that is unset from one set to empty.
+// Nothing here interprets a value, because the rules differ per variable.
 //
 // GAUNTLET_HOME is left out: the State line above already names it and where
 // it came from. A variable carrying a secret is reported as present and never
-// as a value, so a pasted doctor transcript cannot leak one.
-func envSettingLines() []string {
+// as a value, and any other value is redacted: an OTLP endpoint can hold a
+// password and an SSH command a token, and this report gets pasted.
+func envSettingLine() string {
 	var set []string
 	for _, e := range helpEnvVars {
-		if e.Name == "GAUNTLET_HOME" {
-			continue
-		}
 		value, present := os.LookupEnv(e.Name)
 		switch {
-		case !present:
+		case !present || e.Name == "GAUNTLET_HOME":
 			continue
 		case e.Secret:
-			set = append(set, e.Name+"=(set)")
+			value = "(set)"
 		case value == "":
-			set = append(set, e.Name+"=(empty)")
+			value = "(empty)"
 		default:
-			set = append(set, e.Name+"="+value)
+			value = normalize.Sanitize(runx.RedactUserinfo(runx.RedactSecrets(value)))
 		}
+		set = append(set, e.Name+"="+value)
 	}
 	if len(set) == 0 {
-		return []string{"Environment: no documented variable is set"}
+		return "Environment: no documented variable is set"
 	}
-	return []string{"Environment: " + strings.Join(set, ", ")}
+	return "Environment: " + strings.Join(set, ", ")
 }
 
 // binRunnable reports whether an explicit --bin path names a file that could

@@ -4,28 +4,22 @@
 package main
 
 import (
-	"context"
+	"cmp"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/gitx"
-	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
-	"github.com/maci0/gauntlet/internal/runner"
 )
 
-// doctorAt is doctor with a JSON document beside it. The text printer stays
-// as it is. JSON probes again and keeps the same exit: 1 when no agent can
-// be launched and no --bin override is runnable, or the state root cannot
-// be written or created. A history that cannot be read is a null field
-// and does not change the exit. The JSON error block names the failure
-// class in code; the text printer has no code field.
+// doctorAt prints the doctor report as text or as one JSON document. Both
+// exit alike; a history that cannot be read is a null field and does not
+// change the exit.
 func doctorAt(out io.Writer, pal report.Palette, overrides map[string]string, width int, asJSON bool) int {
 	if !asJSON {
 		return doctor(out, pal, overrides, width)
@@ -79,20 +73,18 @@ type doctorDoc struct {
 	History            *historyJSON  `json:"history"`
 	Unlanded           []string      `json:"unlanded"`
 	UnlandedErr        string        `json:"unlanded_error,omitempty"`
-	// AgentsJSONErr names a corrupt agents.json or unreadable presets/
-	// the history counts above report: omitempty keeps it absent on a
-	// clean tree, and a failed count carries the failure beside a zero
-	// rather than reading as a tree that held neither. It never changes
-	// ok: the failure is the count's, not the verdict's.
+	// AgentsJSONErr names a corrupt agents.json or unreadable presets/ beside
+	// the zero its count reads. It never changes ok.
 	AgentsJSONErr string `json:"agents_json_error,omitempty"`
 	OK            bool   `json:"ok"`
 }
 
 func writeDoctorJSON(out io.Writer, overrides map[string]string) int {
-	doc, code := doctorDocument(overrides)
-	if err := writeIndentedJSON(out, doc); err != nil {
+	p := probeDoctor(overrides)
+	if err := writeIndentedJSON(out, p.document()); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write doctor report: %v", err))
 	}
+	code := p.code()
 	if code == exitFail {
 		// Noted only after the document is on stdout: the envelope is the
 		// last stderr line, and it has to name the verdict the report just
@@ -103,151 +95,96 @@ func writeDoctorJSON(out io.Writer, overrides map[string]string) int {
 	return code
 }
 
-// doctorDocument repeats the probes doctor prints, without the text layout.
-// The usable-agent rule and the state-root rule are the same ones the text
-// path returns on.
-func doctorDocument(overrides map[string]string) (doctorDoc, int) {
-	found, have := probeTools()
-
+func (p *doctorProbe) document() doctorDoc {
 	doc := doctorDoc{
 		Agents:             []doctorAgent{},
 		Core:               []doctorCore{},
-		RecommendedMissing: []string{},
-		Unlanded:           []string{},
+		Sandbox:            doctorSandbox{OK: p.sandboxErr == nil, Detail: redactJournalEntry(p.sandbox)},
+		RecommendedMissing: missingRecommended(p.have),
+		State: doctorState{Path: normalize.RedactHome(p.root), Source: gauntlethome.Source(),
+			Problem: redactJournalEntry(p.problem)},
+		Unlanded: nonNil(p.unlanded),
+		OK:       p.code() == exitOK,
 	}
-	usable := 0
-	pinned := false
-	for _, a := range agent.AllNames() {
-		row := buildDoctorAgentRow(a, found, overrides)
-		if row.Usable {
-			usable++
-		}
-		if path := overrides[a]; path != "" && binRunnable(path) {
-			pinned = true
-		}
-		doc.Agents = append(doc.Agents, doctorAgent{Name: row.Name, Installed: row.Installed, Usable: row.Usable, Note: redactJournalEntry(row.Note)})
+	for _, row := range p.agents {
+		row.Note = redactJournalEntry(row.Note)
+		doc.Agents = append(doc.Agents, row.doctorAgent)
 	}
 	for _, c := range agent.CoreTools {
-		doc.Core = append(doc.Core, doctorCore{Name: c.Name, Installed: have(c.Name), Purpose: c.Purpose})
+		doc.Core = append(doc.Core, doctorCore{Name: c.Name, Installed: p.have(c.Name), Purpose: c.Purpose})
 	}
-	if have("git") {
-		line := gitx.Version(context.Background())
-		below, known := gitx.BelowFloor(line)
-		// An empty line is an unreadable probe, not an absent git: the
-		// text printer names it "no version read ... floor not
-		// checked", and omitting the object here read as a floor
-		// check that passed. Carry the unknown beside an empty
-		// version, as the unparseable line below carries it.
-		doc.Git = &doctorGit{Version: line, BelowFloor: known && below, VersionKnown: &known}
+	if p.have("git") {
+		below, known := gitx.BelowFloor(p.gitVersion)
+		doc.Git = &doctorGit{Version: p.gitVersion, BelowFloor: known && below, VersionKnown: &known}
 	}
-	detail, ok, err := runner.SandboxSupport()
-	if err != nil {
-		ok, detail = false, err.Error()
+	if p.sandboxErr != nil {
+		doc.Sandbox.Detail = redactJournalEntry(p.sandboxErr.Error())
 	}
-	doc.Sandbox = doctorSandbox{OK: ok, Detail: redactJournalEntry(detail)}
-	doc.RecommendedMissing = missingRecommended(have)
-
-	root, _ := gauntlethome.Dir()
-	problem := stateRootProblem(root)
-	doc.State = doctorState{Path: normalize.RedactHome(root), Source: gauntlethome.Source(), Problem: redactJournalEntry(problem)}
-
-	if st, err := journal.Inspect(); err != nil {
-		// History is null, but the counts are independent reads: a tree
-		// whose journals cannot be walked can still name a corrupt
-		// agents.json, and a null must not hide that.
-		doc.History = nil
-		doc.AgentsJSONErr = redactJournalEntry(countsErr(root))
-	} else {
-		history := &historyJSON{
+	if p.historyErr == nil {
+		st := p.history
+		doc.History = &historyJSON{
 			Journals: st.Journals, Rows: st.Rows, Disagreed: st.Disagreed,
 			Pruned: st.Pruned, Truncated: st.Truncated,
+			Agents: p.customAgents, Presets: p.presets,
 		}
-		// The same two counts runs --json carries, from the tree this
-		// document reports on: a restored tree that lost agents.json or
-		// presets/ must read short here too, or the drill's second half
-		// passes a copy the first half would fail. A parse failure is
-		// named in agents_json_error beside the zero, never as the
-		// zero an absent file reports; the counts read even with no
-		// journals, which is where a lost-definitions restore shows.
-		var agentsErr, presetsErr error
-		history.Agents, agentsErr = agent.DefinitionsOnDisk(filepath.Join(root, "agents.json"))
-		history.Presets, presetsErr = presetsOnDisk(filepath.Join(root, "presets"))
-		doc.History = history
-		// Name a parse failure from the reads above, not a re-read: a
-		// file deleted between the reads would report no error beside a
-		// zero the first read earned.
-		doc.AgentsJSONErr = redactJournalEntry(countsErrOf(agentsErr, presetsErr))
 	}
-	if branches, err := laneBranches(); err == nil && len(branches) > 0 {
-		doc.Unlanded = branches
-	} else if err != nil {
+	if err := cmp.Or(p.agentsErr, p.presetErr); err != nil {
+		doc.AgentsJSONErr = redactJournalEntry(err.Error())
+	}
+	if p.unlandedErr != nil {
 		// An empty list over a failed listing reads as "nothing unlanded",
-		// which is the one claim this field must not make unchecked: null
-		// with the failure named beside it, rather than [].
+		// the one claim this field must not make unchecked: null, with the
+		// failure named beside it.
 		doc.Unlanded = nil
-		doc.UnlandedErr = redactJournalEntry(err.Error())
+		doc.UnlandedErr = redactJournalEntry(p.unlandedErr.Error())
 	}
-
-	code := exitOK
-	if (usable == 0 && !pinned) || problem != "" {
-		code = exitFail
-	}
-	doc.OK = code == exitOK
-	return doc, code
+	return doc
 }
 
-// doctorAgentRow builds one inventory row. Note is unstyled text; the text
-// printer applies the palette when it prints it.
+// doctorAgentRow is one inventory row. Note is unstyled; broken marks one that
+// names a fault, such as an override that cannot run, rather than a detail.
 type doctorAgentRow struct {
-	Name      string
-	Installed bool
-	Usable    bool
-	Note      string
-	// NoteKind selects the text printer's styling for Note: "dim" for a
-	// dim note, "red" for a broken override or an unusable definition.
-	NoteKind string
+	doctorAgent
+	broken bool
 }
 
 func buildDoctorAgentRow(name string, found map[string]string, overrides map[string]string) doctorAgentRow {
 	bin := agent.Binary(name)
 	ok := found[name] != "" || found[bin] != ""
-	note, kind := "", ""
+	note, broken := "", false
 	if def, defined := agent.CustomDef(name); defined {
 		// A definition names its own binary, which may not have been in
 		// the probe list.
 		if !ok && agent.Resolve(bin) != "" {
 			ok = true
 		}
-		extra := "defined"
+		note = "defined"
 		if def.Note != "" {
-			extra += ": " + def.Note
+			note += ": " + def.Note
 		}
-		note, kind = extra, "dim"
 		// An executable the definition names through a variable the
 		// operator has not exported expands to nothing, and the launch
 		// path refuses it. The row says which variable, rather than
 		// showing a missing mark beside a definition that reads as
 		// complete.
 		if err := agent.BinaryError(name); err != nil {
-			note, kind = err.Error(), "red"
+			note, broken = err.Error(), true
 		}
 	}
 	if path := overrides[name]; path != "" {
-		if binRunnable(path) {
-			ok = true
-			note, kind = "--bin "+path, "dim"
-		} else {
-			ok = false
-			note, kind = "--bin "+path+" is not a runnable file", "red"
+		ok = binRunnable(path)
+		note, broken = "--bin "+path, !ok
+		if !ok {
+			note += " is not a runnable file"
 		}
 	} else if agent.IsOptIn(name) && note == "" {
-		note, kind = "opt-in: name it with --agents", "dim"
+		note = "opt-in: name it with --agents"
 	} else if name == "dsh" && !ok && found["bunx"] != "" {
 		ok = true // launchable, but only when named: bunx fetches on first use
-		note, kind = "via bunx ("+agent.DshNpmPackage+"); name it with --agents", "dim"
+		note = "via bunx (" + agent.DshNpmPackage + "); name it with --agents"
 	}
 	usable := ok && !agent.IsOptIn(name) && !(name == "dsh" && found["dsh"] == "")
-	return doctorAgentRow{Name: name, Installed: ok, Usable: usable, Note: note, NoteKind: kind}
+	return doctorAgentRow{doctorAgent{Name: name, Installed: ok, Usable: usable, Note: note}, broken}
 }
 
 func missingRecommended(have func(string) bool) []string {

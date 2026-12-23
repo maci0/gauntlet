@@ -30,7 +30,7 @@ func TestDoctorJSONShortensIdentityInErrorFields(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "agents.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	doc, _ := doctorDocument(nil)
+	doc := probeDoctor(nil).document()
 	if doc.AgentsJSONErr == "" {
 		t.Fatal("corrupt agents.json named no error")
 	}

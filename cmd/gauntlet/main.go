@@ -766,11 +766,7 @@ func run(argv []string) (code int) {
 	var runTokens runner.Tokens
 	opts.runTokens = &runTokens
 
-	if err := planReviews(ctx, needPlanning(runs, prior, resumed), opts, agents, stdout, pal,
-		runClock, func(d time.Duration) (<-chan time.Time, func()) {
-			t := time.NewTimer(d)
-			return t.C, func() { t.Stop() }
-		}); err != nil {
+	if err := planReviews(ctx, needPlanning(runs, prior, resumed), opts, agents, stdout, pal, runClock); err != nil {
 		if errors.Is(err, errAborted) {
 			return exitOK
 		}
@@ -789,7 +785,7 @@ func run(argv []string) (code int) {
 				if i > 0 {
 					fmt.Fprintln(stdout)
 				}
-				fmt.Fprintln(stdout, pal.Bold(d.dir))
+				fmt.Fprintln(stdout, pal.Bold(normalize.Sanitize(d.dir)))
 			}
 			if err := report.ListReviews(stdout, pal, d.set, d.reviews, opts.width); err != nil {
 				return failExit("failed", fmt.Sprintf("cannot write review listing: %v", err))
