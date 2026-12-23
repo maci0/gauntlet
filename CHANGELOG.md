@@ -63,6 +63,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   scraper that accepts it.
 - `OTEL_EXPORTER_OTLP_HEADERS` values holding a control character are refused
   at startup instead of failing every export.
+- `--dirs` refuses two directories of one git checkout, whose agents shared a
+  working tree and could undo or commit each other's work. Pass the checkout
+  with `--dir`, and `--paths` for the parts of it.
 
 ### Fixed
 
@@ -78,6 +81,27 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   cites, and a progress report with no event can no longer hang the end of a
   run.
 - `gauntlet update` retries a download whose connection timed out.
+- Ctrl-C and SIGTERM end `show`, `runs`, `doctor`, `schema`, and `version` while
+  they print, with exit code 130 and, with JSON output, the `interrupted` error.
+- A confirmation prompt ends when the run is interrupted, and with `--json` it
+  is shown before the answer is read.
+- An interrupted `gauntlet pick` exits 130 instead of reporting a git failure.
+- Closing the terminal stops the running agents and keeps the run for
+  `gauntlet resume`. Under `nohup` the run goes on.
+- Agents no longer start with SIGPIPE ignored, which kept some shell pipelines
+  from ending.
+- A resumed run killed before its first result can be resumed again without a
+  branch name conflict.
+- `gauntlet resume --json` leaves no handoff file behind when its output cannot
+  be written.
+- The CLI starts normally in commands an agent runs after a hot reload or a
+  resume.
+- `--semcode` output goes to `--log` and the `--json` records, and the indexer
+  ignores an inherited `GIT_DIR`.
+- `gauntlet pick` and `gauntlet resume` print the run's command quoted for the
+  shell.
+- `runs --json` writes control and bidirectional characters in directory names
+  as `\u` escapes.
 - An ACP launch whose agent exits before it reads its prompt ends instead of
   hanging past its timeout.
 - ACP tool calls that carry content show their title in the feed.
