@@ -636,6 +636,7 @@ func TestDeleteMergedBranchesMatchingKeepsWork(t *testing.T) {
 	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-0")
 	gitIn(t, r.Dir, "branch", "gauntlet/run-lane-1")
 	gitIn(t, r.Dir, "branch", "other-branch")
+	gitIn(t, r.Dir, "config", "column.ui", "always")
 	gitIn(t, r.Dir, "worktree", "add", "-q", "-b", "gauntlet/run-lane-2", t.TempDir())
 	gitIn(t, r.Dir, "switch", "-qc", "gauntlet/run-lane-3")
 	gitIn(t, r.Dir, "commit", "-q", "--allow-empty", "-m", "work")
@@ -646,7 +647,7 @@ func TestDeleteMergedBranchesMatchingKeepsWork(t *testing.T) {
 		t.Errorf("deleted %d branches, %v; want 2", n, err)
 	}
 	want := "gauntlet/run-lane-2\ngauntlet/run-lane-3\nmain\nother-branch"
-	if got := gitOut(t, r.Dir, "branch", "--list", "--format=%(refname:short)"); got != want {
+	if got := gitOut(t, r.Dir, "branch", "--list", "--no-column", "--format=%(refname:short)"); got != want {
 		t.Errorf("branches left:\n%s\nwant:\n%s", got, want)
 	}
 }

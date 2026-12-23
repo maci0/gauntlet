@@ -1120,7 +1120,7 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 // line with blanks dropped. See DeleteMergedBranchesMatching for why this is
 // not localRefNames.
 func (r *Repo) listBranchesMatching(ctx context.Context, pattern string) ([]string, error) {
-	out, err := r.run(ctx, gitQuick, "branch", "--list", "--format=%(refname:short)", "--", pattern)
+	out, err := r.run(ctx, gitQuick, "branch", "--list", "--no-column", "--format=%(refname:short)", "--", pattern)
 	if err != nil {
 		return nil, err
 	}
