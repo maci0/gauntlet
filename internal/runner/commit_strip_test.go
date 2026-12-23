@@ -4,12 +4,16 @@
 package runner
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/prompt"
 )
 
@@ -67,5 +71,78 @@ exit 0`)
 	}
 	if !strings.Contains(body, "first commit") {
 		t.Fatalf("the commit step did not land its work at all:\n%s", body)
+	}
+}
+
+// A commit that lands before its launch is cut short still goes out with the
+// next push, so its attribution is stripped however the launch ended.
+func TestCancelledCommitLaunchStillStripsItsCommit(t *testing.T) {
+	launches := map[string]func(ctx context.Context, t *testing.T, repo, bin string){
+		"in a run": func(ctx context.Context, t *testing.T, repo, bin string) {
+			cfg := baseConfig(t, repo, prompt.Set{}, []string{"a-review"}, bin)
+			cfg.Commit = true
+			bus := NewBus()
+			defer bus.Close()
+			drain(bus)
+			r, err := New(t.Context(), cfg, bus)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.runCommitStep(ctx)
+			if got := r.Stats().CommitFails(); got != 0 {
+				t.Errorf("CommitFails = %d, want 0: the step was cancelled", got)
+			}
+		},
+		"on its own": func(ctx context.Context, t *testing.T, repo, bin string) {
+			err := CommitNow(ctx, CommitOpts{Dir: repo, Agent: agent.Spec{Tool: "claude"},
+				Bin: map[string]string{"claude": bin}, Timeout: time.Minute})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("CommitNow = %v, want a cancel", err)
+			}
+		},
+	}
+	for name, launch := range launches {
+		t.Run(name, func(t *testing.T) {
+			repo := testRepo(t)
+			if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package edited\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			committed := filepath.Join(t.TempDir(), "committed")
+			t.Setenv("GAUNTLET_TEST_COMMITTED", committed)
+			bin := fakeAgent(t, t.TempDir(), "claude", `
+git commit -qam "fix: the edit" -m "Co-Authored-By: Cursor <cursoragent@cursor.com>"
+touch "$GAUNTLET_TEST_COMMITTED"
+exec sleep 60`)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go cancelOnFile(ctx, cancel, committed)
+
+			launch(ctx, t, repo, bin)
+
+			body := gitOut(t, repo, "log", "-1", "--format=%B")
+			if !strings.Contains(body, "fix: the edit") {
+				t.Fatalf("the agent's commit is not at HEAD:\n%s", body)
+			}
+			if strings.Contains(body, "Co-Authored-By") {
+				t.Fatalf("the commit kept its attribution:\n%s", body)
+			}
+		})
+	}
+}
+
+// cancelOnFile cancels once path exists, and gives up when ctx ends first.
+func cancelOnFile(ctx context.Context, cancel context.CancelFunc, path string) {
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(path); err == nil {
+			cancel()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
 	}
 }
