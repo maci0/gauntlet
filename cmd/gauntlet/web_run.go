@@ -306,6 +306,9 @@ func (s *webServer) onRunEvent(ev runner.Event) {
 	if b, err := json.Marshal(ev); err == nil {
 		webRun.send(b, runner.Droppable(ev.Kind))
 	}
+	if ev.Control != nil { // it can pause or resume the run, on a schedule too
+		webRun.send(webRun.metaEvent(), false)
+	}
 }
 
 func (s *webServer) handleWebCurrent(w http.ResponseWriter, r *http.Request) {
@@ -605,8 +608,6 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		// A menu command can pause or resume dispatch, which other pages show.
-		webRun.publishMeta()
 		s.answerOnce(w, &s.controls, key, fp, map[string]string{"command": command})
 		return
 	}

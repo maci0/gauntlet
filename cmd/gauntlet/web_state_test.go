@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
 )
 
@@ -163,6 +164,56 @@ func TestWebRetryOnAnotherAgentEndsTheFirstRun(t *testing.T) {
 	send(runner.EvReviewEnd, "codex", 2, runner.StatusFail)
 	if len(tally.running) != 0 {
 		t.Fatalf("running = %+v after the retry never launched", tally.running)
+	}
+}
+
+// A run paused until a set time resumes itself, and pages were told only of
+// changes made through the server: they read Paused until the run ended.
+func TestWebPagesHearOfAPauseTheRunnerEnds(t *testing.T) {
+	freshWebRun(t)
+	dir := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	catalog, _, err := prompt.Discover(t.Context(), "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := parseFlags([]string{"--dir=" + dir, "--agents=claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := runner.NewBus()
+	defer bus.Close()
+	r, err := runner.New(t.Context(), runner.Config{Dir: dir, Set: catalog, Reviews: []string{"doc-review"}, Agents: opts.agents, Bin: map[string]string{"claude": "/bin/true"}, Jobs: 1, Timeout: opts.timeout}, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &webServer{}
+	webRun.start(nil, runner.NewPauseGate(), time.Now())
+	if err := webRun.attach(dashboardControls{runs: []*dirRun{{dir: dir, set: catalog, reviews: []string{"doc-review"}, r: r}}}); err != nil {
+		t.Fatal(err)
+	}
+	page := make(chan []byte, webEventBuffer)
+	webRun.mu.Lock()
+	webRun.subs[page] = struct{}{}
+	webRun.mu.Unlock()
+	events := bus.Subscribe(16)
+	for _, step := range [][2]string{{"pause", `"paused":true`}, {"resume", `"paused":false`}} {
+		action, want := step[0], step[1]
+		if err := r.Control(runner.ControlCommand{Action: action}); err != nil {
+			t.Fatal(err)
+		}
+		srv.onRunEvent(<-events)
+		if log := <-page; !bytes.Contains(log, []byte(`"ev":"log"`)) {
+			t.Fatalf("%s: first frame = %q, want the change's log line", action, log)
+		}
+		select {
+		case meta := <-page:
+			if !bytes.Contains(meta, []byte(`"ev":"web_meta"`)) || !bytes.Contains(meta, []byte(want)) {
+				t.Fatalf("%s: frame = %q, want web_meta with %s", action, meta, want)
+			}
+		default:
+			t.Fatalf("%s: the page got no web_meta", action)
+		}
 	}
 }
 
