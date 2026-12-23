@@ -476,8 +476,9 @@ func satInc(p *int) {
 // Journal is the append-only event log of one run. It is safe for concurrent
 // use: parallel workers publish from their own goroutines.
 type Journal struct {
-	runID string
-	path  string
+	runID   string
+	path    string
+	created bool // Open made the file, rather than continuing one
 
 	mu sync.Mutex
 	f  *os.File
@@ -585,7 +586,7 @@ func Open(runID string, now time.Time) (*Journal, error) {
 		// welded onto the fragment it would parse as neither.
 		w.buf = append(w.buf, '\n')
 	}
-	return &Journal{runID: runID, path: path, f: f, w: w}, nil
+	return &Journal{runID: runID, path: path, created: created, f: f, w: w}, nil
 }
 
 // journalBufferBytes is how much a journal holds before it writes. It trades

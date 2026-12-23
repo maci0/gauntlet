@@ -150,10 +150,12 @@ func forgetStream(path string) {
 	}
 }
 
-func holdsStream(path string) bool {
+func holdsStream(path string) bool { return streamHandles(path) > 0 }
+
+func streamHandles(path string) int {
 	openStreams.Lock()
 	defer openStreams.Unlock()
-	return openStreams.byPath[path] > 0
+	return openStreams.byPath[path]
 }
 
 // homeForWrite makes the state root exist before a file is written directly
@@ -258,11 +260,17 @@ func appendIndexLocked(s Summary) error {
 			return err
 		})
 	}
-	needle := runIDNeedle(s.RunID)
+	return replaceRowLocked(s.RunID, line)
+}
+
+// replaceRowLocked rewrites the index without the rows naming runID and with
+// line, nil for none, after the rest. The caller holds the index lock.
+func replaceRowLocked(runID string, line []byte) error {
+	needle := runIDNeedle(runID)
 	return commitIndex(func(w io.Writer) error {
 		var werr error
 		err := scanIndexLines(func(row []byte) bool {
-			if !namesRun(row, needle, s.RunID) {
+			if !namesRun(row, needle, runID) {
 				werr = writeLine(w, row)
 			}
 			return werr == nil
@@ -504,14 +512,52 @@ func scanLines(r io.Reader, maxLen int, visit func([]byte) bool) error {
 // report events this process dropped. A caller that does not exec logs it
 // instead. The dropped count rides along so the successor's Close can say
 // how much was never recorded, as its own Close would have.
-func (j *Journal) CloseQuiet() error {
+func (j *Journal) CloseQuiet() error { return j.closeQuiet(false) }
+
+// Abandon is CloseQuiet for a run refused before it started. A journal this
+// process created and recorded nothing in goes with it, so no listing names a
+// run that never was.
+func (j *Journal) Abandon() error { return j.closeQuiet(true) }
+
+func (j *Journal) closeQuiet(abandoned bool) error {
 	if j == nil {
 		return nil
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if abandoned && !j.closed && j.created && j.err == nil && len(j.w.buf) == 0 {
+		j.discardEmptyLocked()
+	}
 	j.closeFileLocked()
 	return j.formatErrLocked()
+}
+
+// discardEmptyLocked removes the open journal file while it is empty, with the
+// row a listing may have given it. It is left alone when another handle writes
+// or probes it, when a peer holds the index, or when the row cannot be dropped:
+// the run then lists as one that recorded nothing. The day directory stays,
+// since a run starting now may be about to create its journal there.
+func (j *Journal) discardEmptyLocked() {
+	_ = withIndexLockIn(0, func() error {
+		if streamHandles(j.path) > 1 {
+			return nil
+		}
+		// The shared lock lockWriter took becomes exclusive, until the close.
+		if err := syscall.Flock(int(j.f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return err
+		}
+		if fi, err := j.f.Stat(); err != nil || fi.Size() > 0 {
+			return err
+		}
+		if named, err := indexNamesRun(j.runID); err != nil {
+			return err
+		} else if named {
+			if err := replaceRowLocked(j.runID, nil); err != nil {
+				return err
+			}
+		}
+		return os.Remove(j.path)
+	})
 }
 
 // SeedError records a failure from a predecessor process's journal stream
@@ -591,6 +637,12 @@ func Recent(n int) ([]Summary, error) {
 		rows, err := readIndex(n)
 		return rows, errors.Join(walkErr, err)
 	}
+	return listRuns(want, walkErr)
+}
+
+// listRuns is Recent's listing of the runs its walk found, which ended in
+// walkErr. One whose journal is gone by now has left the listing.
+func listRuns(want []namedJournal, walkErr error) ([]Summary, error) {
 	rows, err := indexLookup(want)
 	problems := []error{walkErr, err}
 	out := make([]Summary, 0, len(want))
@@ -600,6 +652,8 @@ func Recent(n int) ([]Summary, error) {
 		if !ok || s.outgrown(j.path()) {
 			fresh, err := summarizeFile(j.id, j.path())
 			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				ok = false
 			case err != nil:
 				problems = append(problems, fmt.Errorf("cannot read run %s: %w", j.id, err))
 			case ok:

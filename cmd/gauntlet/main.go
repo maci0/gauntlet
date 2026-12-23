@@ -927,9 +927,9 @@ func run(argv []string) (code int) {
 			bus.Close()
 			consumers.Wait()
 			closeTelemetry()
-			// A run that never started gets no index row. The close still
-			// flushes what New logged, and a failed flush loses it.
-			if jerr := jrnl.CloseQuiet(); jerr != nil {
+			// A run that never started gets no index row. What New logged is
+			// kept, and a failed flush loses it.
+			if jerr := jrnl.Abandon(); jerr != nil {
 				fmt.Fprintf(os.Stderr, "Warning: cannot finish the run journal: %v\n", jerr)
 			}
 			return code

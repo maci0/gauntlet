@@ -1070,6 +1070,29 @@ func TestFailedCommitBeforeTheRunIsNoUsageError(t *testing.T) {
 	}
 }
 
+// A run refused before it starts does not enter the history.
+func TestRefusedRunLeavesNoHistory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	stubClaude(t)
+	dir, _ := gitRepo(t, "package main\n")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main // edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runUnattended(t, []string{
+		"--json", "--once", "--jobs", "2", "--agents", "claude", "--reviews", "cli-review", "--dirs", dir,
+	})
+	if env := errorEnvelope(t, errOut); code != exitUsage || env["kind"] != "confirmation_required" {
+		t.Fatalf("exit %d, envelope %#v, want %d and confirmation_required", code, env, exitUsage)
+	}
+	if left, err := filepath.Glob(filepath.Join(home, "runs", "*", "*")); err != nil || len(left) > 0 {
+		t.Errorf("the refused run left %q, %v", left, err)
+	}
+	if rows, err := journal.Recent(1); err != nil || len(rows) > 0 {
+		t.Errorf("the history lists %+v, %v, want no run", rows, err)
+	}
+}
+
 // The flag package spells a bad boolean "for -json:" and a bad value "for
 // flag -jobs:"; both have to come back in the spelling the help screen uses.
 // An unknown name keeps the dashes the reader typed, so a combined short
