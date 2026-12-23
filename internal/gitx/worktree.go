@@ -681,8 +681,12 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	if err := sub.stageAll(ctx); err != nil {
 		return false, err
 	}
-	return sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
+	if clean, err := sub.nothingStaged(ctx); err != nil || clean {
+		return false, err
+	}
+	err := sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
 		"-c", "core.logAllRefUpdates=true")
+	return err == nil, err
 }
 
 // stageAll stages the whole checkout, with what lies beyond the patterns of a

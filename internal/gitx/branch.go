@@ -223,6 +223,16 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	// else, and a caller that forgot Invalidate would attribute the merged
 	// review's lines to whichever review sampled next.
 	r.Invalidate()
+	// The commit takes the whole index and the abort resets it, so nothing of
+	// the user's may be in there. Git itself looks only once HEAD has moved past
+	// the branch's base.
+	held, err := r.staged(ctx)
+	if err != nil {
+		return MergeResult{Detail: err.Error()}
+	}
+	if held != "" {
+		return MergeResult{Detail: "staged changes in the checkout are in the way, commit or unstage them: " + held}
+	}
 	out, err := r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--", branch)
 	if err != nil {
 		// The index tells a conflict from a merge git refused, and has to be
@@ -235,9 +245,11 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 		}
 		return mr
 	}
-	committed, err := r.commitIndex(ctx, message, nil)
-	if err == nil && !committed {
-		err = r.addsNothing(ctx, branch)
+	if err = r.commitIndex(ctx, message, nil); err != nil {
+		// Git fails over an empty commit too.
+		if clean, readErr := r.nothingStaged(ctx); readErr == nil && clean {
+			err = r.addsNothing(ctx, branch)
+		}
 	}
 	if err != nil {
 		// The squash applied cleanly, so this is not a conflict for anyone to
@@ -247,22 +259,19 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	return MergeResult{Merged: true}
 }
 
-// commitIndex commits what is staged, and reports false when nothing is. The
-// caller gives up a branch or a checkout once its work is committed, so the
-// index has to bear out what the exit status says.
-func (r *Repo) commitIndex(ctx context.Context, message string, env []string, config ...string) (bool, error) {
-	clean, err := r.nothingStaged(ctx)
-	if err != nil || clean {
-		return false, err
-	}
+// commitIndex commits what is staged. The caller gives up a branch or a checkout
+// once its work is committed, so the index has to bear out what the exit status
+// says.
+func (r *Repo) commitIndex(ctx context.Context, message string, env []string, config ...string) error {
 	args := append(config, "commit", "--no-verify", "--quiet", "-m", message)
 	if out, err := r.runEnv(ctx, nil, env, gitNormal, args...); err != nil {
-		return false, withDetail(fmt.Errorf("git commit: %w", err), out)
+		return withDetail(fmt.Errorf("git commit: %w", err), out)
 	}
-	if clean, err = r.nothingStaged(ctx); err == nil && !clean {
+	clean, err := r.nothingStaged(ctx)
+	if err == nil && !clean {
 		err = errors.New("git commit succeeded without a commit")
 	}
-	return err == nil, err
+	return err
 }
 
 // addsNothing fails unless a merge of branch into HEAD would change nothing,
@@ -293,9 +302,9 @@ func (r *Repo) headHolds(ctx context.Context, commit string) error {
 }
 
 // abortMerge takes back what a squash that conflicted or could not be committed
-// staged, so the next review does not inherit it. The user's own edits, which
-// are not staged, stay; a file that holds both fails the reset. `merge --abort`
-// runs the same one, but not after a squash.
+// staged, so the next review does not inherit it. It takes back everything
+// staged; edits that are not stay, and a file that holds both fails the reset.
+// `merge --abort` runs the same one, but not after a squash.
 func (r *Repo) abortMerge(ctx context.Context) error {
 	if out, err := r.run(context.WithoutCancel(ctx), gitNormal, "reset", "--merge", "HEAD", "--"); err != nil {
 		return withDetail(fmt.Errorf("cannot restore the tree after a failed merge: git reset --merge: %w", err), out)
