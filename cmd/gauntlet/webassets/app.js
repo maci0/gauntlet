@@ -2220,7 +2220,7 @@
     var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
     runBadgeEl.hidden = !live.running;
     // The tab says how the run is going while the reader is elsewhere.
-    var title = `${hasRun ? `${(live.running ? `(${progress}) ` : "") + state} — ` : ""}gauntlet`;
+    var title = `${hasRun ? `${(live.running ? `(${progress}) ` : "") + state} | ` : ""}gauntlet`;
     if (document.title !== title) {
       document.title = title;
     }
