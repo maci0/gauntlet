@@ -17,6 +17,7 @@ import (
 	"io"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,8 +150,17 @@ func (r *Reporter) timestamped(at time.Time, msg string) string {
 		}
 		at = now()
 	}
-	var clock [16]byte
-	return "[" + string(humanize.AppendClock(clock[:0], at)) + "] " + normalize.Sanitize(msg) + "\n"
+	clean := normalize.Sanitize(msg)
+	var buf [16]byte
+	clock := humanize.AppendClock(buf[:0], at)
+	var b strings.Builder
+	b.Grow(len("[] \n") + len(clock) + len(clean))
+	b.WriteByte('[')
+	b.Write(clock)
+	b.WriteString("] ")
+	b.WriteString(clean)
+	b.WriteByte('\n')
+	return b.String()
 }
 
 func (r *Reporter) write(s string) {
