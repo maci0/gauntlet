@@ -1053,6 +1053,8 @@ func TestOverlayRebuildsAfterGlobalConfigChanges(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("GIT_CONFIG_GLOBAL", "") // for its restore: git reads an empty name as set
+	os.Unsetenv("GIT_CONFIG_GLOBAL")
 	global := filepath.Join(home, ".gitconfig")
 	write := func(helper string) {
 		t.Helper()

@@ -171,7 +171,13 @@ func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream
 		}
 		return r.Push(ctx)
 	}
-	if _, err := r.StripAITrailers(ctx, ""); err != nil {
+	// The upstream's tip bounds the strip: a rebase that finds the commit there
+	// already leaves HEAD on it, and that one is published.
+	upstream, err := r.Tip(ctx, "@{upstream}")
+	if err != nil {
+		return err
+	}
+	if _, err := r.StripAITrailers(ctx, upstream); err != nil {
 		return err
 	}
 	return r.Push(ctx)
@@ -234,7 +240,8 @@ func unfinishedCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool)
 // when the launch left tracked changes. It runs however the launch ended, a
 // cancel included: a commit that landed first goes out with the next push.
 // before is HEAD at launch; without it the commit cannot be told from the
-// user's own, so nothing is stripped.
+// user's own, so nothing is stripped, and neither is the tip of a branch the
+// agent switched to.
 func settleCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool, before string) error {
 	ctx = context.WithoutCancel(ctx)
 	left := unfinishedCommit(ctx, repo, own)

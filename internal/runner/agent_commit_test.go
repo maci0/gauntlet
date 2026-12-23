@@ -234,6 +234,56 @@ func TestStackedPRsPublishEditsLeftOffTheLayerBranch(t *testing.T) {
 	}
 }
 
+// A run can die between a stacked agent's own commit and the check that keeps
+// it off the remote. The next run finds that layer, and possibly a branch the
+// agent cut under such a name, and must publish neither.
+func TestStackedPRsKeepCommitsOfAnAgentWhoseRunDied(t *testing.T) {
+	for name, commits := range map[string]int{"one commit": 1, "two commits": 2} {
+		t.Run(name, func(t *testing.T) {
+			repo, remote := stackRepo(t)
+			fakeGH(t)
+			base := gitOut(t, repo, "rev-parse", "main")
+			dead, err := gitx.Open(repo).AddStackWorktree(t.Context(),
+				gitx.StackLoopProvisionalBranch(base, 1, 0, "a-review"), "dead", base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			own := gitx.StackLoopFinalBranch(1, 0, "a-review", "fix: agent words")
+			for i := range commits {
+				gitOut(t, dead.Dir, "commit", "-q", "--allow-empty", "-m", "agent words")
+				if i == 0 {
+					gitOut(t, repo, "branch", own, dead.Branch)
+				}
+			}
+			tip := gitOut(t, dead.Dir, "rev-parse", "HEAD")
+
+			r, events := runRecorded(t, stackConfig(t, repo, []string{"a-review"}, `
+echo a > a.txt; echo b > b.txt
+echo 'RESULT: changed=2'`))
+
+			if c := r.Stats().Counts(); c.OK != 1 || c.Failures() != 0 {
+				t.Errorf("counts = %+v, want the review to run and pass", c)
+			}
+			layers := gitOut(t, remote, "for-each-ref", "--format=%(refname)", "refs/heads/"+gitx.StackBranchPrefix)
+			assertOneReviewCommit(t, remote, "main", layers)
+			kept := gitOut(t, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/gauntlet/")
+			if got := gitOut(t, repo, "rev-parse", kept); got != tip {
+				t.Errorf("kept branch %q is at %s, want the agent's %s", kept, got, tip)
+			}
+			gitOut(t, repo, "show-ref", "--verify", "refs/heads/"+own)
+			var logged strings.Builder
+			for _, ev := range events {
+				logged.WriteString(ev.Text + "\n")
+			}
+			for _, want := range []string{r.landingHint(kept, "agent words"), "Not publishing " + own} {
+				if !strings.Contains(logged.String(), want) {
+					t.Errorf("no log line says %q:\n%s", want, logged.String())
+				}
+			}
+		})
+	}
+}
+
 // A failed attempt that switched to a branch of the user's is undone without
 // moving that branch, and the retry starts where the failed one did.
 func TestRetryLeavesTheUsersBranchTheAttemptSwitchedTo(t *testing.T) {

@@ -193,6 +193,31 @@ touch "$GAUNTLET_TEST_STAGED"
 	}
 }
 
+// A branch the commit agent switched to holds its owner's commits, trailers
+// included, so the strip leaves its tip alone.
+func TestCommitStripLeavesTheTipOfABranchTheAgentSwitchedTo(t *testing.T) {
+	for name, launch := range commitLaunches {
+		t.Run(name, func(t *testing.T) {
+			repo := testRepo(t)
+			gitOut(t, repo, "switch", "-q", "-c", "theirs")
+			gitOut(t, repo, "commit", "-q", "--allow-empty", "-m", "feat: theirs", "-m", "Generated-by: Cursor")
+			theirs := gitOut(t, repo, "rev-parse", "HEAD")
+			gitOut(t, repo, "switch", "-q", "-")
+			if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package edited\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bin := fakeAgent(t, t.TempDir(), "claude", "git switch -q theirs")
+
+			if !launch(t.Context(), t, repo, bin, nil) {
+				t.Error("a step that committed nothing did not fail")
+			}
+			if got := gitOut(t, repo, "rev-parse", "theirs"); got != theirs {
+				t.Errorf("the branch moved from %s to %s", theirs, got)
+			}
+		})
+	}
+}
+
 // cancelOnFile cancels once path exists, and gives up when ctx ends first.
 func cancelOnFile(ctx context.Context, cancel context.CancelFunc, path string) {
 	tick := time.NewTicker(5 * time.Millisecond)
