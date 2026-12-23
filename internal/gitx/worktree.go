@@ -846,7 +846,6 @@ func (r *Repo) stageAll(ctx context.Context, extra ...string) error {
 	return nil
 }
 
-<<<<<<< HEAD
 // SetAside moves the files of a checkout that could not be committed to a
 // directory named name beside it, and returns that. w checks out anew at its
 // next Advance, and the next run's SweepWorktreeRoot removes the directory.
@@ -858,7 +857,8 @@ func (w *Worktree) SetAside(name string) (string, error) {
 	_ = os.Remove(filepath.Join(w.Dir, ".git"))
 	kept := w.repo.worktreeDir(name)
 	return kept, os.Rename(w.Dir, kept)
-=======
+}
+
 // unstageRepositories takes the repositories inside the checkout off the index
 // and staged, and names them in an error. Git stages the commit of one and none
 // of its files, which are gone with the checkout. One that .gitmodules names is
@@ -893,7 +893,6 @@ func (r *Repo) unstageRepositories(ctx context.Context, staged map[string]string
 		quoted[i] = strconv.Quote(path)
 	}
 	return fmt.Errorf("a commit cannot hold the files of a repository inside the checkout: %s", nameList(quoted))
->>>>>>> 9b1880564fbbb217f81a64f1afb5b5cc69d30835
 }
 
 // commitAllReason is the reflog reason of a CommitAll commit, where git itself
