@@ -24,7 +24,7 @@ import (
 func TestReporterMemoSurvivesLaneInterleave(t *testing.T) {
 	render := func(alternate bool) (string, *Reporter) {
 		var out bytes.Buffer
-		r := &Reporter{Out: &out, MultiDir: true}
+		r := &Reporter{Out: &out, Dirs: []string{"/repo/a", "/repo/b"}}
 		evs := []runner.Event{
 			{Kind: runner.EvOutput, Dir: "/repo/a", Review: "rev-a", Text: "x"},
 			{Kind: runner.EvOutput, Dir: "/repo/b", Review: "rev-b", Text: "y"},
@@ -74,7 +74,7 @@ func TestReporterMemoSurvivesLaneInterleave(t *testing.T) {
 
 func TestReporterConcurrentConsumeAndLogf(t *testing.T) {
 	var out bytes.Buffer
-	r := &Reporter{Out: &out, MultiDir: true}
+	r := &Reporter{Out: &out, Dirs: []string{"/repo/a", "/repo/b"}}
 	ch1 := make(chan runner.Event, 1000)
 	ch2 := make(chan runner.Event, 1000)
 	var wg sync.WaitGroup
@@ -133,7 +133,7 @@ func TestReporterConcurrentConsumeAndLogf(t *testing.T) {
 // renew the entry, so eviction follows least recent use, not insertion.
 func TestReporterMemoEvictionRecomputesByteExact(t *testing.T) {
 	var out bytes.Buffer
-	r := &Reporter{Out: &out, MultiDir: true}
+	r := &Reporter{Out: &out, Dirs: []string{"/repo/a", "/repo/b"}}
 	send := func(i int) {
 		letter := string(rune('a' + i))
 		r.handle(runner.Event{Kind: runner.EvOutput, Dir: "/repo/d" + letter, Review: "rev-" + letter, Text: "x"})

@@ -5,7 +5,6 @@ package ui
 
 import (
 	"math"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
+	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
@@ -91,28 +91,12 @@ func (m *model) initControlDirs() {
 	m.dirTags = make(map[string]string, len(m.cfg.Dirs))
 	for _, dir := range m.cfg.Dirs {
 		m.controlDirs[dir] = &controlPanel{}
-		m.dirTags[dir] = shortestTail(dir, m.cfg.Dirs)
+		m.dirTags[dir] = humanize.ShortestTail(dir, m.cfg.Dirs)
 	}
 	if len(m.cfg.Dirs) == 0 {
 		m.controlDirs[""] = &controlPanel{}
 	}
 	m.controls = m.controlDirs[m.controlDir()]
-}
-
-// shortestTail is the fewest last elements of dir that no other of dirs ends in,
-// so two checkouts of one name read as "left/api" and "right/api".
-func shortestTail(dir string, dirs []string) string {
-	for i := len(dir) - 1; i > 0; i-- {
-		if dir[i-1] != filepath.Separator {
-			continue
-		}
-		if tail := dir[i-1:]; !slices.ContainsFunc(dirs, func(other string) bool {
-			return other != dir && strings.HasSuffix(other, tail)
-		}) {
-			return dir[i:]
-		}
-	}
-	return dir
 }
 
 func (m *model) controlDir() string {

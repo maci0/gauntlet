@@ -127,7 +127,7 @@ func TestReporterRendersEveryEventKind(t *testing.T) {
 		{Kind: runner.EvLoopEnd, Loop: 1, Elapsed: 92, Ins: &ins, Del: &del},
 	}
 	var out bytes.Buffer
-	r := &Reporter{Out: &out, MultiDir: true}
+	r := &Reporter{Out: &out, Dirs: []string{"/repo/a", "/repo/b"}}
 	for _, ev := range events {
 		r.handle(ev)
 	}
@@ -281,7 +281,7 @@ func TestReporterLogsTheEventTime(t *testing.T) {
 // where the line is built.
 func TestReporterSanitizesTheOutputPrefix(t *testing.T) {
 	var out bytes.Buffer
-	r := &Reporter{Out: &out, MultiDir: true}
+	r := &Reporter{Out: &out, Dirs: []string{"/repo/a", "/repo/b"}}
 	r.handle(runner.Event{
 		Kind:   runner.EvOutput,
 		Dir:    "/repo/evil\x1b[31mred\x07",
@@ -821,5 +821,18 @@ func TestReviewNameColumnCountsCells(t *testing.T) {
 	// tell a Cells implementation from a len([]rune) one.
 	if got, runes := ReviewNameColumn([]string{"日本語-review"}), len([]rune("日本語-review"))+1; got <= runes {
 		t.Fatalf("ReviewNameColumn wide = %d, rune count+1 = %d; premise broken", got, runes)
+	}
+}
+
+func TestReporterTellsDirectoriesOfOneNameApart(t *testing.T) {
+	var out bytes.Buffer
+	r := &Reporter{Out: &out, Dirs: []string{"/left/api", "/right/api"}}
+	r.handle(runner.Event{Kind: runner.EvLog, Dir: "/left/api", Text: "starting"})
+	r.handle(runner.Event{Kind: runner.EvOutput, Dir: "/right/api", Review: "sec-review", Text: "reading"})
+	r.handle(runner.Event{Kind: runner.EvReload, Text: "new binary detected"})
+	for _, want := range []string{"[left/api] starting", "[right/api] sec-review", "] new binary detected"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("report is missing %q:\n%s", want, out.String())
+		}
 	}
 }

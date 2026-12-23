@@ -352,3 +352,14 @@ func TestShellWord(t *testing.T) {
 		}
 	}
 }
+
+func TestShortestTail(t *testing.T) {
+	dirs := []string{"/work/left/api", "/work/right/api", "/work/web", "/api"}
+	for dir, want := range map[string]string{
+		"/work/left/api": "left/api", "/work/right/api": "right/api", "/work/web": "web", "/api": "/api",
+	} {
+		if got := ShortestTail(dir, dirs); got != want {
+			t.Errorf("ShortestTail(%q) = %q, want %q", dir, got, want)
+		}
+	}
+}

@@ -827,7 +827,7 @@ func runArgs(argv []string) (code int) {
 		// With --log it still has somewhere to write: the file. Without one,
 		// its subscription is drained, or the bus blocks when its buffer fills.
 		if logWriter != nil {
-			fileRep := &report.Reporter{Out: logWriter, Pal: report.Palette{}, MultiDir: len(runs) > 1, Quiet: opts.quiet, Now: bus.Clock()}
+			fileRep := &report.Reporter{Out: logWriter, Pal: report.Palette{}, Dirs: opts.resolvedDirs, Quiet: opts.quiet, Now: bus.Clock()}
 			consumers.Go(func() { fileRep.Consume(reportEvents) })
 		} else {
 			consumers.Go(func() {
@@ -836,7 +836,7 @@ func runArgs(argv []string) (code int) {
 			})
 		}
 	} else {
-		rep := &report.Reporter{Out: stdout, Pal: pal, MultiDir: len(runs) > 1, Quiet: opts.quiet, Now: bus.Clock()}
+		rep := &report.Reporter{Out: stdout, Pal: pal, Dirs: opts.resolvedDirs, Quiet: opts.quiet, Now: bus.Clock()}
 		consumers.Go(func() { rep.Consume(reportEvents) })
 		// No explicit stamp: `now` was read before planReviews, which can
 		// wait on an agent for all of --suggest-timeout, and would date

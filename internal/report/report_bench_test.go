@@ -45,7 +45,7 @@ func (w *countingWriter) WriteString(s string) (int, error) {
 
 func benchHandle(b *testing.B, alternate bool) {
 	var out strings.Builder
-	r := &Reporter{Out: &out, MultiDir: true}
+	r := &Reporter{Out: &out, Dirs: []string{"/repo/a", "/repo/b"}}
 	evA := runner.Event{Kind: runner.EvOutput, Dir: "/repo/a", Review: "sec-review", Text: "an ordinary agent output line", LineKind: normalize.Plain}
 	evB := runner.Event{Kind: runner.EvOutput, Dir: "/repo/b", Review: "doc-review", Text: "another ordinary agent output line", LineKind: normalize.Plain}
 	wantA := "[a] sec-review │ an ordinary agent output line\n"
@@ -96,7 +96,7 @@ func BenchmarkHandleOutputCold(b *testing.B) {
 		return runner.Event{Kind: runner.EvOutput, Dir: dir, Review: review, Text: coldText, LineKind: normalize.Plain}, want
 	}
 	var out strings.Builder
-	r := &Reporter{Out: &out, MultiDir: true}
+	r := &Reporter{Out: &out, Dirs: []string{"/repo/a", "/repo/b"}}
 	probeEv, probeWant := coldLine(0)
 	r.handle(probeEv)
 	if got := out.String(); got != probeWant {

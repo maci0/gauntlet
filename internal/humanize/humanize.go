@@ -10,6 +10,7 @@ import (
 	"errors"
 	"math"
 	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -246,4 +247,20 @@ func ShellWord(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ShortestTail is the fewest last elements of dir that no other of dirs ends in,
+// so two checkouts of one name read as "left/api" and "right/api".
+func ShortestTail(dir string, dirs []string) string {
+	for i := len(dir) - 1; i > 0; i-- {
+		if dir[i-1] != '/' {
+			continue
+		}
+		if tail := dir[i-1:]; !slices.ContainsFunc(dirs, func(other string) bool {
+			return other != dir && strings.HasSuffix(other, tail)
+		}) {
+			return dir[i:]
+		}
+	}
+	return dir
 }

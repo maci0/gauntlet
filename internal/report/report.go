@@ -15,7 +15,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,7 +116,7 @@ type Reporter struct {
 	prefixes []linePrefix // most recently used first, at most prefixMemoMax
 	Out      io.Writer
 	Pal      Palette
-	MultiDir bool
+	Dirs     []string // the run's directories: a line names its own when there are several
 	Quiet    bool
 	// Now stamps a line whose event carried no timestamp of its own. Nil
 	// means time.Now; the run's own clock is passed in so a line written
@@ -203,7 +202,7 @@ func (r *Reporter) handle(ev runner.Event) {
 		// from the clock, so this is the only place a headless run states
 		// the seed that replays it.
 		r.Logf(ev.Time, "%sseed %d, rerun with --seed %d", r.dirTag(ev), ev.Seed, ev.Seed)
-	case runner.EvLog:
+	case runner.EvLog, runner.EvReload:
 		r.Logf(ev.Time, "%s%s", r.dirTag(ev), ev.Text)
 	case runner.EvOutput:
 		if r.Quiet {
@@ -251,10 +250,10 @@ func (r *Reporter) handle(ev runner.Event) {
 // reviewed repository chose that name, so it is sanitized here: an output line
 // does not go through Logf.
 func (r *Reporter) dirTag(ev runner.Event) string {
-	if !r.MultiDir || ev.Dir == "" {
+	if len(r.Dirs) < 2 || ev.Dir == "" {
 		return ""
 	}
-	return "[" + normalize.Sanitize(filepath.Base(ev.Dir)) + "] "
+	return "[" + normalize.Sanitize(humanize.ShortestTail(ev.Dir, r.Dirs)) + "] "
 }
 
 // writePainted appends one agent output line to outBuf, colored by what it is.

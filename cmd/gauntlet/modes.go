@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -278,7 +277,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 	tags := make([]string, len(runs))
 	for i, d := range runs {
 		if len(runs) > 1 {
-			tags[i] = normalize.Sanitize(filepath.Base(d.dir))
+			tags[i] = normalize.Sanitize(humanize.ShortestTail(d.dir, opts.resolvedDirs))
 		}
 	}
 	var logMu sync.Mutex
