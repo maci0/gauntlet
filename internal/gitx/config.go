@@ -101,6 +101,8 @@ var landingValues = map[string]string{
 	"branch.mergeoptions": "",
 	// What git takes out of a message; strip takes the lines that start with "#".
 	"commit.cleanup": "whitespace",
+	// Marks the files of a checkout as unchanged, for git add as well.
+	"core.ignorestat": "false",
 	// The merge strategies, among them ours.
 	"pull.twohead": "recursive",
 }

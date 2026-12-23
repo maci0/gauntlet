@@ -200,3 +200,22 @@ func TestMessagesKeepLinesWithAHash(t *testing.T) {
 		t.Errorf("Merge and StripAITrailers wrote %q", got)
 	}
 }
+
+// core.ignoreStat has git take the files it checks out for unchanged, so an
+// edit to one was left out of the commit without a word.
+func TestCommitAllSeesAnEditUnderIgnoreStat(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "core.ignoreStat", "true")
+	wt, err := r.AddWorktree(ctx, "a", "run-l1", gitOut(t, r.Dir, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "package edited\n", wt.Dir, "main.go")
+	if changed, err := wt.CommitAll(ctx, "test: edit"); err != nil || !changed {
+		t.Fatalf("CommitAll = %v, %v", changed, err)
+	}
+	if got := gitOut(t, r.Dir, "show", wt.Branch+":main.go"); got != "package edited" {
+		t.Errorf("the commit holds %q", got)
+	}
+}
