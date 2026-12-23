@@ -160,42 +160,22 @@ func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
 // distance to full is as important as the current level, so the empty track is
 // always drawn.
 func meter(frac float64, w int, on lipgloss.TerminalColor) string {
-	if w < 3 {
-		w = 3
-	}
-	frac = clamp01(frac)
-	filled := int(frac*float64(w) + 0.5)
-	filled = max(0, min(filled, w))
-	// The runs are pre-rendered per width below: a lane draws this ten times
-	// a second and the filled count changes only as the fraction crosses a
-	// cell, so the repeat-and-render per frame was rebuilding two strings
-	// whose bytes are fixed once the color is known.
-	if filled == 0 {
-		return renderPalette(paletteTrack, meterTrackRun(w))
-	}
-	if filled == w {
-		return styled(on, meterFillRun(w))
-	}
-	return styled(on, meterFillRun(filled)) + renderPalette(paletteTrack, meterTrackRun(w-filled))
+	pal := paletteTableFor(currentProfileKey())
+	e := styledEntryFor(on)
+	var b strings.Builder
+	writeMeterEntry(&b, &pal, frac, w, &e)
+	return b.String()
 }
 
 func writeMeterEntry(b *strings.Builder, pal *[paletteStyleCount]plainFormat, frac float64, w int, on *styledEntry) {
-	if w < 3 {
-		w = 3
+	w = max(w, 3)
+	filled := int(clamp01(frac)*float64(w) + 0.5)
+	if filled > 0 {
+		writeStyledEntryPlain(b, on, meterFillRun(filled))
 	}
-	frac = clamp01(frac)
-	filled := int(frac*float64(w) + 0.5)
-	filled = max(0, min(filled, w))
-	if filled == 0 {
-		writePalettePlain(b, pal, paletteTrack, meterTrackRun(w))
-		return
+	if filled < w {
+		writePalettePlain(b, pal, paletteTrack, meterTrackRun(w-filled))
 	}
-	if filled == w {
-		writeStyledEntryPlain(b, on, meterFillRun(w))
-		return
-	}
-	writeStyledEntryPlain(b, on, meterFillRun(filled))
-	writePalettePlain(b, pal, paletteTrack, meterTrackRun(w-filled))
 }
 
 // meterFillRun and meterTrackRun are the two segment runs a meter draws,

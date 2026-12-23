@@ -661,11 +661,15 @@ func writeStyledEntryPadded(b *strings.Builder, e *styledEntry, s string, padN i
 	b.WriteString(e.st.Render(s + spaces(padN)))
 }
 
-func styled(c lipgloss.TerminalColor, s string) string {
-	e := styledStyles.get(styledKey{c: c, key: currentProfileKey()}, func() styledEntry {
+func styledEntryFor(c lipgloss.TerminalColor) styledEntry {
+	return styledStyles.get(styledKey{c: c, key: currentProfileKey()}, func() styledEntry {
 		st := lipgloss.NewStyle().Foreground(c)
 		return styledEntry{st: st, format: plainOf(st)}
 	})
+}
+
+func styled(c lipgloss.TerminalColor, s string) string {
+	e := styledEntryFor(c)
 	if e.format.ok && !hasTabOrNewline(s) {
 		return e.format.open + s + e.format.reset
 	}
