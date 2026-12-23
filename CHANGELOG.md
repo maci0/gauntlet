@@ -135,6 +135,7 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The web live controls show the server's answer instead of staying on
   "Applying".
 - A dry run in the web launcher no longer blocks the live controls.
+- Closing a web dialog with Escape returns the focus to a run control.
 - Two web servers on one host no longer sign each other out.
 - Ctrl-C no longer waits for open web pages.
 - Flags for a custom agent go before the option that takes the prompt, so a
