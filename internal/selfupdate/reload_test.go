@@ -79,6 +79,20 @@ func TestSaveAndLoadStateRoundTrip(t *testing.T) {
 	}
 }
 
+// Two dots inside a name lead nowhere, and refusing them ended the run in the
+// successor.
+func TestLoadStateTakesADirectoryWithTwoDotsInItsName(t *testing.T) {
+	path, err := SaveState(filepath.Join(t.TempDir(), "a..b"), "run-1", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(stateEnv, path)
+	var v int
+	if ok, err := LoadState(&v); !ok || err != nil || v != 7 {
+		t.Fatalf("LoadState = %v, %v with %d, want the saved 7", ok, err, v)
+	}
+}
+
 // A predecessor from before the state root moved writes its handoff under
 // $HOME/.gauntlet and names that path. The successor moves the tree before it
 // reads the handoff, and must still find it: failing here ends the run.

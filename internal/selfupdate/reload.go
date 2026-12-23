@@ -192,7 +192,7 @@ func LoadState(v any) (ok bool, err error) {
 	if !filepath.IsAbs(path) {
 		return false, fmt.Errorf("reload handoff %s: path must be absolute", path)
 	}
-	if path != filepath.Clean(path) || strings.Contains(path, "..") {
+	if path != filepath.Clean(path) {
 		return false, fmt.Errorf("reload handoff %s: path is not clean", path)
 	}
 	// safefile.OpenRead, not os.Lstat followed by os.Open: an Lstat says the
