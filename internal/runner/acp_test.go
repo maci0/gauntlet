@@ -978,6 +978,34 @@ func TestACPGrokRejectsUnknownModelBeforePrompt(t *testing.T) {
 	}
 }
 
+func TestACPGrokAutoSelectsDefault(t *testing.T) {
+	bin := fakeAgent(t, t.TempDir(), "grok", `
+if [ "$2" = --help ]; then echo 'stdio --no-leader --always-approve'; exit 0; fi
+[ "$*" = 'agent --no-leader --always-approve --model auto stdio' ] || exit 1
+read -r line
+echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r line
+echo '{"id":2,"result":{"sessionId":"s","configOptions":[{"id":"model","currentValue":"default"}]}}'
+read -r line
+case "$line" in *'"method":"session/set_config_option"'*'"value":"default"'*) ;; *) exit 1 ;; esac
+echo '{"id":3,"result":{"configOptions":[{"id":"model","currentValue":"default"}]}}'
+read -r line
+case "$line" in *'"method":"session/prompt"'*) ;; *) exit 1 ;; esac
+echo '{"id":5,"result":{"stopReason":"end_turn"}}'
+`)
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx := context.Background()
+	base := procOpts{Argv: []string{"grok", "-m", "auto", "-p", "review"}, Dir: t.TempDir(), NoSandbox: true, Timeout: 5 * time.Second}
+	o := withACP(ctx, base, agent.Spec{Tool: "grok", Model: "auto"}, "review", false, "")
+	if o.ACPPrompt == nil {
+		t.Fatal("Grok did not select ACP")
+	}
+	_, result := captureProc(ctx, o)
+	if result.Err != nil || result.StreamErr != nil || result.ExitCode != 0 {
+		t.Fatalf("automatic model session failed: %+v", result)
+	}
+}
+
 func TestACPAuthenticationRejectionIsTerminal(t *testing.T) {
 	input := `{"id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"xai.api_key"}],"_meta":{"defaultAuthMethodId":"xai.api_key"}}}` + "\n" +
 		`{"id":2,"error":{"code":-32000,"message":"Authentication required"}}` + "\n" +

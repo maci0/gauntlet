@@ -42,6 +42,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 - The scripts job and `make check-scripts` pin uv 0.13.15, ruff 0.17.7 and ty 1.4.0.
 
+### Fixed
+
+- `grok:auto` now selects the automatic model in ACP sessions instead of failing before the review starts.
+
 ## 1.67.0
 
 ### Added

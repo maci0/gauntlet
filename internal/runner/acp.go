@@ -123,7 +123,12 @@ func withACP(ctx context.Context, o procOpts, spec agent.Spec, prompt string, co
 		if spec.Model != "" {
 			argv = append(argv, "--model", spec.Model)
 		}
-		return useACP(append(argv, "stdio"), spec.Model, "")
+		model := spec.Model
+		if model == "auto" {
+			// Grok's CLI alias is "auto". ACP advertises that choice as "default".
+			model = "default"
+		}
+		return useACP(append(argv, "stdio"), model, "")
 	}
 	if spec.Tool == "dsh" && spec.Effort == "" {
 		provider, model, explicit := strings.Cut(spec.Model, "/")

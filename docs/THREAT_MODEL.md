@@ -17,7 +17,7 @@ Last reviewed: 2026-12-13 against commit 414a7bb1
 | R2 | Update and rollback install bytes the publisher, or a writer of the install directory, supplied. `checksums.txt` does not authenticate the automatic path; `sbom.json` is bound by its hash line in `checksums.txt` and the provenance attestation, and `update` verifies neither | B4 | Open. See B4 and gap 1 |
 | R3 | That agent can read every secret its user can | B2/B5 | Open. Write confinement does not restrict reads. See gap 5 |
 | R4 | Reviewed source leaves the machine through each agent's model API | B2 | Accepted. Inherent to the tool |
-| R5 | Naming `dsh` with no launcher fetches and runs one pinned npm package, and a `dsh:<model>` pin probes it with `--dump-config` | B4 | Open for the publisher. The version is pinned (`DshNpmPackage`, `internal/agent/dsh.go:23-83`), fetched with `--ignore-scripts`, a one-day minimum release age, and the registry pinned to `https://registry.npmjs.org/` (`DshNpmRegistry`, `DshFetchEnv`, applied only to the fallback fetch at `runProcOnce`, the `--dump-config` probe, and the ACP `--help` probe (`probeHelp`, `internal/runner/acp.go:331-350`)). See gap 2 |
+| R5 | Naming `dsh` with no launcher fetches and runs one pinned npm package, and a `dsh:<model>` pin probes it with `--dump-config` | B4 | Open for the publisher. The version is pinned (`DshNpmPackage`, `internal/agent/dsh.go:23-83`), fetched with `--ignore-scripts`, a one-day minimum release age, and the registry pinned to `https://registry.npmjs.org/` (`DshNpmRegistry`, `DshFetchEnv`, applied only to the fallback fetch at `runProcOnce`, the `--dump-config` probe, and the ACP `--help` probe (`probeHelp`, `internal/runner/acp.go:336-350`)). See gap 2 |
 | R6 | A hostile review, or a usage probe that fails open, spends host capacity or provider budget | B2 | Open. Scheduling limits depend on reported usage and do not reserve spend across workers. See B2 and gap 4 |
 | R7 | `--log` keeps source and any secret the redactor does not recognize, at an operator-chosen path | B3/B6 | Open when logging is on. The destination refuses a symlink, and known secret shapes are rewritten. See B5 and B6 |
 | R8 | `--semcode` output from a hostile tree reaches the terminal | B1 -> B3 | Closed. Both indexer streams pass through `normalize.DisplayWriter` (`cmd/gauntlet/semcode.go:98-163`) |
@@ -869,7 +869,7 @@ registry rather than GitHub releases, with no checksum (`internal/agent/agent.go
 (`internal/agent/dsh.go:129-175`). It fetches one pinned version with
 `--ignore-scripts`, `--minimum-release-age=86400`, and the registry pinned to
 `https://registry.npmjs.org/` in both the Bun and npm spellings (`DshFetchEnv`,
-`internal/agent/dsh.go:46-70`, applied only to the fallback fetch, the `--dump-config` probe, and the ACP `--help` probe (`probeHelp`, `internal/runner/acp.go:331-350`); `probeHelp` is bounded to 64 KiB via `runx.Bound` (`acp.go:357`)), so no
+`internal/agent/dsh.go:46-70`, applied only to the fallback fetch, the `--dump-config` probe, and the ACP `--help` probe (`probeHelp`, `internal/runner/acp.go:336-350`); `probeHelp` is bounded to 64 KiB via `runx.Bound` (`acp.go:344`)), so no
 install-time lifecycle script runs at fetch time and no version younger than
 a day executes; the bytes a
 run executes are the ones this tree names rather than the registry's current
