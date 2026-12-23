@@ -29,7 +29,7 @@ var ReviewsWithoutTools = []string{
 	"agentrules-review", "cache-review", "ddd-review", "design-review", "dr-review",
 	"dst-review", "dx-review", "functionality-review",
 	"numerics-review", "perfectionism-review", "prompt-review",
-	"skills-review", "specs-review", "tdd-review", "threat-review", "uislop-review",
+	"specs-review", "tdd-review", "threat-review", "uislop-review",
 }
 
 // AllReviews lists every bundled review doctor tables: the ones with tools
@@ -82,7 +82,7 @@ var ReviewTools = map[string][]string{
 	"fuzz-review":        {"cargo-fuzz", "afl-fuzz", "honggfuzz"},
 	"gitops-review":      {"kustomize", "helm", "kubeconform", "kube-linter", "yq"},
 	"helm-review":        {"helm", "kubeconform", "kube-score", "pluto", "yamllint"},
-	"i18n-review":        {"xgettext", "msgfmt", "i18next-parser"},
+	"i18n-review":        {"xgettext", "msgfmt", "i18next-cli"},
 	"idempotency-review": {"semgrep"},
 	"infra-review": {"hadolint", "shellcheck", "actionlint", "tflint", "checkov",
 		"conftest", "ansible-lint", "kubeconform"},
@@ -91,19 +91,20 @@ var ReviewTools = map[string][]string{
 	"llm-review": {"promptfoo", "garak"},
 	"minimalism-review": {"vulture", "knip", "ts-prune", "cargo-udeps", "deadcode",
 		"include-what-you-use", "tokei", "cloc"},
-	"o11y-review":    {"promtool", "otel-cli"},
-	"perf-review":    {"hyperfine", "perf", "heaptrack", "valgrind", "flamegraph", "bpftrace"},
+	"o11y-review":    {"promtool"},
+	"perf-review":    {"hyperfine", "perf", "heaptrack", "valgrind", "flamegraph", "bpftrace", "bloaty"},
 	"power-review":   {"powertop", "turbostat", "perf", "bpftrace", "strace", "powermetrics", "trace_processor_shell"},
 	"memory-review":  {"heaptrack", "valgrind", "perf"},
 	"webperf-review": {"lighthouse"},
 	"pkg-review": {"lintian", "rpmlint", "namcap", "hadolint", "dive", "shellcheck",
-		"desktop-file-validate", "appstream-util", "check-wheel-contents", "npm"},
+		"desktop-file-validate", "appstreamcli", "check-wheel-contents", "npm"},
 	"release-review":  {"cargo-semver-checks", "api-extractor", "oasdiff", "git-cliff"},
-	"resource-review": {"valgrind", "heaptrack", "bloaty"},
+	"resource-review": {"valgrind", "heaptrack"},
 	"sdk-review":      {"api-extractor", "cargo-public-api", "stubtest"},
 	"sec-review": {"semgrep", "gitleaks", "trufflehog", "bandit", "gosec", "shellcheck",
 		"scan-build", "clang-tidy", "codeql"},
-	"slop-review": {"jscpd"},
+	"skills-review": {"skills-ref"},
+	"slop-review":   {"jscpd"},
 	"test-review": {"coverage", "cargo-llvm-cov", "cargo-tarpaulin", "c8", "nyc",
 		"mutmut", "cargo-mutants", "stryker"},
 	"time-review":      {"zdump"},
@@ -134,7 +135,7 @@ var ReviewTools = map[string][]string{
 // ToolsFor lists the helper binaries one review can use: the core search
 // tools every review is pointed at, then that review's own. The order is the
 // catalog's, so the prompt names them the way doctor does. Git is left out: it
-// is the runner's own tool, and a review is not allowed to run it.
+// is the runner's own tool, and a review may run only its read-only commands.
 //
 // No entry is repeated within a list and none of the core names appears in
 // ReviewTools, so the result is the concatenation rather than a merge of two

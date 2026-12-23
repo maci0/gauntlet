@@ -102,7 +102,7 @@ Review the following:
 - Go: missing go-fuzz or native fuzzing (go test -fuzz) targets for exported functions
 - Rust: missing cargo-fuzz or libFuzzer targets for public API
 - Python: missing Atheris or Hypothesis property-based tests on API handlers
-- JavaScript/TypeScript: missing fast-check or jsfuzz targets for parsers
+- JavaScript/TypeScript: missing fast-check or Jazzer.js targets for parsers
 - Java/Kotlin: missing Jazzer targets for service entry points
 - C/C++: missing libFuzzer or AFL harnesses for parsing code
 - Missing sanitizer builds (ASan, MSan, UBSan, TSan) in fuzz CI
