@@ -473,10 +473,16 @@ func TestPushBranchCanPushBranchAndFetchBranch(t *testing.T) {
 		t.Fatal("CanPushBranch with invalid remote should return error")
 	}
 
-	// Create and push branch
+	// Create and push branch, and nothing beside it: a tag not published yet
+	// is the user's to publish.
 	gitIn(t, cloneDir, "branch", "review/01-sec", baseTip)
+	gitIn(t, cloneDir, "tag", "-a", "-m", "next", "v2.0.0")
+	gitIn(t, cloneDir, "config", "push.followTags", "true")
 	if err := r.PushBranch(ctx, "origin", "review/01-sec"); err != nil {
 		t.Fatalf("PushBranch failed: %v", err)
+	}
+	if tags := gitOut(t, origin.Dir, "tag"); tags != "" {
+		t.Errorf("PushBranch published the tags %q", tags)
 	}
 
 	// Verify remote has the branch

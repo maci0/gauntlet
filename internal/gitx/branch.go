@@ -568,7 +568,7 @@ func (r *Repo) pushChecked(ctx context.Context, remote, refspec string, validate
 func (r *Repo) PushBranch(ctx context.Context, remote, branch string) error {
 	return r.pushChecked(ctx, remote, "refs/heads/"+branch+":refs/heads/"+branch, func() error {
 		return r.ValidateBranchName(ctx, branch)
-	}, "--set-upstream")
+	}, "--set-upstream", "--no-follow-tags")
 }
 
 // pushRefspecSideUsable reports whether ref may occupy one side of a push
