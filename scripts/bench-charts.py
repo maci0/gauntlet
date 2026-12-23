@@ -9,13 +9,15 @@
 
     uv run --isolated scripts/bench-charts.py DIR --out DIR/index.html
 
-Reads every *.base.txt in DIR and its *.cand.txt. A sweep lists all twelve
+Reads every *.base.txt in DIR and its *.cand.txt, and draws *.base.folded and
+its *.cand.folded as flame graphs. A sweep lists all twelve
 sizes from 10^0 to 10^11: M was measured; P is a straight line fitted to the
 measured sizes, shown only when a fit without the largest one predicts it
 within FIT_ERROR; N/A says why there is neither. Projections are never compared.
 """
 
 import argparse
+import dataclasses
 import html
 import math
 import pathlib
@@ -35,6 +37,13 @@ RAISED = str.maketrans(
 FIT_ERROR = 0.25
 FIT_SIZES = 4
 SPREAD_SAMPLES = 3
+FLAME_WIDTH = 1040
+# Frames narrower than this many units are left out.
+FLAME_LEAST = 2.0
+# The change, as a share of the run, that is drawn in full color, and the share
+# of that below which a frame counts as unchanged.
+FLAME_FULL = 0.1
+FLAME_SAME = 0.05
 # Where a size stops being possible, whatever the time it would take.
 CEILINGS = {
     "agent-output": (1800e9, 1e99, "past the default 30 minute review timeout"),
@@ -45,9 +54,9 @@ CEILINGS = {
 }
 STYLE = """
 :root{color-scheme:light;--surface:#fff;--ink:#191919;--dim:#666;--grid:#e6e6e6;
---before:#257de0;--after:#f47230}
+--before:#257de0;--after:#f47230;--worse:#d63a3a}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--surface:#191919;--ink:#efefef;
---dim:#9c9c9c;--grid:#333;--before:#338ced;--after:#e76624}}
+--dim:#9c9c9c;--grid:#333;--before:#338ced;--after:#e76624;--worse:#e05252}}
 body{background:var(--surface);color:var(--ink);font:15px/1.5 system-ui,sans-serif;
 max-width:1080px;margin:2rem auto;padding:0 1rem}
 h2{margin-top:3rem}h3{margin:2rem 0 .3rem}p,figcaption,.dim{color:var(--dim)}
@@ -60,7 +69,11 @@ svg{width:100%;height:auto;overflow:visible}svg text{fill:var(--dim);font-size:1
 vertical-align:-1px}table{border-collapse:collapse;font-variant-numeric:tabular-nums;
 font-size:13px;margin:.6rem 0}td,th{padding:.2rem .7rem;text-align:right;
 border-bottom:1px solid var(--grid)}td:first-child,th:first-child{text-align:left}
-.wide{overflow-x:auto}
+.wide{overflow-x:auto}.flame text{fill:var(--ink);font:10px ui-monospace,monospace}
+.flame rect{stroke:var(--surface);stroke-width:1}
+.t-before{fill:color-mix(in srgb,var(--before) 40%,var(--surface))}
+.t-after{fill:color-mix(in srgb,var(--after) 40%,var(--surface))}
+.less{fill:var(--before)}.more{fill:var(--worse)}.same{fill:var(--grid)}
 """
 
 
@@ -388,6 +401,117 @@ def compared(data: dict[str, Samples], pick: str, units: list[str]) -> str:
     return table(head, rows) if rows else ""
 
 
+@dataclasses.dataclass
+class Frame:
+    """One function in one place of a call tree, with the milliseconds under it."""
+
+    cost: float = 0
+    calls: dict[str, "Frame"] = dataclasses.field(default_factory=dict)
+
+
+def call_trees(path: pathlib.Path) -> dict[str, Frame]:
+    """Read folded stacks.
+
+    Returns:
+        Each case's tree.
+
+    """
+    cases: dict[str, Frame] = defaultdict(Frame)
+    for text in path.read_text(encoding="utf-8").splitlines():
+        stack, cost = text.rsplit(" ", 1)
+        case, *names = stack.split(";")
+        frame = cases[case]
+        frame.cost += float(cost)
+        for name in names:
+            frame = frame.calls.setdefault(name, Frame())
+            frame.cost += float(cost)
+    return cases
+
+
+def flame(title: str, root: Frame, scale: float, kind: str, old: Frame | None = None) -> str:
+    """Draw a call tree, callers above callees.
+
+    With old, every frame is colored by how its cost differs from the same
+    place there.
+
+    Returns:
+        The figure.
+
+    """
+    out: list[str] = []
+    depth = 0
+
+    def draw(name: str, frame: Frame, was: Frame | None, x: float, row: int) -> None:
+        nonlocal depth
+        width = frame.cost / scale * FLAME_WIDTH
+        if width < FLAME_LEAST:
+            return
+        depth = max(depth, row)
+        style, tip = f"t-{kind}", f"{name}: {frame.cost:.4g} ms"
+        opacity = ""
+        if old is not None:
+            before = was.cost if was else 0.0
+            delta = frame.cost - before
+            tip += f", {delta:+.4g} ms"
+            share = min(1.0, abs(delta) / scale / FLAME_FULL)
+            style = "same" if share < FLAME_SAME else "less" if delta < 0 else "more"
+            opacity = "" if style == "same" else f' fill-opacity="{0.2 + share * 0.6:.2f}"'
+        short = name.replace("github.com/maci0/gauntlet/", "").replace("internal/", "")
+        room = int((width - 6) / 6.1)
+        label = f'<text x="{x + 3:.1f}" y="{row * 17 + 12}">{html.escape(short[:room])}</text>'
+        out.append(
+            f'<g><title>{html.escape(tip)}</title><rect class="{style}"{opacity} x="{x:.1f}" '
+            f'y="{row * 17}" width="{width:.1f}" height="17"/>{label if room > 1 else ""}</g>',
+        )
+        for callee, below in sorted(frame.calls.items()):
+            draw(callee, below, was.calls.get(callee) if was else None, x, row + 1)
+            x += below.cost / scale * FLAME_WIDTH
+
+    draw("all", root, old, 0, 0)
+    return (
+        f'<figure style="max-width:none;flex-basis:100%"><figcaption>{html.escape(title)}'
+        f'</figcaption><svg class=flame viewBox="0 0 {FLAME_WIDTH} {depth * 17 + 18}">'
+        + "".join(out)
+        + "</svg></figure>"
+    )
+
+
+def flames(folder: pathlib.Path) -> str:
+    """Draw every profiled case before, after, and as a difference.
+
+    Returns:
+        The section, or nothing when no profile was taken.
+
+    """
+    out = []
+    for base in sorted(folder.rglob("*.base.folded")):
+        old = call_trees(base)
+        new = call_trees(base.with_name(base.name.replace(".base.", ".cand.")))
+        for case in (c for c in old if c in new):
+            scale = max(old[case].cost, new[case].cost)
+            out.append(
+                f"<details><summary>{html.escape(case)}: {old[case].cost:,.0f} to "
+                f"{new[case].cost:,.0f} ms</summary>"
+                + flame("Before", old[case], scale, "before")
+                + flame("After", new[case], scale, "after")
+                + flame(
+                    "After, colored by the change: blue costs less, red costs more or is new",
+                    new[case],
+                    scale,
+                    "after",
+                    old[case],
+                )
+                + "</details>",
+            )
+    if not out:
+        return ""
+    return (
+        "<h2>Where the CPU time goes</h2><p>CPU time of one run in the process itself, sampled "
+        "100 times a second over its first 80%. All three graphs of a case share one scale. A "
+        "function that was renamed or moved counts as new.</p>" + "".join(out)
+    )
+
+
 def main() -> None:
     """Read the results and write the page.
 
@@ -435,6 +559,7 @@ def main() -> None:
         + bars(whole, "cpu-us/s", "CPU time a second")
         + "</div>"
         + compared(whole, "^Idle", ["switches/s", "cpu-us/s", "writes/s", "written-B/s"])
+        + flames(args.dir)
         + "<h2>Go benchmarks</h2>"
         + compared(micro, "", ["ns/op", "B/op", "allocs/op"])
     )

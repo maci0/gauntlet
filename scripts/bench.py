@@ -5,7 +5,7 @@
 # requires-python = "==3.11.16"
 # dependencies = []
 # ///
-"""Measure two revisions against each other: Go benchmarks, input sweeps, idle cost.
+"""Measure two revisions against each other: benchmarks, input sweeps, idle cost, profiles.
 
 Both revisions are built the way `make build` and `make bench` build them, and
 every sample of one is followed by the same sample of the other, so drift on
@@ -15,12 +15,15 @@ revision, for benchstat to compare:
     uv run --isolated scripts/bench.py micro BASE CAND --out DIR
     uv run --isolated scripts/bench.py sweep BASE CAND --out DIR
     uv run --isolated scripts/bench.py idle  BASE CAND --out DIR
+    uv run --isolated scripts/bench.py profile BASE CAND --out DIR
     go run golang.org/x/perf/cmd/benchstat@latest -ignore commit DIR/idle.*.txt
 
 `sweep` times the built binary on inputs of 10^0 items and up, until one run
 passes the time limit or the fixture would pass the size limit. `idle` leaves
-each screen alone and counts what the process does. Linux only, and it needs
-GNU time. The agent is a shell script that prints a fixed file: no model runs.
+each screen alone and counts what the process does. `profile` samples the
+stacks of the sweep's largest inputs, for bench-charts.py to draw as flame
+graphs; its binaries carry a profiler, so take no timing from them. Linux only,
+and it needs GNU time. The agent is a shell script that prints a fixed file: no model runs.
 """
 
 import argparse
@@ -43,6 +46,35 @@ from collections.abc import Callable, Generator, Iterator
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SIDES = ("base", "cand")
 POWERS = [10**p for p in range(12)]
+# A profile samples 100 times a second, over the first part of a run: the
+# process ends without a hook to write the rest.
+PROFILED = 0.8
+# Frames under this share of a case are too narrow to draw, and are folded into
+# their caller.
+PROFILE_LEAST = 0.0015
+PROFILER = """package main
+
+import (
+	"os"
+	"runtime/pprof"
+	"time"
+)
+
+func init() {
+	window, err := time.ParseDuration(os.Getenv("BENCH_WINDOW"))
+	if err != nil {
+		return
+	}
+	f, err := os.Create(os.Getenv("BENCH_PROFILE"))
+	if err != nil {
+		panic(err)
+	}
+	if err := pprof.StartCPUProfile(f); err != nil {
+		panic(err)
+	}
+	time.AfterFunc(window, pprof.StopCPUProfile)
+}
+"""
 DAY = "2026-01-02"
 STAMP = f"{DAY}T03:04:05Z"
 TAGS = "-tags=sqlite"
@@ -57,6 +89,7 @@ class Fixture:
     home: pathlib.Path
     # Files to delete before every sample, for a case that measures a rebuild.
     reset: list[pathlib.Path] = dataclasses.field(default_factory=list)
+    extra: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 def sh(argv: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) -> str:
@@ -359,7 +392,7 @@ def sample(binary: pathlib.Path, fix: Fixture) -> dict[str, float]:
     child = subprocess.Popen(
         argv,
         cwd=fix.cwd,
-        env=environment(fix.home),
+        env=environment(fix.home) | fix.extra,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -431,6 +464,109 @@ def sweep(
             shutil.rmtree(at)
             if slowest > limit:
                 break
+    return out
+
+
+# Profiles
+
+
+def profiled(tree: pathlib.Path, work: pathlib.Path) -> pathlib.Path:
+    """Build a revision with a profiler that starts before main.
+
+    Returns:
+        The binary.
+
+    """
+    source, overlay = work / "profiler.go", work / f"{tree.name}.json"
+    source.write_text(PROFILER, encoding="utf-8")
+    added = {str(tree / "cmd" / "gauntlet" / "zz_profiler.go"): str(source)}
+    overlay.write_text(json.dumps({"Replace": added}), encoding="utf-8")
+    binary = work / f"{tree.name}.profiled"
+    build = ["go", "build", TAGS, "-trimpath", f"-overlay={overlay}", "-o", str(binary)]
+    sh([*build, "./cmd/gauntlet"], tree, os.environ | {"CGO_ENABLED": "0"})
+    return binary
+
+
+def stacks(binary: pathlib.Path, profiles: list[pathlib.Path]) -> dict[str, float]:
+    """Add up the samples of several profiles.
+
+    Returns:
+        CPU milliseconds a run for each stack, outermost function first.
+
+    """
+    show = ["go", "tool", "pprof", "-traces", "-unit=ms", str(binary), *map(str, profiles)]
+    found: dict[str, float] = {}
+    for block in sh(show, ROOT).split("-----------+")[1:]:
+        rows = [text.split(None, 1) for text in block.splitlines()[1:] if text.strip()]
+        if not rows or not (cost := re.fullmatch(r"([\d.]+)ms", rows[0][0])):
+            continue
+        frames = [rows[0][1], *(" ".join(row) for row in rows[1:])]
+        stack = ";".join(f.removesuffix(" (inline)").replace(";", ",") for f in reversed(frames))
+        found[stack] = found.get(stack, 0) + float(cost[1]) / len(profiles)
+    return found
+
+
+def pruned(found: dict[str, float]) -> dict[str, float]:
+    """Fold the frames that cost next to nothing into their callers.
+
+    Returns:
+        The same total over fewer stacks.
+
+    """
+    under: dict[tuple[str, ...], float] = {}
+    for stack, cost in found.items():
+        frames = tuple(stack.split(";"))
+        for depth in range(1, len(frames) + 1):
+            under[frames[:depth]] = under.get(frames[:depth], 0) + cost
+    least = sum(found.values()) * PROFILE_LEAST
+    kept: dict[str, float] = {}
+    for stack, cost in found.items():
+        frames = tuple(stack.split(";"))
+        while len(frames) > 1 and under[frames] < least:
+            frames = frames[:-1]
+        kept[";".join(frames)] = kept.get(";".join(frames), 0) + cost
+    return kept
+
+
+def profile(
+    binaries: dict[str, pathlib.Path],
+    work: pathlib.Path,
+    rounds: int,
+    only: str,
+) -> dict[str, str]:
+    """Sample every sweep case at one large size.
+
+    Returns:
+        Each side's folded stacks, the case in front.
+
+    Raises:
+        SystemExit: If every run ended before its profile was written.
+
+    """
+    out = dict.fromkeys(SIDES, "")
+    for name, case in CASES.items():
+        n = min(case.most, 10**6)
+        if n == 1 or not re.search(only, name):
+            continue
+        for side in SIDES:
+            at = work / "fixture"
+            fix = prepare(case, n, at)
+            # The first run also builds what the later ones find in place.
+            window = min(sample(binaries[side], fix)["ns/op"] for _ in range(2)) * PROFILED
+            kept = []
+            for turn in range(rounds):
+                path = at / f"{turn}.pprof"
+                fix.extra = {"BENCH_WINDOW": f"{window:.0f}ns", "BENCH_PROFILE": str(path)}
+                sample(binaries[side], fix)
+                if path.stat().st_size:
+                    kept.append(path)
+            if not kept:
+                msg = f"{side} {name}: no run lasted long enough to profile"
+                raise SystemExit(msg)
+            for stack, cost in sorted(pruned(stacks(binaries[side], kept)).items()):
+                out[side] += f"{name}={n};{stack} {cost:.6g}\n"
+            print(f"{side} {name}={n}: {len(kept)} profiles", flush=True)
+            shutil.rmtree(at)
     return out
 
 
@@ -616,14 +752,14 @@ def idle(
 def main() -> None:
     """Build both revisions, measure, and write one result file for each."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else "")
-    parser.add_argument("what", choices=["micro", "sweep", "idle"])
+    parser.add_argument("what", choices=["micro", "sweep", "idle", "profile"])
     parser.add_argument("base")
     parser.add_argument("cand")
     parser.add_argument("--out", type=pathlib.Path, required=True)
     parser.add_argument("--rounds", type=int, default=10, help="samples of each side")
     parser.add_argument("--benchtime", default="100ms", help="micro: time for each benchmark")
     parser.add_argument("--limit", type=float, default=5, help="sweep: stop past this many seconds")
-    parser.add_argument("--only", default="", help="sweep: cases matching this pattern")
+    parser.add_argument("--only", default="", help="sweep, profile: matching cases")
     parser.add_argument("--window", type=float, default=30, help="idle: seconds to watch")
     args = parser.parse_args()
     revisions = {
@@ -636,6 +772,11 @@ def main() -> None:
         trees = checkout(work, revisions)
         if args.what == "micro":
             out = micro(trees, args.rounds, args.benchtime)
+        elif args.what == "profile":
+            binaries = {side: profiled(tree, work) for side, tree in trees.items()}
+            for side, text in profile(binaries, work, args.rounds, args.only).items():
+                (args.out / f"profile.{side}.folded").write_text(text, encoding="utf-8")
+            return
         else:
             for tree in trees.values():
                 sh(["make", "--no-print-directory", "build"], tree)
