@@ -5,6 +5,8 @@ package gitx
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +73,54 @@ func TestSnapshotRestoreConverges(t *testing.T) {
 		t.Fatalf("a repeated Restore must succeed: %v", err)
 	}
 	assertRestored(t, r, head, main, wip, staged, wantMain, wantWIP, wantStaged, wantIndex)
+}
+
+// What a failed attempt's own ignore file hides, and a repository it made, go
+// with the attempt. The user's ignored files and nested repository stay.
+func TestRestoreRemovesWhatTheAttemptHid(t *testing.T) {
+	r := newRepo(t)
+	ctx := t.Context()
+	put := func(name, text string) {
+		t.Helper()
+		p := filepath.Join(r.Dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(text), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nested := func(name string) {
+		t.Helper()
+		put(name+"/file", "x")
+		dir := filepath.Join(r.Dir, name)
+		gitIn(t, dir, "init", "-q")
+		gitIn(t, dir, "add", "file")
+		gitIn(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "nested")
+	}
+	put(".gitignore", "*.log\n")
+	put("user.log", "mine")
+	nested("userrepo")
+	snap, err := r.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	put("sub/.gitignore", "*.o\n")
+	put("sub/left.o", "x")
+	put("sub/deep/.gitignore", "*.tmp\n")
+	put("sub/deep/left.tmp", "x")
+	nested("agentrepo")
+	if err := r.Restore(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"sub", "agentrepo"} {
+		if _, err := os.Lstat(filepath.Join(r.Dir, gone)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s of the failed attempt is still there: %v", gone, err)
+		}
+	}
+	for _, kept := range []string{"user.log", ".gitignore", "userrepo/file", "userrepo/.git/HEAD"} {
+		if _, err := os.Lstat(filepath.Join(r.Dir, kept)); err != nil {
+			t.Errorf("the user's %s is gone: %v", kept, err)
+		}
+	}
 }
 
 func assertRestored(t *testing.T, r *Repo, head, main, wip, staged string, wantMain, wantWIP, wantStaged, wantIndex string) {

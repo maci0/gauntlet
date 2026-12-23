@@ -73,9 +73,9 @@ func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 // again with the same snapshot repeats those steps and converges on
 // the same tree: the retry path restores before every attempt.
 //
-// Files the attempt created that were not in the snapshot are removed
-// (`git clean -fd`, over the whole tree wherever the run started); ignored
-// files stay, matching ResetToBase.
+// Files and repositories the attempt created that were not in the snapshot are
+// removed, over the whole tree wherever the run started; files the snapshot's
+// ignore rules cover stay, matching ResetToBase.
 //
 // The snapshot's objects are verified before the first destructive step, not
 // after: a snapshot's trees are unreferenced, so a gc that pruned them leaves
@@ -99,8 +99,8 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 	if _, err := r.run(ctx, gitNormal, "read-tree", "-u", "--reset", s.fullTree); err != nil {
 		return fmt.Errorf("git read-tree: %w", err)
 	}
-	if _, err := r.run(ctx, gitNormal, "clean", "-fd", "--", ":/"); err != nil {
-		return fmt.Errorf("git clean -fd: %w", err)
+	if err := r.cleanUntracked(ctx); err != nil {
+		return err
 	}
 	if _, err := r.run(ctx, gitNormal, "read-tree", s.indexTree); err != nil {
 		return fmt.Errorf("git read-tree (index): %w", err)
