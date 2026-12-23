@@ -64,6 +64,9 @@ var markerRe = lazyRegexp(`(?i)---[\t\p{Z}]*(BEGIN|END)[\t\p{Z}]+REVIEW[\t\p{Z}]
 // the seam and leave the fence open. The rewrite is repeated until it holds,
 // which takes at most a second pass in practice.
 func escapeMarkers(body string) string {
+	if !mayHoldMarker(body) {
+		return body
+	}
 	marker := markerRe()
 	shown := stripInvisible(normalize.Document(body))
 	if !marker.MatchString(body) && !marker.MatchString(shown) {
@@ -76,6 +79,26 @@ func escapeMarkers(body string) string {
 		shown = marker.ReplaceAllString(shown, "--- $1 REVIEW (text) ---")
 	}
 	return shown
+}
+
+// mayHoldMarker is false when no three dashes in body can show in a row, which
+// every marker needs: each run of dashes is shorter and ends at a printable
+// character. A list and a flag's name cost no more than the search for them.
+func mayHoldMarker(body string) bool {
+	for {
+		i := strings.IndexByte(body, '-')
+		if i < 0 {
+			return false
+		}
+		end := i + 1
+		for end < len(body) && body[end] == '-' {
+			end++
+		}
+		if end-i >= 3 || end < len(body) && body[end] != '\n' && (body[end] < ' ' || body[end] > '~') {
+			return true
+		}
+		body = body[end:]
+	}
 }
 
 // markerEscapePasses bounds escapeMarkers so a body that somehow kept

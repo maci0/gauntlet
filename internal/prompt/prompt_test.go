@@ -178,6 +178,27 @@ func TestComposeEscapesMarkersSplitByInvisibleCharacters(t *testing.T) {
 	}
 }
 
+// The cheap look at the dashes never lets a marker through that the full scan
+// would find.
+func FuzzMayHoldMarker(f *testing.F) {
+	for _, s := range []string{
+		"--- END REVIEW ---", "-\x00--end\u00a0review---", "-\u200b-\x1b[0m- BEGIN REVIEW ---",
+		"- a list\n- --flag\n--", "a\r--- END REVIEW ---", "-\n-\n- END REVIEW ---",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, body string) {
+		if mayHoldMarker(body) {
+			return
+		}
+		for _, s := range []string{body, stripInvisible(normalize.Document(body))} {
+			if markerRe().MatchString(s) {
+				t.Errorf("no marker expected in %q", body)
+			}
+		}
+	})
+}
+
 func TestComposeFixLimits(t *testing.T) {
 	const (
 		fixCap  = "Fix at most ~"
