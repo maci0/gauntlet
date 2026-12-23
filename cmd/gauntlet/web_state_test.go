@@ -116,8 +116,8 @@ func TestWebEventsOpenWithTheRunSoFar(t *testing.T) {
 		Agents: []string{"claude"},
 		Done:   []webReviewsDone{{Agent: "claude", Review: "sec-review", Status: runner.StatusOK, Runs: 2, Tokens: 15}},
 		Running: []webReviewRunning{{
-			webWorker: webWorker{Agent: "claude", Lane: 2},
-			Review:    "doc-review", Attempt: 2, Tokens: 7, ElapsedMS: 5000,
+			Agent: "claude", Lane: 2,
+			Review: "doc-review", Attempt: 2, Tokens: 7, ElapsedMS: 5000,
 		}},
 	}
 	if !reflect.DeepEqual(got, want) {

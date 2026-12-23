@@ -4,6 +4,7 @@
 package main
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,9 +16,7 @@ import (
 func webVisit(s *webServer, method, target string, header http.Header, cookies ...*http.Cookie) (int, []*http.Cookie) {
 	req := httptest.NewRequest(method, target, nil)
 	req.Host = "127.0.0.1:" + strconv.Itoa(s.port)
-	for name, values := range header {
-		req.Header[name] = values
-	}
+	maps.Copy(req.Header, header)
 	for _, c := range cookies {
 		req.AddCookie(c)
 	}
