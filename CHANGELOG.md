@@ -172,6 +172,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   gauntlet` offers `agentrules-review` for `GEMINI.md` and for the rule
   directories of Cursor, Windsurf, Devin, and GitHub.
 - An agent installed or removed while `gauntlet web` runs is noticed.
+- A landing that git gives up on halfway, on a full disk for one, no longer
+  leaves part of the review in the checkout for the next commit step.
+- A `--jobs` run that is resumed or reloaded and cannot create a worker hands its
+  reviews to the others. With no worker and no dashboard it ends with exit code 1
+  instead of hanging.
+- A home directory at the end of a sentence is shortened too.
 - The install command in the README no longer closes the shell it is pasted into
   when it fails.
 - Reviews land, and their branches are kept until they have, under
