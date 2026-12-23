@@ -71,6 +71,17 @@ func TestConfirmStackIsolationExplainsExcludedCheckout(t *testing.T) {
 	if ok, err := confirmStackIsolationWith(t.Context(), io.Discard, reader(""), false, &options{yes: true}, dirty); err != nil || !ok {
 		t.Fatalf("--yes confirmation = %v, %v", ok, err)
 	}
+
+	// git takes a format character in a branch name, and the default base is
+	// the branch checked out in the reviewed repository.
+	out.Reset()
+	dirty.Base = "main\u202e"
+	if _, err := confirmStackIsolationWith(t.Context(), &out, reader("n\n"), true, &options{}, dirty); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "\u202e") {
+		t.Errorf("the branch name reached the terminal unsanitized: %q", out.String())
+	}
 }
 
 // The error must name the flag, not the filter: nothing was filtered.

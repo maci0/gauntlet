@@ -98,9 +98,18 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		}
 		return exitOK
 	}
-	argv = append(argv, everyCommandFlags(opts)...)
+	argv = append(inPlace(argv, dir), everyCommandFlags(opts)...)
 	fmt.Fprintln(out, commandLine(argv))
 	return run(argv)
+}
+
+// inPlace is argv without the "-C dir" the launcher begins it with, when the run
+// starts in dir as it is and --dir would read the name as another one.
+func inPlace(argv []string, dir string) []string {
+	if cwd, err := os.Getwd(); err != nil || cwd != dir || literalDir(dir) || len(argv) < 2 || argv[0] != "-C" {
+		return argv
+	}
+	return argv[2:]
 }
 
 // everyCommandFlags is the part of pick's own command line that the run it

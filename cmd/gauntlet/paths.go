@@ -126,3 +126,9 @@ func refuseSharedCheckout(dirs []string) error {
 // isGlob reports whether a path needs expansion. filepath.Match's
 // metacharacters are the ones that matter here.
 func isGlob(p string) bool { return strings.ContainsAny(p, "*?[") }
+
+// literalDir reports whether --dir reads dir as itself: nothing in it expands,
+// matches, or is trimmed.
+func literalDir(dir string) bool {
+	return !strings.Contains(dir, "$") && !isGlob(dir) && strings.TrimSpace(dir) == dir
+}

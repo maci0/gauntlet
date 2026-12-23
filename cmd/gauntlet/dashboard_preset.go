@@ -146,8 +146,7 @@ func (p dashboardPreset) validate() error {
 		}
 		switch key {
 		case "--dir":
-			if !assigned || !filepath.IsAbs(value) || strings.TrimSpace(value) != value ||
-				strings.Contains(value, "$") || isGlob(value) {
+			if !assigned || !filepath.IsAbs(value) || !literalDir(value) {
 				return errors.New("the preset needs a literal absolute --dir")
 			}
 			required["dir"] = true

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1880,6 +1881,80 @@ func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {
 	// Perl shasum, not of this script. Refuse the install outright instead.
 	if !strings.Contains(block, "if [ ! -s asset.sha256 ]; then") {
 		t.Error("install script must refuse to install when checksums.txt lists no entry for the asset")
+	}
+}
+
+// The install block is pasted into a shell someone is using, so a failure ends
+// the block and not that shell, and installs nothing. It holds no comment: zsh
+// reads one as a command when it is interactive, which set -e then ends on.
+func TestReadmeInstallKeepsTheShellThatRunsIt(t *testing.T) {
+	text := readRepoFile(t, filepath.Join(moduleRoot(t), "README.md"))
+	_, rest, _ := strings.Cut(text, "\n## Install\n")
+	_, rest, _ = strings.Cut(rest, "\n```sh\n")
+	block, _, ok := strings.Cut(rest, "\n```\n")
+	if !ok {
+		t.Fatal("README.md has no sh block under Install")
+	}
+	for line := range strings.Lines(block) {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			t.Errorf("the install block has a comment, which an interactive zsh runs as a command: %s", line)
+		}
+	}
+	const binary = "the released binary"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(binary)))
+	stubs := t.TempDir()
+	for name, body := range map[string]string{
+		"uname": `[ "$1" = -s ] && printf '%s\n' "$FAKE_OS" || printf '%s\n' "$FAKE_ARCH"`,
+		"curl": `[ -n "$FAKE_RELEASE" ] || exit 22
+out=
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	-o) out=$2; shift ;;
+	https:*) url=$1 ;;
+	esac
+	shift
+done
+case "$url" in
+*/releases/latest) printf '%s\n' "$FAKE_RELEASE" ;;
+*/checksums.txt) printf '%s  gauntlet_1.2.3_linux_amd64\n' "$FAKE_SUM" > "$out" ;;
+*) printf '%s' "$FAKE_BINARY" > "$out" ;;
+esac`,
+	} {
+		if err := os.WriteFile(filepath.Join(stubs, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const release = `  "tag_name": "v1.2.3",`
+	for _, tt := range []struct {
+		name, release, os, arch, sum string
+		installs                     bool
+	}{
+		{name: "a release that verifies", release: release, os: "Linux", arch: "x86_64", sum: sum, installs: true},
+		{name: "no answer", os: "Linux", arch: "x86_64", sum: sum},
+		{name: "an answer without a version", release: "{}", os: "Linux", arch: "x86_64", sum: sum},
+		{name: "another system", release: release, os: "FreeBSD", arch: "x86_64", sum: sum},
+		{name: "another machine", release: release, os: "Linux", arch: "riscv64", sum: sum},
+		{name: "no checksum for the asset", release: release, os: "Linux", arch: "aarch64", sum: sum},
+		{name: "another checksum", release: release, os: "Linux", arch: "x86_64", sum: strings.Repeat("0", 64)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", block+"\nprintf 'still open\\n'\n")
+			cmd.Dir = home
+			cmd.Env = append(os.Environ(),
+				"PATH="+stubs+string(filepath.ListSeparator)+os.Getenv("PATH"), "HOME="+home,
+				"FAKE_RELEASE="+tt.release, "FAKE_OS="+tt.os, "FAKE_ARCH="+tt.arch, "FAKE_SUM="+tt.sum, "FAKE_BINARY="+binary)
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.HasSuffix(string(out), "still open\n") {
+				t.Errorf("the block ended the shell it was pasted into (%v): %s", err, out)
+			}
+			info, err := os.Stat(filepath.Join(home, ".local", "bin", "gauntlet"))
+			if installed := err == nil && info.Mode()&0o100 != 0; installed != tt.installs {
+				t.Errorf("installed = %v, want %v: %s", installed, tt.installs, out)
+			}
+		})
 	}
 }
 

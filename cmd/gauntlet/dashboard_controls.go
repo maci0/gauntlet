@@ -157,7 +157,7 @@ func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, l
 	if err != nil {
 		return dashboardPreset{}, err
 	}
-	if strings.Contains(d.dir, "$") || isGlob(d.dir) || strings.TrimSpace(d.dir) != d.dir {
+	if !literalDir(d.dir) {
 		return dashboardPreset{}, errors.New("the resolved directory cannot be expressed as a literal --dir")
 	}
 	settings := map[string]string{
