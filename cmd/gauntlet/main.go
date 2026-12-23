@@ -749,7 +749,10 @@ func run(argv []string) (code int) {
 			return failExit("confirmation_required", "starting a preset without a terminal requires --yes")
 		}
 		fmt.Fprintf(stdout, "Preset directory: %s\n", normalize.Display(dirs[0]))
-		if !confirm(stdout, opts, len(runs[0].reviews)) {
+		if !confirm(ctx, stdout, opts, len(runs[0].reviews)) {
+			if ctx.Err() != nil {
+				return exitInterrupted
+			}
 			fmt.Fprintln(stdout, "Aborted.")
 			return exitOK
 		}
@@ -1635,8 +1638,8 @@ func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 	spec := agents[0]
 	fmt.Fprintf(out, "\n%s has uncommitted changes, and --jobs %d needs a clean tree.\n",
 		dir, opts.jobs)
-	if !confirmCommit(out, opts, spec) {
-		return false, true
+	if !confirmCommit(ctx, out, opts, spec) {
+		return false, ctx.Err() == nil
 	}
 	fmt.Fprintf(out, "Running the commit step with %s...\n", spec.Label())
 	err := runner.CommitNow(ctx, runner.CommitOpts{
@@ -1672,7 +1675,7 @@ func assumeFlag(opts *options) string {
 // tree nobody is watching unless the flags already said to. term.IsTerminal,
 // like confirm's: /dev/null is a character device, and prompting there would
 // only read EOF.
-func confirmCommit(out io.Writer, opts *options, spec agent.Spec) bool {
+func confirmCommit(ctx context.Context, out io.Writer, opts *options, spec agent.Spec) bool {
 	if flag := assumeFlag(opts); flag != "" {
 		fmt.Fprintf(out, "Committing with %s first (%s).\n", spec.Label(), flag)
 		return true
@@ -1680,12 +1683,7 @@ func confirmCommit(out io.Writer, opts *options, spec agent.Spec) bool {
 	if !stdinIsTerminal() {
 		return false
 	}
-	fmt.Fprintf(out, "Commit them with %s first? [y/N] ", spec.Label())
-	yes, ok := answeredYes(stdin, false)
-	if !ok {
-		fmt.Fprintln(out)
-	}
-	return yes
+	return ask(ctx, out, stdin, opts, fmt.Sprintf("Commit them with %s first? [y/N] ", spec.Label()), false)
 }
 
 // allReviews is the union of every directory's schedule, for the dashboard's

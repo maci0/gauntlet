@@ -45,7 +45,7 @@ func TestConfirmStackIsolationExplainsExcludedCheckout(t *testing.T) {
 
 	reader := func(s string) *bufio.Reader { return bufio.NewReader(strings.NewReader(s)) }
 	var out bytes.Buffer
-	ok, err := confirmStackIsolationWith(&out, reader("yes\n"), true, &options{}, dirty)
+	ok, err := confirmStackIsolationWith(t.Context(), &out, reader("yes\n"), true, &options{}, dirty)
 	if err != nil || !ok {
 		t.Fatalf("interactive yes = %v, %v", ok, err)
 	}
@@ -62,13 +62,13 @@ func TestConfirmStackIsolationExplainsExcludedCheckout(t *testing.T) {
 	}
 
 	out.Reset()
-	if ok, err := confirmStackIsolationWith(&out, reader("n\n"), true, &options{}, dirty); err != nil || ok {
+	if ok, err := confirmStackIsolationWith(t.Context(), &out, reader("n\n"), true, &options{}, dirty); err != nil || ok {
 		t.Fatalf("interactive no = %v, %v", ok, err)
 	}
-	if ok, err := confirmStackIsolationWith(io.Discard, reader(""), false, &options{}, dirty); !errors.Is(err, errStackConfirm) || ok {
+	if ok, err := confirmStackIsolationWith(t.Context(), io.Discard, reader(""), false, &options{}, dirty); !errors.Is(err, errStackConfirm) || ok {
 		t.Fatalf("unattended confirmation = %v, %v", ok, err)
 	}
-	if ok, err := confirmStackIsolationWith(io.Discard, reader(""), false, &options{yes: true}, dirty); err != nil || !ok {
+	if ok, err := confirmStackIsolationWith(t.Context(), io.Discard, reader(""), false, &options{yes: true}, dirty); err != nil || !ok {
 		t.Fatalf("--yes confirmation = %v, %v", ok, err)
 	}
 }
@@ -382,7 +382,7 @@ func TestDryRunReportsOutputFailure(t *testing.T) {
 
 func TestConfirmYesYoloAndNonInteractive(t *testing.T) {
 	var out bytes.Buffer
-	if !confirm(&out, &options{yes: true}, 5) {
+	if !confirm(t.Context(), &out, &options{yes: true}, 5) {
 		t.Fatal("confirm with yes=true should return true")
 	}
 	if !strings.Contains(out.String(), "Proceeding without confirmation.") {
@@ -390,7 +390,7 @@ func TestConfirmYesYoloAndNonInteractive(t *testing.T) {
 	}
 
 	out.Reset()
-	if !confirm(&out, &options{yolo: true}, 5) {
+	if !confirm(t.Context(), &out, &options{yolo: true}, 5) {
 		t.Fatal("confirm with yolo=true should return true")
 	}
 	if !strings.Contains(out.String(), "Proceeding without confirmation.") {
@@ -399,7 +399,7 @@ func TestConfirmYesYoloAndNonInteractive(t *testing.T) {
 
 	out.Reset()
 	if !stdinIsTerminal() {
-		if !confirm(&out, &options{}, 5) {
+		if !confirm(t.Context(), &out, &options{}, 5) {
 			t.Fatal("confirm when stdin is not a terminal should return true")
 		}
 		if !strings.Contains(out.String(), "stdin is not a terminal: proceeding without confirmation.") {
@@ -435,7 +435,7 @@ func TestAnsweredYesReadsOneAnswerAndHonorsItsDefault(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			yes, ok := answeredYes(bufio.NewReader(strings.NewReader(c.in)), c.defaultYes)
+			yes, ok := answeredYes(t.Context(), bufio.NewReader(strings.NewReader(c.in)), c.defaultYes)
 			if yes != c.wantYes || ok != c.wantOK {
 				t.Fatalf("answeredYes(%q, defaultYes=%t) = (%t, %t), want (%t, %t)",
 					c.in, c.defaultYes, yes, ok, c.wantYes, c.wantOK)
@@ -454,21 +454,21 @@ func TestConfirmCommitAsksBeforeWritingAnyoneElsesHistory(t *testing.T) {
 	var out bytes.Buffer
 	// --yes and --yolo are that consent, and --yes is the one named when both
 	// are set, the order assumeFlag uses everywhere else.
-	if !confirmCommit(&out, &options{yes: true}, spec) {
+	if !confirmCommit(t.Context(), &out, &options{yes: true}, spec) {
 		t.Fatal("--yes is the consent to commit; it must not be re-asked")
 	}
 	if !strings.Contains(out.String(), "--yes") {
 		t.Fatalf("--yes commit did not say which flag answered it: %s", out.String())
 	}
 	out.Reset()
-	if !confirmCommit(&out, &options{yes: true, yolo: true}, spec) {
+	if !confirmCommit(t.Context(), &out, &options{yes: true, yolo: true}, spec) {
 		t.Fatal("--yes with --yolo must still commit")
 	}
 	if strings.Contains(out.String(), "--yolo") {
 		t.Fatalf("--yolo outranks nothing: --yes is the flag to name: %s", out.String())
 	}
 	out.Reset()
-	if !confirmCommit(&out, &options{yolo: true}, spec) {
+	if !confirmCommit(t.Context(), &out, &options{yolo: true}, spec) {
 		t.Fatal("--yolo is the consent to commit; it must not be re-asked")
 	}
 	if !strings.Contains(out.String(), "--yolo") {
@@ -480,10 +480,33 @@ func TestConfirmCommitAsksBeforeWritingAnyoneElsesHistory(t *testing.T) {
 	if stdinIsTerminal() {
 		t.Skip("stdin is a terminal here, so the unattended refusal cannot be reached")
 	}
-	if confirmCommit(&out, &options{}, spec) {
+	if confirmCommit(t.Context(), &out, &options{}, spec) {
 		t.Fatalf("an unattended run committed a tree nobody approved:\n%s", out.String())
 	}
 	if out.Len() != 0 {
 		t.Fatalf("a declined commit prompt still wrote to the run: %q", out.String())
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// JSON output holds a line back until its newline, so a question without one
+// would reach the terminal only after it was answered.
+func TestJSONPromptIsShownBeforeItIsAnswered(t *testing.T) {
+	var screen bytes.Buffer
+	var shown string
+	in := bufio.NewReader(readerFunc(func(p []byte) (int, error) {
+		shown = screen.String()
+		return copy(p, "y\n"), nil
+	}))
+	dirty := &runner.StackDirtyError{Dir: "/repo", Remote: "origin", Base: "main", Tracked: []string{"changed.go"}}
+	ok, err := confirmStackIsolationWith(t.Context(), &ndjsonText{dst: &screen}, in, true, &options{output: "json"}, dirty)
+	if err != nil || !ok {
+		t.Fatalf("confirmation = %v, %v", ok, err)
+	}
+	if !strings.Contains(shown, "Continue? [y/N]") {
+		t.Fatalf("the question was not on the stream when its answer was read:\n%s", shown)
 	}
 }

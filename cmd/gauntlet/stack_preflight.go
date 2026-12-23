@@ -41,7 +41,7 @@ func stackPreflight(ctx context.Context, d *dirRun, opts *options, carried dirHa
 	}
 	prep, err := runner.PrepareStack(ctx, cfg)
 	if dirty, ok := errors.AsType[*runner.StackDirtyError](err); ok {
-		proceed, confirmErr := confirmStackIsolationWith(out, in, interactive, opts, dirty)
+		proceed, confirmErr := confirmStackIsolationWith(ctx, out, in, interactive, opts, dirty)
 		if confirmErr != nil {
 			return confirmErr
 		}
@@ -95,7 +95,7 @@ var errStackConfirm = errors.New("stacked PRs need confirmation to exclude uncom
 // run is safe beside a dirty checkout because it starts from a fetched remote
 // commit, but silently reviewing a different tree from the one on screen is
 // surprising. Unattended callers must opt in with --yes.
-func confirmStackIsolationWith(out io.Writer, in *bufio.Reader, interactive bool, opts *options,
+func confirmStackIsolationWith(ctx context.Context, out io.Writer, in *bufio.Reader, interactive bool, opts *options,
 	dirty *runner.StackDirtyError) (bool, error) {
 	// Order and sanitization match DisplayPaths, which would sanitize every
 	// path of a tree with thousands of untracked files to print twenty.
@@ -124,10 +124,5 @@ func confirmStackIsolationWith(out io.Writer, in *bufio.Reader, interactive bool
 	if !interactive {
 		return false, errStackConfirm
 	}
-	fmt.Fprint(out, "Continue? [y/N] ")
-	yes, ok := answeredYes(in, false)
-	if !ok {
-		fmt.Fprintln(out)
-	}
-	return yes, nil
+	return ask(ctx, out, in, opts, "Continue? [y/N] ", false), ctx.Err()
 }

@@ -401,7 +401,10 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		}
 	}
 	if !opts.list && !opts.dryRun {
-		if !confirm(out, opts, total) {
+		if !confirm(ctx, out, opts, total) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			fmt.Fprintln(out, "Aborted.")
 			return errAborted
 		}
@@ -518,19 +521,47 @@ var (
 	stdinMu sync.Mutex
 )
 
+// ask prints question, whose [Y/n] or [y/N] says what an empty answer means,
+// and reports whether the answer accepts it. JSON output is a record per line,
+// so the question ends its line there: held back, it would show up only once
+// it had been answered.
+func ask(ctx context.Context, out io.Writer, in *bufio.Reader, opts *options, question string, defaultYes bool) bool {
+	if opts.wantsJSON() {
+		question += "\n"
+	}
+	fmt.Fprint(out, question)
+	yes, ok := answeredYes(ctx, in, defaultYes)
+	if !ok {
+		fmt.Fprintln(out)
+	}
+	return yes
+}
+
 // answeredYes reads one line from in and reports whether it accepts the
-// prompt. defaultYes is what an empty answer means, and is set by the
-// [Y/n] or [y/N] the prompt prints. The shared stdin reader is taken under
+// prompt. defaultYes is what an empty answer means. Nothing read, or ctx ending
+// first, is no answer: the read of a terminal outlives ctx, so its goroutine is
+// left behind and ends with the process. The shared stdin reader is taken under
 // stdinMu here, at the one read site, so no caller can forget it; a caller's
 // own reader (a test's, stack_preflight's) is a different reader, never the
 // shared one, so it needs no lock.
-func answeredYes(in *bufio.Reader, defaultYes bool) (bool, bool) {
-	if in == stdin {
-		stdinMu.Lock()
-		defer stdinMu.Unlock()
+func answeredYes(ctx context.Context, in *bufio.Reader, defaultYes bool) (yes, ok bool) {
+	answer := make(chan string, 1)
+	go func() {
+		defer close(answer)
+		if in == stdin {
+			stdinMu.Lock()
+			defer stdinMu.Unlock()
+		}
+		if line, err := in.ReadString('\n'); err == nil || line != "" {
+			answer <- line
+		}
+	}()
+	var line string
+	select {
+	case line, ok = <-answer:
+	case <-ctx.Done():
 	}
-	line, err := in.ReadString('\n')
-	if err != nil && line == "" {
+	if !ok {
 		return false, false
 	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
@@ -542,7 +573,7 @@ func answeredYes(in *bufio.Reader, defaultYes bool) (bool, bool) {
 	return false, true
 }
 
-func confirm(out io.Writer, opts *options, n int) bool {
+func confirm(ctx context.Context, out io.Writer, opts *options, n int) bool {
 	if opts.yes || opts.yolo {
 		fmt.Fprintln(out, "Proceeding without confirmation.")
 		return true
@@ -554,12 +585,7 @@ func confirm(out io.Writer, opts *options, n int) bool {
 		fmt.Fprintln(out, "stdin is not a terminal: proceeding without confirmation.")
 		return true
 	}
-	fmt.Fprintf(out, "\nRun these %d reviews? [Y/n] ", n)
-	yes, ok := answeredYes(stdin, true)
-	if !ok {
-		fmt.Fprintln(out)
-	}
-	return yes
+	return ask(ctx, out, stdin, opts, fmt.Sprintf("\nRun these %d reviews? [Y/n] ", n), true)
 }
 
 // splitIn resolves each --split name to the reviews it names here, the
