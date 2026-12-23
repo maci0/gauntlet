@@ -97,7 +97,7 @@ func TestPruneRefusesAPlantedQuarantineDestination(t *testing.T) {
 
 // A planted FIFO at an existing journal's path must not hang Open.
 // The O_EXCL create finds the FIFO already there, so the exists path
-// goes through openNoFollow, which blocks on a FIFO with no writer
+// goes through a plain open, which blocks on a FIFO with no writer
 // unless the open itself is nonblocking and refuses non-regular files.
 func TestOpenRefusesAPlantedJournalFIFO(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())

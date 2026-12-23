@@ -192,24 +192,15 @@ func withIndexLock(fn func() error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
-	lockPath := indexLockPath()
-	fd, err := syscall.Open(lockPath,
-		syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	f, _, err := safefile.Open(indexLockPath(), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(fd)
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
+	// Closing the descriptor releases the lock.
+	defer f.Close()
+	if err := lockIndex(int(f.Fd()), indexLockWait, nil, nil); err != nil {
 		return err
 	}
-	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return fmt.Errorf("index lock path is not a regular file: %s", lockPath)
-	}
-	if err := lockIndex(fd, indexLockWait, nil, nil); err != nil {
-		return err
-	}
-	defer syscall.Flock(fd, syscall.LOCK_UN)
 	return fn()
 }
 

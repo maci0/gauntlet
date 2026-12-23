@@ -8,9 +8,9 @@
 // alternative is an errno that leaves an operator with "bad file descriptor"
 // and nothing to act on.
 //
-// OpenRead and Append live in safefile_unix.go (POSIX O_NOFOLLOW) and
-// safefile_windows.go (refuses: no O_NOFOLLOW there), so a GOOS=windows
-// build resolves and fails closed instead of following a planted symlink.
+// Open lives in safefile_unix.go (POSIX O_NOFOLLOW) and safefile_windows.go
+// (refuses: no O_NOFOLLOW there), so a GOOS=windows build resolves and fails
+// closed instead of following a planted symlink.
 package safefile
 
 import (
@@ -22,6 +22,17 @@ import (
 // ErrNotRegular is a descriptor stat says is not a regular file, which a
 // no-follow open still admits when the target itself is a FIFO or a device.
 var ErrNotRegular = errors.New("not a regular file")
+
+// OpenRead is Open for reading.
+func OpenRead(path string) (*os.File, os.FileInfo, error) {
+	return Open(path, os.O_RDONLY, 0)
+}
+
+// Append is Open for appending. The file is created at perm if it does not
+// exist.
+func Append(path string, perm os.FileMode) (*os.File, os.FileInfo, error) {
+	return Open(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, perm)
+}
 
 // SyncDir flushes a directory entry change (a file created, or a rename that
 // replaced one) to stable storage. A synced file is only half of that:
@@ -37,8 +48,8 @@ func SyncDir(dir string) error {
 		return err
 	}
 	err = f.Sync()
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
 	}
 	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
 		return nil

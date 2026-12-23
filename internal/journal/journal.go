@@ -43,7 +43,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
@@ -661,49 +660,12 @@ func (j *Journal) sync() error {
 	return j.f.Sync()
 }
 
-// openNoFollow opens an existing file for writing, refusing a symlink in its
-// place. os.OpenFile has no O_NOFOLLOW, and the two appends through it are
-// the ones with no O_EXCL to prove the create: the journal for a run id
-// that is already on disk, and the index row. The state root is 0700, but
-// Dir degrades to ".gauntlet" beside the working directory when no usable
-// root resolves, which puts it inside the reviewed tree, where a committed
-// .gauntlet/runs/<shard>/<id>.jsonl link would otherwise receive the run's
-// paths, prompt names, and agent output. The index lock and the journals
-// prune probes already carry the flag; these two appends carry it too.
-//
-// O_NONBLOCK and the regular-file check are safefile's, for the same
-// reason: a FIFO planted at either path opens for writing with no writer
-// on the other end and blocks forever, so the open itself must not wait,
-// and only a regular file is written to. The flag clears the nonblock
-// once the descriptor is known regular, so a later write cannot see
-// EAGAIN. A caller that passes O_NONBLOCK itself keeps it on the regular
-// file, as it asked.
-func openNoFollow(path string, flag int) (*os.File, error) {
-	fd, err := syscall.Open(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	f := os.NewFile(uintptr(fd), path)
-	fi, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
-	}
-	if !fi.Mode().IsRegular() {
-		f.Close()
-		return nil, &os.PathError{Op: "open", Path: path, Err: safefile.ErrNotRegular}
-	}
-	if flag&syscall.O_NONBLOCK == 0 {
-		if err := syscall.SetNonblock(fd, false); err != nil {
-			f.Close()
-			return nil, &os.PathError{Op: "setnonblock", Path: path, Err: err}
-		}
-	}
-	return f, nil
-}
-
 // openOrCreateAppend creates path exclusively for appending, or opens an
-// existing regular file with existingFlag without following symlinks.
+// existing regular file with existingFlag without following symlinks. The state
+// root is 0700, but Dir degrades to ".gauntlet" beside the working directory
+// when no usable root resolves, which puts it inside the reviewed tree, where a
+// committed .gauntlet/runs/<shard>/<id>.jsonl link would otherwise receive the
+// run's paths, prompt names, and agent output.
 func openOrCreateAppend(path string, existingFlag int) (*os.File, bool, error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
 	if err == nil {
@@ -712,7 +674,7 @@ func openOrCreateAppend(path string, existingFlag int) (*os.File, bool, error) {
 	if !errors.Is(err, fs.ErrExist) {
 		return nil, false, err
 	}
-	f, err = openNoFollow(path, existingFlag)
+	f, _, err = safefile.Open(path, existingFlag, 0)
 	return f, false, err
 }
 

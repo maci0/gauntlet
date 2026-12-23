@@ -13,9 +13,9 @@ import (
 	"time"
 )
 
-// A FIFO at the path is refused rather than blocking the caller forever. Both
-// opens clear O_NONBLOCK to survive it, and the call has to come back at all:
-// a run that hangs on a committed node is a run that never reports.
+// A FIFO at the path is refused rather than blocking the caller forever: a run
+// that hangs on a committed node is a run that never reports. The refusal
+// closes what it opened.
 func TestRefusesAFIFO(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "fifo")
@@ -32,6 +32,7 @@ func TestRefusesAFIFO(t *testing.T) {
 	}{
 		{"OpenRead", func(p string) error { f, _, err := OpenRead(p); return closeErr(f, err) }},
 		{"Append", func(p string) error { f, _, err := Append(p, 0o600); return closeErr(f, err) }},
+		{"both ways", func(p string) error { f, _, err := Open(p, syscall.O_RDWR, 0); return closeErr(f, err) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			done := make(chan error, 1)
@@ -43,6 +44,13 @@ func TestRefusesAFIFO(t *testing.T) {
 				}
 				if !strings.Contains(err.Error(), fifo) {
 					t.Fatalf("%s refused without naming the path: %v", tc.name, err)
+				}
+				// A writer that would not wait is turned away only while
+				// nobody has the FIFO open for reading.
+				fd, err := syscall.Open(fifo, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+				if err == nil {
+					syscall.Close(fd)
+					t.Fatalf("%s left the refused FIFO open", tc.name)
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatalf("%s blocked on the FIFO at %s", tc.name, fifo)

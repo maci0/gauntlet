@@ -186,48 +186,23 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	return writeErr
 }
 
-// lockExclude takes an exclusive lock on a file beside the exclude file and
-// returns the function that releases it. It is the read-modify-write guard
-// ExcludeOwnArtifacts holds across its check and its append.
-//
-// The lock is a sibling of the exclude file rather than the exclude file
-// itself, so taking it does not create or truncate the file whose contents are
-// being decided. It is opened O_NOFOLLOW and refused unless it is a regular
-// file, the same planted-path rule every repository-chosen file here follows:
-// the reviewed tree picks .git, and a lock path it controls could otherwise
-// make a run block on a FIFO forever. The name is gauntlet's own, so an
-// exclude file it writes is not a lock.
-//
-// A filesystem that cannot flock takes no lock, exactly as the journal's
-// writer lock does: the append is still the same, only the mutual exclusion
-// between two writers is lost on such a mount.
-func lockExclude(path string) (func(), error) {
-	lock := path + ".lock"
-	fd, err := syscall.Open(lock,
-		syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600)
+// lockExclude takes an exclusive lock on a file beside the exclude file, which
+// ExcludeOwnArtifacts holds across its check and its append, and returns the
+// function that releases it. The exclude file itself would be created by taking
+// a lock on it.
+func lockExclude(path string) (unlock func(), err error) {
+	f, _, err := safefile.Open(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("cannot open exclude lock %s: %w", lock, err)
-	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
-		syscall.Close(fd)
-		return nil, err
-	}
-	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		syscall.Close(fd)
-		return nil, fmt.Errorf("exclude lock %s is not a regular file", lock)
+		return nil, fmt.Errorf("cannot open the git exclude lock: %w", err)
 	}
 	// Best effort, like the run lock: the file is 0600 when this call creates
 	// it, and a lock this account does not own cannot be retightened anyway.
-	_ = syscall.Fchmod(fd, 0o600)
-	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
-		syscall.Close(fd)
-		return nil, fmt.Errorf("cannot lock %s: %w", lock, err)
+	_ = f.Chmod(0o600)
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("cannot lock %s: %w", f.Name(), err)
 	}
-	return func() {
-		_ = syscall.Flock(fd, syscall.LOCK_UN)
-		_ = syscall.Close(fd)
-	}, nil
+	return func() { f.Close() }, nil
 }
 
 // wantedEntries is the pair this run needs excluded, in append order. Patterns
