@@ -249,7 +249,7 @@ func (r *Runner) fillCut(ctx context.Context, wt *gitx.Worktree, q laneItem, lan
 		}
 		close(cut.done)
 	}()
-	files, err := r.subRepoFor(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles)
+	files, err := r.subRepoFor(wt.Dir).ListFilesAtMost(ctx, splitMaxFiles, nil)
 	if err == nil {
 		var left int
 		cut.shards, left = splitShards(files, q.parts)

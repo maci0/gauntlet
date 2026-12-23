@@ -1558,8 +1558,7 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 	// string that the first hundred thousand paths would pin. An empty
 	// listing is an answer (a tree with no files in it), not a failure to
 	// answer, and the walk below cannot tell the two apart.
-	if paths, err := repo.ListFilesAtMost(ctx, scanMaxFiles); err == nil {
-		paths = slices.DeleteFunc(paths, inSkippedDir())
+	if paths, err := repo.ListFilesAtMost(ctx, scanMaxFiles, inSkippedDir()); err == nil {
 		return paths, repo, nil
 	}
 	var out []string

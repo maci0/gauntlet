@@ -18,9 +18,10 @@ import (
 // declares which directories are build output and which are dependencies.
 // The listing stops after n paths: a scan that will only look at the first
 // hundred thousand files must not keep the rest of a million-file listing
-// alive as substrings of one giant string. n <= 0 lists all of them.
-func (r *Repo) ListFilesAtMost(ctx context.Context, n int) ([]string, error) {
-	return r.listFiles(ctx, n)
+// alive as substrings of one giant string. n <= 0 lists all of them. A path
+// skip reports, when it is not nil, is left out and does not count toward n.
+func (r *Repo) ListFilesAtMost(ctx context.Context, n int, skip func(path string) bool) ([]string, error) {
+	return r.listFiles(ctx, n, skip)
 }
 
 // ListFilesMatching is ListFilesAtMost restricted to a git pathspec (a glob
@@ -29,12 +30,12 @@ func (r *Repo) ListFilesAtMost(ctx context.Context, n int) ([]string, error) {
 // of files. An empty glob lists everything.
 func (r *Repo) ListFilesMatching(ctx context.Context, glob string) ([]string, error) {
 	if glob == "" {
-		return r.listFiles(ctx, 0)
+		return r.listFiles(ctx, 0, nil)
 	}
-	return r.listFiles(ctx, 0, glob)
+	return r.listFiles(ctx, 0, nil, glob)
 }
 
-func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]string, error) {
+func (r *Repo) listFiles(ctx context.Context, limit int, skip func(string) bool, pathspec ...string) ([]string, error) {
 	if r == nil || !Available() {
 		return nil, errGitUnavailable
 	}
@@ -50,9 +51,12 @@ func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]
 	}
 	var paths []string
 	if limit > 0 {
-		paths = splitNULAtMost(out, limit)
+		paths = splitNULAtMost(out, limit, skip)
 	} else {
 		paths = splitNUL(out)
+		if skip != nil {
+			paths = slices.DeleteFunc(paths, skip)
+		}
 	}
 	// A conflicted file has an index entry for each side.
 	return slices.Compact(paths), nil
@@ -108,7 +112,7 @@ func (r *Repo) ChangedSince(ctx context.Context, cutoff time.Time) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	return splitNULAtMost(out, changedSinceMax), nil
+	return splitNULAtMost(out, changedSinceMax, nil), nil
 }
 
 // splitNUL splits git's -z output, dropping the empty records its formats
@@ -135,10 +139,10 @@ func splitNUL(out []byte) []string {
 	return paths
 }
 
-// splitNULAtMost copies at most n records out of git's -z output. Unlike
-// splitNUL it does not alias the input, so the caller can drop the rest of a
-// huge listing without the kept paths pinning it.
-func splitNULAtMost(out []byte, n int) []string {
+// splitNULAtMost copies at most n records out of git's -z output, without those
+// a non-nil skip reports. Unlike splitNUL it does not alias the input, so the
+// caller can drop the rest of a huge listing without the kept paths pinning it.
+func splitNULAtMost(out []byte, n int, skip func(string) bool) []string {
 	if n <= 0 {
 		return nil
 	}
@@ -147,9 +151,10 @@ func splitNULAtMost(out []byte, n int) []string {
 	// and counting NULs avoids ~40x over-allocation on typical path lengths.
 	paths := make([]string, 0, min(n, bytes.Count(out, nulByte)+1))
 	for len(out) > 0 && len(paths) < n {
-		var path []byte
-		if path, out, _ = bytes.Cut(out, nulByte); len(path) > 0 {
-			paths = append(paths, string(path))
+		var record []byte
+		record, out, _ = bytes.Cut(out, nulByte)
+		if path := string(record); path != "" && (skip == nil || !skip(path)) {
+			paths = append(paths, path)
 		}
 	}
 	return paths

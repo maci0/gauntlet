@@ -1226,12 +1226,18 @@ func TestListFilesAtMostStopsAfterN(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files, err := r.ListFilesAtMost(ctx, 2)
+	files, err := r.ListFilesAtMost(ctx, 2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(files) != 2 {
 		t.Fatalf("want 2 paths, got %d: %v", len(files), files)
+	}
+	for _, limit := range []int{0, 2} {
+		files, err = r.ListFilesAtMost(ctx, limit, func(path string) bool { return path == "a.go" })
+		if err != nil || len(files) < 2 || files[0] != "b.go" || files[1] != "c.go" {
+			t.Errorf("limit %d without a.go = %q, %v, want b.go and c.go first", limit, files, err)
+		}
 	}
 }
 
@@ -1239,7 +1245,7 @@ func TestListFilesNamesAConflictedFileOnce(t *testing.T) {
 	r := landingRepo(t)
 	_ = exec.Command("git", "-C", r.Dir, "merge", "-q", "clash").Run()
 	for _, limit := range []int{0, 10} {
-		files, err := r.ListFilesAtMost(t.Context(), limit)
+		files, err := r.ListFilesAtMost(t.Context(), limit, nil)
 		if want := []string{"main.go", "ours.txt"}; err != nil || !slices.Equal(files, want) {
 			t.Errorf("limit %d: files = %q, %v, want %q", limit, files, err, want)
 		}
@@ -1247,14 +1253,14 @@ func TestListFilesNamesAConflictedFileOnce(t *testing.T) {
 }
 
 func TestSplitNULAtMostDropsEmptyAndCaps(t *testing.T) {
-	got := splitNULAtMost([]byte("a\x00\x00b\x00c"), 2)
+	got := splitNULAtMost([]byte("a\x00\x00b\x00c"), 2, nil)
 	if !slices.Equal(got, []string{"a", "b"}) {
 		t.Fatalf("got %q", got)
 	}
-	if got := splitNULAtMost(nil, 3); len(got) != 0 {
+	if got := splitNULAtMost(nil, 3, nil); len(got) != 0 {
 		t.Fatalf("empty input: %q", got)
 	}
-	if got := splitNULAtMost([]byte("only"), 5); !slices.Equal(got, []string{"only"}) {
+	if got := splitNULAtMost([]byte("only"), 5, nil); !slices.Equal(got, []string{"only"}) {
 		t.Fatalf("unterminated record: %q", got)
 	}
 }
@@ -1298,7 +1304,7 @@ func FuzzSplitNUL(f *testing.F) {
 			}
 		}
 
-		capped := splitNULAtMost(data, n)
+		capped := splitNULAtMost(data, n, nil)
 		if n <= 0 {
 			if capped != nil {
 				t.Fatalf("splitNULAtMost with n=%d returned non-nil %q", n, capped)
