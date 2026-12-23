@@ -1491,10 +1491,10 @@ func TestSampleActivityFoldsPendingRatesOnce(t *testing.T) {
 // first tick, so a dead Init branch would freeze every dashboard at its
 // opening frame while each View test still passed.
 func TestTickAndInitArmTheRedrawLoop(t *testing.T) {
-	if tick() == nil {
+	m := newModel(demoConfig())
+	if m.tick() == nil {
 		t.Fatal("tick() returned no command: the dashboard would never redraw")
 	}
-	m := newModel(demoConfig())
 	if m.Init() == nil {
 		t.Fatal("Init returned no command: no first tick is ever armed")
 	}

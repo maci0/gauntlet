@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -96,7 +97,59 @@ func (c Config) now() func() time.Time {
 // New builds a dashboard fed by one subscription to the run's event bus.
 func New(cfg Config, events <-chan runner.Event) *Dashboard {
 	return newDashboard(events,
-		tea.NewProgram(newModel(cfg), tea.WithAltScreen()))
+		tea.NewProgram(newPaced(newModel(cfg)), tea.WithAltScreen(), tea.WithFPS(dashboardFPS)))
+}
+
+// dashboardFPS is how often the renderer wakes to look for a new frame, which
+// it does whether or not there is one. Frames come at tickEvery, so this only
+// bounds how long a keypress waits to show.
+const dashboardFPS = 20
+
+// paced is the model the program runs. Bubble Tea calls View after every
+// message, so each line of a burst of agent output would draw a frame the next
+// one replaces before it is shown. Here an event only marks the frame stale and
+// the tick draws it; every other message (a key, a resize, the end of the run)
+// draws at once.
+type paced struct {
+	*model
+	frame string
+	stale bool // an event arrived after frame was drawn
+	armed bool // a frameMsg is on its way
+}
+
+// frameMsg draws a stale frame where no tick is due soon: a still screen ticks
+// twice a minute, and a finished run not at all.
+type frameMsg struct{}
+
+func newPaced(m *model) *paced { return &paced{model: m, frame: m.View()} }
+
+func (p *paced) View() string { return p.frame }
+
+func (p *paced) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	sampled := p.lastSample
+	_, cmd := p.model.Update(msg)
+	switch msg.(type) {
+	case eventMsg:
+		p.stale = true
+		if !p.armed && (p.done || motionStillNow()) {
+			p.armed = true
+			cmd = tea.Batch(cmd, tea.Tick(tickEvery, func(time.Time) tea.Msg { return frameMsg{} }))
+		}
+		return p, cmd
+	case frameMsg:
+		p.armed = false
+		if !p.stale {
+			return p, cmd
+		}
+	case tickMsg:
+		// The meters, the chart and the clock move with the sample. A tick
+		// between two samples has nothing new to draw.
+		if !p.stale && p.lastSample.Equal(sampled) {
+			return p, cmd
+		}
+	}
+	p.frame, p.stale = p.model.View(), false
+	return p, cmd
 }
 
 // tickEvery drives the redraw. Ten frames a second is enough to feel alive
@@ -411,6 +464,7 @@ type model struct {
 	pendingRate      float64
 	lastSample       time.Time
 	now              time.Time
+	tickOff          *atomic.Bool // drops the armed redraw tick
 }
 
 // program is the part of a tea.Program the dashboard drives.
@@ -591,11 +645,24 @@ type eventMsg runner.Event
 type tickMsg time.Time
 type doneMsg struct{}
 
-func tick() tea.Cmd {
-	return tea.Tick(redrawEvery(), func(t time.Time) tea.Msg { return tickMsg(t) })
+// tick arms the next redraw and drops the one already armed. The m key calls
+// it too: a screen set moving again would otherwise sit out the rest of the
+// still screen's half minute first.
+func (m *model) tick() tea.Cmd {
+	if m.tickOff != nil {
+		m.tickOff.Store(true)
+	}
+	off := new(atomic.Bool)
+	m.tickOff = off
+	return tea.Tick(redrawEvery(), func(t time.Time) tea.Msg {
+		if off.Load() {
+			return nil
+		}
+		return tickMsg(t)
+	})
 }
 
-func (m *model) Init() tea.Cmd { return tea.Batch(tick(), m.refreshControls()) }
+func (m *model) Init() tea.Cmd { return tea.Batch(m.tick(), m.refreshControls()) }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -610,9 +677,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.now = time.Time(msg)
 		m.sampleActivity()
 		if !m.now.Before(m.controls.nextPoll) {
-			return m, tea.Batch(tick(), m.refreshControls())
+			return m, tea.Batch(m.tick(), m.refreshControls())
 		}
-		return m, tick()
+		return m, m.tick()
 
 	case doneMsg:
 		if !m.done {
@@ -625,6 +692,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case eventMsg:
 		ev := runner.Event(msg)
+		if motionStillNow() {
+			// The still screen's clock stands for up to motionTickEvery, and
+			// apply reads a review's start and every token rate from it.
+			m.now = m.cfg.now()()
+		}
 		m.apply(ev)
 		if p := m.controlDirs[ev.Dir]; p != nil {
 			if ev.Kind == runner.EvRunEnd {
@@ -689,6 +761,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.help = false
 			case "m":
 				toggleMotionStill()
+				return m, m.tick()
 			default:
 				m.helpScroll = scrollHelp(m.helpScroll, msg.String(), m.helpLines(), m.w, m.h)
 			}
@@ -779,7 +852,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// never forces motion on a run whose shell asked for still, so a
 			// second press clears only the session override.
 			toggleMotionStill()
-			return m, nil
+			return m, m.tick()
 		case "?", "h":
 			m.help, m.helpScroll = !m.help, 0
 			return m, nil
@@ -881,9 +954,7 @@ func boundedToken(total, add int) int {
 
 // maxTokenFigure is the parsers' per-figure bound as a value, so the
 // comparison and the saturation stay int64 on every word size. A const,
-// not a var: boundedToken runs from Update and from View, which bubbletea
-// drives as separate goroutines' work, so a mutable package variable here
-// would be shared mutable state with no synchronization.
+// not a var, so nothing can move the bound under two dashboards in one process.
 const maxTokenFigure int64 = 1 << 40
 
 // maxTokenFigureValue is the bound as an int value: int(constant) is a

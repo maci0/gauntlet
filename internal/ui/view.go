@@ -965,11 +965,8 @@ func motionHelpLine() string {
 
 // motionStillOverride is the m key's session answer: it only ever holds
 // true, so the still answer reads motionOff() || override and a later
-// environment change is never masked by a stale session answer. Atomic:
-// bubbletea runs Update (the m key, which writes it) and View (which
-// reads it) as separate goroutines' work, and two dashboard models can
-// share the process, so a plain bool raced between the key handler and
-// the renderer.
+// environment change is never masked by a stale session answer. Atomic,
+// because two dashboard models can share the process.
 var motionStillOverride atomic.Bool
 
 // motionStillNow is motionOff with the session override applied, read by
