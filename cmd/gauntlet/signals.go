@@ -19,25 +19,21 @@ import (
 
 // watchSignals maps process signals onto the two kinds of stop.
 //
-// Ctrl-C (SIGINT) is staged. The first is the graceful quit: the review in
-// flight finishes and lands its work, commit, push, PR and merge included,
-// exactly as SIGQUIT, `s` on the dashboard, and a tripped usage limit stop a
-// run. The second terminates the running reviews, and the third force-kills
-// the process. An agent mid-review never sees the terminal's SIGINT at all
-// (every agent runs in its own process group, whichever CLI it is), so what
-// Ctrl-C means is decided entirely here, and a review that is seconds from
-// committing is worth one more Ctrl-C to kill. SIGTERM is not staged: it
-// comes from a supervisor or a kill, both of which mean "stop now", and a
-// service manager that escalates to SIGKILL on its own schedule must not be
-// met with a run that decided to finish an agent launch first.
+// Ctrl-C (SIGINT) is staged. The first is the graceful quit, as SIGQUIT, `s`
+// on the dashboard, and a tripped usage limit are: the review in flight
+// finishes and lands its work. The second terminates the running reviews,
+// and the third force-kills the process. Agents run in process groups of
+// their own and never see the terminal's SIGINT, so its meaning is decided
+// here. SIGTERM is not staged: a supervisor or a kill means "stop now", and
+// may escalate to SIGKILL.
 //
-// SIGHUP is a closed terminal. The agents are in sessions of their own and do
-// not get it, so they are killed here, and the process ends at once: what is
-// left is the state `gauntlet resume` continues. A process started with SIGHUP
-// ignored, as nohup does, keeps ignoring it.
+// SIGHUP is a closed terminal. The agents do not get it either, so they are
+// killed here and the process ends at once, for `gauntlet resume` to
+// continue. A process started with SIGHUP ignored, as by nohup, keeps
+// ignoring it.
 //
-// The dashboard installs no handler of its own, so the same rules hold with
-// one on screen.
+// The dashboard installs no handler, so the same rules hold with one on
+// screen.
 func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, graceful *gracefulStop) {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGQUIT)
@@ -70,10 +66,9 @@ func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, g
 	}()
 }
 
-// exitOnInterrupt ends the process on the first SIGINT or SIGTERM. It is for
-// the commands that only read and print, which take no context. stop ends the
-// watch and waits for it, so once it returned no signal can end the process
-// with an exit envelope beside the one run writes.
+// exitOnInterrupt ends the process on the first SIGINT or SIGTERM, for the
+// commands that only read and print. stop waits for the watch to end, so
+// afterwards no signal can add an exit envelope to the one run writes.
 func exitOnInterrupt() (stop func()) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
@@ -102,17 +97,11 @@ func exitNow(code int) {
 	os.Exit(code)
 }
 
-// watchInterrupts is watchSignals' Interrupt/SIGTERM/SIGHUP stage machine, split out
-// so a test can drive it through an ordinary channel: signal.Notify fans every
-// delivery out to all registered channels, so a test that signals the process
-// would leave handlers behind for the next one. watchSignals unregisters on
-// ctx.Done via its goroutines' deferred signal.Stop; a force-kill exits the
-// process first, so that unregister never runs on that path (and need not).
+// watchInterrupts is watchSignals' stage machine for SIGINT, SIGTERM, and
+// SIGHUP, split out so that a test can drive it through a channel.
 //
-// kill runs before exit because os.Exit runs no deferred function: the group
-// kill every agent launch defers on its own return is the one release the
-// force-kill would otherwise skip, and an agent left with no parent still holds
-// the worktree it was reviewing.
+// kill runs before exit because os.Exit runs no deferred function, and an
+// agent left without a parent would still hold its worktree.
 func watchInterrupts(ctx context.Context, ch <-chan os.Signal, stop context.CancelFunc,
 	out io.Writer, graceful *gracefulStop, kill func(), exit func(int)) {
 	for {
@@ -230,10 +219,8 @@ func (g *gracefulStop) request(out io.Writer) {
 	}
 }
 
-// asking reports whether a graceful quit was requested, by a signal, the
-// dashboard finish key, or another caller of request. It reads the request
-// flag itself, so arming the runners without asking reports false until a
-// request arrives; TestArmedRequestLandsOnTheRunStream pins that.
+// asking reports whether a graceful quit was requested. Arming the runners
+// does not count as asking.
 func (g *gracefulStop) asking() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -241,10 +228,8 @@ func (g *gracefulStop) asking() bool {
 }
 
 // stagesInterrupts reports whether command runs reviews in this process, and
-// so answers the first Ctrl-C with a graceful finish rather than stopping.
-// `pick` only composes a run and then calls run again, and `resume` only
-// re-execs into a review run, so neither stages its own interrupts: the
-// successor process installs the staged handler for the reviews it runs.
+// so answers the first Ctrl-C with a graceful finish. `pick` calls run again
+// and `resume` re-execs, so the run they start stages its own.
 func stagesInterrupts(command string) bool {
 	switch command {
 	case "", "review":

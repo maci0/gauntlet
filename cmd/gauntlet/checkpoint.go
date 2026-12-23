@@ -28,11 +28,10 @@ import (
 )
 
 // checkpoint is what `gauntlet resume` needs to continue a run whose process
-// died without a word: an OOM kill, a crashed desktop session, a power cut. It
-// is the hot-reload handoff, rewritten after every recorded result and every
-// finished loop, plus the command line and the directory the run started in.
-// A run that ends on its own (finished, stopped, or interrupted) deletes it,
-// so one still on disk belongs to a process that never got the chance.
+// died: an OOM kill, a crashed session, a power cut. It is the hot-reload
+// handoff, rewritten after every recorded result and finished loop, plus the
+// command line and the starting directory. A run that ends on its own
+// deletes it.
 type checkpoint struct {
 	Handoff handoff   `json:"handoff"`
 	Argv    []string  `json:"argv"`
@@ -52,20 +51,16 @@ func sanitizedJournaledArgs(args []string) []string {
 	return mapSlice(journaledArgs(args), normalize.Sanitize)
 }
 
-// checkpointDir is where checkpoints live: beside the reload handoffs but not
-// among them, because SaveState sweeps every regular file in the state dir
-// older than a day as a handoff nobody picked up, and a crashed run may wait
-// longer than that. The working-directory fallback is refused, as for a
-// handoff: a checkpoint carries the argv a resume executes, and that fallback
-// sits inside the tree under review, where a repository could plant one.
+// checkpointDir is beside the reload handoffs, not among them: SaveState
+// sweeps handoffs older than a day, and a crashed run may wait longer. The
+// working-directory fallback is refused as for a handoff: a resume executes
+// the checkpoint's argv, and the reviewed repository could plant one there.
 func checkpointDir() (string, error) {
 	root, ok := gauntlethome.Dir()
 	if !ok {
 		return "", errors.New("no usable state root: set GAUNTLET_HOME to a directory this process can write")
 	}
-	// Join the root Dir just resolved instead of StateDir(), which resolves
-	// it again (a stat, an env expansion, a path clean) on every checkpoint
-	// save, read, and listing.
+	// Not StateDir, which would resolve the root again on every save.
 	return filepath.Join(root, "state", "checkpoints"), nil
 }
 
@@ -100,9 +95,7 @@ func saveCheckpoint(cp checkpoint) error {
 	if err != nil {
 		return err
 	}
-	// WriteFileAtomic already syncs dir after the rename (WriteStreamAtomic
-	// ends in SyncDir), so a second SyncDir here would pay a second fsync
-	// to record the same rename.
+	// It syncs dir after the rename.
 	return gauntlethome.WriteFileAtomic(dir, "."+cp.Handoff.RunID+".json-", path, data)
 }
 
@@ -120,14 +113,9 @@ func dropCheckpoint(runID string) error {
 // readCheckpoint loads one checkpoint, refusing anything but a regular file
 // whose recorded run id is the one its name says.
 //
-// safefile.OpenRead, not os.Lstat followed by os.Open: an Lstat says a
-// checkpoint is a regular file at the moment it looked, and the open that
-// follows is a separate syscall the reviewed repository can lose a race
-// against by swapping in a symlink. os.Open follows it, so the contents
-// outside the tree would be read as the argv `gauntlet resume` executes. The
-// guarded open carries O_NOFOLLOW into the open itself and refuses a FIFO or
-// device in the same place, which is the rule every other repository-planted
-// read in this tree already follows.
+// OpenRead refuses a symlink, a FIFO, or a device in the open itself. After
+// an Lstat, the reviewed repository could swap in a symlink before the open,
+// and choose the argv a resume executes.
 func readCheckpoint(path string) (checkpoint, error) {
 	var cp checkpoint
 	f, _, err := safefile.OpenRead(path)
@@ -161,21 +149,16 @@ func checkpointDirs(cp checkpoint) []string {
 	return dirs
 }
 
-// probeBusy names the first of dirs that blocks a resume, and why. The lock
-// is the authority rather than the recorded pid: a pid gets reused, an flock
-// dies with its process. A directory held by some other run blocks a resume
-// just the same, so it is reported the same way.
+// probeBusy names the first of dirs that blocks a resume. The lock decides,
+// not the recorded pid: a pid gets reused, and an flock dies with its
+// process. Any run that holds a directory blocks it.
 //
-// A lock this process cannot take for any reason other than someone else
-// holding it is not evidence that no one holds it: the path may be
-// unreadable, planted, or the descriptor table may be full, and a resume that
-// read that as "idle" would launch a second gauntlet into a tree the first
-// still owns. err is that failure, and the caller refuses the resume over it
-// while saying which of the two it is, because the two need different things
-// of the operator.
+// err is a lock that could not be tried: unreadable, planted, or no
+// descriptor left. Read as idle, it would put a second run into a tree the
+// first still owns, so the caller refuses, and says which of the two it is.
 //
-// With holdLocks it keeps each lock it takes and returns them for the caller
-// to release; a listing passes false, and each lock is released as it goes.
+// With holdLocks the locks it takes are returned for the caller to release.
+// A listing passes false.
 func probeBusy(dirs []string, holdLocks bool) (string, []*runner.Lock, error) {
 	var held []*runner.Lock
 	for _, dir := range dirs {
@@ -199,13 +182,11 @@ func probeBusy(dirs []string, holdLocks bool) (string, []*runner.Lock, error) {
 // successor in-process instead of replacing the test binary.
 var reexec = selfupdate.Reexec
 
-// cmdResumeAt lists the runs a crash cut off, or continues one. Continuing is a
-// hot reload into this binary from the last checkpoint: the same run id,
-// schedule, seed, and carried results, in the directory the run started in,
-// with the command line it was started with. With JSON and no id
-// the list is one document. With JSON and an id, one object is written
-// before the process is replaced; a failed reexec leaves that object on
-// stdout and the error on stderr.
+// cmdResumeAt lists the runs a crash cut off, or continues one: a hot reload
+// into this binary from the last checkpoint, in the run's directory and with
+// its command line. With JSON the list is one document, and a continued run
+// is one object, written before the process is replaced: after a failed exec
+// it stays on stdout, with the error on stderr.
 func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) int {
 	if runID == "" {
 		return listCheckpointsAt(out, pal, asJSON)
@@ -247,16 +228,8 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: %v", runID, err))
 	}
 	h := cp.Handoff
-	// Saturate rather than wrap: a checkpoint is readable from a planted
-	// file (see readCheckpoint), and Reloads is the successor's
-	// Generation. At math.MaxInt h.Reloads++ wraps to a negative, and the
-	// generation-naming guard that skips non-positive generations would
-	// then name the resumed run as generation 0, indistinguishable from
-	// a fresh run. No run reloads that many times; the ceiling is a
-	// corrupt-file guard, not a reachable count. A negative count is not
-	// a count either: nextReloads reads it as zero prior reloads, so the
-	// successor is generation 1, not a still-negative generation the
-	// laneTag guard would drop to 0.
+	// Saturating: a planted or corrupt checkpoint can hold MaxInt, which
+	// would wrap to a generation that names branches like a fresh run's.
 	h.Reloads = nextReloads(h.Reloads)
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
@@ -280,11 +253,9 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 			fmt.Fprintf(out, "Resuming run %s in %s: %s\n", runID,
 				normalize.Sanitize(normalize.RedactHome(cp.Cwd)), commandLine(journaledArgs(cp.Argv)))
 		}
-		// Locks come off before the exec, as doReload's do: the
-		// successor takes them itself, and a real exec would drop
-		// them with the image either way. Another run starting in
-		// the gap loses to the successor's own Acquire, which
-		// refuses rather than sharing the tree.
+		// Locks come off before the exec, as in doReload: the successor
+		// takes them. A run that starts in the gap makes the successor's
+		// Acquire refuse.
 		if err == nil {
 			releaseHeld()
 			err = reexec(exe, statePath, cp.Argv)

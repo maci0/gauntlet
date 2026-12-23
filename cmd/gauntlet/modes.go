@@ -63,14 +63,12 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("cannot read prompt for %s: %v", name, err))
 	}
-	// Probe the same way a run would: part of the prompt is the tools this
-	// machine has.
+	// Probed as a run would, since the prompt names the tools this machine
+	// has.
 	//
-	// The terminal gets normalize.Document(body), not the composed bytes:
-	// a hostile *-review.md can plant an escape sequence (OSC 52, cursor
-	// addressing) that fires on inspection. Document strips what can
-	// drive or spoof the terminal and keeps line breaks; a run composes
-	// the same body without Document.
+	// Document strips what a hostile *-review.md could plant to drive the
+	// terminal (OSC 52, cursor addressing) and keeps line breaks. A run
+	// sends the text without that pass.
 	if _, err := fmt.Fprintln(out, normalize.Document(
 		prompt.Compose(body, opts.timeout, name, opts.yolo, opts.fixLimits, toolsFor(name), opts.paths, opts.appendInstruction))); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the prompt: %v", err))
@@ -98,8 +96,7 @@ func paddedNames(names []string) []string {
 }
 
 // dryRun prints the planned schedule. It starts no review, but --suggest has
-// already run by the time the mode is reached, so a dry run can still cost
-// tokens.
+// already run by now, and may have cost tokens.
 func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Spec, opts *options) error {
 	var w bytes.Buffer
 	for _, d := range runs {
@@ -108,9 +105,8 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 		}
 		names := slices.Clone(d.reviews)
 		capped := opts.maxReviews > 0 && opts.maxReviews < len(d.reviews)
-		// Outside stack mode the capped pass is a seeded draw, so the
-		// list below is the full schedule pool, not the loop's pass.
-		// Say so instead of calling it the one-loop schedule.
+		// Outside stack mode the capped pass is a seeded draw, so the list
+		// below is the pool it draws from.
 		heading := ": planned schedule for one loop"
 		if capped && !opts.stackedPRs {
 			heading = ": full schedule (one loop draws a capped subset)"
@@ -133,11 +129,8 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 				origin = " [project]"
 			}
 			suffix := ""
-			// A split review runs as N copies at once, not one pass:
-			// name the copies here, or the schedule reads as a single
-			// run the real loop never does. A part with no files is
-			// skipped at run time, so the copies are the plan, not a
-			// promise that every part runs.
+			// The copies are the plan: a part with no files is skipped at
+			// run time.
 			if ncopies := d.split[n]; ncopies > 1 {
 				suffix = fmt.Sprintf(" (%d copies, split)", ncopies)
 			}
@@ -229,24 +222,17 @@ var (
 
 // planReviews fills in every directory's scheduled reviews.
 //
-// The suggest step is one agent launch per directory, each with its own
-// timeout, so they run together: several trees would otherwise mean one
-// half-hour wait after another before the first review starts. Their output
-// is collected and printed in directory order, and one confirmation covers
-// the lot.
+// The suggest steps, one agent launch per directory, run together, so
+// several trees do not wait for one timeout after another. Their output is
+// printed in directory order, and one confirmation covers them all.
 //
-// now stamps the suggest step's log lines. It is a parameter rather than a
-// wall-clock read inside the closure so a caller replaying a run drives the
-// whole transcript from one handle; production passes the run's clock, the
-// same one the runner measures against, because these lines are live progress
-// and a frozen stamp would be a lie.
+// now stamps their log lines: the run's clock, so a replay drives the whole
+// transcript from one handle.
 func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []agent.Spec,
 	out io.Writer, pal report.Palette, now func() time.Time,
 	after ...runner.TimerFn) error {
-	// after is the run bus's timer, paired with now: the suggest launch
-	// timeout fires on it, so a replay's timeout is simulated elapsed time,
-	// not host speed. Variadic so existing test callers that pass only a
-	// clock keep compiling and get a real timer, as before.
+	// after is the timer paired with now, for the suggest launch's timeout.
+	// Without one, a real timer.
 	var suggestAfter runner.TimerFn
 	if len(after) > 0 {
 		suggestAfter = after[0]
@@ -254,10 +240,8 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 
 	suggesting := opts.suggest
 	pools := make([][]string, len(runs))
-	// Expanded once per directory and kept. What the confirmation shows and
-	// what the schedule ends up holding have to be filtered by the same set:
-	// working it out twice is how they came to disagree, with the preview
-	// naming reviews --exclude had already removed.
+	// Kept for the confirmation and the schedule: computed twice, the two
+	// disagreed about what --exclude had removed.
 	excludes := make([]map[string]bool, len(runs))
 	for i, d := range runs {
 		excluded, err := excludedIn(d, opts)
@@ -284,18 +268,13 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 
 	type suggestion struct {
 		picked []prompt.Suggestion
-		// named is the reviews the person put on the command line, already
-		// filtered. It is what both the confirmation and the schedule are built
-		// from, so the two cannot disagree.
+		// named is the reviews from the command line, already filtered, for
+		// the confirmation and the schedule alike.
 		named []string
 		spec  agent.Spec
 		err   error
 	}
 	results := make([]suggestion, len(runs))
-	// The sanitized directory tag is one string per directory, reused by
-	// every suggest log line that directory's goroutine prints and by the
-	// confirmation header below: sanitizing the base name per log line
-	// recomputed a value that never changes for the run.
 	tags := make([]string, len(runs))
 	for i, d := range runs {
 		if len(runs) > 1 {
@@ -310,9 +289,8 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		if tag != "" {
 			where = " [" + tag + "]"
 		}
-		// The directory tag and the message share one sanitize: both name the
-		// reviewed tree or an agent that read it, and both go straight to a
-		// terminal from here rather than through a reporter that would do it.
+		// Tag and message come from the reviewed tree or an agent that read
+		// it, and go straight to the terminal.
 		fmt.Fprintf(out, "[%s]%s %s\n", humanize.Clock(now()), where,
 			normalize.Sanitize(fmt.Sprintf(format, a...)))
 	}
@@ -327,9 +305,8 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 				Dir: d.scanDir(), Set: d.set, Pool: pools[i], Agents: agents, Only: opts.suggestAgent,
 				Bin: opts.bin, Timeout: opts.suggestTimeout, Seed: opts.seed,
 				TokenBudget: opts.tokenBudget, RunTokens: opts.runTokens, Stream: opts.stream,
-				// The same clock the log lines are stamped from, so a
-				// caller with no run seed derives the shuffle from the
-				// clock it is already printing.
+				// Without a seed, the shuffle derives from the clock the log
+				// prints.
 				Now: now, After: suggestAfter,
 				Log: func(f string, a ...any) { logf(tags[i], f, a...) },
 			})
@@ -344,22 +321,16 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 		// The exclusions are the ones the schedule below applies.
 		var namedErr error
 		r.named, namedErr = namedIn(d, opts, excludes[i])
-		// Reviews named on the command line are scheduled beside the
-		// suggestion, so an empty suggestion alone cannot empty the
-		// schedule: the named ones still run, and saying so beats
-		// failing over an empty pick the operator never asked to rely on.
+		// An empty suggestion does not empty the schedule while named
+		// reviews remain.
 		namedOnly := errors.Is(r.err, runner.ErrNoSuggestion) && len(r.named) > 0
 		if r.err != nil && !namedOnly {
 			if errors.Is(r.err, context.Canceled) {
 				return r.err
 			}
-			// "agent failed" is a claim about an agent, and the built-in
-			// file-signal suggester is not one: it launched nothing and spent
-			// nothing, so naming it as the failed party reports a launch that
-			// never happened, and exit 1 for what is a tree the signal read
-			// found nothing in. Only an agent step wraps errAgentFailed, which
-			// main maps to exitFail; the file-signal step falls through to the
-			// usage error every other empty schedule gets.
+			// The file-signal suggester is no agent: it launched nothing, so
+			// its failure is the usage error of any empty schedule, not exit
+			// 1 for a failed agent.
 			if opts.suggestAgent != nil && opts.suggestAgent.Tool == evidence.AgentName {
 				return fmt.Errorf("%s: %w", d.dir, r.err)
 			}
@@ -421,9 +392,7 @@ func planReviews(ctx context.Context, runs []*dirRun, opts *options, agents []ag
 				scheduled = append(scheduled, p.Name)
 			}
 		}
-		// What the person named rides along with what the agent picked, and
-		// manual repeats add to its suggested weight: naming one is how you
-		// ask the scheduler for more of it.
+		// Naming a review that was also suggested adds to its weight.
 		scheduled = append(scheduled, results[i].named...)
 		if len(scheduled) == 0 {
 			return fmt.Errorf("%s: the suggest step picked no reviews", d.dir)
@@ -443,13 +412,11 @@ func filterExcluded(names []string, excluded map[string]bool) []string {
 	return out
 }
 
-// namedIn expands the reviews a person named on the command line, minus the
-// exclusions. Empty when --reviews was not given: then the suggestion stands
-// on its own.
+// namedIn expands the reviews named on the command line, minus the
+// exclusions; without --reviews, none.
 //
-// Parsing keeps an empty --reviews explicit on purpose, so it cannot expand to
-// every review. It is refused here, naming the flag: "no reviews remain after
-// filtering" would name a filter that never ran.
+// An explicit empty --reviews is refused here, naming the flag, so it cannot
+// expand to every review.
 func namedIn(d *dirRun, opts *options, excluded map[string]bool) ([]string, error) {
 	if !opts.reviewsSet {
 		return nil, nil
@@ -512,15 +479,9 @@ func scheduleFor(d *dirRun, opts *options, excluded map[string]bool) ([]string, 
 	return kept, nil
 }
 
-// stdin is the one buffered view of os.Stdin for the whole process. A second
-// bufio.Reader over the same file reads ahead and drops what it buffered, so
-// a later prompt in the run would answer from EOF. Piped answers hit this
-// first: bufio takes every line the pipe holds in its first read.
-//
-// stdinMu serializes the two callers that share the reader (confirm and
-// confirmCommit, both reached from the command line): bufio.Reader is not
-// safe for concurrent use, and its read-ahead makes an unsynchronized pair
-// of reads lose or garble an answer rather than merely race a counter.
+// stdin is the one buffered view of os.Stdin: a second bufio.Reader would
+// find what the first read ahead gone, as piped answers show at once.
+// stdinMu serializes its readers, confirm and confirmCommit.
 var (
 	stdin   = bufio.NewReader(os.Stdin)
 	stdinMu sync.Mutex
@@ -543,12 +504,10 @@ func ask(ctx context.Context, out io.Writer, in *bufio.Reader, opts *options, qu
 }
 
 // answeredYes reads one line from in and reports whether it accepts the
-// prompt. defaultYes is what an empty answer means. Nothing read, or ctx ending
-// first, is no answer: the read of a terminal outlives ctx, so its goroutine is
-// left behind and ends with the process. The shared stdin reader is taken under
-// stdinMu here, at the one read site, so no caller can forget it; a caller's
-// own reader (a test's, stack_preflight's) is a different reader, never the
-// shared one, so it needs no lock.
+// prompt; an empty one means defaultYes. Nothing read, or ctx ending first,
+// is no answer. A terminal read outlives ctx, so its goroutine ends with the
+// process. Only the shared reader needs stdinMu, taken here so that no
+// caller can forget it.
 func answeredYes(ctx context.Context, in *bufio.Reader, defaultYes bool) (yes, ok bool) {
 	answer := make(chan string, 1)
 	go func() {
@@ -583,9 +542,8 @@ func confirm(ctx context.Context, out io.Writer, opts *options, n int) bool {
 		fmt.Fprintln(out, "Proceeding without confirmation.")
 		return true
 	}
-	// A real terminal check, not a character-device one: /dev/null is a
-	// character device, and a run under cron would otherwise prompt, read
-	// EOF, and abort.
+	// /dev/null is a character device, so a run under cron would prompt,
+	// read EOF, and abort if that were the test.
 	if !stdinIsTerminal() {
 		fmt.Fprintln(out, "stdin is not a terminal: proceeding without confirmation.")
 		return true
