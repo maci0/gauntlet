@@ -283,7 +283,9 @@ the unit of safe parallelism is **the directory**, not the agent.
   tree (including the user's uncommitted files) taken as the attempt
   launched, after any wait for an agent or a pause.
   A missing snapshot or failed restoration blocks both retries and agent
-  fallback rather than applying another attempt to unknown state.
+  fallback rather than applying another attempt to unknown state. So does an
+  in-place checkout that is on another branch by then: the user can be at work
+  there.
   The run's budgets, the failed attempt's tokens included, are checked before
   retry or fallback and again after backoff, before restoring the tree for
   another attempt.
@@ -414,7 +416,8 @@ Rules the runner enforces:
    one, or one a side deleted) that the agent left as it was; and every failure
    path leaves exactly what a plain conflict leaves. The marker scan covers every path the commit would
    contain, which `git add -A` makes the whole checkout, not only the files
-   git reported as conflicted. The prompt names only the conflicted files and
+   git reported as conflicted. It leaves out what git merged by itself and the
+   agent did not change. The prompt names only the conflicted files and
    forbids git, like every other agent this tool launches. A conflict with
    more files than the prompt will name, or with no path safe to put in the
    prompt, is left for a human instead of launching. The lane then advances
