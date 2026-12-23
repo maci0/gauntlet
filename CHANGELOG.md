@@ -50,8 +50,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
-- An empty `--append` and a `--suggest-timeout` with no suggest step are usage errors instead of being silently ignored.
-- Usage errors say what a flag wants (`want a whole number`, `want a duration such as 90s, 30m, 1h, or 2d`, `want true or false`) instead of `parse error`, stop repeating the value and flag name, and read `unknown flag` for a misspelled one. `--commit false` points at `--commit=false`, a missing `--preset` is named as such, and "did you mean" no longer guesses at names that share little with what was typed.
+- An empty `--append`, `--split`, `--preset`, or whitespace-only `--restore`, a `--suggest-timeout` with no suggest step, `--suggest-agent` with `--suggest=false`, `--quiet` with `--raw`, and `--sandbox-write` with `--no-sandbox` are usage errors instead of being silently ignored.
+- Usage errors say what a flag wants (`want a whole number`, `want a duration such as 90s, 30m, 1h, or 2d`, `want true or false`) instead of `parse error`, stop repeating the value and flag name, name the flag on `--agents`, `--suggest-agent`, and `--preset` rejections without double prefixes, check `--usage-limit` range before pairing and `--split` against the 64-lane cap, and read `unknown flag` for a misspelled one. A boolean word after a switch names that switch (`--stream=false`, `--commit=false`), a path typed as a command points at `-C/--dir`, a missing `--preset` is named as such, and "did you mean" hints cover `runs --fields` and `schema` without guessing at unrelated names.
+- `gauntlet help TOPIC` honors trailing flags such as `--no-color` and `--log` and refuses extra topics or unknown flags; `runs` and `web` no longer duplicate global `--json` in subcommand flag lists; `runs --json --fields` and `gauntlet schema runs` expose `timeouts_known` instead of the dropped `timeouts_folded`, and `gauntlet schema` marks `--sandbox-write` as `string[]`.
 - `grok:auto` now selects the automatic model in ACP sessions instead of failing before the review starts.
 
 ## 1.67.0

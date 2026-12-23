@@ -363,6 +363,17 @@ func TestBuildWebArgvComboBlocked(t *testing.T) {
 		{"append over cap", func(s *webState) {
 			s.Append = strings.Repeat("x", 4097)
 		}, "--append is over the cap"},
+		{"append whitespace only", func(s *webState) {
+			s.Append = "   "
+		}, "--append is empty"},
+		{"quiet with raw", func(s *webState) {
+			s.Quiet = true
+			s.Raw = true
+		}, "--quiet conflicts with --raw"},
+		{"sandbox-write with no-sandbox", func(s *webState) {
+			s.NoSandbox = true
+			s.SandboxWrite = []string{"."}
+		}, "--sandbox-write conflicts with --no-sandbox"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

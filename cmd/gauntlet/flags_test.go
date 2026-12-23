@@ -458,7 +458,31 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 		{"suggest timeout alone", []string{"--suggest-timeout", "5m"}, "--suggest-timeout requires --suggest", nil},
 		{"suggest timeout with a suggest agent", []string{"--suggest-timeout", "5m", "--suggest-agent", "gauntlet"}, "", nil},
 		{"value after a switch", []string{"--commit", "false"}, "--commit=false", nil},
+		{"value after stream switch", []string{"--stream", "false"}, "--stream=false", nil},
+		{"value after json switch on runs", []string{"runs", "--json", "false"}, "--json=false", nil},
 		{"missing preset", []string{"--preset", "absent-preset"}, `no saved preset named "absent-preset"`, nil},
+		{"empty preset", []string{"--preset", " "}, "--preset is empty", nil},
+		{"preset conflict no double prefix", []string{"--preset", "foo", "--jobs", "2"}, "--preset cannot be combined with --jobs", nil},
+		{"quiet with raw", []string{"--quiet", "--raw"}, "--quiet conflicts with --raw", nil},
+		{"sandbox-write with no-sandbox", []string{"--no-sandbox", "--sandbox-write", "."}, "--sandbox-write conflicts with --no-sandbox", nil},
+		{"suggest-agent with suggest=false", []string{"--suggest=false", "--suggest-agent", "claude"}, "--suggest-agent conflicts with --suggest=false", nil},
+		{"suggest-agent gauntlet folded and trimmed", []string{"--suggest-agent", " GAUNTLET "}, "", func(t *testing.T, o *options) {
+			t.Helper()
+			if !o.suggest || o.suggestAgent == nil || o.suggestAgent.Tool != "gauntlet" {
+				t.Fatalf("suggest=%v agent=%+v", o.suggest, o.suggestAgent)
+			}
+		}},
+		{"usage limit out of range alone", []string{"--usage-limit", "150"}, "want a percentage between 0 and 100", nil},
+		{"whitespace restore", []string{"runs", "--restore", "   "}, "--restore is empty", nil},
+		{"trimmed web host", []string{"web", "--host", " 127.0.0.1 "}, "", func(t *testing.T, o *options) {
+			t.Helper()
+			if o.webHost != "127.0.0.1" {
+				t.Fatalf("webHost = %q", o.webHost)
+			}
+		}},
+		{"path as command hints -C", []string{"./some-dir"}, "use -C/--dir", nil},
+		{"help with two topics refused", []string{"help", "runs", "doctor"}, "at most one topic", nil},
+		{"help with unknown flag after topic", []string{"help", "runs", "--bogus"}, "unknown flag: --bogus", nil},
 		{"zero timeout", []string{"-t", "0"}, "must be positive", nil},
 		{"usage limit without a probe", []string{"--usage-limit", "80"}, "used together", nil},
 		{"usage probe without a limit", []string{"--usage-cmd", "true"}, "used together", nil},
@@ -1280,6 +1304,8 @@ func TestValueErrorsNameTheFlag(t *testing.T) {
 	}{
 		{[]string{"--bin", "bogus"}, "--bin"},
 		{[]string{"--agent-cmd", "bogus"}, "--agent-cmd"},
+		{[]string{"--agents", "bogus"}, "--agents"},
+		{[]string{"--suggest-agent", "bogus"}, "--suggest-agent"},
 	} {
 		_, err := parseFlags(c.argv)
 		if err == nil {
@@ -1724,7 +1750,7 @@ func TestParseFlagsCapsRetries(t *testing.T) {
 // --split takes REVIEW=N and needs as many lanes as copies; it cannot be
 // combined with a scope of its own or with stacked PRs.
 func TestParseFlagsSplit(t *testing.T) {
-	o, err := parseFlags([]string{"-j", "3", "--split", "sec=3,doc=2"})
+	o, err := parseFlags([]string{"-j", "3", "--split", "sec = 3, doc = 2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1732,17 +1758,52 @@ func TestParseFlagsSplit(t *testing.T) {
 		t.Fatalf("split = %v", o.split)
 	}
 	for _, argv := range [][]string{
+		{"--split", ""},
+		{"--split", " , "},
 		{"-j", "2", "--split", "sec=3"},
+		{"-j", "2", "--split", "sec=100"},
 		{"-j", "3", "--split", "sec=1"},
 		{"-j", "3", "--split", "sec"},
 		{"-j", "3", "--split", "=3"},
 		{"-j", "3", "--split", "sec=x"},
 		{"-j", "3", "--split", "sec=2,sec=3"},
+		{"-j", "3", "--split", "sec=2,SEC=3"},
 		{"-j", "3", "--split", "sec=2", "--paths", "internal"},
 		{"--stacked-prs", "--split", "sec=2"},
 	} {
 		if _, err := parseFlags(argv); err == nil {
 			t.Errorf("%v accepted", argv)
 		}
+	}
+	if _, err := parseFlags([]string{"-j", "2", "--split", "sec=100"}); err == nil ||
+		!strings.Contains(err.Error(), "exceeds the maximum") {
+		t.Errorf("--split sec=100: want max-lanes error, got %v", err)
+	}
+}
+
+// `help TOPIC --log FILE` and `help TOPIC --no-color` must honor global flags
+// typed after the topic, and `--preset` conflicts must not double-prefix.
+func TestHelpTopicHonorsTrailingFlagsAndPresetPrefix(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "help.log")
+	got := captureStdout(t, func() {
+		if _, err := parseFlags([]string{"help", "runs", "--no-color", "--log", logPath}); err != errHelp {
+			t.Fatalf("help runs --log: got %v, want errHelp", err)
+		}
+	})
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("help --log after topic wrote nothing: %v", err)
+	}
+	if string(logged) != got || !strings.Contains(got, "--restore") {
+		t.Fatalf("logged help diverged from stdout")
+	}
+	if _, err := parseFlags([]string{"--preset", "foo", "--jobs", "2"}); err == nil ||
+		strings.Contains(err.Error(), "--preset: --preset") {
+		t.Errorf("double --preset prefix in %v", err)
+	}
+	// Trailing boolean word not preceded by a bool flag gets no bogus switch hint.
+	if _, err := parseFlags([]string{"show", "20260102T150405Z-1", "false"}); err == nil ||
+		strings.Contains(err.Error(), "--commit=false") {
+		t.Errorf("misleading switch hint in %v", err)
 	}
 }

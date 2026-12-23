@@ -276,7 +276,7 @@ func validateDashboardArgs(args []string) error {
 		return errors.New("the effective settings cannot be expressed as CLI flags")
 	}
 	opts.paths = raw.paths
-	if err := parseSplit(&opts, raw.split); err != nil {
+	if err := parseSplit(&opts, fs, raw.split); err != nil {
 		return fmt.Errorf("the configured split cannot be exported: %w", err)
 	}
 	if opts.jobs < 1 || opts.jobs > maxJobs {

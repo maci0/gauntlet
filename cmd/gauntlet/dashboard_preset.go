@@ -186,6 +186,10 @@ func presetRunArgs(opts *options, fs *flag.FlagSet) ([]string, error) {
 	if fs.NArg() != 0 {
 		return nil, errors.New("--preset does not accept positional arguments")
 	}
+	name := strings.TrimSpace(opts.preset)
+	if name == "" {
+		return nil, errors.New("--preset is empty")
+	}
 	var overrides []string
 	var conflict string
 	fs.Visit(func(f *flag.Flag) {
@@ -209,9 +213,9 @@ func presetRunArgs(opts *options, fs *flag.FlagSet) ([]string, error) {
 	if opts.dryRun && !isFlagSet(fs, "tui") {
 		overrides = append(overrides, "--tui=false")
 	}
-	preset, err := loadDashboardPreset(opts.preset)
+	preset, err := loadDashboardPreset(name)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("--preset: %w", err)
 	}
 	return append(preset.Argv, overrides...), nil
 }

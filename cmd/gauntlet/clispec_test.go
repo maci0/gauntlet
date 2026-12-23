@@ -146,6 +146,12 @@ func TestSchemaRejectsAnUnknownCommand(t *testing.T) {
 	}
 	noEnvelope(t, errOut)
 
+	code, _, errOut = runBoth(t, []string{"schema", "doctr"})
+	if code != exitUsage || !strings.Contains(errOut, `did you mean "doctor"`) {
+		t.Fatalf("schema doctr: exit %d\n%s", code, errOut)
+	}
+	noEnvelope(t, errOut)
+
 	code, _, errOut = runBoth(t, []string{"schema", "no-such", "-o", "json"})
 	if code != exitUsage {
 		t.Fatalf("schema no-such -o json exited %d\n%s", code, errOut)
@@ -561,6 +567,25 @@ func TestRunsJSONPagesAndSelectsFields(t *testing.T) {
 	page = decodeRunsPage(t, out)
 	if len(page.Runs) != 1 || len(page.Runs[0]) != 1 || page.Runs[0]["run_id"] != newer || !reflect.DeepEqual(page.Runs, page.Items) {
 		t.Fatalf("projected page = %#v", page.Runs)
+	}
+
+	code, out, errOut = runBoth(t, []string{"runs", "--json", "--fields", "run_id,timeouts_known", "--limit", "1"})
+	if code != exitOK {
+		t.Fatalf("--fields timeouts_known exited %d\n%s", code, errOut)
+	}
+	page = decodeRunsPage(t, out)
+	if len(page.Runs) != 1 || page.Runs[0]["timeouts_known"] != true {
+		t.Fatalf("timeouts_known projection = %#v", page.Runs)
+	}
+
+	code, _, errOut = runBoth(t, []string{"runs", "--json", "--fields", "runid"})
+	if code != exitUsage || !strings.Contains(errOut, `did you mean "run_id"`) || !strings.Contains(errOut, "valid:") {
+		t.Fatalf("--fields runid: exit %d\n%s", code, errOut)
+	}
+
+	code, _, errOut = runBoth(t, []string{"runs", "--json", "--fields", "timeouts_folded"})
+	if code != exitUsage {
+		t.Fatalf("--fields timeouts_folded should be refused: exit %d\n%s", code, errOut)
 	}
 
 	code, _, errOut = runBoth(t, []string{"runs", "--json", "--fields", "nope"})

@@ -25,7 +25,7 @@ Each subcommand reads only the flags that mean something to it: `pick` takes
 `-C/--dir`, `--dirs` (and its `--target-dirs` alias), and `--prompt-dir`;
 `doctor` takes `--bin` and `--agent-cmd`; `update` takes `--check` and
 `--update-repo`; `runs` takes `--limit`, `--offset`, `--restore`, and
-`--fields`; `web` takes `--port` and `--host`; `show`, `resume`, `schema`, `version`, and `help` take none of
+`--fields`; `web` takes `--port`, `--host`, and `--no-open`; `show`, `resume`, `schema`, `version`, and `help` take none of
 their own. `review` takes the same flags as a bare `gauntlet`, which in turn
 refuses `--check` and the `runs` flags rather than starting a run that ignores
 them. `--output`, `--json`, `--log`, and `--no-color` work on every command and
@@ -313,7 +313,7 @@ that is unset or empty is a usage error rather than expanding to nothing.
 Directory flags require an existing directory. `--log` may create a file
 in an existing parent directory, but refuses symlinks and non-regular files.
 Directory and log path errors exit 2, with the flag name and a pointer to `--help`.
-An explicit empty `--append`, `--prompt-dir`, `--log`, `--paths`, `--show-prompt`, `--merge-into`, `--jobs-target`,
+An explicit empty `--append`, `--prompt-dir`, `--log`, `--paths`, `--split`, `--preset`, `--show-prompt`, `--merge-into`, `--jobs-target`,
 `--pr-base`, `--push-remote`, `--update-repo`, `--suggest-agent`, `--exclude`,
 `--agents`, or `--dirs` is refused the same way `--dir` is.
 An empty `--reviews` is refused too, and by the run rather than by the parser, so
@@ -507,7 +507,7 @@ runs.
 | `--pr-base BRANCH` | current branch name | Remote base for `--stacked-prs`. Gauntlet fetches `REMOTE/BRANCH` and starts the isolated worktree at that commit; the local branch and checkout do not move or need to match it. Requires `--stacked-prs`. |
 | `--push-remote REMOTE` | `origin` | Remote receiving stack branches and identifying the GitHub PR repository. Gauntlet verifies a dry-run new-branch push before launching an agent. Requires `--stacked-prs`. |
 | `--no-sandbox` | off | Disable the default kernel filesystem write sandbox for trusted runs. Independent of `--yolo`. |
-| `--sandbox-write DIR` | none | Allow writes beneath an additional existing directory; repeatable. Relative paths resolve against each reviewed worktree; `~` and environment variables expand. A grant that is not an existing directory is a usage error, reported while parsing, as for the other path flags. |
+| `--sandbox-write DIR` | none | Allow writes beneath an additional existing directory; repeatable. Relative paths resolve against each reviewed worktree; `~` and environment variables expand. A grant that is not an existing directory is a usage error, reported while parsing, as for the other path flags. Conflicts with `--no-sandbox`. |
 | `--max-fixes N` | 10 | Distinct issues one review may fix; `0` removes the limit. The other caution rules still apply. The limit is prompt text, not enforced, and a review still ends at `--timeout`, so raise both together. Conflicts with `--yolo`, which has no limit. |
 | `--max-fix-lines N` | 300 | Tell the agent to skip a fix that would change more than N lines in one file; `0` removes the limit. Prompt text, not enforced. Conflicts with `--yolo`, which has no limit. |
 | `--yolo` | off | Drop the caution rules: no fix count or diff-size limit, public APIs may change. Containment is unaffected. It commits nothing on its own; it does answer yes to confirmation prompts, and it forces `--resolve-conflicts` on. |
@@ -529,7 +529,7 @@ runs.
 | `-l, --list` / `--dry-run` | Show reviews and sets / the planned schedule, then exit. `--list` does not need an agent CLI on PATH; `--dry-run` does, because it names the agents a real run would launch. Neither launches a review, but both print the schedule that `--suggest` produces, so with `--suggest` the built-in file-signal step runs first, for free. Naming an external `--suggest-agent AGENT` calls that agent and spends its tokens. |
 | `--show-prompt REVIEW` | Print the exact composed prompt an agent would receive. Does not need an agent CLI on PATH. |
 | `--log FILE` | Also write all output to FILE. The file is created if it is not there; a symlink, a directory, a non-regular file, or a parent directory that is missing or is not a directory is a usage error (exit 2). |
-| `-q, --quiet` / `--raw` | Discard agent output / bypass normal output processing, while retaining display sanitization, line-length limits, and secret redaction. |
+| `-q, --quiet` / `--raw` | Discard agent output / bypass normal output processing, while retaining display sanitization, line-length limits, and secret redaction. Mutually exclusive. |
 | `--stream` | On by default: agents that have a machine-readable mode are asked for it, giving live token counts and the reasoning/output split shown separately in the feed (`--stream=false` launches them as before). |
 | `--no-color` | Disable color everywhere, the plain log and the dashboard/launcher both. The `NO_COLOR` environment variable does the same. |
 | `--opencode-db` | Read OpenCode's SQLite session store for token counts. Without it opencode reports no tokens: its store holds every project on the machine, so it stays closed unless asked for. The linked Toktop reader supports both the OpenCode 1 and OpenCode 2 schemas and honors `OPENCODE_DB` and `XDG_DATA_HOME`. OpenCode 2 ACP also reports root-session usage after a prompt finishes. A build without SQLite refuses the flag. |

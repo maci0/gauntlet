@@ -484,12 +484,13 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	}
 
 	fs, raw := buildFlagSet(o)
-	// schema, show, and resume peel their one optional/required bare word
-	// from either side of the flags (`show --no-color RUN` and `show RUN
-	// --no-color` mean the same thing). Extra bare words are held aside so
-	// finishFlags checks them before --help or --version wins.
+	// help, schema, show, and resume peel their one optional/required bare
+	// word from either side of the flags (`show --no-color RUN` and `show RUN
+	// --no-color` mean the same thing; `help runs --no-color` honors
+	// --no-color). Extra bare words are held aside so finishFlags checks them
+	// before --help or --version wins.
 	switch o.command {
-	case "schema", "show", "resume":
+	case "help", "schema", "show", "resume":
 		id, rest, extra := peelShowRunExtra(fs, argv)
 		switch o.command {
 		case "schema":
@@ -511,7 +512,8 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	// would otherwise print the bare message and the usage screen first.
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
-	if err := fs.Parse(expandAttachedValues(fs, argv)); err != nil {
+	expanded := expandAttachedValues(fs, argv)
+	if err := fs.Parse(expanded); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			if werr := printHelpScreen(o, fs); werr != nil {
 				return nil, errHelpWrite{werr}
@@ -523,15 +525,15 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	if isFlagSet(fs, "preset") && !raw.help && !raw.showVersion && (o.command == "" || o.command == "review") {
 		args, err := presetRunArgs(o, fs)
 		if err != nil {
-			return nil, reportUsage(fmt.Errorf("--preset: %w", err))
+			return nil, reportUsage(err)
 		}
-		opts, err := parseFlags(args)
+		opts, err := parseFlagsMode(args, configureAgents)
 		if err == nil {
 			opts.presetArgv = args
 		}
 		return opts, err
 	}
-	opts, err := finishFlags(o, fs, raw)
+	opts, err := finishFlags(o, fs, raw, expanded)
 	if err != nil {
 		if errors.Is(err, errHelp) {
 			return nil, err // already rendered on stdout; nothing to report
@@ -570,7 +572,7 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 
 	alias("r", "reviews", func(n string) {
 		fs.Var(&raw.reviews, n, "reviews and/or sets to run (comma-separated, repeatable); "+
-			"repeats add weight, 'suggest' adds an agent's picks")
+			"repeats add weight, 'suggest' adds suggested picks")
 	})
 	alias("x", "exclude", func(n string) { fs.Var(&raw.exclude, n, "reviews and/or sets to skip") })
 	fs.Var(&raw.paths, "paths", "scope reviews to these files, directories, or globs, "+
@@ -781,6 +783,16 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 	if isFlagSet(fs, "usage-cmd") && strings.TrimSpace(o.usageCmd) == "" {
 		return errUsageCmdBlank
 	}
+	// ParseFloat accepts "NaN" and the infinities as valid floats. Every
+	// comparison against NaN is false, so the range check below cannot see
+	// it, and neither can the runner's `pct < limit`: a NaN limit reads as
+	// "at or past" on the first check and ends the run. The probe already
+	// rejects these; the flag has to as well. Checked before the pairing rule
+	// so an out-of-range value is reported on its own.
+	if o.usageLimitSet && (math.IsNaN(o.usageLimit) || math.IsInf(o.usageLimit, 0) ||
+		o.usageLimit < 0 || o.usageLimit > maxUsageLimit) {
+		return fmt.Errorf("--usage-limit %g: want a percentage between 0 and %d", o.usageLimit, maxUsageLimit)
+	}
 	// Either flag alone is a misconfiguration worth refusing rather than
 	// silently ignoring: a limit with no probe never trips, and a probe with
 	// no limit spawns a process per review to no effect. Presence is whether
@@ -793,15 +805,6 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 			return errors.New("--usage-limit requires --usage-cmd: the two are used together")
 		}
 		return errors.New("--usage-cmd requires --usage-limit: the two are used together")
-	}
-	// ParseFloat accepts "NaN" and the infinities as valid floats. Every
-	// comparison against NaN is false, so the range check below cannot see
-	// it, and neither can the runner's `pct < limit`: a NaN limit reads as
-	// "at or past" on the first check and ends the run. The probe already
-	// rejects these; the flag has to as well.
-	if math.IsNaN(o.usageLimit) || math.IsInf(o.usageLimit, 0) ||
-		o.usageLimit < 0 || o.usageLimit > maxUsageLimit {
-		return fmt.Errorf("--usage-limit %g: want a percentage between 0 and %d", o.usageLimit, maxUsageLimit)
 	}
 	if o.usageCmd != "" {
 		// The command is split on whitespace and executed directly, so a
@@ -850,7 +853,7 @@ func validateOutput(o *options, fs *flag.FlagSet) error {
 }
 
 // finishFlags turns parsed values into validated options.
-func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) {
+func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string) (*options, error) {
 	reviews, exclude, agents := raw.reviews, raw.exclude, raw.agents
 	bins, dirs, agentCmds := raw.bins, raw.dirs, raw.agentCmds
 	suggestAgent, suggest, once, showVersion := raw.suggestAgent, raw.suggest, raw.once, raw.showVersion
@@ -893,6 +896,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 			if err := helpTopic(o.peeledExtra[0]); err != nil {
 				return nil, err
 			}
+			if o.command == "help" {
+				return nil, fmt.Errorf("unexpected argument: %q (help takes at most one topic)", o.peeledExtra[0])
+			}
 		}
 		if werr := printHelpScreen(o, fs); werr != nil {
 			return nil, errHelpWrite{werr}
@@ -907,10 +913,10 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	// --version deep in the same argv is held to the same rule, which is
 	// why this runs before it wins below.
 	if len(o.peeledExtra) > 0 {
-		return nil, misplacedArgument(o.peeledExtra[0])
+		return nil, misplacedArgument(o.peeledExtra[0], "")
 	}
 	if fs.NArg() > 0 {
-		return nil, misplacedArgument(fs.Arg(0))
+		return nil, misplacedArgument(fs.Arg(0), precedingBoolFlag(fs, expanded))
 	}
 	if showVersion {
 		// The peeled word was a positional before --version too:
@@ -919,7 +925,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		// here with it as the peeled word of show. Only --version
 		// with no peeled word (or the version word itself) prints.
 		if o.peeledWord != "" {
-			return nil, misplacedArgument(o.peeledWord)
+			return nil, misplacedArgument(o.peeledWord, "")
 		}
 		o.command = "version"
 	}
@@ -960,6 +966,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 			// nothing to apply to. Leaving them set would validate the names and
 			// then print the restore document as if the projection had happened.
 			if isFlagSet(fs, "restore") {
+				o.restoreRun = strings.TrimSpace(o.restoreRun)
 				if o.restoreRun == "" {
 					return nil, errors.New("--restore is empty: want one run id")
 				}
@@ -1040,20 +1047,21 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	if len(agents) > 0 {
 		specs, err := agent.ParseSpecs(strings.Join(agents, ","))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("--agents: %w", err)
 		}
 		o.agents = specs
 	}
-	if isFlagSet(fs, "suggest-agent") && strings.TrimSpace(suggestAgent) == "" {
+	suggestAgent = strings.TrimSpace(suggestAgent)
+	if isFlagSet(fs, "suggest-agent") && suggestAgent == "" {
 		return nil, errors.New("--suggest-agent is empty")
 	}
-	if suggestAgent == evidence.AgentName {
+	if fuzzy.FoldKey(suggestAgent) == evidence.AgentName {
 		// Not an agent: gauntlet itself, reading the tree for signals.
 		o.suggestAgent = &agent.Spec{Tool: evidence.AgentName}
 	} else if suggestAgent != "" {
 		specs, err := agent.ParseSpecs(suggestAgent)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("--suggest-agent: %w", err)
 		}
 		if len(specs) != 1 {
 			return nil, errors.New("--suggest-agent takes exactly one agent (tool, tool:model, or tool:model@effort)")
@@ -1120,6 +1128,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	}
 	// Naming who suggests also asks for a suggestion: alone it did nothing, and a run silently kept the full schedule.
 	if isFlagSet(fs, "suggest-agent") {
+		if isFlagSet(fs, "suggest", "s") && !suggest {
+			return nil, errors.New("--suggest-agent conflicts with --suggest=false")
+		}
 		o.suggest = true
 	}
 	if isFlagSet(fs, "suggest-timeout") && !o.suggest {
@@ -1153,6 +1164,12 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	if o.yolo && isFlagSet(fs, "max-fixes", "max-fix-lines") {
 		return nil, errors.New("--max-fixes and --max-fix-lines conflict with --yolo, which drops both limits")
 	}
+	if o.quiet && o.raw {
+		return nil, errors.New("--quiet conflicts with --raw")
+	}
+	if o.noSandbox && len(o.sandboxWrite) > 0 {
+		return nil, errors.New("--sandbox-write conflicts with --no-sandbox")
+	}
 	if cap := maxTokenBudget(); o.tokenBudget > cap {
 		fmt.Fprintf(os.Stderr, "Warning: --token-budget %d is above the cap; using %d\n", o.tokenBudget, cap)
 		o.tokenBudget = cap
@@ -1174,7 +1191,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 		fmt.Fprintf(os.Stderr, "Warning: --retries %d is above the cap; using %d\n", o.retries, maxRetries)
 		o.retries = maxRetries
 	}
-	if err := parseSplit(o, raw.split); err != nil {
+	if err := parseSplit(o, fs, raw.split); err != nil {
 		return nil, err
 	}
 	if o.continueSessions && (o.jobs > 1 || o.stackedPRs) {
@@ -1278,6 +1295,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	// One concrete loopback address, never a wildcard, a name, or a LAN
 	// address: the web server launches runs, and its documented surface is
 	// this machine only. Widening the bind is a reviewed change, not a flag.
+	o.webHost = strings.TrimSpace(o.webHost)
 	if ip := net.ParseIP(o.webHost); ip == nil || !ip.IsLoopback() {
 		return nil, errors.New("--host must be one concrete IP address (loopback only: 127.0.0.1 or ::1)")
 	}
@@ -1481,8 +1499,8 @@ var subcommandFlags = map[string][]string{
 	"pick":   {"C", "dir", "dirs", "target-dirs", "prompt-dir"},
 	"doctor": {"agent-cmd", "bin"},
 	"update": {"check", "update-repo"},
-	"runs":   {"limit", "offset", "restore", "fields", "json"},
-	"web":    {"port", "host", "no-open", "json"},
+	"runs":   {"limit", "offset", "restore", "fields"},
+	"web":    {"port", "host", "no-open"},
 	"show":   {},
 	"resume": {},
 	"schema": {},
@@ -1812,8 +1830,12 @@ func closestHint(word string, candidates []string) string {
 }
 
 func unknownCommand(name string) error {
-	return fmt.Errorf("unknown command: %q%s (try: %s)",
-		name, closestHint(name, commandNames), strings.Join(commandNames, ", "))
+	pathHint := ""
+	if name == "." || name == ".." || strings.ContainsRune(name, '/') || strings.HasPrefix(name, "~/") {
+		pathHint = " (to review a directory, use -C/--dir)"
+	}
+	return fmt.Errorf("unknown command: %q%s%s (try: %s)",
+		name, closestHint(name, commandNames), pathHint, strings.Join(commandNames, ", "))
 }
 
 // checkHelpTopics refuses a leftover word after `help` or -h that names no
@@ -1861,7 +1883,9 @@ func helpCommand(o *options, fs *flag.FlagSet) string {
 	name := o.command
 	if name == "" || name == "help" {
 		name = ""
-		if args := fs.Args(); len(args) > 0 {
+		if o.peeledWord != "" {
+			name = canonicalCommand(o.peeledWord)
+		} else if args := fs.Args(); len(args) > 0 {
 			name = canonicalCommand(args[0])
 		}
 	}
@@ -1998,14 +2022,33 @@ func typedFlagSpelling(name string, argv []string) string {
 	return spellFlag(name)
 }
 
+// precedingBoolFlag returns the flag token immediately before the first
+// unparsed positional in expanded when that token is a boolean flag without
+// an attached value, or "" otherwise.
+func precedingBoolFlag(fs *flag.FlagSet, expanded []string) string {
+	idx := len(expanded) - fs.NArg() - 1
+	if idx < 0 || idx >= len(expanded) {
+		return ""
+	}
+	prev := expanded[idx]
+	if len(prev) < 2 || prev[0] != '-' || strings.ContainsRune(prev, '=') {
+		return ""
+	}
+	name := strings.TrimLeft(prev, "-")
+	if f := fs.Lookup(name); f != nil && isBoolFlag(f) {
+		return spellFlag(name)
+	}
+	return ""
+}
+
 // misplacedArgument explains a stray word left where a subcommand should have
 // been read. A subcommand is only one when it is the first word, so a flag
 // that is not global ends the search and `gauntlet --limit 3 runs` arrives
 // here with "runs" as a leftover. Naming the leftover alone points the reader
 // at the wrong end of the line, so the order is what the message says.
-func misplacedArgument(word string) error {
-	if word == "true" || word == "false" {
-		return fmt.Errorf("unexpected argument: %q (a switch takes its value after an equals sign: --commit=%s)", word, word)
+func misplacedArgument(word, prevBool string) error {
+	if (word == "true" || word == "false") && prevBool != "" {
+		return fmt.Errorf("unexpected argument: %q (a switch takes its value after an equals sign: %s=%s)", word, prevBool, word)
 	}
 	if !slices.Contains(commandNames, word) {
 		return fmt.Errorf("unexpected argument: %q", word)
@@ -2037,8 +2080,11 @@ func readableFlags(o *options, fs *flag.FlagSet) []string {
 // parseSplit reads --split REVIEW=N entries. The copies run side by side in
 // lanes, so it needs --jobs of at least N, no --stacked-prs, and no --paths,
 // whose scope the parts would replace.
-func parseSplit(o *options, entries []string) error {
+func parseSplit(o *options, fs *flag.FlagSet, entries []string) error {
 	if len(entries) == 0 {
+		if isFlagSet(fs, "split") {
+			return errors.New("--split is empty: want REVIEW=N with N of at least 2")
+		}
 		return nil
 	}
 	switch {
@@ -2048,18 +2094,25 @@ func parseSplit(o *options, entries []string) error {
 		return errors.New("--split cannot be used with --paths: each copy's scope is its part of the tree")
 	}
 	o.split = map[string]int{}
+	seen := map[string]bool{}
 	for _, e := range entries {
 		name, count, ok := strings.Cut(e, "=")
+		name, count = strings.TrimSpace(name), strings.TrimSpace(count)
 		n, err := strconv.Atoi(count)
 		if !ok || name == "" || err != nil || n < 2 {
 			return fmt.Errorf("invalid --split entry %q: want REVIEW=N with N of at least 2", e)
 		}
+		if n > maxJobs {
+			return fmt.Errorf("--split %s exceeds the maximum of %d lanes", e, maxJobs)
+		}
 		if n > o.jobs {
 			return fmt.Errorf("--split %s needs --jobs %d or more: its copies run at once, one per lane", e, n)
 		}
-		if _, dup := o.split[name]; dup {
+		key := fuzzy.FoldKey(name)
+		if seen[key] {
 			return fmt.Errorf("--split names %s twice", name)
 		}
+		seen[key] = true
 		o.split[name] = n
 	}
 	return nil

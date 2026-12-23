@@ -1121,7 +1121,8 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		// tallies each named one below, so a partial conversion that left
 		// one ungrouped (1,234 elsewhere, 1234 there) cannot come back.
 		"n.textContent = fmtCount(count)",
-		"liveTabButtons[key].n.textContent = fmtCount(tally[key])",
+		"var countText = fmtCount(tally[key]);",
+		"setText(liveTabButtons[key].n, countText);",
 		"railReviewsEl.textContent = total ? `${fmtCount(on)}/${fmtCount(total)}`",
 		"railAgentsEl.textContent = agentRowsState.length",
 		"`Showing ${fmtCount(shown)} of ${fmtCount(total)}. `",

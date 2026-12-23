@@ -368,6 +368,12 @@ func webComboBlocked(st webState, jobs int) string {
 	if !st.Stacked && (st.PRBase != "" || (st.PushRemote != "" && st.PushRemote != "origin")) {
 		return "--pr-base and --push-remote need --stacked-prs"
 	}
+	if st.Quiet && st.Raw {
+		return "--quiet conflicts with --raw"
+	}
+	if st.NoSandbox && len(st.SandboxWrite) > 0 {
+		return "--sandbox-write conflicts with --no-sandbox"
+	}
 	if (st.UsageCmd == "") != (st.UsageLimit == 0) {
 		return "--usage-cmd and --usage-limit must be set together"
 	}
@@ -469,6 +475,9 @@ func webComboBlocked(st webState, jobs int) string {
 		if !prompt.PathEntrySafe(p) {
 			return "--paths entry is not a safe in-tree path: " + p
 		}
+	}
+	if st.Append != "" && strings.TrimSpace(st.Append) == "" {
+		return "--append is empty"
 	}
 	if len(st.Append) > prompt.AppendInstructionMax {
 		return "--append is over the cap: shorten it"

@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
+	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/journal"
 	"github.com/maci0/gauntlet/internal/normalize"
 )
@@ -637,18 +638,19 @@ func doctorOutputFields() []schemaField {
 	}
 }
 
-// summaryFieldDocs is a pure function of journal.Summary's fields, which
-// never change at run time, so the reflection runs once. Callers only read.
+// summaryFieldDocs describes the keys of a rendered `runs --json` record
+// (presentSummaries drops timeouts_folded and adds timeouts_known), built once.
 var cachedSummaryFieldDocs = sync.OnceValue(func() []schemaField {
 	var out []schemaField
 	typ := reflect.TypeFor[journal.Summary]()
 	for field := range typ.Fields() {
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "" || name == "-" {
+		if name == "" || name == "-" || name == "timeouts_folded" {
 			continue
 		}
 		out = append(out, schemaFieldFor(name, field.Type))
 	}
+	out = append(out, schemaField{Name: "timeouts_known", Type: "boolean"})
 	return out
 })
 
@@ -749,7 +751,7 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		}
 		return a
 	}
-	if _, ok := rf.Value.(*listFlag); ok {
+	if _, ok := rf.Value.(*listFlag); ok || f.Long == "sandbox-write" {
 		a.Type = "string[]"
 		return a
 	}
@@ -879,9 +881,18 @@ func durationSpelling(d time.Duration) string {
 
 func checkSummaryFields(fields []string) error {
 	known := summaryFieldNames()
+	var valid []string
 	for _, f := range fields {
 		if !known[f] {
-			return fmt.Errorf("--fields: unknown field %q", f)
+			if valid == nil {
+				valid = make([]string, 0, len(known))
+				for k := range known {
+					valid = append(valid, k)
+				}
+				fuzzy.Sort(valid)
+			}
+			return fmt.Errorf("--fields: unknown field %q%s (valid: %s)",
+				f, closestHint(f, valid), strings.Join(valid, ", "))
 		}
 	}
 	return nil
@@ -900,7 +911,8 @@ func cmdSchema(out io.Writer, filter []string) int {
 			}
 		}
 		if len(kept) == 0 {
-			msg := fmt.Sprintf("no such command: %q (see: gauntlet schema)", filter[0])
+			msg := fmt.Sprintf("no such command: %q%s (see: gauntlet schema)",
+				filter[0], closestHint(filter[0], commandNames))
 			fmt.Fprintln(os.Stderr, msg)
 			noteExit("usage", msg, "Run gauntlet schema with no path to list every command.")
 			return exitUsage

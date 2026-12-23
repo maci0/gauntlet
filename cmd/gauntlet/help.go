@@ -74,7 +74,7 @@ type flagGroup struct {
 
 var helpGroups = []flagGroup{
 	{"Reviews", []flagDoc{
-		{"r", "reviews", "LIST", "reviews and/or sets to run; the -review suffix is optional, repeats add weight, 'suggest' adds an agent's picks to the list (repeatable)"},
+		{"r", "reviews", "LIST", "reviews and/or sets to run; the -review suffix is optional, repeats add weight, 'suggest' adds suggested picks to the list (repeatable)"},
 		{"x", "exclude", "LIST", "reviews and/or sets to skip (repeatable)"},
 		{"", "append", "TEXT", "append an instruction to every review prompt (4 KiB cap)"},
 		{"", "paths", "LIST", "scope reviews to these files, directories, or globs, relative to the reviewed directory; prompt-enforced, the agent keeps the whole tree (repeatable)"},
@@ -115,7 +115,7 @@ var helpGroups = []flagGroup{
 		{"c", "commit", "", "an agent commits changes after each sequential review or after parallel lanes drain"},
 		{"p", "push", "", "like --commit, and pushes"},
 		{"", "no-sandbox", "", "disable kernel filesystem write confinement for trusted runs"},
-		{"", "sandbox-write", "DIR", "allow writes under an additional existing directory (repeatable)"},
+		{"", "sandbox-write", "DIR", "allow writes under an additional existing directory (repeatable; conflicts with --no-sandbox)"},
 		{"", "max-fixes", "N", fmt.Sprintf("distinct issues one review may fix, told to the agent (0 = unlimited; default %d); raise --timeout with it; conflicts with --yolo", prompt.DefaultMaxFixes)},
 		{"", "max-fix-lines", "N", fmt.Sprintf("skip a fix that would change more than N lines in one file, told to the agent (0 = unlimited; default %d); conflicts with --yolo", prompt.DefaultMaxFixLines)},
 		{"", "yolo", "", "drop the caution rules: bigger, more ambitious changes"},
@@ -134,8 +134,8 @@ var helpGroups = []flagGroup{
 		{"o", "output", "FORMAT", "output format: auto, text, or json; auto stays text, including when piped"},
 		{"", "json", "", "alias of --output json"},
 		{"", "tui", "", "live dashboard: lanes, activity chart, review grid, feed"},
-		{"q", "quiet", "", "discard agent output"},
-		{"", "raw", "", "echo agent output without normalization; keep sanitization, truncation, and secret redaction"},
+		{"q", "quiet", "", "discard agent output (conflicts with --raw)"},
+		{"", "raw", "", "echo agent output without normalization; keep sanitization, truncation, and secret redaction (conflicts with --quiet)"},
 		{"", "stream", "", "machine-readable agent output where supported: live token counts and reasoning (default true; --stream=false to disable)"},
 		{"", "opencode-db", "", "read OpenCode's session database for token counts; reads both OpenCode 1 and 2 schemas and honors OPENCODE_DB and XDG_DATA_HOME"},
 		{"", "log", "FILE", "also write all output to FILE"},
