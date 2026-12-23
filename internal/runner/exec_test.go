@@ -929,6 +929,42 @@ func agentLines(tb testing.TB, n int, now func() time.Time, sink func(normalize.
 	}
 }
 
+// The rate limit needs the time an output arrived, and everything one read of
+// the pipe returns arrived together: a flood costs a clock reading per read,
+// and a line that comes later is judged by a later time.
+func TestAgentOutputReadsTheClockPerRead(t *testing.T) {
+	const lines = 5000
+	var reads atomic.Int64
+	start := time.Now()
+	var got []normalize.Line
+	res := runProc(t.Context(), agentLines(t, lines, func() time.Time {
+		reads.Add(1)
+		return start
+	}, func(l normalize.Line) { got = append(got, l) }))
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("launch = %+v", res)
+	}
+	if n := reads.Load(); n > lines/10 {
+		t.Errorf("%d lines cost %d clock readings", lines, n)
+	}
+	want := fmt.Sprintf("… %d lines suppressed (rate limit)", lines-outputRateLimit)
+	if len(got) != outputRateLimit+1 || got[outputRateLimit].Text != want {
+		t.Errorf("%d lines emitted, the last %+v, want %d and %q", len(got), got[len(got)-1], outputRateLimit, want)
+	}
+
+	now := start
+	clock := &readClock{r: strings.NewReader("ab"), now: func() time.Time { return now }}
+	for i := range 2 {
+		now = start.Add(time.Duration(i) * time.Second)
+		if _, err := clock.Read(make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		if at := clock.Now(); !at.Equal(now) {
+			t.Errorf("read %d is dated %s, want %s", i, at, now)
+		}
+	}
+}
+
 func BenchmarkAgentOutput(b *testing.B) {
 	const lines = 200_000
 	start := time.Now()

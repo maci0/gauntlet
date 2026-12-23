@@ -234,9 +234,8 @@ type procOpts struct {
 // fast the host happened to execute the first attempt. A caller that passes
 // no clock still gets this: nil falls back to time.Now.
 func runProc(ctx context.Context, o procOpts) procResult {
-	now := o.Now
-	if now == nil {
-		now = time.Now
+	if o.Now == nil {
+		o.Now = time.Now
 	}
 	launch := func(o procOpts) procResult {
 		if o.admitCost != nil {
@@ -253,7 +252,7 @@ func runProc(ctx context.Context, o procOpts) procResult {
 		}
 		return result
 	}
-	started := now()
+	started := o.Now()
 	result := launch(o)
 	if (!isACPUnsupportedErr(result.StreamErr) && !(o.ACPFallbackAuth && errors.Is(result.StreamErr, errACPAuthenticationRequired)) && !(o.ACPFallbackInvalidModel && errors.Is(result.StreamErr, errACPInvalidModel))) || len(o.ACPFallbackArgv) == 0 || result.TimedOut || result.Canceled || ctx.Err() != nil {
 		return result
@@ -262,7 +261,7 @@ func runProc(ctx context.Context, o procOpts) procResult {
 		// max(..., 0): a clock reading before started (a stepped wall
 		// clock under a nil Now, a test double) would otherwise grow the
 		// fallback's timeout past the review's own budget.
-		elapsed := max(now().Sub(started), 0)
+		elapsed := max(o.Now().Sub(started), 0)
 		o.Timeout -= elapsed
 		if o.Timeout <= 0 {
 			// The budget spent on the first attempt is spent: the
@@ -495,13 +494,13 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 	var streamCost streamBilling // owned by the stdout pump
 	var acpCost billingReport    // owned by the ACP goroutine
-	newStreamSink := func(name string) (handle func(line string), flush func()) {
+	newStreamSink := func(name string, now func() time.Time) (handle func(line string), flush func()) {
 		var norm *normalize.Normalizer
 		if o.Sink != nil {
 			norm = normalize.New(normalize.Config{
 				MaxLinesPerSec: o.MaxLinesPerSec,
 				MaxWidth:       streamLineCols,
-				Now:            o.Now,
+				Now:            now,
 			})
 		}
 		// A stream may deliver its text as fragments, so each stream keeps the
@@ -580,8 +579,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		return handle, flush
 	}
 	pump := func(name string, r io.Reader) {
-		handle, flush := newStreamSink(name)
-		if err := scanLines(r, handle); err != nil {
+		clock := &readClock{r: r, now: o.Now}
+		handle, flush := newStreamSink(name, clock.Now)
+		if err := scanLines(clock, handle); err != nil {
 			recordStreamErr(fmt.Errorf("reading %s of %s: %w", name, o.Argv[0], err))
 		}
 		flush()
@@ -606,7 +606,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					emitTool(norm.Push(s))
 				}
 			}
-			handle, flushText := newStreamSink("stdout")
+			handle, flushText := newStreamSink("stdout", o.Now)
 			splitter := newLineSplitter(handle)
 			err := acpSession(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			if norm != nil {
@@ -760,6 +760,28 @@ func resetLineBuf(buf []byte) []byte {
 		return nil
 	}
 	return buf[:0]
+}
+
+// readClock reads now at most once between two reads of r. The lines of one
+// read arrived together, so the rate limit needs no reading for each of them.
+type readClock struct {
+	r    io.Reader
+	now  func() time.Time
+	at   time.Time
+	read bool // at was taken since the last Read
+}
+
+func (c *readClock) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read = false
+	return n, err
+}
+
+func (c *readClock) Now() time.Time {
+	if !c.read {
+		c.at, c.read = c.now(), true
+	}
+	return c.at
 }
 
 // scanLines splits r into lines and hands each to handle. It is bufio.Scanner
