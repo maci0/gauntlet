@@ -638,15 +638,13 @@ type Journal struct {
 	// of the run the journal never recorded, so a summary that reads as
 	// complete is not taken at face value.
 	dropped int
-	// oversized says err holds ErrLineTooLong: a per-event refusal, so
-	// Write does not wall off on it the way it does a failed write. The
-	// dropped count still names every event turned away, and Close
-	// still fails on err, so the loss is reported once, not hidden.
-	oversized bool
-	// syncedAt is the journal length the last successful sync recorded.
-	// Flush syncs only bytes past it, which includes complete lines the
-	// buffer wrote through on size alone: those reached the file but no
-	// boundary had recorded them yet.
+	// broken says this stream itself refused a write or a sync, so Write
+	// turns later events away. err alone does not mean that: an event refused
+	// on its own (ErrLineTooLong) and a loss a predecessor handed over
+	// (SeedError) are reported by Close while later events still land.
+	broken bool
+	// syncedAt is w.wroteAt at the last successful sync. A failed sync leaves
+	// it behind, so the next Flush retries.
 	syncedAt int64
 
 	closed bool // the file is flushed and closed; a later Close only indexes
@@ -743,12 +741,9 @@ const journalBufferBytes = 32 << 10
 type lineBuffer struct {
 	f   func([]byte) (int, error)
 	buf []byte
-	// wroteAt is the journal length after the last write a Flush synced,
-	// so a later Flush syncs only when bytes past it reached the file.
-	// Counting bytes rather than a flag matters when the size-triggered
-	// write already landed complete lines: that write is only in the
-	// kernel's page cache, and a flag a Flush clears without syncing
-	// would leave it unsynced until some future event happened to write.
+	// wroteAt counts the bytes that reached the file. Flush syncs whenever it
+	// is past the last synced length, which covers lines a size-triggered
+	// write already landed in the kernel's page cache.
 	wroteAt int64
 }
 
@@ -806,19 +801,6 @@ func (j *Journal) sync() error {
 		return j.syncFile(j.f)
 	}
 	return j.f.Sync()
-}
-
-// NeedsSync reports whether bytes reached the file since the last synced
-// length, and records that length as synced. Flush uses it to sync only a
-// journal that changed: a boundary that wrote nothing does not sync, and
-// the next one that did write does. The caller takes the length only after
-// the sync it decides succeeds, so a failed sync is retried by the next
-// Flush rather than read as recorded.
-func (l *lineBuffer) NeedsSync(synced int64) (int64, bool) {
-	if l.wroteAt <= synced {
-		return synced, false
-	}
-	return l.wroteAt, true
 }
 
 // openNoFollow opens an existing file for writing, refusing a symlink in its
@@ -882,6 +864,20 @@ func (j *Journal) recordErrLocked(err error) {
 	}
 }
 
+// breakLocked records a write or sync this stream failed. The first such
+// failure is named beside an earlier refusal or seeded loss, since it is the
+// cause of every event counted from here on.
+func (j *Journal) breakLocked(err error) {
+	if err == nil || j.broken {
+		return
+	}
+	j.broken = true
+	if j.err != nil {
+		err = fmt.Errorf("%w; %w", j.err, err)
+	}
+	j.err = err
+}
+
 // ErrLineTooLong marks an event Write turned away for exceeding
 // journalLineMax. It is recorded once, like the first write failure, and
 // the events after it are counted rather than walled off: one oversized
@@ -890,7 +886,7 @@ var ErrLineTooLong = errors.New("journal event exceeds line limit")
 
 // Write appends one event. A nil Journal is a no-op, so callers never branch.
 //
-// Once an event has failed to write, later events are turned away rather than
+// Once the stream has failed a write, later events are turned away rather than
 // each retried into the same failure, and the ones turned away are counted so
 // Close can report the gap. Silently dropping them would leave a journal that
 // ends mid-run and a summary that reads as though the run ended there.
@@ -914,7 +910,7 @@ func (j *Journal) Write(v any) {
 		satInc(&j.dropped)
 		return
 	}
-	if j.err != nil && !j.oversized {
+	if j.broken {
 		satInc(&j.dropped)
 		return
 	}
@@ -922,23 +918,19 @@ func (j *Journal) Write(v any) {
 	if j.enc == nil {
 		j.enc = json.NewEncoder(&j.scratch)
 	}
-	if err := j.enc.Encode(v); err != nil {
-		j.err = err
-		return
-	}
-	if j.scratch.Len() > journalLineMax {
+	err := j.enc.Encode(v)
+	if err == nil && j.scratch.Len() > journalLineMax {
 		j.scratch = bytes.Buffer{}
 		j.enc = nil
-		if !j.oversized {
-			j.oversized = true
-			j.recordErrLocked(ErrLineTooLong)
-		}
+		err = ErrLineTooLong
+	}
+	if err != nil {
+		j.recordErrLocked(err)
 		satInc(&j.dropped)
 		return
 	}
-	if _, err := j.w.Write(j.scratch.Bytes()); err != nil {
-		j.err = err
-	}
+	_, err = j.w.Write(j.scratch.Bytes())
+	j.breakLocked(err)
 }
 
 // Flush pushes buffered lines to disk and records them there. Called at loop
@@ -967,10 +959,10 @@ func (j *Journal) Flush() {
 	// quiet and still look complete. The sync follows the same rule, so a
 	// flush that wrote and could not record it is the failure the run ends
 	// with rather than one a later flush paints over.
-	j.recordErrLocked(j.w.Flush())
-	if at, needs := j.w.NeedsSync(j.syncedAt); needs {
+	j.breakLocked(j.w.Flush())
+	if at := j.w.wroteAt; at > j.syncedAt {
 		if err := j.sync(); err != nil {
-			j.recordErrLocked(err)
+			j.breakLocked(err)
 		} else {
 			j.syncedAt = at
 		}
@@ -1034,12 +1026,8 @@ func (j *Journal) Close(s Summary) error {
 		return fmt.Errorf("append index: %w", err)
 	}
 	j.indexed = true
-	// Writes during the append landed after the snapshot above; reread so
-	// their loss is named here as it was under the held lock.
-	if err := j.formatErrLocked(); err != nil {
-		return err
-	}
-	return journalErr
+	// Reread: a Write turned away during the append is part of the loss.
+	return j.formatErrLocked()
 }
 
 func (j *Journal) formatErrLocked() error {

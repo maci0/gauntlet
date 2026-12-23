@@ -67,6 +67,31 @@ func TestSeedErrorKeepsFirstFailure(t *testing.T) {
 	}
 }
 
+// A seeded loss is the predecessor's: the successor's own stream is healthy,
+// so its events must reach the journal, or one refused event before a hot
+// reload costs the record of every review after it.
+func TestSeededErrorKeepsRecordingEvents(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	now := time.Now()
+	j, err := Open("seed-then-write-run", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.SeedError(errors.New("predecessor lost"), 1)
+	j.Write(map[string]any{"ev": "review_end", "ts": now, "dir": "/repo", "review": "fix-review", "status": "ok"})
+	if closeErr := j.Close(Summary{Version: "test", Start: now, End: now}); closeErr == nil ||
+		!strings.Contains(closeErr.Error(), "1 further events were not recorded") {
+		t.Fatalf("Close = %v, want only the predecessor's loss counted", closeErr)
+	}
+	s, err := summarizeFile("seed-then-write-run", j.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reviews != 1 {
+		t.Fatalf("the journal holds %d reviews, want the one written after the seed", s.Reviews)
+	}
+}
+
 // A negative dropped count is no count: the handoff is a file, and adding
 // one would hide dropped events behind a smaller total.
 func TestSeedErrorRefusesANegativeDroppedCount(t *testing.T) {

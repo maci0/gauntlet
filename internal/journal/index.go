@@ -896,7 +896,8 @@ func (j *Journal) CloseQuiet() error {
 // than only what this process dropped. A hot reload hands its quiet-close
 // failure to its successor this way: the events are gone either way, and
 // the summary that reads as complete without saying so is the failure.
-// The first failure wins, matching Write and Flush.
+// The first failure wins, matching Write and Flush. This process's own events
+// still land: the loss was another process's stream, not this one.
 func (j *Journal) SeedError(err error, dropped int) {
 	if j == nil || err == nil {
 		return
@@ -930,9 +931,9 @@ func (j *Journal) closeFileLocked() {
 	}
 	j.closed = true
 	forgetStream(j.path)
-	j.recordErrLocked(j.w.Flush())
-	j.recordErrLocked(j.f.Sync())
-	j.recordErrLocked(j.f.Close())
+	j.breakLocked(j.w.Flush())
+	j.breakLocked(j.f.Sync())
+	j.breakLocked(j.f.Close())
 }
 
 // Recent returns the last n runs from the index, newest first. The index is

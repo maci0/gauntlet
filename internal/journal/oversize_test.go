@@ -4,6 +4,7 @@
 package journal
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -61,5 +62,36 @@ func TestOversizedJournalLineSkippedNotFatal(t *testing.T) {
 	}
 	if cerr := j.Close(Summary{}); cerr == nil || !strings.Contains(cerr.Error(), ErrLineTooLong.Error()) {
 		t.Fatalf("Close = %v, want the oversized refusal named", cerr)
+	}
+}
+
+// An oversized event is refused on its own, but a stream that then refuses a
+// write is broken: later events must be turned away and counted rather than
+// buffered without bound, and Close must name the write failure beside the
+// refusal that preceded it.
+func TestStreamFailureAfterAnOversizedEvent(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	now := time.Now()
+	j, err := Open("oversized-then-full", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Write(map[string]any{"ev": "log", "text": strings.Repeat("x", journalLineMax+10)})
+	full := errors.New("no space left on device")
+	j.w.f = func([]byte) (int, error) { return 0, full }
+	event := map[string]any{"ev": "log", "text": strings.Repeat("x", journalBufferBytes)}
+	for range 4 {
+		j.Write(event)
+	}
+	if held := len(j.w.buf); held >= 2*journalBufferBytes {
+		t.Fatalf("a broken stream still buffers events: %d bytes held", held)
+	}
+	err = j.Close(Summary{Version: "test", Start: now, End: now})
+	if !errors.Is(err, full) || !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("Close = %v, want both the refused event and the failed write", err)
+	}
+	// The oversized event, and the three after the write that failed.
+	if !strings.Contains(err.Error(), "4 further events were not recorded") {
+		t.Fatalf("Close = %v, want the turned-away events counted", err)
 	}
 }
