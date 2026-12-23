@@ -1463,9 +1463,10 @@ func TestTailBytesDoesNotAliasRing(t *testing.T) {
 
 // FuzzUsageTail drives the output-tail ring buffer with arbitrary writes in
 // arbitrary chunkings and checks it against a reference model: the retained
-// bytes are always exactly the last size bytes written, never more. The
-// retained tail is what ParseUsage reads, so its counters are pinned too:
-// absent stays -1, found is positive, and Reported follows Output-then-Total.
+// bytes are always exactly the last size bytes written, never more, less the
+// rune a cut left half of. The retained tail is what ParseUsage reads, so its
+// counters are pinned too: absent stays -1, found is positive, and Reported
+// follows Output-then-Total.
 func FuzzUsageTail(f *testing.F) {
 	f.Add([]byte("abcdefghijkl"), 8, 6)
 	f.Add([]byte("0123456789"), 4, 10)
@@ -1474,6 +1475,7 @@ func FuzzUsageTail(f *testing.F) {
 	f.Add([]byte("héllo wörld — ünïcode tail"), 12, 3)
 	f.Add([]byte{}, 1, 0)
 	f.Add([]byte("x"), 4096, 0)
+	f.Add([]byte("日本語"), 8, 4)
 	f.Fuzz(func(t *testing.T, data []byte, size, split int) {
 		if size < 1 {
 			size = 1
@@ -1498,6 +1500,7 @@ func FuzzUsageTail(f *testing.F) {
 		if len(want) > size {
 			want = want[len(want)-size:]
 		}
+		want = string(dropLeadingPartialRune([]byte(want)))
 		if string(got) != want {
 			t.Fatalf("tail %q, want last %d bytes %q", got, size, want)
 		}
@@ -2157,7 +2160,7 @@ func TestPiFamilyDefinitions(t *testing.T) {
 		if !slices.Equal(argv, want) {
 			t.Errorf("%s: argv\n got %v\nwant %v", name, argv, want)
 		}
-		if !takesModel(name, Custom{}, false) {
+		if !takesModel(name, def, true) {
 			t.Errorf("%s: should accept a model", name)
 		}
 	}
