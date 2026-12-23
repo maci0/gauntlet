@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -159,16 +160,6 @@ func (s *webServer) clock() func() time.Time {
 		return s.now
 	}
 	return time.Now
-}
-
-// webTimer is the paired timer for clock: a caller with an injected clock
-// but no timer (a test that pinned only stamps) still gets a real timer
-// rather than a nil one the suggest launch would dereference.
-func (s *webServer) webTimer() runner.TimerFn {
-	if s != nil && s.after != nil {
-		return s.after
-	}
-	return nil
 }
 
 func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
@@ -403,7 +394,6 @@ func (s *webServer) routes() http.Handler {
 type webStatusWriter struct {
 	http.ResponseWriter
 	status int
-	head   bool
 }
 
 func (w *webStatusWriter) WriteHeader(status int) {
@@ -412,8 +402,6 @@ func (w *webStatusWriter) WriteHeader(status int) {
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
-
-func (w *webStatusWriter) headRequest() bool { return w.head }
 
 // Flush forwards to the wrapped writer: the events stream asserts
 // http.Flusher on the writer it is handed, and through routes() that
@@ -444,7 +432,7 @@ func (w *webStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter
 func (s *webServer) logWebRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &webStatusWriter{ResponseWriter: w, head: r.Method == http.MethodHead}
+		sw := &webStatusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
 		if s.out == nil || s.logLine == nil {
 			return
@@ -453,17 +441,8 @@ func (s *webServer) logWebRequest(next http.Handler) http.Handler {
 		if status == 0 {
 			status = http.StatusOK
 		}
-		// Pattern is the matched route ("GET /api/v1/meta"); empty on a
-		// 404 the mux answered itself. The verb is logged separately, so
-		// strip it to keep one line saying both.
-		pattern := r.Pattern
-		if _, p, ok := strings.Cut(pattern, " "); ok {
-			pattern = p
-		}
-		if pattern == "" {
-			pattern = "unmatched"
-		}
-		s.logLine(fmt.Sprintf("gauntlet web: %s %s %d %dms", r.Method, pattern, status, time.Since(start).Milliseconds()))
+		// The mux leaves the pattern empty on a request it answers itself.
+		s.logLine(fmt.Sprintf("gauntlet web: %s %s %d %dms", r.Method, cmp.Or(r.Pattern, "unmatched"), status, time.Since(start).Milliseconds()))
 	})
 }
 
@@ -690,23 +669,7 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	serveWebFile(w, r, f, name, webContentTypes[name])
 }
 
-// webGzipMinBytes is the floor below which gzip overhead and CPU buy
-// nothing. It sits below the smallest shipped asset: mark.svg is 700
-// bytes identity against 356 gzipped at BestCompression, a halving on
-// the favicon/brand every session requests, so the old 1024 floor
-// serving it as identity spent more wire bytes than compressing it
-// costs. webGzipped still keeps a body only when gzip shrinks it, so
-// a small incompressible asset under the floor serves identity.
-const webGzipMinBytes = 512
-
-// webGzipped returns the BestCompression bytes for one embedded asset,
-// computed once per asset inside loadWebFiles (webFiles = sync.OnceValue).
-// The assets change only with the binary, so the compressed form is as fixed
-// as the identity bytes: recompressing per request spent a measured 8.4 ms
-// for app.js (21,256 gzipped after the comment strip, 29,901 before it)
-// before the first byte could go out, on every load and every reload. A nil
-// result means compression failed or did not shrink the body, so the
-// caller serves identity.
+// webGzipped returns b at BestCompression, or nil when that is no smaller.
 func webGzipped(b []byte) []byte {
 	var buf bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
@@ -742,11 +705,8 @@ func webAcceptsGzip(r *http.Request) bool {
 	return accepts
 }
 
-// webFile is one embedded shell asset, prepared once: identity bytes, their
-// ETag, and the BestCompression gzip body. The assets change only with the
-// binary, so preparing them per request paid a SHA-256 and a gzip pass over
-// every byte on every load for a result that cannot differ; the gzip body is
-// kept only when it is smaller, as before, and nil otherwise.
+// webFile is one embedded shell asset. It changes only with the binary, so it is
+// hashed and compressed once, not on every load.
 type webFile struct {
 	identity []byte
 	etag     string
@@ -761,282 +721,65 @@ func loadWebFile(sub fs.FS, name string) (webFile, error) {
 	}
 	b = webStripComments(name, b)
 	sum := sha256.Sum256(b)
-	f := webFile{identity: b, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
-	if len(b) >= webGzipMinBytes {
-		f.gzipped = webGzipped(b)
-	}
-	return f, nil
+	return webFile{identity: b, etag: `"` + hex.EncodeToString(sum[:16]) + `"`, gzipped: webGzipped(b)}, nil
 }
 
-// webStripComments drops comments from the text shell assets before they
-// are hashed, gzipped, and served: the embedded source stays readable and
-// lint-checked in the tree, but a comment is bytes on the wire that no
-// browser executes. Measured at BestCompression: app.js 29,901 -> 21,256
-// gzipped (111,282 -> 92,885 raw), logos.js 5,328 -> 4,392, app.css 6,406
-// -> 5,096, so every web session downloads roughly 10 KB less gzipped
-// shell. The stdlib-only constraint in docs/WEB.md rules out a bundler,
-// so this is a small scanner, not a minifier: it removes comments only,
-// never whitespace or identifiers, and strings, template literals, and
-// regex literals pass through byte-identical. A biome-ignore directive
-// stays (the shipped CSS is not linted, but keeping it costs nine bytes
-// and preserves the suppression if the file is ever linted as served).
-// HTML comments go too, biome-ignore ones included: the served document
-// is never linted, and the directives annotate source lines the browser
-// does not need. SVG and any other asset ship as embedded.
+// webStripComments drops comments from a text asset before it is hashed,
+// compressed and served, which takes about a quarter off the gzipped shell. The
+// tree keeps the readable source.
 func webStripComments(name string, b []byte) []byte {
-	var out []byte
 	switch name {
 	case "app.js", "logos.js":
-		out = stripJSComments(b)
+		return stripJSComments(b)
 	case "app.css":
-		out = stripCSSComments(b)
+		return stripCSSComments(b)
 	case "index.html":
-		out = stripHTMLComments(b)
+		return stripBlocks(b, "<!--", "-->", "")
 	}
-	if len(out) == 0 {
-		return b
-	}
-	return out
+	return b
 }
 
-// stripJSComments removes // and block comments from JavaScript source.
-// It tracks quoted strings, template literals (whose ${} expressions are
-// copied verbatim, comments inside them included: keeping a comment is
-// safe, dropping code is not), and regex literals, so a comment marker
-// inside any of them is never mistaken for a comment. A '/' opens a regex
-// when the previous significant byte cannot end an expression, the usual
-// heuristic; a misread there keeps bytes (a regex scanned as division
-// still copies its slashes) rather than deleting code, because comment
-// openers are only recognised outside those spans. Newlines inside a
-// removed block comment are kept, and one space replaces the comment, so
-// line structure and token separation survive.
+// stripJSComments blanks each line that holds only a // comment, so line numbers
+// match the source. Our scripts keep every template literal on one line, so no
+// such line is text; TestWebShellShipsCommentFree holds them to it.
 func stripJSComments(src []byte) []byte {
 	var out bytes.Buffer
 	out.Grow(len(src))
-	prev := byte(0)
-	i := 0
-	for i < len(src) {
-		c := src[i]
-		var next byte
-		if i+1 < len(src) {
-			next = src[i+1]
+	for line := range bytes.Lines(src) {
+		if bytes.HasPrefix(bytes.TrimLeft(line, " \t"), []byte("//")) {
+			line = []byte("\n")
 		}
-		switch {
-		case c == '/' && next == '/':
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-			continue
-		case c == '/' && next == '*':
-			end, closed := scanBlockComment(src, i)
-			if !closed {
-				// Unterminated: copy the rest verbatim rather than guess.
-				out.Write(src[i:])
-				return out.Bytes()
-			}
-			writeNewlinesAndSpace(&out, src[i:end])
-			i = end
-			continue
-		case c == '"' || c == '\'':
-			i = copyJSQuoted(&out, src, i, c)
-			prev = c
-			continue
-		case c == '`':
-			i = copyJSTemplate(&out, src, i)
-			prev = '`'
-			continue
-		case c == '/' && webRegexCanStart(prev):
-			i = copyJSRegex(&out, src, i)
-			prev = '/'
-			continue
-		}
-		out.WriteByte(c)
-		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
-			prev = c
-		}
-		i++
+		out.Write(line)
 	}
 	return out.Bytes()
 }
 
-func webRegexCanStart(prev byte) bool {
-	switch prev {
-	case 0, '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+', '-', '*', '%', '<', '>', '^', '~':
-		return true
-	}
-	return false
-}
-
-func copyJSQuoted(out *bytes.Buffer, src []byte, i int, q byte) int {
-	out.WriteByte(src[i])
-	i++
-	for i < len(src) {
-		ch := src[i]
-		out.WriteByte(ch)
-		i++
-		if ch == '\\' && i < len(src) {
-			out.WriteByte(src[i])
-			i++
-			continue
-		}
-		if ch == q {
-			break
-		}
-	}
-	return i
-}
-
-func copyJSTemplate(out *bytes.Buffer, src []byte, i int) int {
-	out.WriteByte(src[i])
-	i++
-	depth := 0
-	for i < len(src) {
-		ch := src[i]
-		if depth == 0 && ch == '\\' {
-			out.WriteByte(ch)
-			i++
-			if i < len(src) {
-				out.WriteByte(src[i])
-				i++
-			}
-			continue
-		}
-		if depth == 0 && ch == '$' && i+1 < len(src) && src[i+1] == '{' {
-			depth++
-			out.WriteString("${")
-			i += 2
-			continue
-		}
-		if depth > 0 && ch == '{' {
-			depth++
-		}
-		if ch == '}' && depth > 0 {
-			depth--
-			out.WriteByte(ch)
-			i++
-			continue
-		}
-		out.WriteByte(ch)
-		i++
-		if depth == 0 && ch == '`' {
-			break
-		}
-	}
-	return i
-}
-
-func copyJSRegex(out *bytes.Buffer, src []byte, i int) int {
-	out.WriteByte(src[i])
-	i++
-	inClass := false
-	for i < len(src) {
-		ch := src[i]
-		out.WriteByte(ch)
-		i++
-		if ch == '\\' && i < len(src) {
-			out.WriteByte(src[i])
-			i++
-			continue
-		}
-		switch ch {
-		case '[':
-			inClass = true
-		case ']':
-			inClass = false
-		case '/':
-			if !inClass {
-				goto flags
-			}
-		case '\n':
-			return i
-		}
-	}
-flags:
-	for i < len(src) && src[i] >= 'a' && src[i] <= 'z' {
-		out.WriteByte(src[i])
-		i++
-	}
-	return i
-}
-
-func scanBlockComment(src []byte, start int) (int, bool) {
-	j := start + 2
-	for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
-		j++
-	}
-	if j+1 >= len(src) {
-		return len(src), false
-	}
-	return j + 2, true
-}
-
-func writeNewlinesAndSpace(out *bytes.Buffer, seg []byte) {
-	for _, ch := range seg {
-		if ch == '\n' {
-			out.WriteByte('\n')
-		}
-	}
-	out.WriteByte(' ')
-}
-
-// stripCSSComments removes block comments from CSS, keeping biome-ignore
-// directives (the one suppression the shipped file's lint would need).
-// Quoted strings pass through byte-identical, so a comment opener inside
-// one is never mistaken for a comment.
+// stripCSSComments keeps a biome-ignore directive.
 func stripCSSComments(src []byte) []byte {
-	var out bytes.Buffer
-	out.Grow(len(src))
-	i := 0
-	for i < len(src) {
-		if src[i] == '/' && i+1 < len(src) && src[i+1] == '*' {
-			end, closed := scanBlockComment(src, i)
-			if !closed {
-				out.Write(src[i:])
-				return out.Bytes()
-			}
-			seg := src[i:end]
-			if bytes.Contains(seg, []byte("biome-ignore")) {
-				out.Write(seg)
-			} else {
-				writeNewlinesAndSpace(&out, seg)
-			}
-			i = end
-			continue
-		}
-		if src[i] == '"' || src[i] == '\'' {
-			i = copyJSQuoted(&out, src, i, src[i])
-			continue
-		}
-		out.WriteByte(src[i])
-		i++
-	}
-	return out.Bytes()
+	return stripBlocks(src, "/*", "*/", "biome-ignore")
 }
 
-// stripHTMLComments removes HTML comments. The shell carries no script
-// text that could hold a comment opener, and its one attribute-shaped
-// false friend (a URL is not an HTML comment) cannot occur: the document
-// has no comment opener in attribute values. An unterminated comment
-// copies the rest verbatim.
-func stripHTMLComments(src []byte) []byte {
+// stripBlocks replaces each comment between open and end with its line breaks
+// and a space, but for one that says keep. An unterminated comment is copied.
+func stripBlocks(src []byte, open, end, keep string) []byte {
 	var out bytes.Buffer
 	out.Grow(len(src))
-	s := src
 	for {
-		i := bytes.Index(s, []byte("<!--"))
-		if i < 0 {
-			out.Write(s)
-			break
+		before, rest, _ := bytes.Cut(src, []byte(open))
+		comment, after, closed := bytes.Cut(rest, []byte(end))
+		if !closed {
+			out.Write(src)
+			return out.Bytes()
 		}
-		j := bytes.Index(s[i+4:], []byte("-->"))
-		if j < 0 {
-			out.Write(s)
-			break
+		out.Write(before)
+		if keep != "" && bytes.Contains(comment, []byte(keep)) {
+			out.Write(src[len(before) : len(src)-len(after)])
+		} else {
+			out.Write(bytes.Repeat([]byte("\n"), bytes.Count(comment, []byte("\n"))))
+			out.WriteByte(' ')
 		}
-		out.Write(s[:i])
-		s = s[i+4+j+3:]
+		src = after
 	}
-	return out.Bytes()
 }
 
 func serveWebFile(w http.ResponseWriter, r *http.Request, f webFile, name, contentType string) {
@@ -1097,24 +840,8 @@ func writeWebEnvelope(w http.ResponseWriter, status, code int, msg string, data 
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
 	w.WriteHeader(status)
-	// HEAD carries GET's headers and no body (RFC 9110 §9.3.2); the Go
-	// server drops a GET handler's body on HEAD itself, but writing it
-	// would spend the bytes the caller asked not to receive.
-	if !webIsHead(w) {
-		_, _ = w.Write(append(body, '\n'))
-	}
-}
-
-// webIsHead reports whether the request being answered is a HEAD, read
-// off the writer the access logger wrapped: the status writer carries
-// the request, so the JSON writers need no signature change. A writer
-// without one (a test recorder) answers as GET, body included.
-func webIsHead(w http.ResponseWriter) bool {
-	type headReporter interface{ headRequest() bool }
-	if h, ok := w.(headReporter); ok {
-		return h.headRequest()
-	}
-	return false
+	// net/http sends a HEAD these headers and drops the body.
+	_, _ = w.Write(append(body, '\n'))
 }
 
 // writeWebMethodNotAllowed answers a route with the methods it serves.

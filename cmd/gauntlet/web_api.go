@@ -418,7 +418,7 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 		runs = append(runs, d)
 	}
 	var suggestLog bytes.Buffer
-	if err := planReviews(r.Context(), runs, opts, agents, &suggestLog, report.Palette{}, s.clock(), s.webTimer()); err != nil {
+	if err := planReviews(r.Context(), runs, opts, agents, &suggestLog, report.Palette{}, s.clock(), s.after); err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
 	}

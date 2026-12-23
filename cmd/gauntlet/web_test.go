@@ -981,6 +981,15 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 			}
 		}
 	}
+	// The strip takes a line that starts with // for a comment, which holds only
+	// while no template literal spans lines.
+	for _, name := range []string{"app.js", "logos.js"} {
+		for line := range strings.Lines(string(webFiles()[name].identity)) {
+			if strings.Count(line, "`")%2 != 0 {
+				t.Errorf("%s leaves a template literal open at the end of a line: %q", name, line)
+			}
+		}
+	}
 	js := string(webFiles()["app.js"].identity)
 	for _, keep := range []string{
 		`var SVG_NS = "http://www.w3.org/2000/svg";`,

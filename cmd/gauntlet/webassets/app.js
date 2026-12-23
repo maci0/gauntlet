@@ -1483,7 +1483,8 @@
       runId: "",
       argv: [],
       lastCode: null,
-      startedAt: null, // both on monoNow()
+      // Both on monoNow().
+      startedAt: null,
       endedAt: null,
       total: 0,
       loop: 0,
@@ -1498,8 +1499,10 @@
   var live = {
     ...newRunState(),
     es: null,
-    lost: false, // the stream dropped and the browser is reconnecting
-    greeted: false, // set by the first web_meta
+    // The stream dropped and the browser is reconnecting.
+    lost: false,
+    // Set by the first web_meta.
+    greeted: false,
     running: false,
     finishing: false,
     paused: false,
@@ -1628,7 +1631,8 @@
   // reader to re-announce or drop its place (WCAG 2.4.3, 4.1.3).
   var liveFeedRows = new Map();
   var liveFeedKey = "";
-  var liveFeedDrawn = 0; // the last seq a render has seen
+  // The last seq a render has seen.
+  var liveFeedDrawn = 0;
 
   function liveFeedMatches(line) {
     return (
@@ -2453,7 +2457,8 @@
     confirming = null;
     apply.textContent = "Apply";
     apply.classList.remove("unsafe");
-    revision++; // a refresh still under way would put the old menu back
+    // A refresh still under way would put the old menu back.
+    revision++;
     sending = true;
     // The submit button holds focus on this path; disabling it in place
     // would drop focus to the body (SC 2.4.3). Land on the status line
