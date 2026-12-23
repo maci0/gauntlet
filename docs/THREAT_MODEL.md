@@ -748,253 +748,164 @@ the worker count (`settingTick`, `internal/runner/settings_tick.go:13-45`; reads
 limit. Retry hints from failed launches are capped at 24 hours
 (`explicitRetryDelay`, `internal/runner/live_pool.go:541-573`).
 
-Repudiation is only partly addressed: when journaling is available, a run
-records seed, schedule, outcomes, and the prompt fingerprint each launch ran under
-(`internal/runner/event.go`, [DESIGN.md](DESIGN.md#run-journal)), the
-commit step is journaled as its own event with the chosen agent
-(`internal/runner/commit.go:320-359`, kind at `internal/runner/event.go:27`).
-The runner creates worktree commits using the repository's configured Git
-identity. Local `user.name` and `user.email` can override global configuration,
-so the author field is not proof of who made the change. Stacked publication
-adds a `pull_request` event carrying
-the exact head, base, status, and URL; the terminal summary repeats every URL.
-The recorded seed is now the run's only one: `effectiveSeed`
-(`cmd/gauntlet/reload.go:124-140`) resolves it once, from `--seed` or from the
-handoff a hot reload carries, and hands the same number to the schedule and the
-suggest shuffle, which draw from it through `SeedOrClock`/`drawIndex`
-(`internal/runner/draw.go:35-79`). Before that, each consumer read the clock
-itself and a reload handed the suggest step a different seed than the journal
-recorded, so the seed in the journal did not replay the run it named. An unset
-seed is derived from `time.Now().UnixNano()`, never 0, and is not a secret: it
-orders agents and retry backoff, and nothing in the draw is a capability. The
-one clock a run reads is that run clock, so the audit trail it writes follows
-the seed and the tree rather than the date: the crash checkpoint a resume picks
-the run up from is stamped and elapsed from the same handle
-(`writeCheckpoints`, `cmd/gauntlet/main.go:1192-1241`) as the reload handoff and
-the run summary, so the evidence a crashed run leaves behind describes the
-decisions its seed made rather than when a wall clock happened to be read.
+Repudiation is only partly addressed. When journaling is available, a run
+records its seed, schedule, outcomes, and the prompt fingerprint of each launch
+(`internal/runner/event.go`, [DESIGN.md](DESIGN.md#run-journal)), and the commit
+step as its own event with the chosen agent (`runCommitStep`,
+`internal/runner/commit.go:250-369`). Stacked publication adds a `pull_request` event
+with the exact head, base, status, and URL, and the summary repeats every URL.
+Worktree commits use the repository's configured git identity, which a local
+`user.name` and `user.email` can override, so the author field does not prove who
+made a change. The seed is resolved once, from `--seed`, the handoff a hot reload
+carries, or the clock, and drives the schedule, the suggest shuffle, and retry
+backoff (`effectiveSeed`, `cmd/gauntlet/reload.go:191-203`; `SeedOrClock`,
+`internal/runner/draw.go:81-129`), so the recorded seed replays the run it names. It
+is not a secret, and nothing drawn from it is a capability. Checkpoints, the
+reload handoff, and the summary are stamped from one run clock
+(`writeCheckpoints`, `cmd/gauntlet/main.go:1192-1241`).
 
-**B3.** Display sanitization addresses terminal escape injection, not the
-truth or origin of printable content. The composed prompt shown by
-`--show-prompt` (`modes.go:67-68`), the journal replayed by `show`
-(`runs.go:533-563`, which spawns no pager), the plain reporter
-(`internal/report/report.go:109-110`), and the dashboard feed
-(`internal/ui/ui.go:898-926`) pass through the same stripping, which removes ASCII controls,
-Unicode formatting/bidi (`Cf`), and line/paragraph separators (`Zl`/`Zp`), and
-truncates at whole grapheme cluster boundaries (`internal/normalize/display.go:19-85`).
-Stream classification excludes recognized tool/user objects (normalized case-insensitively) before their text reaches the report
-parsers, but trusts the producer's role/type fields
-(`internal/streamjson/streamjson.go:212,220,235-267`,
-`internal/runner/exec.go:572-603`). A compromised agent can still supply false
-assistant text or plain-text report lines. Output buffering has line and tail caps, but
-`--raw` skips the normalizer's rate limit and duplicate collapsing, retaining `Display`
-and the 2000-code-point cap (`internal/runner/exec.go:610-620`). Usage and sink callbacks are serialized
-(`sinkMu`, `usageReportMu`) across concurrent stdout/stderr streams (`internal/runner/exec.go:433,477-478,547,567-570`),
-and transcript watcher lifecycle cleanup is synchronized with reviews
-(`usageWatch.halt`, `internal/runner/attempt.go:699-704`).
-When readers are stalled by orphaned grandchildren, gauntlet issues a process-group SIGKILL on
-drain timeout (`internal/runner/exec.go:740-755`). The one child whose output is not parsed,
-the `--semcode` indexer, is filtered by the same `Display` on the way to the
-terminal, one `DisplayWriter` per stream (`cmd/gauntlet/semcode.go:38-44`,
-`internal/normalize/display.go:167-263`), so no subprocess stream reaches a
-terminal unfiltered. Parser bounds do not limit a child's disk writes, network
-traffic, CPU, or provider spend. A zero process timeout removes the per-launch
-deadline (`internal/runner/exec.go:703-713`); the CLI refuses it for a review
-attempt (`--timeout`/`--suggest-timeout` take a positive duration only,
-`durationFlag`, `cmd/gauntlet/flags.go:250-255`), so an unbounded review launch
-reaches this code only through a non-flag caller — and a restored handoff carrying the zero value no longer adopts it either: `restoreSettings` keeps the launch timeout unless the delivered value is positive (`internal/runner/control_persist_settings.go:62-71`), where `--runtime` alone
-accepts `0` as unlimited. Sanitization says nothing about
-completeness: a pipe that breaks part way leaves a tail whose subject, note,
-and file notes read exactly like ones the agent printed, and a record built
-from it is indistinguishable from a whole one. That is now reported rather
-than inferred, and every launch that turns a tail into an answer fails on it
-instead of filing it: a review retries (`internal/runner/attempt.go:518-538`),
-the commit step refuses to commit on a partial answer
-(`internal/runner/commit.go:99-103`), the conflict step keeps the branch
-because a half resolution cannot be trusted
-(`internal/runner/conflict.go:338-343`), and the suggester passes the turn on
-rather than scheduling a review list that was cut off
-(`internal/runner/suggest.go:118-119`). The arms come below the cancel and
-timeout cases, which close the same pipes deliberately, so a killed review is
-still a cancellation. The bound is one error per launch, first one wins
-(`recordStreamErr`, `internal/runner/exec.go:408`), and the launch's exit
-code is untouched (`StreamErr`, `internal/runner/exec.go:135-140`), so a
-review that ended early still reports how it ended. This is the repudiation
-half of R9, and it is the narrower half: an agent that prints a short answer
-on purpose and exits cleanly is not detected by any of it.
+**B3.** Display sanitization stops terminal escape injection; it says nothing
+about whether printable content is true or complete. `--show-prompt`, the journal
+replayed by `show`, the plain reporter (`timestamped`,
+`internal/report/report.go:140-154`), and the dashboard feed (`pushFeed`,
+`internal/ui/ui.go:1283-1347`) pass the same stripping, which removes escape sequences,
+controls, Unicode formatting and bidi characters (`Cf`), and line and paragraph
+separators (`Sanitize`, `internal/normalize/display.go:19-34`); cuts land on whole
+grapheme clusters. No subprocess stream reaches a terminal unfiltered, the
+`--semcode` indexer included (B1 -> B3 above). `--raw` skips the normalizer's rate
+limit and duplicate collapsing but keeps `Display` and the 2000-code-point cap.
 
-**B4.** Update metadata is requested over HTTPS; release asset and checksum downloads
-are constrained by `validateAssetURL` (`internal/selfupdate/selfupdate.go:494-513`) to
-HTTPS on authorized GitHub release hosts (`github.com`, `api.github.com`,
-`objects.githubusercontent.com`, `release-assets.githubusercontent.com`, or loopback in tests), preventing cleartext transfers
-or links pointing to untrusted third-party infrastructure. Download requests validate
-redirect targets against the same host allowlist and stop after 10 redirects (`client.CheckRedirect`,
-`internal/selfupdate/selfupdate.go:157-157`). Downloads are routed through `getAsset`
-(`internal/selfupdate/selfupdate.go:568-590`) and compared with SHA-256 entries in `checksums.txt`
-using constant-time comparison (`subtle.ConstantTimeCompare`,
-`internal/selfupdate/selfupdate.go:282-362,614-614`). Downloaded binaries are
-flushed to disk with `Sync()` (`selfupdate.go:329`) before atomic rename.
-`download` refuses a response over its size limit
-(`internal/selfupdate/selfupdate.go:642-656`); error messages are decoded up to 4 KiB on failure via `responseError` (`selfupdate.go:623-631`).
-The checksum proves the download matches the listing, not that the publisher
-is benign: the same publisher controls both. Compromise of the GitHub repo
-or its release process yields arbitrary code execution on updating machines,
-amplified by hot reload re-exec'ing the new binary mid-run without user
-confirmation (`internal/selfupdate/reload.go:258-277`). Auto-update background
-goroutines are coordinated via context cancellation and WaitGroup on shutdown
-(`cmd/gauntlet/main.go:695-698,756-757`). Signed provenance attestations exist, but
-the automatic updater does not verify them. The advisory scanner in CI (`vulnscan.yml`) watches the dependency graph, not this
-channel. The `bunx` fallback (and the `--dump-config` probe
-that uses the same argv) is a second fetch-and-execute path, from the npm
-registry rather than GitHub releases, with no checksum (`internal/agent/agent.go:561-672`,
-(`internal/agent/dsh.go:123-171`). It fetches one pinned version with
-`--ignore-scripts`, `--minimum-release-age=86400`, and the registry pinned to
-`https://registry.npmjs.org/` in both the Bun and npm spellings (`DshFetchEnv`,
-`internal/agent/dsh.go:47-71`, applied only to the fallback fetch, the `--dump-config` probe, and the ACP `--help` probe (`probeHelp`, `internal/runner/acp.go:318-340`); `probeHelp` is bounded to 64 KiB via `runx.Bound` (`acp.go:334`)), so no
-install-time lifecycle script runs at fetch time and no version younger than
-a day executes; the bytes a
-run executes are the ones this tree names rather than the registry's current
-`latest`, and the publisher of that version is still trusted
-(`DshNpmPackage`, `internal/agent/dsh.go:26-32`). The probe is bounded to 4 MiB output via `runx.Bound`
-(`internal/agent/dsh.go:147,213-240`) and reclaims process groups via `runx.KillGroup` (`dsh.go:224`).
-Overlay configurations validate provider and model identifiers
-against `dshModelRe` (`internal/agent/dsh.go:332-383`), and overlay keys are percent-encoded so they
-name one file in the overlay directory (`internal/agent/dsh.go:332-371`).
+Stream classification excludes recognized tool and user objects before their
+text reaches the report parsers, but trusts the producer's own role and type
+fields (`isStatusRecord`, `internal/streamjson/streamjson.go:1375-1384`). A compromised
+agent can still supply false assistant text or plain-text report lines.
 
-**B5.** Secret egress: the updater explicitly attaches `GH_TOKEN` /
-`GITHUB_TOKEN` only to requests whose scheme is HTTPS and hostname is
-`api.github.com` or `github.com` (`internal/selfupdate/selfupdate.go:101-119`).
-Asset and checksum endpoints are separately checked against the HTTPS release host
-allowlist (`validateAssetURL`, `internal/selfupdate/selfupdate.go:494-513`).
-Git error messages redact embedded basic-auth userinfo credentials (`runx.RedactUserinfo`,
-`internal/gitx/exec.go:87-116`) before display or journaling. Agent CLIs receive the inherited
-environment and hold their own stored credentials; anything the user can read, a runaway
-agent can read and send where its model provider accepts. No gauntlet-side
-control exists; the boundary is the operating system, hence the container
-guidance.
+A pipe that breaks part way leaves a tail whose subject and notes read like ones
+the agent printed. The first read error per launch is kept beside the untouched
+exit code (`StreamErr`, `internal/runner/exec.go:135-140`), and every launch that turns
+a tail into an answer fails on it: a review retries (`runReviewAttempt`,
+`internal/runner/attempt.go:297-561`), the commit step fails (`runCommitStep`,
+`internal/runner/commit.go:250-369`), the conflict step keeps the branch
+(`runConflictAgent`, `internal/runner/conflict.go:253-335`), and the suggester asks the
+next agent (`Suggest`, `internal/runner/suggest.go:66-189`). Cancel and timeout are
+judged first, because they close the same pipes on purpose. This is the narrower
+half of R9: an agent that prints a short answer and exits cleanly is not
+detected.
 
-**B6.** Journal creation requests 0600 files and 0700 directories
-(`internal/journal/journal.go:261-330`, `internal/journal/index.go:94-136,373-376`).
-A per-review worktree is a second copy of a reviewed repository that may be
-private, so `.gauntlet/worktrees`, its components, and each finished checkout
-are narrowed to their owner rather than left at the 0755 git and `MkdirAll`
-produce, including a directory an earlier run made at a looser umask
-(`ownerOnly`, `tightenWorktreeRoot`, `tightenCheckout` in
-`internal/gitx/worktree.go:242,246-276`); chmod on a component this account
-does not own fails, which is left best-effort for the reason the run lock
-treats the file it finds already there the same way;
-handoffs use a sibling temp
-file, disk flush via `Sync()`, and atomic rename (`internal/selfupdate/reload.go:135-172`).
-Stale temp files in the reload state directory are swept
-via `gauntlethome.SweepStaleTemps` (`internal/gauntlethome/gauntlethome.go:378-434`,
-called at `internal/selfupdate/reload.go:144`). The journal index directory and
-the dsh overlay cache are not swept, and this document no longer claims they
-are: the index writes through `WriteFileAtomic`, whose temp file is removed by
-the rename that follows it, and the dsh overlay is one small YAML file per
-provider and model pair, written once per key and never deleted
-(`writeDshPatch`, `internal/agent/dsh.go:385-432`), so that directory grows
-with the number of distinct pins an operator has used rather than with run
-count. What the sweep does is decide removable from the
-lstat, not from the directory entry type (`gauntlethome.go:222-223`): a mount
-that reports no entry type hands back `ModeIrregular`, which reads as "not a
-regular file" and would leave the leftovers accumulating on a state root that
-is exactly such a mount. Stat-ing the entry is free where the type is already
-known and keeps a symlink out of reach, because the link itself is what is
-stat-ed, so a planted `<prefix>*` symlink is still not removed. Every
-rename-based write in those paths is
-the one helper (`gauntlethome.WriteFileAtomic`,
-`internal/gauntlethome/gauntlethome.go:180-202`), so a partial write is not a
-shape each caller can have differently.
-Journal entry and index writes are flushed with `Sync()` (`internal/journal/index.go:202,264,552`),
-and the directories holding them are recorded rather than merely created
-(`MkdirAllPrivateDurable`, `internal/gauntlethome/gauntlethome.go:180-202`),
-because a synced file inside a directory its parent was never told about is
-still lost to a power cut.
-and Close preserves and joins both file and index errors (`internal/journal/journal.go:385-455`).
-Index mutations take a cross-process `flock` in a sibling file, and the
-acquisition is a bounded poll rather than a blocking `LOCK_EX`
-(`lockIndex`, `internal/journal/index.go:52-100`): a peer that dies holding
-the lock, or a rebuild on a long history or a network home that takes
-longer than 30s, fails the command by name instead of parking
-`gauntlet runs`, `gauntlet history`, and the exit-time prune behind a holder
-that will never release it. A journal that is still being written is left
-where it is: the writer holds a shared `flock` on the stream it appends to
-(`lockWriter`, `internal/journal/index.go:102-117`) and the prune takes an
-exclusive one per journal it is about to move
-(`journalIdle`, `internal/journal/retain.go:88`), so a run still open is
-evicted by neither the keep window nor the run ID order, and keeps its index
-row in the same pass. Without that probe a prune by one run moves the live
-event stream of another run sharing the same `GAUNTLET_HOME` into `pruned/`,
-which is destruction of evidence for a run that has not finished writing it.
-The persisted elapsed-seconds field is decoded in
-one place, `humanize.Seconds`
-(`internal/humanize/humanize.go:30-43`), which refuses a value at or below
-zero, a NaN, an infinity, and a magnitude at or past the nanosecond range rather
-than clamping: `json.Unmarshal` hands back whatever the bytes held, and a
-corrupt or same-user-planted journal is a file this tool reads, where a
-negative or wrapped duration renders as a run that never ended.
-Run IDs from CLI flags or events are strictly validated against directory traversal and non-safe
-charsets (`ValidRunID`, `internal/journal/history.go:102-111`), and date shards derive from the run ID timestamp
-(`shardFromRunID`, `internal/journal/history.go:193-204`). Creation
-modes do not tighten permissions on pre-existing paths or authenticate local
-state. Journal opens follow existing paths, so a protected state directory is
-a precondition, not an enforced property of any `GAUNTLET_HOME` value
-(`GAUNTLET_HOME` expands tildes and environment variables, with unresolvable
-references rejected at startup by `checkStateHome`, `cmd/gauntlet/flags.go:1347-1385`,
-and safe degradation
-via `internal/gauntlethome/gauntlethome.go:27-72`).
-`LoadState` (`internal/selfupdate/reload.go:178-231`) requires the `.json` extension,
-requires absolute paths, verifies clean paths without traversal, opens the file through
-`safefile.OpenRead` (`internal/safefile/safefile_unix.go:27-35`), which carries
-`O_NOFOLLOW` into the open syscall itself and then refuses a descriptor that is not a
-regular file, and bounds reads to 16 MiB (`maxHandoffBytes`, `reload.go:173-176`),
-rejecting oversized files before removal. The `os.Lstat`-then-`os.Open` it replaced was
-a check and a read in two syscalls, and a reviewed tree that swapped a symlink into the
-name between them had its contents unmarshalled into the state a successor resumes from;
-the guarded open is what closes that window, and a refusal leaves the file where it was.
-`SaveState` (`internal/selfupdate/reload.go:122-171`)
-validates `runID` against directory traversal and path separators. The tree lock's symlink
-check is a separate control (`internal/runner/lock.go:85-133`); `Note` normalizes to NFC
-before truncation (`internal/runner/lock.go:94-119`); `Note` and `readNote` handle
-partial writes and `EINTR` retry loops (`internal/runner/lock.go:99-119,123-139`), and lock release
-preserves the open file descriptor flock and truncates the note to prevent
-file deletion and inode recycling races (`internal/runner/lock.go:161-175`).
-A malicious agent already runs as that operator and can tamper with local evidence.
+Parser bounds do not limit a child's disk writes, network traffic, CPU, or
+provider spend. A zero timeout would remove the per-launch deadline, so
+`--timeout` and `--suggest-timeout` take positive durations only (`durationFlag`,
+`cmd/gauntlet/flags.go:250-255`) and a restored handoff carrying zero is ignored
+(`restoreSettings`, `internal/runner/control_persist_settings.go:62-125`); only
+`--runtime` accepts `0`, as unlimited.
 
-`--log` is a separate confidentiality and availability boundary: it retains
-output that the journal omits. `openLogFile` (`cmd/gauntlet/main.go:1243-1292`)
-refuses a symlink and any non-regular file with `os.Lstat` before opening,
-opens with `syscall.O_NOFOLLOW` and 0600, and chmods a surviving regular file
-to 0600 before this run writes anything, so a looser umask or an older run's
-group- or world-readable file is tightened rather than inherited. What remains
-unbounded is the path's surroundings: the parent directory is not confined or
-checked for writability by anyone else, and the writer has no size cap and no
-rotation. Display sanitization does
-not redact arbitrary secrets: output redaction covers known credential shapes only (`outputSink`, `internal/runner/attempt.go:878-902`). Same-user
-agents can read or alter the log just as they can the journal.
+**B4.** Metadata, assets, and checksums are fetched over HTTPS from an allowlist
+of GitHub release hosts, redirects included, and an asset is installed only when
+its SHA-256 matches `checksums.txt` (`validateAssetURL`,
+`internal/selfupdate/selfupdate.go:494-513`; `applyTo`,
+`internal/selfupdate/selfupdate.go:305-399`; limits in the entry-point row). The
+checksum proves the download matches the listing, not that the publisher is
+benign: the same publisher controls both. Compromise of the GitHub repository or
+its release process therefore runs arbitrary code on updating machines, and hot
+reload executes the new binary mid-run without confirmation (`Reexec`,
+`internal/selfupdate/reload.go:253-277`). Signed provenance attestations exist, but the
+updater does not verify them. The advisory scanner in CI (`vulnscan.yml`) watches
+the dependency graph, not this channel.
 
-**B6, destruction.** The state tree is the only place a run deletes, and it
-does so on every exit rather than on request. `Prune` (`internal/journal/retain.go:32-67,81-177`)
-keeps the newest `keep` journals and index rows by run ID. The id embeds a UTC
-start instant, not the time the run finished, so a run that started behind
-`keep` newer runs is already outside the window when it closes
-(`internal/journal/index.go:385-390`). A journal another process still has
-open is the exception: the writer's shared lock keeps it, and its index row,
-whatever its id says.
-Threats: **repudiation**, in the ordinary sense of a run whose evidence is gone
-before anyone asked for it, which is what a default of 200 does to a long-lived
-install; **tampering**, because the ordering is a property of the ID string
-rather than of anything the journal asserts, so a run whose clock sat behind
-another run's is evicted first, and a same-user agent that can write `runs/`
-controls which names sort above which; **denial of service**, bounded and
-small, since the index rewrite is the only unbounded read in the path
-(`readAllIndex` with a 4 MiB line cap, `retain.go:106-177`). What the walk
-prevents is the version of this that reaches outside: it takes only entries
-the readdir reports as real directories and only `<id>.jsonl` files whose stem
-passes `ValidRunID`, so a planted symlinked shard is skipped rather than
-followed and `os.Remove` deletes a name, never a link target. A prune that
-fails is a warning; the run's own report has already been written
-(`cmd/gauntlet/main.go:1567-1586`).
+The `bunx` fallback for dsh is a second fetch-and-execute path, from the npm
+registry, with no checksum in this tree. It names one exact version
+(`DshNpmPackage`, `internal/agent/dsh.go:26-32`), so a run executes what this tree
+names, not the registry's `latest`. `--ignore-scripts` keeps install-time scripts
+from running and `--minimum-release-age=86400` refuses a version younger than a
+day (`DshNpmContentAgeFlag`, `internal/agent/dsh.go:41-45`). The registry is pinned in
+both the Bun and npm spellings for every launch of that argv: the review, the
+`--dump-config` probe, and the ACP help probe (`DshFetchEnv`,
+`internal/agent/dsh.go:59-71`). The publisher of that version is still trusted.
+
+**B5.** Secret egress: the updater attaches `GH_TOKEN`/`GITHUB_TOKEN` only to
+HTTPS requests to `api.github.com` or `github.com`, and strips it on a redirect
+elsewhere (`setGitHubAuth`, `internal/selfupdate/selfupdate.go:115-124`). Git's error
+text loses embedded URL credentials before display or journaling
+(`RedactUserinfo`, `internal/runx/runx.go:132-140`), and an operator's own credential
+helper is passed to git in the environment, never in argv, where every local
+account could read it (`configEnv`, `internal/gitx/config.go:587-600`; a git before 2.31
+can only take it as an argument). Agents inherit the environment and hold their
+own stored credentials: whatever the user can read, a runaway agent can read and
+send where its model provider accepts. Nothing in this tree controls that; the
+boundary is the operating system, hence the container guidance.
+
+**B6.** *Modes and paths.* State files are 0600 and their directories 0700. A
+directory chain is walked from the root with each parent held open and refused
+when any component is a symlink, because the state root can sit inside the
+reviewed tree (`walkChain`, `internal/gauntlethome/gauntlethome.go:111-178`; durable
+creation `MkdirAllPrivateDurable`, `internal/gauntlethome/gauntlethome.go:180-202`). An
+existing journal is opened without following a link (`openOrCreateAppend`,
+`internal/journal/journal.go:669-685`). Modes are set at creation: an existing path
+keeps its own, so a protected state directory is a precondition, not something
+this tool enforces for every `GAUNTLET_HOME`. A per-review worktree is a second
+copy of a repository that may be private, so `.gauntlet/worktrees`, its
+components, and each finished checkout are narrowed to their owner
+(`tightenWorktreeRoot`, `internal/gitx/worktree.go:497-511`; `tightenCheckout`,
+`internal/gitx/worktree.go:513-525`). A component this account does not own is left as
+it is; a checkout that cannot be narrowed is refused.
+
+*Writes.* Every replacement is one helper: a sibling temporary file, synced,
+renamed, and its directory synced (`WriteStreamAtomic`,
+`internal/gauntlethome/gauntlethome.go:284-322`), so no caller has its own idea of a
+partial write. It first removes its own leftovers older than a day; the dsh
+overlay cache drops files older than 90 days (`writeDshPatch`,
+`internal/agent/dsh.go:385-432`). The sweep decides from an lstat, not from the
+directory entry's type, so it works on mounts that report none and never removes
+a planted symlink (`SweepStaleTemps`, `internal/gauntlethome/gauntlethome.go:378-434`).
+Closing a journal reports stream and index errors together (`Close`,
+`internal/journal/journal.go:798-857`).
+
+*Concurrency.* Index changes take a lock in a sibling file and wait at most 30
+seconds for it, so a peer that died holding it or a long rebuild fails the
+command by name instead of hanging `runs`, `show`, and the exit-time prune
+(`lockIndex`, `internal/journal/index.go:52-100`). A writer holds a shared lock on its
+stream (`lockWriter`, `internal/journal/index.go:102-117`) and a prune must take an
+exclusive one on each journal it moves, and keep it until the move is done
+(`probeJournal`, `internal/journal/retain.go:69-96`). Without that, one run would move
+the live event stream of another run on the same state tree.
+
+*Reads.* Run IDs from flags or events are held to a safe charset
+(`ValidRunID`, `internal/journal/history.go:102-111`), and date shards come from the ID's
+own timestamp (`shardFromRunID`, `internal/journal/history.go:193-204`). A persisted
+duration at or below zero, not finite, or past the nanosecond range is refused,
+because a corrupt or planted journal would otherwise show a run that never ended
+(`Seconds`, `internal/humanize/humanize.go:19-68`). The reload handoff and the run
+lock are covered by their entry-point rows. A malicious agent already runs as the
+operator and can tamper with all of this evidence.
+
+`--log` is a separate confidentiality and availability boundary: it retains the
+agent output the journal omits. The file is opened safely and kept 0600
+(`openLogFile`, `cmd/gauntlet/main.go:1243-1292`), but its parent directory is neither
+confined nor checked for other writers, and it has no size cap or rotation.
+Redaction covers known credential forms only (`outputSink`,
+`internal/runner/attempt.go:878-902`). Same-user agents can read or alter the log just
+as they can the journal.
+
+**B6, destruction.** The journal history is the one thing a run deletes outside
+its own scratch files, and it does so on every exit rather than on request.
+`Prune` (`internal/journal/retain.go:32-67`) keeps the newest `--keep-runs` runs, 200
+by default, moves older ones to `pruned/`, and keeps the same number there, so a
+run is unlinked only once that many newer pruned runs exist or the bound is
+lowered; the run then says how many it destroyed (`trimQuarantine`,
+`internal/journal/quarantine.go:180-231`; `writeSummary`, `cmd/gauntlet/main.go:1538-1599`).
+"Newest" is the UTC start time in the run ID, so a run that started behind that
+many newer ones is outside the window when it closes. A journal another process
+has open stays, with its index row, whatever its ID says.
+Threats: **repudiation**, a run whose evidence is gone before anyone asked for
+it, which the default does to a long-lived install; **tampering**, because the
+order is a property of the ID, so a clock that ran behind evicts a run first and
+a same-user agent that can write `runs/` chooses which names sort above which;
+**denial of service**, small, since only the index is read whole, in lines of at
+most 4 MiB (`readAllIndex`, `internal/journal/retain.go:179-193`; `indexLineMax`,
+`internal/journal/retain.go:210-216`). The walk takes only real directories and
+`<id>.jsonl` files whose stem passes `ValidRunID`, so a planted symlink is
+skipped and a removal deletes a name, never a link's target. A prune that fails
+is a warning: the run's own report is already written.
 
 ## Mitigations map
 
