@@ -153,3 +153,29 @@ func (d *dripReader) Read(p []byte) (int, error) {
 	d.pos += n
 	return n, nil
 }
+
+// The id is read without decoding the row only where that says the same.
+func TestRowRunID(t *testing.T) {
+	whole, err := marshalIndexLine(Summary{RunID: "20260102T030405Z-1f4", Args: []string{"--x={}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole = bytes.TrimSpace(whole)
+	brace := bytes.IndexByte(whole, '}') + 1
+	for _, tc := range []struct{ line, want string }{
+		{string(whole), "20260102T030405Z-1f4"},
+		{string(whole[:len(whole)-1]), ""},
+		{string(whole[:brace]), ""},
+		{string(whole) + "}", ""},
+		{`{"run_id":"a\u0062"}`, "ab"},
+		{`{"loops":1,"run_id":"later"}`, "later"},
+		{`{ "run_id": "spaced" }`, "spaced"},
+		{`{"run_id":""}`, ""},
+		{`{"run_id":7}`, ""},
+		{`["run_id"]`, ""},
+	} {
+		if got := rowRunID([]byte(tc.line)); got != tc.want {
+			t.Errorf("rowRunID(%s) = %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}

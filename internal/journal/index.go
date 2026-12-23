@@ -420,8 +420,17 @@ func namesRun(line, needle []byte, runID string) bool {
 	return bytes.Contains(line, needle) && rowRunID(line) == runID
 }
 
-// rowRunID decodes only the run id of an index line, "" when it has none.
+var runIDJSON = []byte(`{"run_id":"`)
+
+// rowRunID decodes only the run id of an index line, "" when it has none. A row
+// the CLI wrote opens with its id, so all that is left is to check that the
+// line is whole.
 func rowRunID(line []byte) string {
+	if after, ok := bytes.CutPrefix(line, runIDJSON); ok && json.Valid(line) {
+		if id, _, _ := bytes.Cut(after, []byte{'"'}); bytes.IndexByte(id, '\\') < 0 {
+			return string(id)
+		}
+	}
 	var row struct {
 		RunID string `json:"run_id"`
 	}
