@@ -256,6 +256,12 @@ func (r *Runner) ControlHandoff(includeRunning bool) (int, []string, ControlHand
 	return loops, queue, h
 }
 
+// SeedOther adds the spend that no carried result accounts for to the stats of
+// a directory that gets no runner; New does it for one that does.
+func (h ControlHandoff) SeedOther(s *Stats) {
+	s.addTokens(h.Settings.OtherTokens, h.Settings.OtherThinking)
+}
+
 // RemainingLoops resolves the handoff's absolute loop cap against completed loops.
 func (h ControlHandoff) RemainingLoops(base, completed int) (remaining int, done bool) {
 	limit := base

@@ -389,3 +389,120 @@ func TestResumeRefusesARunWhoseDirectoryIsLocked(t *testing.T) {
 		t.Fatalf("envelope %#v\n%s", env, errOut)
 	}
 }
+
+// helperStub is an agent that answers the suggest step, the commit step, and
+// two reviews. The second review waits for the release file, so a checkpoint
+// of the unfinished run can be read.
+func helperStub(t *testing.T, f resumeFixture) {
+	t.Helper()
+	bin := t.TempDir()
+	stub := `#!/bin/sh
+case "$*" in
+"You are a git commit assistant"*|*" You are a git commit assistant"*)
+  git add -u && git commit -qm "chore: save the edit"
+  echo '{"usage":{"output_tokens":1000}}' ;;
+*"You are triaging automated code reviews"*)
+  echo '{"usage":{"output_tokens":120}}'
+  echo "RELEVANT: a-review: always"
+  echo "RELEVANT: b-review: always" ;;
+*"test b-review."*)
+  while [ ! -e '` + f.release + `' ] && [ -d '` + filepath.Dir(f.release) + `' ]; do sleep 0.05; done
+  echo "RESULT: no-changes" ;;
+*)
+  echo "RESULT: no-changes" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The suggest step and the commit a dirty --jobs tree is offered spend from
+// --token-budget before any review runs, and no review's result records them.
+// A checkpoint has to, or a resumed run gets that part of the budget back.
+func TestCheckpointCarriesWhatTheHelpersSpent(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	f := newResumeFixture(t)
+	helperStub(t, f)
+	if err := os.WriteFile(filepath.Join(f.repo, "main.go"), []byte("package main\n\nfunc main() { edited() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		done <- run(append(f.argv(), "--suggest", "--suggest-agent", "claude", "--jobs", "2", "--yes"))
+	}()
+	dir, err := checkpointDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cp checkpoint
+	waitFor(t, "a checkpoint of the unfinished run", func() bool {
+		paths, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		if len(paths) != 1 {
+			return false
+		}
+		cp, err = readCheckpoint(paths[0])
+		return err == nil
+	})
+	if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != exitOK {
+		t.Fatalf("the run exited %d", code)
+	}
+	if got := cp.Handoff.HelperTokens; got != 1120 {
+		t.Errorf("the checkpoint carries %d helper tokens, want 120 from the suggest step and 1000 from the commit", got)
+	}
+}
+
+// Spend that no carried result accounts for still counts against the budget
+// after a reload: a helper's, and what a directory with no loops left spent
+// outside its reviews.
+func TestReloadCountsSpendOutsideTheResults(t *testing.T) {
+	for name, spend := range map[string]func(*handoff, *dirHandoff){
+		"nothing":              func(*handoff, *dirHandoff) {},
+		"helpers":              func(h *handoff, _ *dirHandoff) { h.HelperTokens = 1000 },
+		"a directory now done": func(_ *handoff, finished *dirHandoff) { finished.Controls.Settings.OtherTokens = 1000 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("GAUNTLET_HOME", t.TempDir())
+			t.Chdir(t.TempDir())
+			f := newResumeFixture(t)
+			if err := os.WriteFile(f.release, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			other, _ := gitRepo(t, "package main\n")
+			reviews := []string{"a-review", "b-review"}
+			finished := dirHandoff{Loops: 1, Reviews: reviews}
+			h := handoff{RunID: "20261001T015123Z-1a2b", StartedAt: time.Now()}
+			spend(&h, &finished)
+			h.Dirs = map[string]dirHandoff{
+				handoffKey(other):  finished,
+				handoffKey(f.repo): {Reviews: reviews, Pending: reviews},
+			}
+			path, err := saveHandoff(h.RunID, h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GAUNTLET_STATE", path)
+
+			if code := run(append(f.argv(), "--dirs", other, "--token-budget", "1000")); code != exitOK {
+				t.Fatalf("the run exited %d", code)
+			}
+			launched, err := os.ReadFile(f.log)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			want := 0
+			if name == "nothing" {
+				want = len(reviews)
+			}
+			if got := len(strings.Fields(string(launched))); got != want {
+				t.Errorf("%d reviews launched, want %d", got, want)
+			}
+		})
+	}
+}
