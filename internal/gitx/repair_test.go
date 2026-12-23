@@ -166,30 +166,48 @@ func TestNoGitCallDeletesBehindALink(t *testing.T) {
 // A worktree of the user's can be on a disk that is not mounted. Only what this
 // package cut is forgotten with its directory.
 func TestPruneKeepsTheUsersWorktrees(t *testing.T) {
-	ctx := t.Context()
-	r := newRepo(t)
-	theirs := filepath.Join(t.TempDir(), "theirs")
-	gitIn(t, r.Dir, "worktree", "add", "-q", "-b", "theirs", theirs)
-	w, err := r.AddWorktree(ctx, "lane-0", "run-l1", "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{theirs, w.Dir} {
-		if err := os.Rename(dir, dir+"-away"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := r.forgetGone(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(theirs+"-away", theirs); err != nil {
-		t.Fatal(err)
-	}
-	if got := gitOut(t, theirs, "status", "--porcelain", "--branch"); got != "## theirs" {
-		t.Errorf("the user's worktree is %q", got)
-	}
-	if err := r.DeleteBranch(ctx, w.Branch); err != nil {
-		t.Errorf("a checkout that is gone holds its branch: %v", err)
+	for name, relative := range map[string]bool{"absolute": false, "relative": true} { // worktree.useRelativePaths
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r := newRepo(t)
+			theirs := filepath.Join(t.TempDir(), "theirs")
+			gitIn(t, r.Dir, "worktree", "add", "-q", "-b", "theirs", theirs)
+			w, err := r.AddWorktree(ctx, "lane-0", "run-l1", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			records, err := filepath.Glob(filepath.Join(r.Dir, ".git", "worktrees", "*"))
+			if err != nil || len(records) != 2 {
+				t.Fatalf("records are %q, %v", records, err)
+			}
+			for _, record := range records {
+				if !relative {
+					break
+				}
+				dotGit, err := filepath.Rel(RealPath(record), RealPath(strings.TrimSpace(readFile(t, filepath.Join(record, "gitdir")))))
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, dotGit+"\n", record, "gitdir")
+			}
+			for _, dir := range []string{theirs, w.Dir} {
+				if err := os.Rename(dir, dir+"-away"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.forgetGone(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(theirs+"-away", theirs); err != nil {
+				t.Fatal(err)
+			}
+			if got := gitOut(t, theirs, "status", "--porcelain", "--branch"); got != "## theirs" {
+				t.Errorf("the user's worktree is %q", got)
+			}
+			if err := r.DeleteBranch(ctx, w.Branch); err != nil {
+				t.Errorf("a checkout that is gone holds its branch: %v", err)
+			}
+		})
 	}
 }
 
