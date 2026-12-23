@@ -88,7 +88,13 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 	advance := func(deleteBranch bool) {
 		branchToDelete := wt.Branch
 		tip := base
-		if t, err := r.repo.Tip(cleanCtx, baseRef); err != nil {
+		t, err := r.repo.Tip(cleanCtx, baseRef)
+		if err != nil {
+			// A landing drops the side ref once its branch is checked out nowhere.
+			baseRef = r.jobsBase(cleanCtx)
+			t, err = r.repo.Tip(cleanCtx, baseRef)
+		}
+		if err != nil {
 			r.logReview(loopNo, laneIdx, review, "Cannot read %s after %s, advancing worker %d to its previous base: %v",
 				baseRef, review, laneIdx+1, err)
 		} else if t != "" {

@@ -285,6 +285,9 @@ echo "RESULT: changed=1"`)
 			if r.Loops() != tc.loops || r.Stats().Counts().OK != tc.loops || r.Stats().CommitFails() != 0 {
 				t.Fatalf("want %d successful reviews and loops:\n%s", tc.loops, logText(recorded))
 			}
+			if text := logText(recorded); strings.Contains(text, "Cannot ") {
+				t.Errorf("the run reported a failure:\n%s", text)
+			}
 			landedRef, wantBranch, wantHead := "refs/heads/main", "side", sideTip
 			if tc.stay {
 				landedRef, wantBranch, wantHead = "refs/gauntlet/jobs-target/main", "main", initial
