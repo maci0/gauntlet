@@ -138,8 +138,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The live controls keep their columns in place when the cursor moves, offer no
   action once the run is ending, and tell two directories of one name apart by
   their path instead of by number.
-- `--dir` and `--dirs` accept an existing directory whose name holds `*`, `?`, or
-  `[`.
+- `--dir` and `--dirs` accept an existing directory whose name holds `$`, `*`,
+  `?`, or `[`.
 - `--jobs-target` no longer moves a branch that another worktree has checked out,
   where every landed change then looked staged for removal. The commits wait on
   `refs/gauntlet/jobs-target/<branch>`.
@@ -162,8 +162,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A run refused at startup leaves no untracked `.gauntlet.lock` in `git status`.
 - A `--jobs` run whose first commit step fails exits 1 with the reason, not 2 with
   the usage error for a dirty tree.
-- `gauntlet pick` runs in the directory it shows when that name holds `$`, `*`,
-  `?`, or `[`.
+- `gauntlet pick` and the web dashboard run in the directory they show when its
+  name holds `$`, `*`, `?`, or `[`, and the dashboard can save it in a preset.
 - `gauntlet runs` counts a review that did not land as failed after its index was
   rebuilt.
 - The web dashboard copies and confirms the command of the form as it stands, not
@@ -172,8 +172,36 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   gauntlet` offers `agentrules-review` for `GEMINI.md` and for the rule
   directories of Cursor, Windsurf, Devin, and GitHub.
 - An agent installed or removed while `gauntlet web` runs is noticed.
-- A landing that git gives up on halfway, on a full disk for one, no longer
-  leaves part of the review in the checkout for the next commit step.
+- A landing that git gives up on halfway, on a full disk or a stale lock, no
+  longer leaves part of the review in the checkout or its index for the next
+  commit step.
+- Edits that git cannot commit, for a locked signing key, a full disk, or an
+  unreadable file, are no longer deleted with the review's checkout. They move to
+  a directory under `.gauntlet/worktrees` that the failure names, and stay there
+  until the next `--jobs` or `--stacked-prs` run.
+- A stacked run that is resumed after a kill or a closed terminal keeps its last
+  layer. A layer that fails to publish is no longer logged as the end of the
+  stack.
+- `--jobs-target` no longer reports a failure when another branch is checked out
+  while it lands.
+- An in-place run in a bare repository or inside `.git` is refused. Its agents
+  edited git's own files, and every review passed.
+- A cancel while the workers of a `--jobs` run are set up is no failure.
+- A run refused before it starts leaves no empty run in the history.
+- `gauntlet resume` keeps the state directory of a run started with a relative
+  `GAUNTLET_HOME`.
+- `gauntlet pick --json` ends a failing run with the JSON error, also after a hot
+  reload, and so does `gauntlet web --json` when a run it started failed before.
+  `gauntlet schema` lists the errors of the run that `pick` and `resume` start.
+- Traces and the in-flight gauge end a failed attempt before its retry begins, and
+  count two copies of one review on two workers.
+- The log names the hot reload it is about to do, and two directories of one name
+  by their path.
+- `--suggest` accepts a review name however its accents are encoded, and
+  `--suggest-agent gauntlet` reads all of a repository whose first 100,000 files
+  are vendored.
+- `gauntlet doctor --json` names both an unreadable `agents.json` and unreadable
+  presets.
 - A `--jobs` run that is resumed or reloaded and cannot create a worker hands its
   reviews to the others. With no worker and no dashboard it ends with exit code 1
   instead of hanging.
