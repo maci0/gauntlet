@@ -214,10 +214,6 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-// TestMaybeErrorCoversErrorWords pins the prefilter contract: every word the
-// error regex matches must trip maybeError, or classify silently downgrades
-// Error lines to Plain. This is a work counter, not a timing gate: it holds
-// on a loaded machine.
 // TestClassifyPrefiltersCoverPatterns pins the classify prefilters: one line
 // per anchored shape whose regex must still fire, so a word added to a regex
 // alternation without its prefilter list fails here rather than silently
@@ -252,6 +248,9 @@ func TestClassifyPrefiltersCoverPatterns(t *testing.T) {
 	}
 }
 
+// TestMaybeErrorCoversErrorWords pins the prefilter contract: every word the
+// error regex matches must trip maybeError, or classify silently downgrades
+// Error lines to Plain.
 func TestMaybeErrorCoversErrorWords(t *testing.T) {
 	words := []string{"error", "failed", "failure", "exception", "traceback", "panic", "fatal", "refused", "denied", "timed out"}
 	for _, w := range words {
