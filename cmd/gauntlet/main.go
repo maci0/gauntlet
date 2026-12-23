@@ -429,14 +429,17 @@ func run(argv []string) (code int) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	graceful := &gracefulStop{}
-	if stagesInterrupts(opts.command) {
+	switch c := opts.command; {
+	case stagesInterrupts(c):
 		watchSignals(ctx, stop, runCtl, graceful)
-	} else {
-		// No reviews run in this process (`pick` composes one and calls run
-		// again; `resume` re-execs into one): Ctrl-C or SIGTERM stops it.
+	case c == "pick" || c == "update" || c == "web":
+		// Ctrl-C or SIGTERM cancels what these are waiting on.
 		var stopSignals context.CancelFunc
 		ctx, stopSignals = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stopSignals()
+	default:
+		// The others read files and print, which no context stops.
+		defer exitOnInterrupt()()
 	}
 
 	switch opts.command {

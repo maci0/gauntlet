@@ -1,0 +1,135 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/maci0/gauntlet/internal/journal"
+)
+
+const (
+	childArgvEnv = "TEST_CHILD_ARGV"
+	childHomeEnv = "TEST_CHILD_HOME"
+)
+
+// TestChildProcess is the body of the processes the tests below start, and
+// does nothing in the suite itself. What a signal does to a process can only
+// be read from outside it, so childCLI runs this binary again with this test
+// selected, and it goes through main with the command line it was handed.
+func TestChildProcess(t *testing.T) {
+	raw := os.Getenv(childArgvEnv)
+	if raw == "" {
+		return
+	}
+	var argv []string
+	if err := json.Unmarshal([]byte(raw), &argv); err != nil {
+		t.Fatal(err)
+	}
+	// TestMain gave this process a state root of its own.
+	os.Setenv("GAUNTLET_HOME", os.Getenv(childHomeEnv))
+	os.Unsetenv(childArgvEnv)
+	os.Args = append([]string{"gauntlet"}, argv...)
+	main()
+}
+
+// childCLI is a process that runs the CLI with argv under the state root home.
+func childCLI(t *testing.T, home string, argv ...string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestChildProcess$")
+	cmd.Env = append(os.Environ(), childArgvEnv+"="+string(raw), childHomeEnv+"="+home, "TMPDIR="+t.TempDir())
+	// An agent the CLI left behind may still hold its output.
+	cmd.WaitDelay = time.Second
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	return cmd
+}
+
+// exitWithin waits for a started child and returns its exit code. One that
+// does not end is killed and fails the test.
+func exitWithin(t *testing.T, cmd *exec.Cmd, what string) int {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatalf("the process was still running 20s after %s", what)
+	}
+	return cmd.ProcessState.ExitCode()
+}
+
+// A command that only reads files and prints has no reviews to finish, so the
+// first signal ends it, with the exit code and the JSON error every other
+// interrupted command reports. The journal here is larger than a pipe holds,
+// so the replay is blocked on its reader when the signal arrives.
+func TestSignalEndsACommandThatOnlyPrints(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	now := time.Now()
+	id := journal.NewRunID(now)
+	j, err := journal.Open(id, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("x", 1000)
+	for range 2048 {
+		j.Write(map[string]string{"ts": now.Format(time.RFC3339), "ev": "log", "text": text})
+	}
+	if err := j.CloseQuiet(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			cmd := childCLI(t, home, "show", id, "--json")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(stdout, make([]byte, 1)); err != nil {
+				t.Fatalf("the replay never began: %v\n%s", err, stderr.String())
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			if code := exitWithin(t, cmd, sig.String()); code != exitInterrupted {
+				t.Errorf("exit code %d, want %d", code, exitInterrupted)
+			}
+			lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+			if last := lines[len(lines)-1]; !strings.Contains(last, `"kind":"interrupted"`) {
+				t.Errorf("the last stderr line is not the interrupted error: %q", last)
+			}
+		})
+	}
+}

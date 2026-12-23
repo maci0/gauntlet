@@ -50,8 +50,40 @@ func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, g
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		defer signal.Stop(ch)
-		watchInterrupts(ctx, ch, stop, out, graceful, runner.KillAgents, os.Exit)
+		watchInterrupts(ctx, ch, stop, out, graceful, runner.KillAgents, exitNow)
 	}()
+}
+
+// exitOnInterrupt ends the process on the first SIGINT or SIGTERM. It is for
+// the commands that only read and print, which take no context. stop ends the
+// watch and waits for it, so once it returned no signal can end the process
+// with an exit envelope beside the one run writes.
+func exitOnInterrupt() (stop func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	done, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		select {
+		case <-ch:
+			exitNow(exitInterrupted)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+		<-ended
+	}
+}
+
+// exitNow ends the process from outside run, whose deferred functions os.Exit
+// skips: the exit envelope is written here instead. It names what ended the
+// process, not a failure noted earlier.
+func exitNow(code int) {
+	replaceExit(kindForCode(code))
+	writeExitEnvelope(code)
+	os.Exit(code)
 }
 
 // watchInterrupts is watchSignals' Interrupt/SIGTERM stage machine, split out

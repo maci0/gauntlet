@@ -109,10 +109,16 @@ func failExit(kind, msg string) int {
 // one: the envelope is the last stderr line, so it names the failure that ended
 // the command, not the first warning on the way to it.
 func failLast(msg string) int {
-	exitMu.Lock()
-	exitState.kind = ""
-	exitMu.Unlock()
+	replaceExit("")
 	return failExit("failed", msg)
+}
+
+// replaceExit drops the noted error for one of kind, without a message or a
+// hint. An empty kind leaves the next noteExit to name it.
+func replaceExit(kind string) {
+	exitMu.Lock()
+	exitState.kind, exitState.msg, exitState.hint = kind, "", ""
+	exitMu.Unlock()
 }
 
 func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
@@ -376,7 +382,7 @@ func buildSchema() schemaDoc {
 				Name: "doctor", Effects: "read_only", OutputKind: "data", Cardinality: "single",
 				Description:  "Report which agent CLIs and helper tools are installed, and whether the state root can hold a journal.",
 				OutputFields: doctorOutputFields(),
-				Errors:       []string{"failed", "usage"},
+				Errors:       []string{"failed", "usage", "interrupted"},
 				Args:         argsByName(subcommandFlags["doctor"]),
 			},
 			{
@@ -396,13 +402,13 @@ func buildSchema() schemaDoc {
 			{
 				Name: "show", Effects: "read_only", OutputKind: "stream", StreamFormat: "ndjson",
 				Description: "Replay one run's journal. The run id is a required positional argument. Text mode prints a timestamp, the event kind, and the remaining fields. JSON mode prints one object per event, including ts and ev.",
-				Errors:      []string{"usage", "not_found", "failed"},
+				Errors:      []string{"usage", "not_found", "failed", "interrupted"},
 			},
 			{
 				Name: "resume", Effects: "non_idempotent", OutputKind: "data", Cardinality: "bounded",
 				StdoutSchema: json.RawMessage("{}"),
 				Description:  "With no id, list runs a crash cut off. With an id, continue that run. The two successes have different shapes, so the stdout schema accepts either document.",
-				Errors:       []string{"usage", "not_found", "failed", "locked"},
+				Errors:       []string{"usage", "not_found", "failed", "locked", "interrupted"},
 			},
 			{
 				Name: "web", Effects: "non_idempotent", OutputKind: "data", Cardinality: "single",
@@ -419,7 +425,7 @@ func buildSchema() schemaDoc {
 			{
 				Name: "schema", Effects: "read_only", OutputKind: "opaque", MediaType: "application/json",
 				Description: "Print this clispec document. The format flag does not re-encode a successful print. An optional command path narrows commands and keeps the top-level fields. A write that fails is failed, the same way version reports a write it cannot finish.",
-				Errors:      []string{"usage", "failed"},
+				Errors:      []string{"usage", "failed", "interrupted"},
 			},
 			{
 				Name: "version", Effects: "read_only", OutputKind: "data", Cardinality: "single",
@@ -429,7 +435,7 @@ func buildSchema() schemaDoc {
 					{Name: "version", Type: "string"},
 					{Name: "build_mode", Type: "string"},
 				},
-				Errors: []string{"usage", "failed"},
+				Errors: []string{"usage", "failed", "interrupted"},
 			},
 			{
 				Name: "help", Effects: "read_only", OutputKind: "opaque", MediaType: "text/plain",
@@ -476,7 +482,7 @@ func runsCommand() schemaCommand {
 		Pagination:   &schemaPagination{Style: "offset", OffsetArg: "--offset", LimitArg: "--limit"},
 		Description:  "List recent runs. Listing is read-only. --restore writes a pruned journal back into the listing and exits 2 only when that run is held in both the listing and the quarantine, so the command is idempotent. The run id identifies the mutation.",
 		OutputFields: summaryFieldDocs(),
-		Errors:       []string{"usage", "not_found", "conflict", "failed"},
+		Errors:       []string{"usage", "not_found", "conflict", "failed", "interrupted"},
 		Args:         argsByName(subcommandFlags["runs"]),
 		Extensions: map[string]any{
 			"restore":  "Listing is read-only. --restore is the mutation. A second restore of a run already back in the listing succeeds without moving anything; a run held in both trees exits 2.",

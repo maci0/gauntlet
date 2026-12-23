@@ -1456,3 +1456,14 @@ func TestFailExitPrintsNoTerminalControls(t *testing.T) {
 		t.Errorf("stderr = %q, want the text without its control and format characters", errs)
 	}
 }
+
+// Every command that runs ends on the first signal it does not stage, so each
+// one publishes the error it then reports. help prints before any handler is
+// installed.
+func TestSchemaPublishesInterruptedForEveryCommand(t *testing.T) {
+	for _, c := range buildSchema().Commands {
+		if c.Name != "help" && !slices.Contains(c.Errors, "interrupted") {
+			t.Errorf("%s does not publish the interrupted error", c.Name)
+		}
+	}
+}
