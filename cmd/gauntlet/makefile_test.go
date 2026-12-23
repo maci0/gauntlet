@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -767,27 +768,83 @@ func TestMakefileCheckAlwaysAnalyzesShippedTags(t *testing.T) {
 	}
 }
 
+// A failed `make check` leg says how long the run took, counted from a stamp
+// the first recipe line wrote. A stamp that is gone by then must be named, not
+// read as zero, which reported a run as old as the epoch.
+func TestMakefileCheckTimesAFailedLeg(t *testing.T) {
+	for _, tc := range []struct {
+		name, onVet string
+		unreadable  bool
+	}{
+		{name: "stamp present", onVet: "true"},
+		{name: "stamp gone", onVet: "rm -f", unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scratch := t.TempDir()
+			// Stands in for both go and gofmt: every command passes until vet.
+			tool := filepath.Join(t.TempDir(), "go")
+			script := "#!/bin/sh\ncase \"$1\" in\nenv) exec go \"$@\" ;;\nvet) " + tc.onVet + " '" + scratch + "'/check-started-*; exit 1 ;;\nesac\n"
+			if err := os.WriteFile(tool, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "check",
+				"GO="+tool, "GOFMT="+tool, "GOFILES=.", "TMPDIR="+scratch)
+			cmd.Dir = moduleRoot(t)
+			cmd.Env = cleanMakeEnv()
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make check passed over a failing vet:\n%s", out)
+			}
+			m := regexp.MustCompile(`failed during vet \(sqlite\) after (\d+)s started (\d+)`).FindSubmatch(out)
+			if m == nil {
+				t.Fatalf("make check did not name the failed leg:\n%s", out)
+			}
+			if elapsed, err := strconv.Atoi(string(m[1])); err != nil || elapsed > 600 {
+				t.Errorf("the leg reports %ss since %s, want this run's own time:\n%s", m[1], m[2], out)
+			}
+			if got := strings.Contains(string(out), "start stamp unreadable"); got != tc.unreadable {
+				t.Errorf("unreadable stamp named = %v, want %v:\n%s", got, tc.unreadable, out)
+			}
+		})
+	}
+}
+
+// Two clones share the scratch directory. A target that removes and refills a
+// directory of its own there takes it from the clone still linting or building
+// in it, unless the path names the checkout.
+func TestMakefileScratchPathsNameTheCheckout(t *testing.T) {
+	for _, target := range []string{"check-workflow-shell", "check-readme-shell", "repro"} {
+		t.Run(target, func(t *testing.T) {
+			recipes := map[string]bool{}
+			for range 2 {
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefileText(t)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, "make", "--no-print-directory", "-n", target)
+				cmd.Dir = dir
+				cmd.Env = cleanMakeEnv()
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("make %s dry run: %v\n%s", target, err, out)
+				}
+				recipes[string(out)] = true
+			}
+			if len(recipes) != 2 {
+				t.Errorf("make %s uses the same paths in two checkouts:\n%v", target, recipes)
+			}
+		})
+	}
+}
+
 // A require nobody imports is still downloaded, still hashed, and still in
 // the module graph, and -mod=readonly stops a build from noticing. `make
 // check` asks the module graph itself, with -diff so the check cannot become
 // the edit it is checking for.
-
-// A `make check` leg that fails prints its elapsed line from the stamp
-// the first recipe line wrote. When that stamp is missing or unreadable,
-// the legs used to fall back to `echo 0` and print `started 0` with an
-// elapsed of ~1.8e9s beside a real failure, so the kept record claimed
-// the leg ran since the epoch. Each leg now names an unreadable stamp
-// and resets the start to now (elapsed reads 0s), keeping the failure.
-func TestMakefileCheckStampFallbackNamesAnUnreadableStamp(t *testing.T) {
-	text := makefileText(t)
-	if n := strings.Count(text, "start stamp unreadable, so elapsed below reads 0s"); n != 13 {
-		t.Errorf("Makefile has %d unreadable-stamp guards, want 13 (12 failure legs and the success line)", n)
-	}
-	if strings.Contains(text, "|| echo 0); echo \"check:") {
-		t.Error("a check leg still falls back to `echo 0` for its start stamp, printing an epoch elapsed beside its verdict")
-	}
-}
-
 func TestMakefileCheckVerifiesModuleManifests(t *testing.T) {
 	text := makefileText(t)
 	if !strings.Contains(text, "check: tidy\n") {
@@ -2132,7 +2189,7 @@ func TestToolchainPreflightsDoNotRequireTheTestScratchDirectory(t *testing.T) {
 // make repro must preflight REPRO_DIR so an unset HOME does not wipe root directories.
 func TestMakefileReproPreflight(t *testing.T) {
 	text := makefileText(t)
-	if !strings.Contains(text, `test "$(REPRO_DIR)" != "/.cache/gauntlet/repro"`) {
+	if !strings.Contains(text, `test "$(REPRO_DIR)" != "/.cache/gauntlet/repro-$(CHECKOUT)"`) {
 		t.Fatal(`make repro must verify REPRO_DIR is not unset`)
 	}
 }
@@ -2169,7 +2226,7 @@ func TestAmbientTMPDIRDoesNotReachARecipe(t *testing.T) {
 		want   string
 	}{
 		{target: "test-tmpdir", want: `mkdir -p "` + filepath.Join(home, ".cache/gauntlet/test") + `"`},
-		{target: "repro", want: `rm -rf "` + filepath.Join(home, ".cache/gauntlet/repro") + `"`},
+		{target: "repro", want: `rm -rf "` + filepath.Join(home, ".cache/gauntlet/repro-")},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

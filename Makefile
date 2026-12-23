@@ -378,6 +378,9 @@ export SOURCE_DATE_EPOCH
 #
 TMPDIR := $(HOME)/.cache/gauntlet/test
 unexport TMPDIR
+# Names this checkout beside the shared caches, so the same target running in
+# two clones at once neither reads nor removes the other's files.
+CHECKOUT := $(shell printf %s '$(CURDIR)' | cksum | awk '{print $$1}')
 # After TMPDIR, for the reason above: the path needs the scratch
 # directory's value, and the empty file it names is created by
 # test-tmpdir, whose prerequisite every uvx/npm recipe carries.
@@ -952,7 +955,7 @@ toolchain-min:
 		exit 1; \
 	}
 	@gocache="$$($(GO) env GOCACHE)"; \
-	probe="$$gocache/.writable-buildcache.$$"; \
+	probe="$$gocache/.writable-buildcache.$$$$"; \
 	if ! (mkdir -p "$$gocache" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
 		echo "toolchain-min: the Go build cache $$gocache is not writable, so this build cannot compile" >&2; \
 		echo "toolchain-min: point GOCACHE at a directory you own and retry: GOCACHE=/path/to/gocache make build" >&2; \
@@ -1042,7 +1045,7 @@ vet: ## run go vet
 staticcheck: | test-tmpdir
 staticcheck: ## run every staticcheck check under $(TAGS)
 	@gopath="$$($(GO) env GOPATH)"; \
-		probe="$$gopath/.doctor-writable-gopath.$$"; \
+		probe="$$gopath/.doctor-writable-gopath.$$$$"; \
 		if ! (mkdir -p "$$gopath" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
 			echo "staticcheck: GOPATH $$gopath is not writable, so the pinned analyzer cannot be fetched" >&2; \
 			echo "staticcheck: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make staticcheck" >&2; \
@@ -1077,7 +1080,7 @@ tidy: ## fail unless go.mod and go.sum are exactly what go mod tidy writes
 # directory, so create and remove a file in it) and name the override;
 # a caller who sets GOMODCACHE in the environment is honoured by the probe.
 	@modcache="$$($(GO) env GOMODCACHE)"; \
-		probe="$$modcache/.doctor-writable-modcache.$$"; \
+		probe="$$modcache/.doctor-writable-modcache.$$$$"; \
 		if ! (mkdir -p "$$modcache" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
 			echo "tidy: the Go module cache $$modcache is not writable, so 'go mod tidy' cannot resolve the module graph" >&2; \
 			echo "tidy: point GOMODCACHE at a directory you own and retry: GOMODCACHE=/path/to/modcache make tidy" >&2; \
@@ -1133,75 +1136,52 @@ fmt: ## rewrite all Go files with gofmt
 check: tidy
 check: | toolchain-min
 check: ## verify the module manifests, formatting, toolchain fixes, and vet (CI parity)
-# The first line writes the start time to a stamp file under the same
-# disk-backed scratch every test target uses (`test-tmpdir` creates it);
-# each later leg reads it back to print its elapsed time on failure, and
-# the last line on success, so a slow `check` leaves a start and elapsed
-# beside the test legs' kept logs. Per-line shells lose shell variables,
-# hence the file. The stamp is keyed by this checkout's path (`cksum` of
-# CURDIR, stable across the recipe's per-line shells): the shared
-# `/tmp/check-started` one this replaced was readable by any local run, so
-# parallel `make check`s in two trees on one machine stamped each other's
-# elapsed times. Two checks in the same checkout still share the stamp;
-# that ceiling is the per-checkout key, not a per-run one. A leg that fails
-# before the first line (tidy, toolchain-min) runs before the stamp is
-# written and keeps its own words. A stamp missing or unreadable at a
-# later leg reads as unknown, never as 0: the old `|| echo 0` printed an
-# elapsed of ~1.8e9s (`started 0`) beside a real failure, so the kept
-# record claimed the leg ran since the epoch; each leg below resets the
-# start to now, says elapsed reads 0s, and keeps the failure's exit.
-CHECK_STAMP := $(TMPDIR)/check-started-$(shell printf %s '$(CURDIR)' | cksum | awk '{print $$1}')
+# The first line stamps the start, and every later one reads it back to say how
+# long the run took: `check` keeps no log of its own. The stamp is a file
+# because each recipe line is its own shell. A leg that fails before it is
+# written (tidy, toolchain-min) keeps its own words, and one that cannot read it
+# says so and counts from now.
+CHECK_STAMP := $(TMPDIR)/check-started-$(CHECKOUT)
+define CHECK_STARTED
+started=$$(cat "$(CHECK_STAMP)" 2>/dev/null); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac
+endef
+# $(call CHECK_FAILED,LEG) ends a failed leg by name.
+CHECK_FAILED = $(CHECK_STARTED); echo "check: failed during $(1) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1
+# $(call CHECK_FIX,LEG[,TAGS]) refuses pending rewrites. `go fix -diff` prints a
+# diff and exits nonzero without saying what applies it, so the leg does.
+define CHECK_FIX
+	@$(GO) fix -diff $(if $(2),-tags $(2) )./... || { \
+		echo "check: '$(GO) fix -diff $(if $(2),-tags $(2) )./...' reports rewrites; apply them with:" >&2; \
+		echo "check:   $(GO) fix $(if $(2),-tags $(2) )./..." >&2; \
+		echo "check: then run this again" >&2; \
+		$(call CHECK_FAILED,fix ($(1))); \
+	}
+endef
 check: | test-tmpdir
-	@started=$$(date +%s); echo $$started > "$(CHECK_STAMP)"; test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during toolchain (gofmt) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during formatting (no packages) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }; \
+	@date +%s >"$(CHECK_STAMP)"; test -x "$(GOFMT)" || { echo "gofmt not found at $(GOFMT); install Go or set GOFMT to this toolchain's gofmt" >&2; $(call CHECK_FAILED,toolchain (gofmt)); }
+	@test -n "$(GOFILES)" || { echo "go list returned no packages" >&2; $(call CHECK_FAILED,formatting (no packages)); }; \
 		unformatted=$$("$(GOFMT)" -s -l $(GOFILES)) || exit 1; \
 		if [ -n "$$unformatted" ]; then \
 			echo "needs gofmt:"; echo "$$unformatted"; \
 			echo "check: rewrite them with 'make fmt', then run this again" >&2; \
-			started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during formatting after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
-			exit 1; \
+			$(call CHECK_FAILED,formatting); \
 		fi
 # The three documented build modes are checked: sqlite+toktop, notoktop, and
 # no tags at all (transcripts without database readers). CI tests all three; the
 # analysis step must see the same set or a mode only it compiles goes unvetted.
 #
-# `go fix -diff` prints a unified diff and exits nonzero, which reaches the
-# contributor as a red step carrying no command: applying it is the same
-# invocation without -diff, under the tag set the diff came from. Each leg says
-# so rather than leaving the fix to be guessed at. A leg's failure also stamps
-# its elapsed time from the stamp file the first line wrote: `check` keeps no
-# log of its own, so without it a slow leg leaves no start/elapsed beside the
-# test legs' kept logs. The recipe stays one shell per line, as before: a
-# single joined shell would make `make -n` execute the `$(MAKE)` staticcheck
-# legs (make runs sub-makes under -n) and recurse into a dry run that fails.
-	@$(GO) fix -diff -tags sqlite ./... || { \
-		echo "check: '$(GO) fix -diff -tags sqlite ./...' reports rewrites; apply them with:" >&2; \
-		echo "check:   $(GO) fix -tags sqlite ./..." >&2; \
-		echo "check: then run this again" >&2; \
-		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during fix (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
-		exit 1; \
-	}
-	@$(GO) fix -diff ./... || { \
-		echo "check: '$(GO) fix -diff ./...' reports rewrites; apply them with:" >&2; \
-		echo "check:   $(GO) fix ./..." >&2; \
-		echo "check: then run this again" >&2; \
-		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during fix (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
-		exit 1; \
-	}
-	@$(GO) fix -diff -tags notoktop ./... || { \
-		echo "check: '$(GO) fix -diff -tags notoktop ./...' reports rewrites; apply them with:" >&2; \
-		echo "check:   $(GO) fix -tags notoktop ./..." >&2; \
-		echo "check: then run this again" >&2; \
-		started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during fix (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; \
-		exit 1; \
-	}
-	@$(GO) vet -tags sqlite ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during vet (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@$(GO) vet ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during vet (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@$(GO) vet -tags notoktop ./... || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during vet (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS=sqlite || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during staticcheck (sqlite) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS= || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during staticcheck (bare) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	$(MAKE) --no-print-directory staticcheck TAGS=notoktop || { started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: failed during staticcheck (notoktop) after $$(( $$(date +%s) - started ))s started $${started}" >&2; exit 1; }
-	@started=$$(cat "$(CHECK_STAMP)" 2>/dev/null || echo 0); case "$$started" in ''|*[!0-9]*) started=$$(date +%s); echo "check: start stamp unreadable, so elapsed below reads 0s" >&2 ;; esac; echo "check: elapsed $$(( $$(date +%s) - started ))s started $${started}"
+# One shell per line, because make runs a line naming $(MAKE) even under -n: a
+# joined recipe would turn the dry run into a real one.
+	$(call CHECK_FIX,sqlite,sqlite)
+	$(call CHECK_FIX,bare)
+	$(call CHECK_FIX,notoktop,notoktop)
+	@$(GO) vet -tags sqlite ./... || { $(call CHECK_FAILED,vet (sqlite)); }
+	@$(GO) vet ./... || { $(call CHECK_FAILED,vet (bare)); }
+	@$(GO) vet -tags notoktop ./... || { $(call CHECK_FAILED,vet (notoktop)); }
+	$(MAKE) --no-print-directory staticcheck TAGS=sqlite || { $(call CHECK_FAILED,staticcheck (sqlite)); }
+	$(MAKE) --no-print-directory staticcheck TAGS= || { $(call CHECK_FAILED,staticcheck (bare)); }
+	$(MAKE) --no-print-directory staticcheck TAGS=notoktop || { $(call CHECK_FAILED,staticcheck (notoktop)); }
+	@$(CHECK_STARTED); echo "check: elapsed $$(( $$(date +%s) - started ))s started $${started}"
 
 # The Go half of a pull request: analysis across all three tag sets, then
 # the race suite. The scripts job is separate (check-scripts) because it
@@ -1350,7 +1330,7 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 		echo "check-workflow-shell: shellcheck not found on PATH; macOS ships none (brew install shellcheck), Linux packages it as shellcheck" >&2; \
 		exit 1; \
 	}
-	@dir="$(TMPDIR)/workflow-shell"; \
+	@dir="$(TMPDIR)/workflow-shell-$(CHECKOUT)"; \
 	rm -rf "$$dir"; mkdir -p "$$dir"; \
 	for wf in .github/workflows/*.yml .github/workflows/*.yaml; do \
 		[ -f "$$wf" ] || continue; \
@@ -1393,7 +1373,7 @@ check-readme-shell: ## shellcheck the README and CONTRIBUTING fenced sh blocks
 		echo "check-readme-shell: shellcheck not found on PATH; macOS ships none (brew install shellcheck), Linux packages it as shellcheck" >&2; \
 		exit 1; \
 	}
-	@dir="$(TMPDIR)/readme-shell"; \
+	@dir="$(TMPDIR)/readme-shell-$(CHECKOUT)"; \
 	rm -rf "$$dir"; mkdir -p "$$dir"; \
 	awk -v dir="$$dir" '/^```sh$$/{n++; f=dir "/readme-" n ".sh"; next} /^```$$/{f=""} f!=""{print > f}' README.md || exit 1; \
 	set -- "$$dir"/readme-*.sh; \
@@ -1433,7 +1413,7 @@ shots: ## regenerate the README screenshots with scripts/shots.sh
 vuln: | test-tmpdir
 vuln: ## scan dependencies for reachable vulnerabilities (what vulnscan.yml runs)
 	@gopath="$$($(GO) env GOPATH)"; \
-		probe="$$gopath/.doctor-writable-gopath.$$"; \
+		probe="$$gopath/.doctor-writable-gopath.$$$$"; \
 		if ! (mkdir -p "$$gopath" 2>/dev/null && umask 077 && : >"$$probe") 2>/dev/null; then \
 			echo "vuln: GOPATH $$gopath is not writable, so the pinned govulncheck cannot be fetched" >&2; \
 			echo "vuln: point GOPATH at a directory you own and retry: GOPATH=/path/to/gopath make vuln" >&2; \
@@ -1676,9 +1656,10 @@ smoke: ## run the host binary dist built and check the version it reports
 		exit 1; \
 	}; \
 	os="$$($(GO) env GOHOSTOS)"; arch="$$($(GO) env GOHOSTARCH)"; \
+	case "$$os" in linux) mode=exe ;; *) mode=pie ;; esac; \
 	case "$$arch" in amd64) level="+amd64=$(GOAMD64)" ;; arm64) level="+arm64=$(GOARM64)" ;; *) level= ;; esac; \
 	exp=""; experiments="$$($(GO) env GOEXPERIMENT)"; if [ -n "$$experiments" ]; then exp="+experiments=$$experiments"; fi; \
-	want="$(BINARY) $(VERSION) (plain$(if $(TAGS),+tags=$(TAGS),)+$$os/$$arch+cgo=0$$level+buildmode=$(if $(filter $(shell $(GO) env GOHOSTOS),linux),exe,pie)$$exp)"; \
+	want="$(BINARY) $(VERSION) (plain$(if $(TAGS),+tags=$(TAGS),)+$$os/$$arch+cgo=0$$level+buildmode=$$mode$$exp)"; \
 	got="$$("$$binary" version)"; \
 	echo "$$binary: $$got"; \
 	[ "$$got" = "$$want" ] || { \
@@ -1838,12 +1819,12 @@ artifacts: dist ## write dist/checksums.txt, dist/sbom.json and dist/LICENSE fro
 # and nothing path-dependent is built from it.
 # `:=` for the reason TMPDIR has it, and the recipe below rm -rf's this path
 # before building: an exported REPRO_DIR would otherwise choose it.
-REPRO_DIR := $(HOME)/.cache/gauntlet/repro
+REPRO_DIR := $(HOME)/.cache/gauntlet/repro-$(CHECKOUT)
 
 .PHONY: repro
 repro: | toolchain
 repro: ## verify reproducibility: build twice from different paths/locale/TZ, compare
-	@test "$(REPRO_DIR)" != "/.cache/gauntlet/repro" || { echo "HOME is unset; set HOME or REPRO_DIR to a disk-backed directory" >&2; exit 1; }
+	@test "$(REPRO_DIR)" != "/.cache/gauntlet/repro-$(CHECKOUT)" || { echo "HOME is unset; set HOME or REPRO_DIR to a disk-backed directory" >&2; exit 1; }
 	@set -e; \
 		rm -rf "$(REPRO_DIR)"; \
 		mkdir -p "$(REPRO_DIR)/a/dist" "$(REPRO_DIR)/b/dist"; \

@@ -263,13 +263,14 @@ func runWorkflowShellLint(t *testing.T, dir string) (string, error) {
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A make recipe reaches the shell with $$ for the shell's own $, and the
-	// one variable the recipe reads is $(TMPDIR). Both are undone here, and
+	// A make recipe reaches the shell with $$ for the shell's own $, and reads
+	// $(TMPDIR) and $(CHECKOUT). All three are undone here, and
 	// `sh` runs what is left: the same recipe, with the scratch path the test
 	// owns in place of the machine's. `@` is make's "do not echo" rather than
 	// the shell's, so it goes with them.
 	recipe := strings.ReplaceAll(workflowShellRecipe(t), "$$", "$")
 	recipe = strings.ReplaceAll(recipe, "$(TMPDIR)", scratch)
+	recipe = strings.ReplaceAll(recipe, "$(CHECKOUT)", "test")
 	recipe = strings.TrimPrefix(recipe, "@")
 	recipe = strings.ReplaceAll(recipe, "\n@", "\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -289,7 +290,7 @@ func extractWorkflowBodies(t *testing.T, dir, name string) []string {
 	// what this test reads.
 	_, _ = runWorkflowShellLint(t, dir)
 	stem := strings.TrimSuffix(name, ".yml")
-	entries, err := filepath.Glob(filepath.Join(dir, "scratch", "workflow-shell", stem+"-*.sh"))
+	entries, err := filepath.Glob(filepath.Join(dir, "scratch", "workflow-shell-test", stem+"-*.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
