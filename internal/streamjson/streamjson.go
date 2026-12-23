@@ -360,7 +360,7 @@ func (s *jsonScanner) object(depth int, inThinking bool) (found, bool) {
 			return found{}, false
 		}
 
-		if isStatus(role, typ, kind) {
+		if isStatusRecord(role, typ, kind) {
 			s.n = start
 			return found{}, true
 		}
@@ -390,13 +390,13 @@ func namesThinking(s string) bool {
 	return strings.Contains(s, "thinking") || strings.Contains(s, "reasoning")
 }
 
-// isStatus names the records that report what happened rather than repeat what
-// the model said: a user turn, a tool call and its result (a kind starting
+// isStatusRecord names the records that report what happened rather than
+// repeat what the model said: a user turn, a tool call and its result (a kind starting
 // with tool_, and the tool update that re-sends the call's input or the tool's
 // output, both carrying file contents under an ordinary text key), and the
 // session update that summarizes a step by repeating the text the deltas
 // already delivered. None of them contributes text or usage.
-func isStatus(role, typ, kind string) bool {
+func isStatusRecord(role, typ, kind string) bool {
 	switch typ {
 	case "user", "tool_use", "tool_result", "tool.updated", "session.updated":
 		return true

@@ -360,7 +360,7 @@ func TestSplitProvider(t *testing.T) {
 func TestParseBinRejects(t *testing.T) {
 	// "nope=/bin/sh" is the unknown-tool case; the colon spelling it
 	// replaces ("nope:/bin/sh") never reaches the tool check, because it
-	// has no "=" and fails the format check first — pinning only err!=nil
+	// has no "=" and fails the format check first. Pinning only err!=nil
 	// let that mislabelled case pass without ever exercising unknown-agent.
 	self, err := os.Executable()
 	if err != nil {
@@ -4382,7 +4382,7 @@ func TestAllReviewsIsSortedCompleteAndStable(t *testing.T) {
 
 // Every name Valid advertises must build: ParseSpecs accepts it, isBuiltinTool
 // claims it, and only buildBuiltin can still refuse it at launch with
-// "unknown tool" -- after the run has started. Pin the two lists together so
+// "unknown tool", after the run has started. Pin the two lists together so
 // adding a tool to Valid without a buildBuiltin case fails here, not mid-run.
 func TestEveryValidToolBuilds(t *testing.T) {
 	// opencode probes its own --help for the variant syntax, so it needs a

@@ -1538,7 +1538,7 @@ func TestComposePathsScope(t *testing.T) {
 		t.Fatal("the scope block must come after the review markers, with the other operator rules")
 	}
 
-	// No --paths, no block — byte-identical to a prompt composed before the
+	// No --paths, no block: byte-identical to a prompt composed before the
 	// flag existed.
 	without := Compose("body", time.Minute, "sec-review", false, DefaultFixLimits(), Tools{}, nil, "")
 	if strings.Contains(without, "Scope, set by the operator") {

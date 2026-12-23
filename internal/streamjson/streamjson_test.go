@@ -461,10 +461,9 @@ func TestDecoderAcceptsDepthAndRejectsTrailingBytes(t *testing.T) {
 	}
 }
 
-// A closer is not a JSON value. skipValue is what extractValue calls past
-// maxDepth, so a `}` where a value belongs has to fail, not walk until
-// EOF hoping a matching opener appears. encoding/json reports that closer
-// itself; skipValue's own nesting count refuses one that arrives as a token.
+// A closer is not a JSON value. skipValue reads what sits past maxDepth, so a
+// `}` where a value belongs has to fail, not walk until EOF hoping a matching
+// opener appears.
 func TestSkipValueRejectsACloser(t *testing.T) {
 	for _, in := range []string{"}", "]", "}{"} {
 		s := jsonScanner{b: []byte(in)}

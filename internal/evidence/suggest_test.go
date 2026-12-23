@@ -88,7 +88,7 @@ func reasonOf(got []prompt.Suggestion, name string) string {
 
 // TestReviewsRefusesANilClock pins the refusal beside the frozen-clock rule:
 // a nil clock once read wall time, so a caller that forgot the run's clock
-// got churn judged against the calendar -- a verdict that changed with the
+// got churn judged against the calendar, a verdict that changed with the
 // date on the same tree. Refusing it keeps that verdict from passing as a
 // suggestion at all.
 func TestReviewsRefusesANilClock(t *testing.T) {
@@ -2481,8 +2481,8 @@ func TestScanPeekBudgetSpendsOnSortedPaths(t *testing.T) {
 	dir := t.TempDir()
 	// More admissible heads than the budget, named so collation order puts
 	// the HTTP file first (a-http.go) and the budget files last (z*.go):
-	// spending the budget in listing order -- reversed here by creation
-	// order on a walk -- reads only z* files and misses it.
+	// spending the budget in listing order (reversed here by creation
+	// order on a walk) reads only z* files and misses it.
 	for i := range peekMaxFiles {
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("z%04d.go", i)), []byte("package x\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -2617,7 +2617,7 @@ func bytesRepeat(n int) []byte {
 // "/" for an absolute path; name holds only the file's base. The forward
 // reference below builds the same sets one ancestor at a time. A walk that
 // stops a level early, skips the root, or records a suffix instead of the
-// prefix drops an ancestor a rule can ask for (bench/, tests/, charts/) —
+// prefix drops an ancestor a rule can ask for (bench/, tests/, charts/),
 // so every key is compared here, not only the two the shipped summary
 // asks, with the destination pre-filled with noise record must keep.
 func TestRecordAncestorsMatchForwardWalk(t *testing.T) {

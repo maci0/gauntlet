@@ -634,11 +634,11 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 				t.open[k] = newOpenReview(ev.SpanID, ev)
 			}
 		case runner.EvUsage:
-			if _, o, ok := t.lookupOpen(base, ev); ok {
+			if _, o, ok := t.findOpen(base, ev); ok {
 				t.addTokens(o, ev)
 			}
 		case runner.EvReviewEnd:
-			k, o, found := t.lookupOpen(base, ev)
+			k, o, found := t.findOpen(base, ev)
 			if found {
 				delete(t.open, k)
 			} else {
@@ -678,9 +678,9 @@ func (t *Telemetry) setLastSpanLocked(p point, ex exemplar) {
 	t.lastSpan[p] = ex
 }
 
-// lookupOpen finds the attempt ev belongs to: by span and attempt, by either
+// findOpen finds the attempt ev belongs to: by span and attempt, by either
 // alone, then the latest start for the same review.
-func (t *Telemetry) lookupOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
+func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
 	for _, k := range [...]openKey{{base, ev.SpanID, ev.Attempt}, {base, ev.SpanID, 0}, {base, "", ev.Attempt}} {
 		if o, ok := t.open[k]; ok {
 			return k, o, true

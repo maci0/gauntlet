@@ -509,13 +509,12 @@ func TestClipKeepsGraphemesIntact(t *testing.T) {
 	}
 }
 
-// FirstClusterCap is the byte-cap sibling Clip's tests cannot cover: it
-// backs capInstruction, the only bound on a code-built --append pasted
-// into every prompt. Its contract differs from Clip's in both units
+// FirstClusterCap is the byte-cap sibling Clip's tests cannot cover: it is
+// the only bound on a code-built --append pasted into every prompt. Its contract differs from Clip's in both units
 // (bytes, not code points) and degenerate caps (max<=0 returns s whole,
 // where Clip returns ""). Replacing its walk with the rune-boundary cut
-// Clip once used kept the existing prompt tests green -- the combining-
-// acute case there is also a rune boundary -- while splitting a ZWJ
+// Clip once used kept the existing prompt tests green (the combining-
+// acute case there is also a rune boundary) while splitting a ZWJ
 // sequence or a flag at the cap. Pin the byte counts directly: a
 // half-flag or a bare woman emoji at the boundary is the bug.
 func TestFirstClusterCapCutsOnGraphemeBoundaryInBytes(t *testing.T) {
@@ -1048,10 +1047,9 @@ func TestRedactHome(t *testing.T) {
 	}
 }
 
-// TestRedactHomeMemoFollowsChangedHome pins the homePrefix memo: its
-// key is the resolved home, so a changed $HOME must not answer stale,
-// and an unresolved or root home must not redact. TestRedactHome above
-// exercises one home only, so a memo that ignored the key would pass it.
+// A changed $HOME must not answer stale, and an unresolved or root home must
+// not redact. TestRedactHome exercises one home only, so a memo that ignored
+// the change would pass it.
 func TestRedactHomeMemoFollowsChangedHome(t *testing.T) {
 	homeA := filepath.Join(t.TempDir(), "alice")
 	homeB := filepath.Join(t.TempDir(), "bob")

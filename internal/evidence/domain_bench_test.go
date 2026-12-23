@@ -162,7 +162,7 @@ var domainBenchSink int
 // an isolated probe below on a path where no other disjunct can: on the
 // seed's domain path either mark has a second route (behavior through
 // model+state+rejection, model through aggregate+business), so a walk
-// deleted there -- the operation prefixes, say -- leaves both marks set
+// deleted there (the operation prefixes, say) leaves both marks set
 // on a domain path while the timed loop drops its cost and reports the
 // drop as a speed-up. Fresh signals are
 // built under StopTimer, so their maps are the harness's cost, not the
@@ -230,11 +230,11 @@ func BenchmarkDomainSignals(b *testing.B) {
 // deleting the operation walk, the constructor walk, one of those suffix
 // walks, or the mask build itself drops its cost from the timed loop
 // while both marks still stand. Every case below closes the other
-// routes -- off a domain path the state+rejection route cannot land,
+// routes (off a domain path the state+rejection route cannot land,
 // without a business suffix the aggregate route cannot, a head whose
 // only seed sits in a comment or a literal lands nothing only while the
 // mask still blanks it, and the tactical-path, annotation and arrow
-// rows each close every sibling route -- and asserts the mark that
+// rows each close every sibling route) and asserts the mark that
 // route alone earns, unset where its sibling route is absent.
 func probeDomainDisjuncts(b *testing.B, seedHead []byte) {
 	b.Helper()

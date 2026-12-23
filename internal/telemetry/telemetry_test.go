@@ -616,7 +616,7 @@ func TestNonFiniteElapsedRecordsNoDurationSample(t *testing.T) {
 // nanosecond is below the resolution every producer rounds to, and
 // humanize.Seconds refuses it as missing because the +0.5 round still
 // lands under 1.5ns. Recording it would put a sample in the le="0"
-// bucket, dragging percentiles toward zero for a measured attempt —
+// bucket, dragging percentiles toward zero for a measured attempt,
 // the same false-zero the zero guard exists to refuse, reached through
 // a journaled or replayed event rather than the bus. At the floor
 // (1ns) a sample is recorded, as humanize.Seconds accepts it.

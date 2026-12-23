@@ -12,14 +12,8 @@ import (
 
 // FuzzDocument drives Document, the multi-line sibling of Display that every
 // prompt body passes through on its way to show-prompt and to an agent launch.
-// FuzzDisplay pins the single-line contract; the document contract is the one
-// the whole-string fast path can break silently: a clean verdict that
-// Display would rewrite lets terminal-driving bytes through untouched, and a
-// clean verdict on a dirty document at one byte position is exactly the
-// class the fixed list in TestDocumentFastPathMatchesPerLineDisplay samples
-// but cannot cover. The oracle is per-line Display itself: Document must
-// equal it joined on '\n', hold no terminal-driving rune besides the line
-// breaks it preserves, and carry exactly as many breaks as the input.
+// FuzzDisplay covers one line; a document must hold no terminal-driving rune
+// besides the line breaks it preserves, and exactly as many breaks as the input.
 func FuzzDocument(f *testing.F) {
 	seeds := []string{
 		"",
