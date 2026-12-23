@@ -175,10 +175,7 @@ func (r *Repo) ExcludeOwnArtifacts(ctx context.Context) error {
 	if writeErr == nil {
 		writeErr = f.Sync()
 	}
-	cerr := f.Close()
-	if cerr != nil {
-		writeErr = errors.Join(writeErr, cerr)
-	}
+	writeErr = errors.Join(writeErr, f.Close())
 	if writeErr == nil && created {
 		writeErr = safefile.SyncDir(filepath.Dir(path))
 	}
@@ -476,8 +473,8 @@ func (r *Repo) abortWorktreeAdd(ctx context.Context, dir, branch string) error {
 		errs = append(errs, fmt.Errorf("cannot remove the partial checkout %s: %w", dir, err))
 	}
 	if branch != "" {
-		if _, err := r.run(cleanCtx, gitNormal, "branch", "-D", "--", branch); err != nil {
-			errs = append(errs, fmt.Errorf("cannot delete the branch %s left by the failed checkout: %w", branch, err))
+		if err := r.deleteBranch(cleanCtx, branch); err != nil {
+			errs = append(errs, fmt.Errorf("the failed checkout left a branch: %w", err))
 		}
 	}
 	return errors.Join(errs...)
@@ -1042,35 +1039,25 @@ func (r *Repo) DeleteBranch(ctx context.Context, branch string) error {
 	}
 	r.wtMu.Lock()
 	defer r.wtMu.Unlock()
-	// -D, not -d: a squashed branch is not "merged" as far as git is
-	// concerned, though its content is in the commit that just landed. This
-	// is only ever called after that commit succeeded, or for a branch that
-	// never left its base.
-	if _, err := r.run(ctx, gitNormal, "branch", "-D", "--", branch); err != nil {
-		// Git says "branch <name> not found" for a branch that is already
-		// gone, which is the state the first call produced. Confirm the ref
-		// really is absent before treating the failure as that state, so a
-		// delete git refused for another reason (checked out elsewhere,
-		// unreadable store) still reports: the branch survives the lookup.
-		if isBranchNotFound(err) {
-			if _, tipErr := r.Tip(ctx, "refs/heads/"+branch); tipErr != nil {
-				return nil
-			}
-		}
-		return fmt.Errorf("delete branch %s: %w", branch, err)
-	}
-	return nil
+	return r.deleteBranch(ctx, branch)
 }
 
-// isBranchNotFound reports whether err is git's "branch <name> not found"
-// from a branch delete: the one failure whose state (no such branch) is
-// exactly what a successful delete leaves behind.
-func isBranchNotFound(err error) bool {
+// deleteBranch is DeleteBranch for a caller that holds wtMu.
+func (r *Repo) deleteBranch(ctx context.Context, branch string) error {
+	// -D, not -d: a squashed branch is not "merged" as far as git is
+	// concerned, though its content is in the commit that just landed.
+	_, err := r.run(ctx, gitNormal, "branch", "-D", "--", branch)
 	if err == nil {
-		return false
+		return nil
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "branch") && strings.Contains(msg, "not found")
+	// Git says "branch <name> not found" of one that is gone. The ref has to
+	// be missing too, so a delete refused for another reason reports.
+	if strings.Contains(err.Error(), "not found") {
+		if _, tipErr := r.Tip(ctx, "refs/heads/"+branch); tipErr != nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("delete branch %s: %w", branch, err)
 }
 
 // DeleteMergedBranchesMatching deletes the branches matching pattern that
@@ -1249,21 +1236,10 @@ func (r *Repo) CleanWorktreeRoot() error {
 
 // BranchSlug keeps a review name safe for a git ref.
 //
-// A git ref is UTF-8, not ASCII: check-ref-format forbids a fixed set of
-// ASCII metacharacters and nothing else, so a review name the reviewed
-// repository writes in Japanese, Korean, Arabic, Cyrillic, or Greek belongs
-// in the ref whole. Mapping every rune outside [a-zA-Z0-9_-] to a hyphen, as
-// this did, did not merely transliterate those names: it erased them. A
-// review stem "日本語-review" slugged to "review", and so did "тест-review"
-// and "مراجعة-review", so three unrelated reviews in one tree took the same
-// lane branch, the same worktree directory, and the same merge scratch
-// directory. The operator saw one review's work under another review's name.
-//
-// So the rule is now: keep a rune that is a letter or a digit in any script,
-// keep '-' and '_', and replace everything else with a hyphen. Letters and
-// digits are the two categories no reader can mistake for a ref separator,
-// and the ASCII set is a subset of them, so an ASCII name slugs exactly as
-// before and every existing branch and worktree directory is recoverable.
+// A git ref is UTF-8, not ASCII, so a letter or a digit in any script is kept,
+// with '-' and '_', and everything else becomes a hyphen. An ASCII-only rule
+// would give "日本語-review" and "тест-review" one lane branch, one worktree
+// directory and one merge scratch directory.
 //
 // NFC first, for the same reason a subject is composed before it is cut: a
 // macOS filesystem hands out the decomposed spelling of a name it created
@@ -1358,13 +1334,9 @@ const topicSlugMax = 40
 // always a valid ref fragment: letters and digits in any script, plus single
 // interior hyphens, carry none of the sequences check-ref-format refuses.
 //
-// Letters and digits rather than [a-z0-9], for the reason BranchSlug gives:
-// a repository whose history is in Japanese or Russian writes its subjects
-// that way, and a hardcoded ASCII class returned "" for every one of them, so
-// the layer shed no provisional name and the branch a reader opened stayed
-// the "wip" one the recovery pass is meant to rename away. ToLower is
-// Unicode's, not bytes.ToLower's, so it is the real lowercase of a Greek,
-// Cyrillic, or Turkish letter.
+// Letters and digits rather than [a-z0-9], for the reason BranchSlug gives: a
+// Japanese or Russian subject would yield no topic, and its layer would keep
+// the provisional "wip" name.
 //
 // The second NFC is what makes the lowercase reproducible. Lowercasing the
 // decomposed capital I a macOS history hands out ("I" plus a combining dot,
@@ -1380,13 +1352,8 @@ func TopicSlug(subject string) string {
 	for _, r := range norm.NFC.String(strings.ToLower(norm.NFC.String(subject))) {
 		switch {
 		case unicode.IsLetter(r), unicode.IsDigit(r):
-			// The budget is on the bytes of the ref fragment, so a rune is
-			// measured by what it costs rather than counted as one. Charging
-			// every rune one unit let a subject of two-byte Cyrillic overshoot
-			// topicSlugMax by the number of such runes, and the fragment is
-			// what lands in refs/heads. A rune that does not fit ends the
-			// topic, which is what the ASCII-only loop did for every rune past
-			// the budget.
+			// The budget is on the bytes of the ref fragment. A rune that
+			// does not fit ends the topic.
 			need := utf8.RuneLen(r)
 			if pending {
 				need++
@@ -1410,12 +1377,8 @@ func TopicSlug(subject string) string {
 
 // isConventionalType recognizes the "type" or "type(scope)!" head of a
 // conventional-commit subject, so TopicSlug drops it rather than spending the
-// topic's budget repeating what the branch prefix already says.
-//
-// The character test accepts a letter or digit in any script, for the reason
-// TopicSlug does. Restricted to ASCII it read a Japanese or Russian subject
-// as a subject with no conventional head, so the type stayed in the topic and
-// the branch carried "修正:" where the branch prefix already named the review.
+// topic's budget repeating what the branch prefix already says. The type may
+// be in any script, like the topic.
 func isConventionalType(head string) bool {
 	// conventionalTypeMax bounds what may be read as a type. A longer prefix is
 	// prose that happens to precede a colon, and dropping its first word would

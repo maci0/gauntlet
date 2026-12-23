@@ -314,7 +314,7 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 		return MergeResult{Detail: err.Error()}
 	}
 
-	dir := filepath.Join(r.Dir, filepath.FromSlash(worktreeRoot), "merge-"+BranchSlug(target))
+	dir := r.worktreeDir("merge-" + target)
 	// Clearing a checkout a killed run left here; if it fails, the add below
 	// reports it rather than this line.
 	if err := r.prepareWorktreeDir(ctx, dir); err != nil {
