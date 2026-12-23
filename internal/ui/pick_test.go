@@ -44,6 +44,27 @@ func press(p *picker, keys ...string) {
 	}
 }
 
+// The default suggester reads file signals and launches no agent, and the
+// launcher said an agent would read the repository.
+func TestLauncherNamesTheSuggesterItWouldUse(t *testing.T) {
+	p := demoPicker()
+	press(p, " ")
+	screens := func() string {
+		p.focus, p.cursor[paneReviews] = paneReviews, 0
+		view := stripANSI(p.View())
+		return view + strings.Join(p.stateLines(), "\n")
+	}
+	if got := screens(); strings.Contains(got, "agent-picked") || strings.Contains(got, "any agent") ||
+		strings.Count(got, "file signals") < 2 {
+		t.Errorf("the default suggester is not named as file signals:\n%s", got)
+	}
+	o := p.opts[optSuggestAgent]
+	p.opts[optSuggestAgent].idx = slices.Index(o.values, "claude")
+	if got := screens(); strings.Contains(got, "file signals") || !strings.Contains(got, "claude reads the repo") {
+		t.Errorf("claude is not named as the suggester:\n%s", got)
+	}
+}
+
 // The launcher header's right side is what the run would cover, and it
 // changes with every toggle: a narrow terminal must lose dim chrome (the
 // version, the title, the tree) before it loses the scope, and a wide one

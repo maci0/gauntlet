@@ -983,7 +983,7 @@ func (p *picker) argv() []string {
 			out = append(out, p.opts[optSuggestAgent].flag, a)
 		}
 	}
-	// Reviews ticked here ride along with a suggested run: the agent picks,
+	// Reviews ticked here ride along with a suggested run: the suggester picks,
 	// and what is named is scheduled as well, which is how weight is asked
 	// for. Only a run picking nothing at all leaves --reviews off entirely.
 	if r := p.reviewArgs(); r != "" {
@@ -1122,6 +1122,18 @@ func (p *picker) committing() bool {
 
 // pushing reports whether the composed run ends in a git push.
 func (p *picker) pushing() bool { return p.optOn("--push") }
+
+// fileSignals is what suggester calls the built-in suggester, which launches no
+// agent.
+const fileSignals = "file signals"
+
+// suggester names who proposes the reviews of a suggested run.
+func (p *picker) suggester() string {
+	if a := p.suggestAgent(); a != "" && a != p.cfg.FastSuggest {
+		return a
+	}
+	return fileSignals
+}
 
 // suggestAgent is the explicit label chosen for the suggest step, or "" to
 // leave the CLI's default in effect.
