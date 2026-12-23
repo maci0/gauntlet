@@ -155,12 +155,8 @@ func (r *Runner) orderLocked(loopNo int) []string {
 		return r.applyScheduleEditsLocked(resume)
 	}
 	order := slices.Clone(r.scheduledReviewsLocked())
-	// The draw key is "shuffle\x00<loop>\x00<i>": the prefix and loop number
-	// are fixed for the whole shuffle, so they are built once here and only
-	// the per-step index is formatted. fmt.Sprintf per element allocated a
-	// fresh string per Fisher-Yates step (and the append above is the one
-	// allocation the shuffle needs); the key bytes fed to drawIndex are
-	// identical, so a seeded run replays exactly.
+	// The draw key is "shuffle\x00<loop>\x00<i>". A seeded run replays only
+	// while those bytes stay the same.
 	shuffleSeeded(order, r.seed, "shuffle\x00"+strconv.Itoa(r.stackPass(loopNo))+"\x00")
 	// The cap cuts after the shuffle, which always draws over the full list:
 	// capping first would change the draw keys and break seeded replay, and

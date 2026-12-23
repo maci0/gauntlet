@@ -152,7 +152,8 @@ func New(cfg Config) *Normalizer {
 
 // Push feeds one raw line (with or without its trailing newline) and returns
 // the lines to emit. Duplicate collapsing means a line can be held back until
-// the next non-matching line arrives, so callers must also call Flush at EOF.
+// the next non-matching line arrives, so callers must also call Flush, when the
+// stream pauses and at EOF.
 func (n *Normalizer) Push(raw string) []Line {
 	text, ok := clean(raw)
 	if !ok {
@@ -199,7 +200,7 @@ func (n *Normalizer) Push(raw string) []Line {
 }
 
 // Flush emits any line held back for duplicate collapsing, plus a note about
-// rate-limited lines. Call it when the stream ends.
+// rate-limited lines.
 func (n *Normalizer) Flush() []Line {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -212,6 +213,13 @@ func (n *Normalizer) Flush() []Line {
 		n.suppressed = 0
 	}
 	return out
+}
+
+// Holding reports whether Flush would return a line.
+func (n *Normalizer) Holding() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.pendCount > 0 || n.suppressed > 0
 }
 
 func (n *Normalizer) flushPending() []Line {

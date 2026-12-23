@@ -211,44 +211,29 @@ func parseLocaleFloat(field string) (float64, error) {
 	// eighty-five and a half. The caller's range check bounds the rest:
 	// "1.500" read as 1.5 rather than 1500 is not a figure a run can act
 	// on, and a 1500% window is not one either.
-	whole, frac, mark := splitDecimal(body)
-	if !mark {
-		// No decimal separator: every mark in the whole part has to be a
-		// grouping one, so "1 234" is a number and "1 23" is not.
-		if !grouped(whole) {
-			return strconv.ParseFloat(field, 64)
-		}
-		return strconv.ParseFloat(sign+stripGrouping(whole)+exponent, 64)
-	}
-	// A grouping mark inside the fraction is a thousands separator in no
-	// locale: the digits after the decimal point are written as they are.
-	// A decimal mark inside the fraction is likewise not a separator a
-	// second time over ("1,2,3"), so any remaining mark of either kind
-	// refuses the field through ParseFloat rather than reading a fraction
-	// the last mark happened to leave behind.
+	whole, frac := splitDecimal(body)
+	// Every mark in the whole part has to be a grouping one, so "1 234" is a
+	// number and "1 23" is not. A grouping mark inside the fraction is a
+	// thousands separator in no locale, so it refuses the field through
+	// ParseFloat rather than reading a fraction the last mark happened to
+	// leave behind.
 	if strings.ContainsFunc(frac, isGroupMark) || !grouped(whole) {
 		return strconv.ParseFloat(field, 64)
 	}
-	return strconv.ParseFloat(sign+stripGrouping(whole)+"."+stripGrouping(frac)+exponent, 64)
+	return strconv.ParseFloat(sign+stripGrouping(whole)+"."+frac+exponent, 64)
 }
 
 // splitDecimal cuts body at the last decimal mark a locale writes in it
-// ('.', ',', U+066B), and reports whether there was one. Grouping spaces
+// ('.', ',', U+066B); frac is empty when there is none. Grouping spaces
 // (plain, no-break, narrow, thin) never cut here: they separate digit
 // groups in the whole part only. Each side is validated by the caller.
-func splitDecimal(body string) (whole, frac string, found bool) {
-	// A decimal mark is several bytes for U+066B, so the marks are walked
-	// as runes rather than as bytes.
-	last, size := -1, 0
-	for i, r := range body {
-		if isDecimalMark(r) {
-			last, size = i, utf8.RuneLen(r)
-		}
+func splitDecimal(body string) (whole, frac string) {
+	i := strings.LastIndexFunc(body, isDecimalMark)
+	if i < 0 {
+		return body, ""
 	}
-	if last < 0 {
-		return body, "", false
-	}
-	return body[:last], body[last+size:], true
+	_, size := utf8.DecodeRuneInString(body[i:])
+	return body[:i], body[i+size:]
 }
 
 // isDecimalMark reports whether r is a mark a locale writes between the
@@ -300,28 +285,12 @@ func grouped(s string) bool {
 // so what reaches here is a digit or a separator; anything else is left
 // standing for ParseFloat to refuse.
 func asciiDigits(body string) string {
-	// Pure ASCII is already rewritten; a copy would be thrown away by the
-	// ParseFloat in the no-mark branch anyway.
-	ascii := true
-	for i := 0; i < len(body); i++ {
-		if body[i] >= 0x80 {
-			ascii = false
-			break
+	return strings.Map(func(r rune) rune {
+		if r >= 0x80 && unicode.IsDigit(r) {
+			return '0' + digitOffset(r)
 		}
-	}
-	if ascii {
-		return body
-	}
-	var b strings.Builder
-	b.Grow(len(body))
-	for _, r := range body {
-		if unicode.IsDigit(r) && r >= 0x80 {
-			b.WriteByte(byte('0' + digitOffset(r)))
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+		return r
+	}, body)
 }
 
 // digitOffset is r's offset from its block's zero. Unicode Nd digits come
@@ -334,12 +303,12 @@ func asciiDigits(body string) string {
 // asciiDigits would write ':' or ';' for a digit. Take the offset modulo
 // the ten-run, so a digit in the second run reads by its value within
 // its own run.
-func digitOffset(r rune) int {
+func digitOffset(r rune) rune {
 	zero := r
 	for unicode.IsDigit(zero - 1) {
 		zero--
 	}
-	return int(r-zero) % 10
+	return (r - zero) % 10
 }
 
 // localeNumberParts splits a signed decimal number whose digits may be grouped
@@ -363,10 +332,8 @@ func localeNumberParts(field string) (body, sign, exponent string, ok bool) {
 	if field == "" {
 		return "", "", "", false
 	}
-	for _, r := range field {
-		if !unicode.IsDigit(r) && !isGroupMark(r) {
-			return "", "", "", false
-		}
+	if strings.ContainsFunc(field, func(r rune) bool { return !unicode.IsDigit(r) && !isGroupMark(r) }) {
+		return "", "", "", false
 	}
 	return field, sign, exponent, true
 }

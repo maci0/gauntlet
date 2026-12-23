@@ -29,7 +29,7 @@ import (
 // improved by 10k lines/s of narration. Each of an agent's two output
 // streams carries its own normalizer, so the ceiling is per stream. Reasoning
 // lines of a machine-readable event bypass the normalizer entirely (see
-// emitStream in exec.go), with no rate limit and no duplicate collapse;
+// verbatim in exec.go), with no rate limit and no duplicate collapse;
 // visible lines of such an event still go through the normalizer. Text-mode
 // stdout and stderr each get a normalizer too, and the ACP progress reporter
 // gets one whose lines are re-tagged as tool calls.

@@ -450,6 +450,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 	authMethod, triedAuthentication := "", false
 	legacyModeAdvertised, legacyModelAdvertised := false, false
 	confirmedMode, confirmedModel, confirmedEffort := false, false, false
+	midLine := false // the text so far ends without a line break
 	type acpConfigOption struct {
 		ID      string `json:"id"`
 		Current string `json:"currentValue"`
@@ -551,13 +552,19 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 					}
 				}
 				child := len(event.Update.Meta.ChildSession) > 0
+				if midLine && !child && (event.Update.Kind == "tool_call" || event.Update.Kind == "agent_thought_chunk") {
+					// The message is over. The next one is not the rest of its line.
+					text("\n")
+					midLine = false
+				}
 				if event.Update.Kind == "agent_message_chunk" && text != nil && !child {
 					var content struct {
 						Type string `json:"type"`
 						Text string `json:"text"`
 					}
-					if json.Unmarshal(event.Update.Content, &content) == nil && content.Type == "text" {
+					if json.Unmarshal(event.Update.Content, &content) == nil && content.Type == "text" && content.Text != "" {
 						text(content.Text)
+						midLine = !strings.HasSuffix(content.Text, "\n")
 					}
 				} else if event.Update.Kind == "tool_call" && event.Update.Title != "" && progress != nil {
 					progress(event.Update.Title)

@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -495,18 +496,57 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 	var streamCost streamBilling // owned by the stdout pump
 	var acpCost billingReport    // owned by the ACP goroutine
-	newStreamSink := func(name string, now func() time.Time) (handle func(line string), flush func()) {
+	newNorm := func(pipe *agentPipe, emit func(normalize.Line)) *normalize.Normalizer {
+		norm := normalize.New(normalize.Config{MaxLinesPerSec: o.MaxLinesPerSec, MaxWidth: streamLineCols, Now: pipe.Now})
+		pipe.held = append(pipe.held, heldLines{norm, emit})
+		return norm
+	}
+	newStreamSink := func(name string, pipe *agentPipe) (handle func(line string), flush func()) {
 		var norm *normalize.Normalizer
 		if o.Sink != nil {
-			norm = normalize.New(normalize.Config{
-				MaxLinesPerSec: o.MaxLinesPerSec,
-				MaxWidth:       streamLineCols,
-				Now:            now,
-			})
+			norm = newNorm(pipe, emitSink)
 		}
 		// A stream may deliver its text as fragments, so each stream keeps the
 		// decoder that joins them into lines for its own stream.
 		var dec streamjson.Decoder
+		// verbatim shows text the normalizer does not fold; the caller first
+		// flushes what that holds back. The text is untrusted and headed for a
+		// terminal or a log file, so escape sequences and controls go, and the
+		// cap bounds the frame a reader's terminal has to absorb.
+		verbatim := func(text string, kind normalize.Kind) {
+			emitSink(normalize.Line{Text: normalize.Truncate(normalize.Display(text), streamLineCols), Kind: kind, Repeat: 1})
+		}
+		push := func(text string) {
+			for _, l := range norm.Push(text) {
+				emitSink(l)
+			}
+		}
+		// show keeps and prints one event: reasoning first, then visible text,
+		// which folds duplicates and noise as plain output does.
+		show := func(ev streamjson.Event) {
+			// The tail feeds the report-line parsers (SUBJECT:, PATH:), which
+			// anchor on line starts. What the tail keeps is the event's decoded
+			// visible text: inside the JSON envelope those lines sit in one
+			// escaped string where the anchors match nothing, which lost every
+			// streamed subject and note.
+			if ev.Text != "" {
+				tail.WriteLine(ev.Text)
+			}
+			if norm == nil {
+				return
+			}
+			if ev.Thinking != "" {
+				pipe.flush()
+			}
+			for l := range strings.SplitSeq(ev.Thinking, "\n") {
+				if strings.TrimSpace(l) != "" {
+					verbatim(l, normalize.Thinking)
+				}
+			}
+			for l := range strings.SplitSeq(ev.Text, "\n") {
+				push(l)
+			}
+		}
 		handle = func(line string) {
 			if name == "stdout" && o.Stream && o.ACPPrompt == nil && o.settleCost != nil {
 				streamCost.read(o.Tool, line)
@@ -517,72 +557,38 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			// nothing is swallowed.
 			if o.Stream {
 				if ev, ok := dec.ParseString(line); ok {
-					// The tail feeds the report-line parsers (SUBJECT:, PATH:),
-					// which anchor on line starts. What the tail keeps is the
-					// event's decoded visible text: inside the JSON envelope
-					// those lines sit in one escaped string where the anchors
-					// match nothing, which lost every streamed subject and note.
-					// The envelope's usage is reported live right here, so
-					// dropping it from the tail loses nothing.
-					if ev.Text != "" {
-						tail.WriteLine(ev.Text)
-					}
 					reportEnvelope(agent.Usage{
 						Output:   pick(ev.Usage.Output),
 						Thinking: pick(ev.Usage.Thinking),
 						Total:    pick(ev.Usage.Total),
 					})
-					if norm != nil {
-						emitStream(ev, norm, emitSink)
-					}
+					show(ev)
 					return
 				}
 			}
 			tail.WriteLine(line)
-
 			observe(line)
 			if norm == nil {
 				return
 			}
 			if o.Raw {
-				// Verbatim means the visible characters survive untouched; the
-				// escape sequences and controls that could drive or spoof the
-				// terminal do not. Agent output is untrusted, and this line is
-				// headed for a terminal (or a log file) as-is. The cap
-				// still applies: it bounds the frame size a reader's terminal has
-				// to absorb, without rewriting the text.
-				emitSink(normalize.Line{
-					Text:   normalize.Truncate(normalize.Display(line), streamLineCols),
-					Repeat: 1,
-				})
-				return
-			}
-			for _, l := range norm.Push(line) {
-				emitSink(l)
+				pipe.flush()
+				verbatim(line, normalize.Plain)
+			} else {
+				push(line)
 			}
 		}
 		flush = func() {
 			// A fragmented stream can end on a piece with no line break after it.
-			if ev := dec.Flush(); ev.Text != "" || ev.Thinking != "" {
-				if ev.Text != "" {
-					tail.WriteLine(ev.Text)
-				}
-				if norm != nil {
-					emitStream(ev, norm, emitSink)
-				}
-			}
-			if norm != nil {
-				for _, l := range norm.Flush() {
-					emitSink(l)
-				}
-			}
+			show(dec.Flush())
+			pipe.flush()
 		}
 		return handle, flush
 	}
-	pump := func(name string, r io.Reader) {
-		clock := &readClock{r: r, now: o.Now}
-		handle, flush := newStreamSink(name, clock.Now)
-		if err := scanLines(clock, handle); err != nil {
+	pump := func(name string, r *os.File) {
+		pipe := &agentPipe{pipe: r, now: o.Now}
+		handle, flush := newStreamSink(name, pipe)
+		if err := scanLines(pipe, handle); err != nil {
 			recordStreamErr(fmt.Errorf("reading %s of %s: %w", name, o.Argv[0], err))
 		}
 		flush()
@@ -592,27 +598,40 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		finished := make(chan error, 1)
 		acpDone = finished
 		wg.Go(func() {
-			var norm *normalize.Normalizer
-			if o.Sink != nil && !o.Raw {
-				norm = normalize.New(normalize.Config{MaxLinesPerSec: o.MaxLinesPerSec, MaxWidth: streamLineCols, Now: o.Now})
-			}
-			emitTool := func(lines []normalize.Line) {
-				for _, line := range lines {
-					line.Kind = normalize.Tool
-					emitSink(line)
-				}
-			}
-			progress := func(s string) {
-				if norm != nil {
-					emitTool(norm.Push(s))
-				}
-			}
-			handle, flushText := newStreamSink("stdout", o.Now)
+			pipe := &agentPipe{pipe: outR, now: o.Now}
+			handle, flushText := newStreamSink("stdout", pipe)
 			splitter := newLineSplitter(handle)
-			err := acpSession(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
-			if norm != nil {
-				emitTool(norm.Flush())
+			emitTool := func(l normalize.Line) {
+				l.Kind = normalize.Tool
+				emitSink(l)
 			}
+			var tools *normalize.Normalizer
+			if o.Sink != nil && !o.Raw {
+				tools = newNorm(pipe, emitTool)
+			}
+			// Text and tool titles fold apart, so what one holds goes out
+			// before the other's next line.
+			inTool := false
+			turn := func(tool bool) {
+				if inTool != tool {
+					pipe.flush()
+					inTool = tool
+				}
+			}
+			text := func(s string) {
+				turn(false)
+				splitter.WriteString(s)
+			}
+			progress := func(title string) {
+				if tools == nil {
+					return
+				}
+				turn(true)
+				for _, l := range tools.Push(title) {
+					emitTool(l)
+				}
+			}
+			err := acpSession(pipe, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, text, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			acpIn.Close()
 			splitter.Flush()
 			flushText()
@@ -767,26 +786,72 @@ func resetLineBuf(buf []byte) []byte {
 	return buf[:0]
 }
 
-// readClock reads now at most once between two reads of r. The lines of one
-// read arrived together, so the rate limit needs no reading for each of them.
-type readClock struct {
-	r    io.Reader
-	now  func() time.Time
-	at   time.Time
-	read bool // at was taken since the last Read
+// foldWait is how long an agent prints nothing before the line held for a
+// duplicate is shown. A line that ends a longer burst waits up to twice that.
+const foldWait = 200 * time.Millisecond
+
+// heldLines is a normalizer and where the line it holds back goes.
+type heldLines struct {
+	norm *normalize.Normalizer
+	emit func(normalize.Line)
 }
 
-func (c *readClock) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.read = false
-	return n, err
-}
-
-func (c *readClock) Now() time.Time {
-	if !c.read {
-		c.at, c.read = c.now(), true
+// agentPipe reads one output pipe of an agent. The lines of one read arrived
+// together, so Now reads the clock at most once between two of them. A read
+// that waits longer than foldWait first emits what held holds back. That wait
+// is the pipe's own read deadline: the reading goroutine is the only one woken,
+// and not at all while nothing is held. One deadline serves every read before
+// it, so a flood sets five a second and not one per read.
+type agentPipe struct {
+	pipe interface {
+		io.Reader
+		SetReadDeadline(time.Time) error
 	}
-	return c.at
+	now   func() time.Time
+	at    time.Time
+	read  bool // at was taken since the last Read
+	armed bool // pipe has a read deadline, which may have passed
+	held  []heldLines
+}
+
+func (p *agentPipe) Read(b []byte) (int, error) {
+	p.read = false
+	silent := false // nothing was read since the deadline was set
+	for {
+		holding := slices.ContainsFunc(p.held, func(h heldLines) bool { return h.norm.Holding() })
+		if holding != p.armed {
+			var at time.Time
+			if holding {
+				at, silent = time.Now().Add(foldWait), true
+			}
+			// A pipe that takes no deadline shows a held line with the next.
+			p.armed = p.pipe.SetReadDeadline(at) == nil && holding
+		}
+		n, err := p.pipe.Read(b)
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return n, err
+		}
+		if silent {
+			p.flush()
+		} else {
+			p.armed = false
+		}
+	}
+}
+
+func (p *agentPipe) flush() {
+	for _, h := range p.held {
+		for _, l := range h.norm.Flush() {
+			h.emit(l)
+		}
+	}
+}
+
+func (p *agentPipe) Now() time.Time {
+	if !p.read {
+		p.at, p.read = p.now(), true
+	}
+	return p.at
 }
 
 // scanLines splits r into lines and hands each to handle, as lineSplitter
@@ -893,49 +958,6 @@ func (ls *lineSplitter) Flush() {
 	if len(ls.buf) > 0 {
 		ls.handle(string(trimTrailingCR(ls.buf)))
 		ls.buf = resetLineBuf(ls.buf)
-	}
-}
-
-// blankLine reports whether l holds no visible text, the emitStream gate
-// strings.TrimSpace(l) == "" answered without TrimSpace's two-end scan of
-// every line: the common line carries text, so one byte settles it once
-// its first byte is not whitespace, and only a line opening with
-// whitespace (a blank or indented line) pays the full TrimSpace. Exact:
-// TrimSpace is "" exactly when every rune is unicode.IsSpace, which the
-// fallback still decides.
-func blankLine(l string) bool {
-	if l == "" {
-		return true
-	}
-	if c := l[0]; c >= '!' && c <= '~' {
-		return false
-	}
-	return strings.TrimSpace(l) == ""
-}
-
-// emitStream turns one parsed event into feed lines: reasoning first, then
-// visible output. Reasoning lines bypass the normalizer's clean() (they are
-// already the text of a JSON event, not terminal output), so they are
-// sanitized and width-capped here; visible output still goes through the
-// normalizer so duplicates and noise collapse the same way they do for text.
-func emitStream(ev streamjson.Event, norm *normalize.Normalizer, emit func(normalize.Line)) {
-	for l := range strings.SplitSeq(ev.Thinking, "\n") {
-		if blankLine(l) {
-			continue
-		}
-		emit(normalize.Line{
-			Text:   normalize.Truncate(normalize.Display(l), streamLineCols),
-			Kind:   normalize.Thinking,
-			Repeat: 1,
-		})
-	}
-	for l := range strings.SplitSeq(ev.Text, "\n") {
-		if blankLine(l) {
-			continue
-		}
-		for _, out := range norm.Push(l) {
-			emit(out)
-		}
 	}
 }
 
