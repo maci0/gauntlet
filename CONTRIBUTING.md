@@ -209,8 +209,9 @@ runs shellcheck on `scripts/shots.sh`, on the
 `examples/zcode/macos/zcode` launcher, on every workflow `run:` body
 (`make check-workflow-shell`), and on every fenced `sh` block in
 [README.md](README.md) and this file (`make check-readme-shell`), parses the JavaScript files,
-`examples/zcode/macos/zcode-keyring.cjs` and the web UI's
-`cmd/gauntlet/webassets/app.js` and `logos.js`, with `node --check`, and dry-runs
+`examples/zcode/macos/zcode-keyring.cjs`, the web UI's
+`cmd/gauntlet/webassets/app.js` and `logos.js`, and its test's
+`cmd/gauntlet/testdata/page_test.cjs`, with `node --check`, and dry-runs
 the site config with the pinned wrangler (`make site-check`).
 `make check-web` runs pinned Biome through npx on JavaScript, TypeScript,
 CSS, HTML, SVG, JSON and JSONC across the repository. `make fmt-web`
