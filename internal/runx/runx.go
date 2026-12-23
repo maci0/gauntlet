@@ -46,37 +46,27 @@ func SleepCtx(ctx context.Context, d time.Duration) bool {
 const WaitGrace = 10 * time.Second
 
 // Writer keeps at most Limit bytes, then discards the rest so a pipe does
-// not back-pressure the child into a hang. Hit is set once the cap is
-// exceeded, so the caller can refuse a truncated listing.
+// not back-pressure the child into a hang.
 //
-// Write and Bytes/String/Capped are safe for concurrent use after
-// construction (Limit fixed): Write runs on exec's copy goroutine, which
-// writes while a caller may still read, and the mutex makes that
-// interleaving a defined snapshot instead of interleaved buffer surgery.
-// When WaitDelay expires, Cmd.Run returns while that goroutine may still
-// be writing: the grandchild holding the output pipe is exactly the case
-// WaitDelay exists for, and its bytes are still landing in the buffer after
-// Run returns. Reads through String, Bytes and Capped therefore go through
-// mu, and Bytes returns a copy, since handing the buffer's own slice to a
-// caller racing a late Write would still race whatever copy the caller
-// then reads from it, and the buffer's own slice would alias the next
-// Write. A direct read of Hit races that late Write, so callers read
-// Capped instead; Hit stays exported only as the flag Capped reports.
+// Its methods are safe for concurrent use while Limit stays fixed. Write runs
+// on exec's copy goroutine, and that goroutine can outlive Cmd.Run: when
+// WaitDelay expires, the grandchild still holding the pipe is still writing.
 type Writer struct {
 	mu    sync.Mutex
 	buf   bytes.Buffer
 	Limit int
-	Hit   bool // written under mu in Write; read it through Capped()
+	hit   bool
 }
 
-// Write appends p up to Limit bytes and reports len(p) consumed, so a child never blocks on a full pipe. past the cap it sets Hit and discards.
+// Write appends p up to Limit bytes. It reports all of p consumed either way,
+// so a child never blocks on a full pipe.
 func (w *Writer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.Limit <= 0 {
 		return w.buf.Write(p)
 	}
-	if w.Hit {
+	if w.hit {
 		return len(p), nil
 	}
 	room := w.Limit - w.buf.Len()
@@ -86,28 +76,26 @@ func (w *Writer) Write(p []byte) (int, error) {
 	if room > 0 {
 		_, _ = w.buf.Write(p[:room])
 	}
-	w.Hit = true
+	w.hit = true
 	return len(p), nil
 }
 
-// Capped reports whether the cap was exceeded. It is the read-side half of
-// Hit: a direct read of the field races a late Write still running after
-// WaitDelay, including the read after a Run that returned on WaitDelay
-// while a grandchild still held the pipe.
+// Capped reports whether the cap was exceeded, so a caller can refuse a
+// truncated listing.
 func (w *Writer) Capped() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.Hit
+	return w.hit
 }
 
-// Bytes returns a copy of what was written, under the same lock as Write.
+// Bytes returns a copy of what was written.
 func (w *Writer) Bytes() []byte {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return bytes.Clone(w.buf.Bytes())
 }
 
-// String returns what was written as a string, under the same lock as Write.
+// String returns what was written.
 func (w *Writer) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()

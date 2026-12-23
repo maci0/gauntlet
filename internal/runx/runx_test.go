@@ -34,7 +34,7 @@ func TestWriterKeepsThenDiscards(t *testing.T) {
 
 // Concurrent Write with Bytes/String reads is the interleaving exec's
 // copying goroutine allows; before the mutex this raced on the buffer.
-// The cap is crossed under the same concurrency, so a direct Hit read
+// The cap is crossed under the same concurrency, so a direct hit read
 // (the pre-Capped spelling) would race the Write that sets it: every
 // read here goes through Capped/String/Bytes, which take mu.
 func TestWriterConcurrentWriteAndRead(t *testing.T) {
@@ -55,14 +55,14 @@ func TestWriterConcurrentWriteAndRead(t *testing.T) {
 	}
 	wg.Wait()
 	if w.Capped() {
-		t.Fatal("Hit set under the limit")
+		t.Fatal("capped under the limit")
 	}
 	if got := len(w.Bytes()); got != 4*500*len("hello\n") {
 		t.Fatalf("len = %d, want %d", got, 4*500*len("hello\n"))
 	}
 
-	// Over the cap concurrently: writers keep setting Hit while readers
-	// poll Capped. Under -race a direct Hit read here would report the
+	// Over the cap concurrently: writers keep setting hit while readers
+	// poll Capped. Under -race a direct hit read here would report the
 	// race the Capped spelling exists to avoid.
 	w = &Writer{Limit: 16}
 	for range 4 {
