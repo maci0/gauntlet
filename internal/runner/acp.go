@@ -842,7 +842,7 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 				}
 				if json.Unmarshal(result.Usage, &raw) == nil {
 					count := func(n *int64) int {
-						if n == nil || *n < 0 || *n > 1<<40 || uint64(*n) > uint64(^uint(0)>>1) {
+						if n == nil || *n < 0 || *n > int64(plausibleTotalValue) {
 							return -1
 						}
 						return int(*n)
