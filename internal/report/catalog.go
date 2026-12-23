@@ -4,6 +4,7 @@
 package report
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"strings"
@@ -18,7 +19,7 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		weight[r]++
 	}
 	// One write for the whole listing, not one a line.
-	var buf strings.Builder
+	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "Available reviews (%d):\n", set.Len())
 	// The marks below are only as readable as their legend: spell them out
 	// once, right where they first appear. WrapIndent indents only its
@@ -81,7 +82,7 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		}
 		fmt.Fprintf(&buf, "  %s %s\n", PadCells(name, setCol), WrapIndent(body, width, setCol+3))
 	}
-	_, err := io.WriteString(out, buf.String())
+	_, err := buf.WriteTo(out)
 	return err
 }
 
