@@ -152,7 +152,13 @@ type openReview struct {
 	start            time.Time
 	spanID           string
 	agent, review    string // as exported, see newOpenReview
+	lane             int
 	tokens, thinking int
+	// ended and outcome are the runner's first word on the review after the
+	// attempt started, which is how the attempt ended: it says nothing about a
+	// review while the agent runs.
+	ended   time.Time
+	outcome string
 }
 
 // point names one metric series: agent, review, and the token type or status,
@@ -631,6 +637,7 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 		case runner.EvReviewStart:
 			// A second start for an open key is a replayed attempt. The first
 			// entry stays: the end pairs with its start and token baseline.
+			t.endRetried(ev)
 			k := openKey{base, ev.SpanID, ev.Attempt}
 			if _, dup := t.open[k]; !dup {
 				t.open[k] = newOpenReview(ev.SpanID, ev)
@@ -639,7 +646,14 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 			if _, o, ok := t.findOpen(base, ev); ok {
 				t.addTokens(o, ev)
 			}
+		case runner.EvLog:
+			for k, o := range t.open {
+				if k.base.dir == ev.Dir && k.base.review == ev.Review && o.lane == ev.Lane && o.ended.IsZero() {
+					o.ended, o.outcome = ev.Time, ev.Text
+				}
+			}
 		case runner.EvReviewEnd:
+			t.endRetried(ev)
 			k, o, found := t.findOpen(base, ev)
 			if found {
 				delete(t.open, k)
@@ -659,18 +673,44 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 			maps.DeleteFunc(t.open, func(k openKey, _ *openReview) bool { return k.base.loop == ev.Loop })
 		case runner.EvRunEnd:
 			clear(t.open)
+		default:
+			continue
+		}
+		var running int64
+		for _, o := range t.open {
+			if o.ended.IsZero() {
+				running++
+			}
 		}
 		// Only this goroutine writes inFlight, so it may read it unlocked.
-		if n := int64(len(t.open)); n != t.inFlight {
+		if running != t.inFlight {
 			t.mu.Lock()
-			t.inFlight = n
+			t.inFlight = running
 			t.mu.Unlock()
 		}
 	}
 }
 
 func newOpenReview(spanID string, ev runner.Event) *openReview {
-	return &openReview{start: ev.Time, spanID: spanID, agent: agentLabel(ev.Agent), review: reviewName(ev.Review)}
+	return &openReview{start: ev.Time, spanID: spanID, agent: agentLabel(ev.Agent), review: reviewName(ev.Review), lane: ev.Lane}
+}
+
+// endRetried exports the failed attempts that ev, the start or the end of a
+// later attempt of the same review, shows were retried. They have no end event
+// of their own and do not count as reviews.
+func (t *Telemetry) endRetried(ev runner.Event) {
+	for k, o := range t.open {
+		if o.ended.IsZero() || o.lane != ev.Lane || k.attempt >= ev.Attempt ||
+			k.base.dir != ev.Dir || k.base.review != ev.Review || k.base.loop != ev.Loop {
+			continue
+		}
+		delete(t.open, k)
+		s := t.attemptSpan(o, runner.Event{Attempt: k.attempt, Loop: k.base.loop, Status: runner.StatusFail,
+			Tokens: o.tokens, Thinking: o.thinking, Text: o.outcome, Time: o.ended})
+		t.mu.Lock()
+		t.queue(s)
+		t.mu.Unlock()
+	}
 }
 
 func (t *Telemetry) setLastSpanLocked(p point, ex exemplar) {
@@ -833,8 +873,8 @@ func saturatingAdd64(a, b int64) int64 {
 	return a + b
 }
 
-func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
-	t.addTokens(o, ev)
+// attemptSpan is the span of the attempt o that ev ended.
+func (t *Telemetry) attemptSpan(o *openReview, ev runner.Event) span {
 	attrs := []kv{
 		str("gen_ai.operation.name", "invoke_agent"),
 		str("gen_ai.agent.name", o.agent),
@@ -870,6 +910,12 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	if ev.Status.Failed() {
 		s.Status = &spanStatus{Code: statusCodeError, Message: spanErrorMessage(ev.Text)}
 	}
+	return s
+}
+
+func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
+	t.addTokens(o, ev)
+	s := t.attemptSpan(o, ev)
 	p := point{o.agent, o.review, string(ev.Status)}
 	t.mu.Lock()
 	defer t.mu.Unlock()
