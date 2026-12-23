@@ -377,7 +377,7 @@ Rules the runner enforces:
    carry the run's whole branch there. With `--jobs-target`, Git squashes in
    a detached scratch checkout of the target tip and records the result on
    `refs/gauntlet/jobs-target/<branch>`. The local branch moves to that tip
-   only when the launch checkout is not on it and the branch is still an
+   only when no worktree of the repository is on it and the branch is still an
    ancestor of the landed commit. A checkout that is on the branch keeps
    its HEAD, index, and files. A concurrent ref change that the landed
    commit does not contain leaves the local branch unmoved. A conflicting merge goes to the conflict step (below) and, if that does not
