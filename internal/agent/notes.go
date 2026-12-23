@@ -47,14 +47,8 @@ const (
 func ParseFileNotes(tail []byte) []FileNote {
 	var notes []FileNote
 	index := make(map[string]int)
-	// SubmatchIndex spans, not FindAllSubmatch: the latter copies every
-	// match's bytes into a fresh slice, and ParseFileNotes runs once per
-	// review over the whole retained tail. The spans keep the match in
-	// the tail, and the two cuts below then copy only the path and note
-	// that survive, where FindAllSubmatch copied every payload ahead of
-	// the ": " cut that drops the lines without one. The spans are the
-	// same bytes the submatch returned, so the paths and notes are
-	// byte-for-byte the same.
+	// Spans rather than FindAllSubmatch, which copies every payload ahead of
+	// the ": " cut that drops the lines without one.
 	for _, m := range fileNoteRe.FindAllSubmatchIndex(tail, -1) {
 		path, note, ok := strings.Cut(string(tail[m[2]:m[3]]), ": ")
 		if !ok {
@@ -99,11 +93,6 @@ const subjectMax = 100
 // printed none. The last one wins: an agent that revises itself means the
 // later line.
 func ParseSubject(tail []byte) string {
-	// The last non-empty subject wins, so walk matches backwards and stop at
-	// the first that cleans non-empty instead of materializing every match's
-	// []byte (and its string copy) ahead of the winner. The winner is the
-	// same one the forward scan picked: both take the last match whose
-	// cleaned line is non-empty.
 	for _, m := range slices.Backward(subjectRe.FindAllSubmatchIndex(tail, -1)) {
 		if s := cleanReportedLine(string(tail[m[2]:m[3]]), subjectMax); s != "" {
 			return s
@@ -115,78 +104,36 @@ func ParseSubject(tail []byte) string {
 // resultRe finds the outcome lines a review prints.
 var resultRe = regexp.MustCompile(`(?im)^[ \t]*RESULT:[ \t]*(.*?)[ \t\r]*$`)
 
-// skipWord is what the suffix tells a review to print when its subject does
-// not exist in the tree: 'RESULT: skipped (reason)'.
-const skipWord = "skipped"
+// skipRe matches the outcome the suffix tells a review to print when its
+// subject does not exist in the tree: 'RESULT: skipped (reason)'.
+var skipRe = regexp.MustCompile(`(?is)^skipped(.*)$`)
 
 // ParseSkip reports whether a review declined to run and the reason it gave.
 // The last RESULT line decides, so a review that printed the skip line and
 // then did the work and reported it is not a skip. The reason may be empty.
 func ParseSkip(tail []byte) (reason string, ok bool) {
-	// Only the last RESULT line decides, so keep its span while scanning
-	// rather than allocating one span per match to keep the last. The
-	// pattern can match empty (`.*?`), so advance one byte past an empty
-	// match to guarantee progress.
-	found, start, end := false, 0, 0
-	for off := 0; off < len(tail); {
-		m := resultRe.FindSubmatchIndex(tail[off:])
-		if m == nil {
-			break
-		}
-		wholeEnd := off + m[1]
-		found, start, end = true, off+m[2], off+m[3]
-		off = wholeEnd
-		if m[1] == m[0] {
-			off++
-		}
-	}
-	if !found {
+	results := resultRe.FindAllSubmatchIndex(tail, -1)
+	if len(results) == 0 {
 		return "", false
 	}
-	value := string(tail[start:end])
-	// Compare runes, not bytes: "skipped" is one spelling of seven ASCII
-	// bytes, but a case-folded match can span a different byte count (a
-	// multibyte rune whose fold is ASCII, or one that folds longer), and
-	// slicing at len(skipWord) bytes then cuts inside a rune or leaves a
-	// separator glued to the word. Walk the word's runes instead, so the
-	// rest starts exactly after the matched word.
-	word, rest, ok := matchWord(value, skipWord)
-	if !ok || !strings.EqualFold(word, skipWord) {
+	last := results[len(results)-1]
+	m := skipRe.FindStringSubmatch(string(tail[last[2]:last[3]]))
+	if m == nil {
 		return "", false
 	}
-	if rest != "" {
-		// A separator, not a longer word ("skippedness"): any space the
-		// Unicode tables know, a colon, or the opening paren of the reason.
-		// An agent that renders the space as a non-breaking one is still
-		// printing the protocol line.
-		if r, _ := utf8.DecodeRuneInString(rest); r != '(' && r != ':' && !unicode.IsSpace(r) {
-			return "", false
-		}
+	// A separator must follow, not a longer word ("skippedness"): the opening
+	// paren of the reason, a colon, or any space the Unicode tables know. An
+	// agent that renders the space as a non-breaking one is still printing the
+	// protocol line.
+	separator := func(r rune) bool { return r == ':' || unicode.IsSpace(r) }
+	reason = strings.TrimLeftFunc(m[1], separator)
+	if reason == m[1] && reason != "" && reason[0] != '(' {
+		return "", false
 	}
-	rest = strings.TrimLeftFunc(rest, func(r rune) bool {
-		return r == ':' || unicode.IsSpace(r)
-	})
-	if strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")") {
-		rest = rest[1 : len(rest)-1]
+	if strings.HasPrefix(reason, "(") && strings.HasSuffix(reason, ")") {
+		reason = reason[1 : len(reason)-1]
 	}
-	return cleanReportedLine(rest, fileNoteMax), true
-}
-
-// matchWord splits s after the first len(word) runes, reporting false when s
-// has fewer. The split is by rune, not by byte: a word matched case-folded
-// can occupy a different byte count than its ASCII spelling, and a byte
-// slice at the spelling's length would land inside a rune.
-func matchWord(s, word string) (string, string, bool) {
-	n := utf8.RuneCountInString(word)
-	i := 0
-	for range n {
-		if i >= len(s) {
-			return "", "", false
-		}
-		_, size := utf8.DecodeRuneInString(s[i:])
-		i += size
-	}
-	return s[:i], s[i:], true
+	return cleanReportedLine(reason, fileNoteMax), true
 }
 
 // cleanReportedLine sanitizes one line of agent output headed for a file
@@ -208,17 +155,11 @@ func matchWord(s, word string) (string, string, bool) {
 // the UTF-8 encoding of anything past ASCII.
 func cleanReportedLine(s string, maxRunes int) string {
 	s = runx.RedactSecrets(s)
-	// Identity goes with the credentials: these lines persist as the
-	// commit subject and the PR title and body, the copies that leave
-	// the machine, so an address or the operator's home path an agent
-	// echoed from its prompt or its working tree is shortened here the
-	// way the journal shortens its own copy. Home before addresses, so
-	// a path is shortened whole rather than leaving an account fragment.
+	// Identity goes with the credentials: these lines are the copies that leave
+	// the machine. Home before addresses, so a path is shortened whole rather
+	// than leaving an account fragment.
 	s = normalize.RedactEmails(normalize.RedactHome(s))
 	s = strings.Map(func(r rune) rune {
-		if r == ' ' {
-			return r
-		}
 		if hiddenRune(r) {
 			return -1
 		}
@@ -227,9 +168,7 @@ func cleanReportedLine(s string, maxRunes int) string {
 	// Dropping a hidden rune joins the runes on either side of it, so an
 	// address or credential name the passes above could not see whole
 	// ("alice@<NUL>example.com", "tok<US>en=...") reads whole now. Re-run
-	// both passes on the joined text, or a second application would
-	// redact what the first persisted — the subject and the PR body are
-	// written once, from this pass.
+	// both passes on the joined text.
 	s = normalize.RedactEmails(normalize.RedactHome(runx.RedactSecrets(s)))
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) > maxRunes {
