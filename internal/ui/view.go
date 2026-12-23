@@ -1452,7 +1452,7 @@ func (m *model) writeFeedTitle(b *strings.Builder, pal *[paletteStyleCount]plain
 			return dw
 		}
 	}
-	if n := len(m.conflicts); n > 0 {
+	if n := m.conflictTotal(); n > 0 {
 		// The count alone leaves the reader to guess where the branch names
 		// are, and a kept branch is work only they can do. The pointer is in
 		// the same segment as the count so a narrow pane that has to drop it

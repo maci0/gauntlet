@@ -3246,6 +3246,10 @@ func TestConflictListIsBoundedAndCountsWhatItDropped(t *testing.T) {
 		t.Fatalf("a repeated conflict grew the list: %d kept, first %q", len(m.conflicts), m.conflicts[0])
 	}
 
+	if title := stripANSI(m.feedTitle(m.w)); !strings.Contains(title, fmt.Sprintf("%d unmerged", total)) {
+		t.Fatalf("feed title %q does not count all %d unmerged branches", title, total)
+	}
+
 	minimal := stripANSI(m.renderMinimal())
 	if !strings.Contains(minimal, "older") {
 		t.Fatalf("the fallback claims a short list is the whole run:\n%s", minimal)
