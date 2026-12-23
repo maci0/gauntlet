@@ -178,7 +178,7 @@ func pickGroups(set prompt.Set) []ui.PickGroup {
 // threw the distinction away: a failing git rendered as a branchless, clean
 // checkout, and an operator composing a run would read that as a tree with
 // nothing to merge into and nothing uncommitted. A directory git does not
-// manage is still not a failure — there is no branch to offer — so
+// manage is still not a failure (there is no branch to offer), so
 // ErrNotRepository keeps the preflight's answers empty instead of refusing
 // the launcher over a tree that never had git state to read. A detached
 // HEAD likewise reaches the caller as ("", nil): branchless, not an error.

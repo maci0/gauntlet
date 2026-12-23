@@ -323,7 +323,7 @@ During a dashboard run, press `c` to open [runtime controls](docs/CLI.md#runtime
 
 `gauntlet web` serves the same compose-and-watch flow in the browser on
 loopback: it prints a token URL and opens it, mirrors `pick` (with
-semantic review search — try "ui appearance" — and a suggest preview),
+semantic review search, for example "ui appearance", and a suggest preview),
 launches through the same parser and run path, and shows the run live
 with pause/resume/finish/stop controls. See
 [docs/CLI.md](docs/CLI.md#web-ui) and [docs/WEB.md](docs/WEB.md).

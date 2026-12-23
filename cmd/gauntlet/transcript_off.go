@@ -15,8 +15,8 @@ import (
 // with `-tags notoktop`, so a definition's usage block has nowhere to go.
 // A spec naming roots returns an error naming the dropped measurement,
 // because a silent nil reads as registered and the custom agent then
-// reports no live token counts — a zero rate that decides budgets and
-// doctor output — with no line saying this checkout cannot measure it.
+// reports no live token counts, a zero rate that decides budgets and
+// doctor output, with no line saying this checkout cannot measure it.
 // The caller (configureAgents) already refuses on this error, so such a
 // definition fails fast in this build instead of running unmeasured. A
 // spec naming no roots measures nothing either way and stays accepted; a

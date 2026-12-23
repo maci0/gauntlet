@@ -442,7 +442,7 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 // Rows decode to raw-message maps, not any-maps: the values are re-marshaled
 // verbatim by the document encoder below, and decoding every number and
 // string into an interface (the any form) boxed each one only to marshal it
-// back — the listing's whole cost at a long --limit.
+// back, the listing's whole cost at a long --limit.
 //
 // fields keeps only the named keys; empty keeps them all. A named field the
 // row left out stays absent.
@@ -480,7 +480,7 @@ func presentSummaries(entries []journal.Summary, fields []string) ([]map[string]
 // it finished, and restoring a pruned copy of it into the listing while
 // the checkpoint stands would list a run as finished history and then
 // re-run its unfinished reviews on resume. Refuse until the checkpoint
-// is settled — resumed to completion (which deletes it) or dropped —
+// is settled, resumed to completion (which deletes it) or dropped,
 // so the listing never claims a run resume is about to continue.
 func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) int {
 	if path, err := checkpointPath(runID); err == nil {

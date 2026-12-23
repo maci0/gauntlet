@@ -115,8 +115,8 @@ func FromBinary(path string) (mainPath string, mods []Module, err error) {
 // modulesOf is FromBinary's policy over a build info value: follow a
 // replace to the module the binary actually contains, and skip a nil
 // dependency rather than inventorying an empty path. Split out so the
-// replace and nil cases are pinned by a unit test — no binary present
-// in this suite carries a replaced dependency for FromBinary to read.
+// replace and nil cases are pinned by a unit test: no binary present in this
+// suite carries a replaced dependency for FromBinary to read.
 func modulesOf(info *buildinfo.BuildInfo) []Module {
 	var mods []Module
 	for _, dep := range info.Deps {

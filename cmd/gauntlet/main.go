@@ -136,71 +136,20 @@ func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 	return strings.TrimPrefix(bi.Main.Version, "v")
 }
 
-// buildMode names how this binary was compiled, from the build settings the
-// toolchain recorded in it. A figure read beside the version is only
-// comparable when the mode that produced the binary travels with it: a
-// race-detector test binary and a plain release build differ in
-// optimization and instrumentation, yet carried the same version line. The
-// go command records -race and -cover only when they were passed, so absent
-// means neither was used. The recorded -compiler travel by value when it
-// is not gc: a gccgo build read alike as plain while timing code
-// generation the shipped gc build never ran. The recorded -tags and
-// CGO_ENABLED travel too:
-// `make bench` and a shipped build differ in them (bench pins CGO off;
-// TAGS=notoktop or an empty TAGS drops a driver or transcript reading), and
-// a mode that named only instrumentation read those builds alike as
-// "plain", so a figure from one passed for a figure from the other. The
-// recorded GOAMD64 or GOARM64 travels for the same reason: the shipped
-// level is v1 or v8.0, and a GOAMD64=v3 build beside it read alike as
-// "plain" while carrying different, wider instruction encodings, so a
-// figure timed on the v3 binary passed for a shipped-level figure. The
-// recorded GOOS and GOARCH travel the same way: a linux/arm64 figure beside
-// a darwin/amd64 one read alike as "plain" while timing a different
-// binary, so the platform is named whenever the toolchain recorded it. A
-// binary recorded at no level names none rather than guessing the host's.
-// No build info at all (a fixture carrying none) names nothing rather
-// than guessing. The recorded -gcflags travel too, as the value itself:
-// `-gcflags=all=-N` compiles unoptimized, so a figure from that binary
-// read alike as a plain shipped figure while times over (or under)
-// optimization it never ran. The recorded -asmflags travel the same
-// way, as the value itself: assembler arguments change code generation
-// (a language-level or trimpath pin beside a figure), yet the toolchain
-// records it and a mode dropping it read that binary as plain shipped.
-// The recorded coverage build flags travel by name: the toolchain
-// stamps `-coverpkg`/`-covermode` (which set `-cover` the same way, so
-// the lead already reads `cover`), `-coverbindir`, and a
-// `-coverprofile` path; a binary whose coverage was scoped to a
-// different package set or mode read alike as full-package coverage.
-// The recorded -pgo is unrecoverable after the fact: the toolchain
-// stamps no `-pgo` setting (its `=off` read alike as the shipped auto
-// profile), and `-overlay` likewise stores no setting, its replaced
-// sources unrecoverable from the binary. Both are refused beside a
-// timed figure by the Makefile guards instead, as `-toolexec` is below.
-// The recorded -asan and -msan travel as
-// `asan` and `msan` for the same reason: both instrument the code they
-// time the way -race does, and their absence is recorded only when the
-// flag went unpassed. The recorded -buildmode travels as its value for
-// the same reason: the shipped build links `exe` on Linux and `pie`
-// elsewhere, and a figure from the other link read alike as plain while
-// timing a different link. The recorded GOEXPERIMENT travels for the
-// same reason: the toolchain stamps the experiment set that differs
-// from its baseline into every binary, so a GOEXPERIMENT=greenteagc
-// build read alike as plain while running an experiment the shipped
-// empty set never enables; an experiment beside the shipped build's
-// pinned empty set (and GOFIPS140=off) — GOEXPERIMENT=simd, which the
-// Makefile's bench guard refuses by name — or an ambient
-// `go env GOEXPERIMENT` turns on code generation this figure never
-// ran, yet read alike as plain. An empty recording (the shipped
-// default set, or no line at all) names none. The recorded GOFIPS140
-// travels for the same reason: `off` records no line, while
-// `inprocess` (or a pinned module version) stamps the FIPS module it
-// selects — with `fips140=on` in DefaultGODEBUG and a
-// `fips140v1.26` entry in -tags — so a FIPS build read alike as the
-// shipped `off` build unless the selection travels. -ldflags does not
-// travel: the shipped build stamps the version through it, so naming
-// it would mark the release binary itself as odd. A -toolexec wrapper
-// is recorded nowhere in the binary, so no name here can carry it; the
-// Makefile refuses it beside a timed figure instead.
+// buildMode names how this binary was compiled, from the settings the
+// toolchain recorded in it, so a figure read beside the version is compared
+// only with one from the same mode.
+//
+// The lead is plain, race, cover, or race+cover. After it, each only when
+// recorded, come by value the -tags, the platform, CGO_ENABLED, GOAMD64 or
+// GOARM64, -gcflags, -asmflags, -buildmode, GOEXPERIMENT, GOFIPS140, and a
+// -compiler other than gc, and by name the coverage scope flags, -asan, and
+// -msan. An absent setting names nothing rather than guessing the host's, and
+// no build info at all is "".
+//
+// -ldflags is left out because the shipped build stamps its version there.
+// The toolchain records no -pgo, -overlay, or -toolexec: the Makefile refuses
+// those beside a timed figure instead.
 func buildMode(bi *debug.BuildInfo) string {
 	if bi == nil {
 		return ""
@@ -1572,25 +1521,12 @@ func redactControlText(target string) string {
 	return redactJournalEntry(normalize.Display(redactJournalEntry(target)))
 }
 
-// journaledArgs is the command line as the index keeps it, for the same
-// reason: an argument naming a directory, a log file, or an agent binary
-// carries the account name, and the index row is what "gauntlet runs --json"
-// hands out.
-//
-// A credential goes through the same pass. A command line is not only paths:
-// an operator who defines a wrapper agent, or pins a gateway endpoint, hands
-// the key on the command line because that is where the agent CLIs read it
-// (`--agent-cmd 'x=y --key sk-…'`, `--agent-cmd 'x=y --api-key $…'`). That
-// argument is written to index.jsonl and printed by "gauntlet runs" — and
-// echoed by "gauntlet resume" and its listing, which pass it through
-// this function for display — all of which outlive the run and are read by
-// people who are not the operator. The resume checkpoint itself stores the
-// argv verbatim, because resume execs it. runx.RedactSecrets is the same
-// redaction every child process's output already goes through, for the same
-// reason: a key printed
-// by a tool reaches the journal, and this one is printed by the operator's
-// own shell. redactJournalText runs too, since a userinfo-bearing argument
-// carries both an account and a password.
+// journaledArgs is the command line as the index keeps it and as "gauntlet
+// runs" and "gauntlet resume" show it. All of those outlive the run and are
+// read by other people, and an argument can name a directory under the
+// account's home or carry the key a wrapper agent takes (`--agent-cmd 'x=y
+// --key sk-…'`), so each gets the redaction child output does. The resume
+// checkpoint stores argv verbatim, because resume execs it.
 //
 // The result is never nil, so a JSON field holding it is never null.
 func journaledArgs(args []string) []string {
