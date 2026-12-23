@@ -125,6 +125,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `--reviews Suggest` and `--exclude Suggest` are read in any case, like every
   other review name.
 - `gauntlet schema` publishes `false` as the default of a switch that is off.
+- A `GAUNTLET_HOME` that cannot be read is refused with its path and the reason.
+- A file with an open conflict counts once in the file signals.
 - The columns of `gauntlet pick` stay in place when the cursor moves.
 - Reviews land, and their branches are kept until they have, under
   `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
@@ -139,6 +141,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   reported the run's commits as landed.
 - A pushed branch is no longer mistaken for another one whose name ends the same
   way.
+- A `--jobs` or stacked review that deletes its checkout's `.git` can no longer
+  make the run switch, commit, and clean your own checkout. The run's git and
+  the agent's no longer look above the review's checkout.
+- What one isolated review leaves behind no longer lands with the next one:
+  files in a directory without write permission, or hidden by an ignore file it
+  wrote.
+- A stale git lock, an open rebase, or one path git cannot add no longer drops an
+  isolated review's work or fails the reviews after it.
+- A git error of several lines reads as such in the log and the summary.
 - Stacked pull requests work with GitHub's SSH address on port 443 and with
   `git@github.com:/owner/repo.git`.
 - `--bin` and `--agent-cmd` keep commas inside a path or argv; a comma ends an
