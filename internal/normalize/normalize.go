@@ -18,6 +18,7 @@ package normalize
 import (
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,8 +90,21 @@ func RedactEmails(s string) string {
 	if !strings.Contains(s, "@") {
 		return s
 	}
-	return emailRe().ReplaceAllString(s, "[redacted]")
+	return emailRe().ReplaceAllStringFunc(s, func(m string) string {
+		// "claude:opus@high" and "sonnet@20240620" name an agent's effort and
+		// a model's version: redacted, every such agent would read the same.
+		switch host := m[strings.LastIndexByte(m, '@')+1:]; {
+		case strings.Trim(host, "0123456789") == "":
+		case slices.Contains(efforts, host):
+		default:
+			return "[redacted]"
+		}
+		return m
+	})
 }
+
+// efforts are the reasoning efforts the agent CLIs document.
+var efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // Config tunes one Normalizer. The zero value is usable: no rate limiting.
 type Config struct {
@@ -475,21 +489,6 @@ func hasASCIILetter(s string) bool {
 	return false
 }
 
-// maybeError is a case-insensitive trigram prefilter for errorRe. Every
-// errorRe word carries one of these trigrams; a line without any cannot
-// match. No benchmark backs a figure here: the prefilter is a work-count
-// gate (TestMaybeErrorCoversErrorWords), not a timed verdict.
-//
-// The scan is byte-wise but errorRe is (?i): Go folds K (U+212A) to k and
-// ſ (U+017F) to s, so a spelling folded onto an error word can match
-// errorRe while no ASCII trigram trips. Those two runes are the only
-// non-ASCII runes whose simple fold is an ASCII letter (verified over
-// every rune), so a non-ASCII byte is decoded and tested: a foldable
-// rune, or an invalid byte whose fold cannot be judged, trips the
-// prefilter, and any other non-ASCII rune is skipped at its width.
-// Tripping on every non-ASCII byte instead ran errorRe on every line
-// carrying an accented letter or an emoji.
-
 // errorTrigTbl packs the 9 errorRe trigram position masks and a non-ASCII bit
 // per byte:
 //   - bits  0..8:  trigrams whose 1st byte is b
@@ -527,6 +526,20 @@ var errorTrigTbl = func() [256]uint32 {
 	return t
 }()
 
+// maybeError is a case-insensitive trigram prefilter for errorRe. Every
+// errorRe word carries one of these trigrams; a line without any cannot
+// match. No benchmark backs a figure here: the prefilter is a work-count
+// gate (TestMaybeErrorCoversErrorWords), not a timed verdict.
+//
+// The scan is byte-wise but errorRe is (?i): Go folds K (U+212A) to k and
+// ſ (U+017F) to s, so a spelling folded onto an error word can match
+// errorRe while no ASCII trigram trips. Those two runes are the only
+// non-ASCII runes whose simple fold is an ASCII letter (verified over
+// every rune), so a non-ASCII byte is decoded and tested: a foldable
+// rune, or an invalid byte whose fold cannot be judged, trips the
+// prefilter, and any other non-ASCII rune is skipped at its width.
+// Tripping on every non-ASCII byte instead ran errorRe on every line
+// carrying an accented letter or an emoji.
 func maybeError(s string) bool {
 	if len(s) < 3 {
 		return false

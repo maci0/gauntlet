@@ -686,6 +686,19 @@ func TestParseSuggestionsLongNameStillPicked(t *testing.T) {
 	}
 }
 
+// Discovery takes any printable file name, so the parser does too: the answer
+// that copied one from the catalog was dropped without a word.
+func TestParseSuggestionsTakesEveryStem(t *testing.T) {
+	pool := []string{"api.v2-review", "c++-review"}
+	picked, unknown, _ := ParseSuggestions("RELEVANT: api.v2-review: weight=2: versioned API\nRELEVANT: c++\nRELEVANT: `sec-review`: quoted", pool)
+	if len(picked) != 2 || picked[0].Name != pool[0] || picked[0].Weight != 2 || picked[1].Name != pool[1] {
+		t.Errorf("picked %+v, want both of %q", picked, pool)
+	}
+	if len(unknown) != 1 || unknown[0] != "`sec-review`" {
+		t.Errorf("unknown = %q, want the name no review has", unknown)
+	}
+}
+
 func TestParseSuggestionsRequiresCompleteName(t *testing.T) {
 	for _, suffix := range []string{".json", "/other", ",doc-review", "`", "\"", "\x00", "\u200b"} {
 		t.Run(fmt.Sprintf("%q", suffix), func(t *testing.T) {
@@ -764,13 +777,13 @@ func FuzzParseSuggestions(f *testing.F) {
 		f.Add(s)
 	}
 	const space = "[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
-	reference := regexp.MustCompile(`(?i)^` + space + `*RELEVANT:` + space + `*([\p{L}\p{M}\p{N}_-]+)(?:` +
-		space + `*:|` + space + `+|$)((?s).*)$`)
+	reference := regexp.MustCompile(`(?i)^` + space + `*RELEVANT:` + space + `*([^:` + space[1:] + `+)` +
+		space + `*:?((?s).*)$`)
 	f.Fuzz(func(t *testing.T, out string) {
 		for line := range strings.SplitSeq(out, "\n") {
 			name, text, ok := cutSuggestion(line)
 			want := reference.FindStringSubmatch(line)
-			if ok != (want != nil) {
+			if ok != (want != nil && printableStem(want[1])) {
 				t.Fatalf("cutSuggestion(%q) ok = %v, reference %q", line, ok, want)
 			}
 			if ok && (name != want[1] || strings.TrimSpace(text) != strings.TrimSpace(want[2])) {

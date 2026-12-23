@@ -294,8 +294,10 @@ func FromEnv(version string) (*Telemetry, error) {
 		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 			return nil, fmt.Errorf("%s: query and fragment are not allowed in a base URL", envEndpoint)
 		}
-		if p := strings.TrimSuffix(u.Path, "/"); p == "/v1/traces" || p == "/v1/metrics" {
-			return nil, fmt.Errorf("%s: name the base URL, without the %s suffix; gauntlet appends it", envEndpoint, p)
+		for _, suffix := range []string{"/v1/traces", "/v1/metrics"} {
+			if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), suffix) {
+				return nil, fmt.Errorf("%s: name the base URL, without the %s suffix; gauntlet appends it", envEndpoint, suffix)
+			}
 		}
 		// Headers usually carry a bearer token: plain http only to a local collector.
 		if len(headers) > 0 && u.Scheme == "http" && !loopback(u.Hostname()) {
@@ -351,7 +353,7 @@ func FromEnv(version string) (*Telemetry, error) {
 func unsupportedSignalVar(name string) bool {
 	switch {
 	case strings.HasPrefix(name, "OTEL_BSP_"), // span batch processor tuning
-		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort && name != envPromToken,
+		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort,
 		name == "OTEL_TRACES_SAMPLER", name == "OTEL_TRACES_SAMPLER_ARG",
 		name == "OTEL_METRICS_EXPORT_INTERVAL", // plural: the read name is OTEL_METRIC_EXPORT_INTERVAL (singular)
 		strings.HasPrefix(name, "OTEL_SPAN_"),
@@ -918,13 +920,7 @@ func (t *Telemetry) queue(s span) {
 	if len(t.spans) >= maxPendingSpans {
 		if !t.dropped {
 			t.dropped = true
-			// Capture warn under the lock: t.warn is written by Start
-			// before any queue call, but a bare read here in a fresh
-			// goroutine would race that write if Start is still
-			// running when Consume starts. The goroutine itself is
-			// tracked in warnDone so Close can join it.
-			warn := t.warn
-			if warn != nil {
+			if warn := t.warn; warn != nil {
 				msg := fmt.Sprintf("telemetry: span queue full (%d), dropping spans", maxPendingSpans)
 				t.warnDone.Go(func() { warn(msg) })
 			}
@@ -980,10 +976,7 @@ func (t *Telemetry) report(spans bool, err error) {
 	}
 	first := err != nil && !*failing
 	*failing = err != nil
-	// Capture warn under the lock, as queue does: Start writes t.warn
-	// without it, so a bare read here races that write (and a report
-	// before Start would call a nil function).
-	warn := t.warn
+	warn := t.warn // nil before Start
 	t.mu.Unlock()
 	if first && warn != nil {
 		kind := "metrics"
@@ -1142,7 +1135,7 @@ type otlpHistogramPoint struct {
 
 type otlpExemplar struct {
 	FilteredAttributes []kv    `json:"filteredAttributes"`
-	Value              float64 `json:"value"`
+	Value              float64 `json:"asDouble"`
 	TimeUnixNano       string  `json:"timeUnixNano"`
 	SpanID             string  `json:"spanId"`
 	TraceID            string  `json:"traceId"`

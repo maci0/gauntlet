@@ -50,7 +50,7 @@ func TestDshProbeRunsOnceForConcurrentLanes(t *testing.T) {
 	const callers = 8
 	results := make(chan string, callers)
 	releaseStart, wg := launchTogether(callers, func() {
-		p, err := dshDefaultProvider([]string{"dsh-once"}, nil)
+		p, err := dshDefaultProvider(t.Context(), []string{"dsh-once"}, nil)
 		if err != nil {
 			t.Error(err)
 			return
@@ -70,7 +70,7 @@ func TestDshProbeRunsOnceForConcurrentLanes(t *testing.T) {
 	if n := runs.Load(); n != 1 {
 		t.Fatalf("probe ran %d times under contention, want exactly once", n)
 	}
-	if p, err := dshDefaultProvider([]string{"dsh-once"}, nil); err != nil || p != "prov-once" {
+	if p, err := dshDefaultProvider(t.Context(), []string{"dsh-once"}, nil); err != nil || p != "prov-once" {
 		t.Fatalf("memo answer = %q, %v; want prov-once", p, err)
 	}
 	if n := runs.Load(); n != 1 {
@@ -92,7 +92,7 @@ func TestDshProbesForDifferentLaunchersRunConcurrently(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, bin := range []string{"dsh-a", "dsh-b"} {
 		wg.Go(func() {
-			p, err := dshDefaultProvider([]string{bin}, nil)
+			p, err := dshDefaultProvider(t.Context(), []string{bin}, nil)
 			if err != nil {
 				t.Error(err)
 				return
@@ -134,7 +134,7 @@ func TestDshFailedProbeSharedOnceUnderContention(t *testing.T) {
 	const callers = 8
 	errs := make(chan error, callers)
 	releaseStart, wg := launchTogether(callers, func() {
-		_, err := dshDefaultProvider([]string{"dsh-missing"}, nil)
+		_, err := dshDefaultProvider(t.Context(), []string{"dsh-missing"}, nil)
 		errs <- err
 	})
 	releaseStart()

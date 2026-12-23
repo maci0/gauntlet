@@ -35,14 +35,14 @@ func TestDshProbePanicReleasesWaiters(t *testing.T) {
 	leaderPanicked := make(chan any, 1)
 	go func() {
 		defer func() { leaderPanicked <- recover() }()
-		_, _ = dshDefaultProvider(base, nil)
+		_, _ = dshDefaultProvider(t.Context(), base, nil)
 	}()
 	<-started
 	waiter := make(chan string, 1)
 	waiterStarted := make(chan struct{})
 	go func() {
 		close(waiterStarted)
-		p, _ := dshDefaultProvider(base, nil)
+		p, _ := dshDefaultProvider(t.Context(), base, nil)
 		waiter <- p
 	}()
 	<-waiterStarted

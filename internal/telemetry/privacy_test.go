@@ -49,6 +49,9 @@ func TestAgentLabelStaysOutOfTelemetry(t *testing.T) {
 	if got := agentLabel(label); got != "tool:~/model [redacted]" {
 		t.Fatalf("agentLabel = %q", got)
 	}
+	if got := agentLabel("claude:opus@high"); got != "claude:opus@high" {
+		t.Fatalf("agentLabel = %q, want the pinned effort kept", got)
+	}
 	if got := reviewName(review); got != "[redacted]" {
 		t.Fatalf("reviewName = %q", got)
 	}

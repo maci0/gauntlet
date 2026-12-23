@@ -521,9 +521,9 @@ const (
 
 // cutSuggestion splits one "RELEVANT: name[: text]" line. The label matches in
 // any case, and every Unicode space separates like ASCII ones, since models
-// print U+00A0 or U+3000 as readily. The name is one run of the characters a
-// review stem is made of, followed by a space, a colon, or the end, so it can
-// carry no protocol structure of its own.
+// print U+00A0 or U+3000 as readily. The name ends at the first space or
+// colon, so it can carry no protocol structure of its own, and holds only what
+// a review's stem may.
 func cutSuggestion(line string) (name, text string, ok bool) {
 	const label = "RELEVANT:"
 	line = strings.TrimSpace(line)
@@ -532,18 +532,12 @@ func cutSuggestion(line string) (name, text string, ok bool) {
 	}
 	line = strings.TrimLeftFunc(line[len(label):], unicode.IsSpace)
 	name = line
-	if end := strings.IndexFunc(line, func(r rune) bool { return !wordRune(r) && r != '_' && r != '-' }); end >= 0 {
+	if end := strings.IndexFunc(line, func(r rune) bool { return r == ':' || unicode.IsSpace(r) }); end >= 0 {
 		name = line[:end]
 	}
-	after := line[len(name):]
-	text = strings.TrimLeftFunc(after, unicode.IsSpace)
-	reason, colon := strings.CutPrefix(text, ":")
-	return name, reason, name != "" && (colon || after == "" || len(text) < len(after))
+	text = strings.TrimLeftFunc(line[len(name):], unicode.IsSpace)
+	return name, strings.TrimPrefix(text, ":"), name != "" && printableStem(name)
 }
-
-// wordRune reports a letter, mark, or digit of any script. Marks count, or a
-// decomposed name would end at its first accent.
-func wordRune(r rune) bool { return unicode.In(r, unicode.L, unicode.M, unicode.N) }
 
 // ParseSuggestions extracts RELEVANT: lines from an agent's output. Names not
 // in available are returned separately so the caller can report them instead

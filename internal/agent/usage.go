@@ -15,12 +15,11 @@ import (
 // chatty agents without losing what is parsed.
 const TailBytes = 64 << 10
 
-// Usage is what an agent reported about its own token consumption. Output and
-// Total are -1 when the agent printed nothing recognizable for them. Thinking
-// is the reasoning share of Output, exposed only by the machine-readable
-// output modes and the session transcripts; it is 0 when unreported, since
-// "no reasoning tokens" and "no reasoning reported" are indistinguishable
-// from the outside and neither should show a rate.
+// Usage is what an agent reported about its own token consumption, each count
+// -1 when it printed nothing recognizable for it. Thinking is the reasoning
+// share of Output, exposed only by the machine-readable output modes and the
+// session transcripts. A reader shows -1 and 0 of it alike: no reasoning and
+// none reported cannot be told apart, and neither has a rate.
 type Usage struct {
 	Output   int
 	Thinking int
@@ -147,14 +146,11 @@ func maxMatch(pats []func() *regexp.Regexp, text []byte) int {
 			}
 			if end < len(text) {
 				next := text[end]
-				// A digit run glued to a letter or a fraction is not the
-				// decimal count the pattern read: "1e12" and "1.9" are
-				// already refused, and "0x10" is a hex 16 whose leading
-				// "0" would otherwise be billed as zero tokens. Letters
-				// already in the match (a trailing separator) stay
-				// parseCount's to refuse.
-				if next == 'e' || next == 'E' || next == 'x' || next == 'X' ||
-					(next == '.' && end+1 < len(text) && text[end+1] >= '0' && text[end+1] <= '9') {
+				// A digit run glued to a letter, a percent sign, or a
+				// fraction is not the count: "12k" is not 12 tokens, "0x10"
+				// not zero, and "45%" and "1.9" are no counts at all.
+				if next == '%' || next|0x20 >= 'a' && next|0x20 <= 'z' ||
+					next == '.' && end+1 < len(text) && text[end+1] >= '0' && text[end+1] <= '9' {
 					continue
 				}
 			}

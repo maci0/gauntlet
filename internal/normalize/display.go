@@ -293,10 +293,10 @@ func RedactHome(s string) string {
 	for ; i >= 0; i = strings.Index(s, home) {
 		b.WriteString(s[:i])
 		s = s[i+len(home):]
-		if s == "" || s[0] == '/' {
-			b.WriteByte('~')
-		} else {
+		if s != "" && (isWordByte(s[0]) || s[0] == '-' || s[0] == '.' || s[0] >= utf8.RuneSelf) {
 			b.WriteString(home)
+		} else {
+			b.WriteByte('~')
 		}
 	}
 	b.WriteString(s)

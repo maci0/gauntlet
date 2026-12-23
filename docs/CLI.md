@@ -760,10 +760,11 @@ argument may carry several (`"--opts=model={model},effort={effort}"`); the compo
 prompt is substituted as content, so a placeholder the review's own text happens
 to contain is left alone. An argument mentioning a `{model}` or `{effort}` the run
 did not pin is left out whole, the way an unused `model` block is, so the agent is
-never handed `--model=`; put settings that vary independently in arguments of
+never handed `--model=`; the option before it goes too when the argument was only
+its value (`--model {model}`). Put settings that vary independently in arguments of
 their own. The argument holding `{prompt}` is always kept, whatever else it
 mentions. The name
-itself cannot contain spaces, commas, colons, equals signs, or at signs:
+itself cannot contain spaces, commas, colons, equals signs, at signs, or brackets:
 they are the separators `--agents`, `--bin`, and `--agent-cmd` parse by. On
 the same run, a `--agent-cmd` for a name the file also
 defines wins over the file's entry; the file is what survives for later runs.
