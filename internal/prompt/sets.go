@@ -39,7 +39,7 @@ var Sets = map[string][]string{
 	"frontend": {
 		"ux-review", "a11y-review", "uislop-review", "i18n-review",
 		"responsiveness-review", "prefetch-review",
-		"webperf-review", "mobile-review", "memory-review", "unicode-review",
+		"webperf-review", "mobile-review", "memory-review", "power-review", "unicode-review",
 	},
 	"backend": {
 		"api-review", "db-review", "error-review", "concurrency-review",
@@ -75,7 +75,7 @@ var Sets = map[string][]string{
 	// Processor time: hot loops, vector lanes, threads, numerics and benchmarks.
 	"cpu-performance": {
 		"hotpath-review", "simd-review", "bench-review", "perf-review",
-		"concurrency-review", "numerics-review", "memory-review",
+		"concurrency-review", "numerics-review", "memory-review", "power-review",
 	},
 	// User-visible delay from input to usable content.
 	"perceived-performance": {
@@ -89,7 +89,7 @@ var Sets = map[string][]string{
 		"render-review", "assetpipe-review", "animation-review",
 		"gfxassets-review", "gpuperf-review", "hotpath-review", "simd-review",
 		"bench-review", "dst-review", "concurrency-review", "numerics-review",
-		"memory-review", "resource-review",
+		"memory-review", "resource-review", "power-review",
 	},
 	// The edit-to-result wait: compile and gate time, and the build they use.
 	"build-ci-speed": {

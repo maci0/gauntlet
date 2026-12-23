@@ -1,6 +1,6 @@
 # gauntlet design
 
-The Go implementation of gauntlet: run 73 specialized review prompts through installed
+The Go implementation of gauntlet: run 74 specialized review prompts through installed
 AI coding agents, which apply fixes directly to the working tree.
 
 Reviews run sequentially in place, in parallel lane worktrees with serialized
@@ -847,6 +847,12 @@ existing scores and thresholds. The preview, additive manual repeats and
   generic cache clients and release downloads alone establish neither
   review. These signals reuse the bounded file scan. The review checks
   whether preparing data early reduces the wait.
+- **Power and battery efficiency.** Explicit OS or web power, wake-lock,
+  thermal, and timer-resolution APIs give strong evidence for `power-review`.
+  Periodic timers or animation loops (`time.NewTicker`, `tokio::time::interval`,
+  `setInterval`, `requestAnimationFrame`, `QTimer`, `NSTimer`, `timerfd_create`,
+  `dispatch_source_set_timer`) alongside an interactive, concurrent, server, or
+  windowed surface also suggest it. Signals in tests and fixtures do not count.
 - **Games, graphics, and machine-level performance.** These reviews have a
   subject only some trees hold, so none follows from source files. Every rule
   for them is one specific piece of evidence, or an ordinary piece together

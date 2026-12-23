@@ -39,7 +39,7 @@ var goldenReviewNames = []string{
 	"lint-review", "llm-review", "memory-review",
 	"minimalism-review", "mobile-review", "netcode-review", "numerics-review",
 	"o11y-review", "perf-review", "perfectionism-review",
-	"pkg-review", "prefetch-review", "privacy-review",
+	"pkg-review", "power-review", "prefetch-review", "privacy-review",
 	"prompt-review", "release-review", "render-review", "resource-review",
 	"responsiveness-review",
 	"sdk-review", "sec-review", "simd-review", "skills-review", "slop-review",

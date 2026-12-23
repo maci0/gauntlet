@@ -3198,3 +3198,31 @@ func BenchmarkMarkFoundBucketed(b *testing.B) {
 		})
 	}
 }
+
+func TestFastSuggestPowerReview(t *testing.T) {
+	has := func(t *testing.T, files []string) bool {
+		t.Helper()
+		root := tree(t, files...)
+		for _, p := range reviews(t, root, []string{"power-review", "code-review"}, prompt.Set{}) {
+			if p.Name == "power-review" {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(t, []string{"src/wake.c\x00#include <windows.h>\nvoid keep(void) { SetThreadExecutionState(ES_SYSTEM_REQUIRED); }\n"}) {
+		t.Error("explicit power API should suggest power-review")
+	}
+	if !has(t, []string{"daemon/main.go\x00package main\nimport \"time\"\nfunc main() { go func() { t := time.NewTicker(time.Second); _ = t }() }\n"}) {
+		t.Error("periodic ticker in concurrent program should suggest power-review")
+	}
+	if has(t, []string{"lib/math.go\x00package math\nfunc Add(a, b int) int { return a + b }\n"}) {
+		t.Error("plain library should not suggest power-review")
+	}
+	if has(t, []string{
+		"src/lib.go\x00package lib\nfunc Run() {}\n",
+		"tests/wake_test.go\x00package lib\nimport \"time\"\nfunc TestTick() { _ = time.NewTicker(time.Second); go func(){}() }\n",
+	}) {
+		t.Error("timers only in tests should not suggest power-review")
+	}
+}

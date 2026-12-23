@@ -301,6 +301,18 @@ var marks = []markEntry{
 	mark("router.prefetch(", "prefetch"), mark("prefetchquery(", "prefetch"), mark("prefetchinfinitequery(", "prefetch"),
 	mark("speculationrules", "prefetch"), mark("uicollectionviewdatasourceprefetching", "prefetch"),
 	mark("uitableviewdatasourceprefetching", "prefetch"), mark("prefetchdistance", "uidata"),
+	// Power, wake-lock, timer-resolution, thermal and periodic-timer APIs.
+	prefixMark("iopmassertion", "powerapi"), mark("islowpowermodeenabled", "powerapi"),
+	mark("beginactivitywithoptions", "powerapi"), mark("nssupportsautomaticgraphicsswitching", "powerapi"),
+	mark("setthreadexecutionstate", "powerapi"), mark("timebeginperiod", "powerapi"),
+	prefixMark("process_power_throttling", "powerapi"), mark("powerregistersuspendresumenotification", "powerapi"),
+	mark("pr_set_timerslack", "powerapi"), mark("navigator.wakelock", "powerapi"),
+	mark("newwakelock(", "powerapi"), mark("ispowersavemode", "powerapi"),
+	mark("powerpreference", "powerapi"), mark("systemd-inhibit", "powerapi"),
+	mark("time.newticker(", "timerloop"), mark("time.tick(", "timerloop"),
+	mark("tokio::time::interval(", "timerloop"), mark("dispatch_source_set_timer(", "timerloop"),
+	mark("timerfd_create(", "timerloop"), mark("requestanimationframe(", "timerloop"),
+	mark("setinterval(", "timerloop"), mark("qtimer", "timerloop"), mark("nstimer", "timerloop"),
 	mark("sys.argv", "cli"), mark("os.args", "cli"), mark("getopt", "cli"), mark("getopt_", "cli"),
 	mark("process.argv", "cli"),
 	mark("date.now(", "clock"), mark("new date(", "clock"), mark("settimeout(", "clock"),
@@ -580,7 +592,7 @@ func init() {
 				builtinKindCounted[w] |= b
 			}
 			switch says {
-			case "appui", "uipath", "uidata", "prefetch":
+			case "appui", "uipath", "uidata", "prefetch", "powerapi", "timerloop":
 				clientKinds[w] |= b
 			}
 		}
@@ -1149,6 +1161,10 @@ var fastRules = []rule{
 	{"client data loading in an interactive app", weightNormal, present(func(s signals) bool {
 		return s.anyMark("uidata") && interactiveUI(s)
 	}), []string{"prefetch-review"}},
+	{"power, wake-lock, thermal or timer-resolution APIs", weightStrong, hasMark("powerapi"), []string{"power-review"}},
+	{"periodic timers or render loops in an interactive or concurrent program", weightNormal, present(func(s signals) bool {
+		return s.anyMark("timerloop") && (interactiveUI(s) || s.anyMark("concurrent", "http", "gameloop", "window"))
+	}), []string{"power-review"}},
 	{"a terminal interface", weightStrong, hasMark("tui"), []string{"ux-review", "design-review", "a11y-review", "uislop-review"}},
 	{"a graphical interface", weightStrong, present(func(s signals) bool { return s.anyMark("gui") || s.count(".xaml", ".qml") > 0 }),
 		[]string{"ux-review", "design-review", "a11y-review", "uislop-review", "resource-review"}},

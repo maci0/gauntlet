@@ -26,6 +26,7 @@ import (
 // the table happens to hold today.
 var builtinMarkKeys = map[string]bool{
 	"appui": true, "uipath": true, "uidata": true, "prefetch": true,
+	"powerapi": true, "timerloop": true,
 	"auth": true, "cache": true, "cli": true, "clock": true, "cloud": true,
 	"concurrent": true, "config": true, "dependency": true, "dom": true,
 	"exec": true, "gui": true, "http": true, "httpclient": true, "logging": true,

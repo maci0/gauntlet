@@ -364,6 +364,11 @@ configuration or commands can establish the runner; dependency names and
 placeholder scripts cannot. The review verifies that the runner actually works
 before changing code.
 
+Use `-r power` (also in `cpu-performance`, `frontend`, and `game-development`)
+to audit CPU C-states, timer wakeups, idle burn, wake locks, radio/storage
+power tails, and efficiency-core scheduling. Explicit power/wake-lock APIs or
+periodic timers in interactive or concurrent code suggest `power-review`.
+
 ### Choosing agents
 
 | Flag | Default | Purpose |

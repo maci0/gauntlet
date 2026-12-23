@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <em>Run your codebase through the gauntlet: 73 specialized review prompts,
+  <em>Run your codebase through the gauntlet: 74 specialized review prompts,
   dispatched to whichever AI coding agents you have installed, applying fixes
   directly to the working tree.</em>
 </p>
@@ -31,7 +31,7 @@
   </picture>
 </p>
 
-One binary loops 73 review prompts over your repository, hands each one
+One binary loops 74 review prompts over your repository, hands each one
 to an agent CLI you already have installed, and applies what it finds.
 
 - **Isolation when it runs in parallel.** `--jobs N` gives N persistent lane
@@ -228,6 +228,7 @@ plus the discovered `all` and `project`), or any list you like.
 | `perf-review` | algorithms, memory, I/O, startup: measured, not guessed |
 | `perfectionism-review` | the missing half, the last case, the known shortcut |
 | `pkg-review` | deb, rpm, Flatpak, wheels, images: what actually ships |
+| `power-review` | C-states, wakeups, idle burn, timers, radios, battery |
 | `prefetch-review` | cache readiness, predictive loading and wasted work |
 | `privacy-review` | personal data collected, shared, retained, deleted |
 | `prompt-review` | whether these prompts work as instructions to an agent |

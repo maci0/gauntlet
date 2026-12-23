@@ -269,6 +269,11 @@ var semanticTerms = map[string]semanticEntry{
 		Phrases:  []string{"check our deb and rpm packaging", "review the Flatpak and Snap manifests", "is our Docker image packaging bloated or unsafe", "audit what files our package actually ships", "check install upgrade and remove lifecycle for our package", "review wheel and npm package contents before publishing", "look for package metadata and dependency declaration problems", "check container image permissions and sandbox permissions"},
 		Layman:   "This review checks every installable package the project ships, from deb and rpm to Docker images and app stores, to make sure it installs, upgrades, and removes cleanly without extra files or unsafe permissions.",
 	},
+	"power": {
+		Keywords: []string{"battery", "power", "energy", "c-state", "c-states", "wakeups", "idle", "polling", "timers", "timer coalescing", "wakelock", "wake lock", "thermal", "dgpu", "e-cores", "background work", "radio tail", "powertop", "powermetrics"},
+		Phrases:  []string{"why is this app draining laptop or phone battery", "find background work and timers waking the CPU out of idle", "check C-states wakeups polling loops and busy waits", "stop hidden tabs or idle windows from burning CPU and GPU", "audit wake locks power assertions radio tails and disk wakeups", "make background tasks respect battery low power mode and efficiency cores"},
+		Layman:   "Finds idle burn, wakeups, polling loops, wake locks, radio/disk tails, and wasted background work that block deep CPU sleep states and drain battery.",
+	},
 	"prefetch": {
 		Keywords: []string{"prefetch", "prefetching", "speculative loading", "cache readiness", "prerender", "preload", "lookahead", "infinite scroll", "cache-first", "stale-while-revalidate", "zero wait", "route data"},
 		Phrases:  []string{"load the next page before I scroll there", "make navigation instant with cached data", "warm up the next screen without slowing this one", "stop wasting bandwidth on unused predictions"},

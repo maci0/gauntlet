@@ -38,6 +38,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- `power-review` audits CPU C-states, timer and polling wakeups, idle burn, hidden-view rendering, discrete GPU and silent-audio holds, wake locks, radio and storage power tails, and efficiency-core QoS scheduling. Included in `cpu-performance`, `frontend`, and `game-development`, with built-in `--suggest` and `doctor` tool support.
+
 ## 1.68.0
 
 ### Added
