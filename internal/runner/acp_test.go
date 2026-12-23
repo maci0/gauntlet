@@ -1585,6 +1585,36 @@ func TestACPProbesAcceptHelpOnStderr(t *testing.T) {
 	}
 }
 
+// A stopped review waited out the dsh provider probe, which has two minutes.
+// Where another test's answer for "dsh" is already kept, the ACP help probe
+// after it is the one stopped.
+func TestStopEndsTheDshProviderProbe(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
+	bin := fakeAgent(t, t.TempDir(), "dsh", ": > '"+started+"'\nexec sleep 30")
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan procOpts, 1)
+	go func() {
+		done <- withACP(ctx, procOpts{Argv: []string{"dsh", "--profile", "headless", "P"}, Dir: t.TempDir()}, agent.Spec{Tool: "dsh", Model: "model"}, "P", false, "")
+	}()
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("the launch did not probe: %+v", got)
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the probe outlived the review")
+	}
+}
+
 func TestOMPDoesNotAutomaticallySelectACP(t *testing.T) {
 	bin := fakeAgent(t, t.TempDir(), "omp", `if [ "$1" = acp ] && [ "$2" = --help ]; then echo 'Agent Client Protocol'; fi`)
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))

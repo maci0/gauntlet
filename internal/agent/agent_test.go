@@ -4497,7 +4497,7 @@ func TestDshDefaultProviderForwardsBinary(t *testing.T) {
 		return "prov-wrap", nil
 	})
 	bin := "dsh-wrap-probe-bin"
-	p, err := DshDefaultProvider(bin, nil)
+	p, err := DshDefaultProvider(t.Context(), bin, nil)
 	if err != nil || p != "prov-wrap" {
 		t.Fatalf("DshDefaultProvider(%q) = %q, %v; want prov-wrap", bin, p, err)
 	}
