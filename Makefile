@@ -247,7 +247,7 @@ RUFF_VERSION := 0.17.7
 TY_VERSION := 1.4.0
 RICH_VERSION := 15.0.0
 YAMLLINT_VERSION := 1.38.0
-UV_VERSION := 0.13.15
+UV_VERSION := 0.14.0
 # The lint tools that are not installed by uvx: shellcheck and node are PATH
 # binaries, because those are the copies the Ubuntu runner already carries
 # and pinning them here is a record of what CI runs, not something the job

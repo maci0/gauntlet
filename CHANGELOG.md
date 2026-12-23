@@ -38,6 +38,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- The scripts job and `make check-scripts` pin uv 0.14.0.
+
 ## 1.70.0
 
 ### Changed

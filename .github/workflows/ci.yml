@@ -280,7 +280,7 @@ jobs:
         with:
           # Pin uv itself, not just the tools it runs: this job's verdict must
           # depend on the commit, not on what uv released this week.
-          version: "0.13.15"
+          version: "0.14.0"
           # The interpreter is pinned to the patch too: .python-version
           # declares a full version and ty checks against it, but without
           # this uvx discovery falls to the runner image's system Python or
