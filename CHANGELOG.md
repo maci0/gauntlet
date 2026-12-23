@@ -38,12 +38,20 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- `--max-fixes N` sets how many issues one review may fix (default 10), and `--max-fix-lines N` sets how many lines one fix may change in a file (default 300). `0` removes either limit. Both are also in the web builder and saved presets, and conflict with `--yolo`.
+
 ### Changed
 
+- `gauntlet COMMAND --help` and `gauntlet help COMMAND` print that command's usage and flags instead of the full screen. `gauntlet --help` and `gauntlet review --help` are unchanged in scope.
+- `--dry-run` shows non-default fix limits and says `unlimited` for a run with no loop limit.
 - The scripts job and `make check-scripts` pin uv 0.13.15, ruff 0.17.7 and ty 1.4.0.
 
 ### Fixed
 
+- An empty `--append` and a `--suggest-timeout` with no suggest step are usage errors instead of being silently ignored.
+- Usage errors say what a flag wants (`want a whole number`, `want a duration such as 90s, 30m, 1h, or 2d`, `want true or false`) instead of `parse error`, stop repeating the value and flag name, and read `unknown flag` for a misspelled one. `--commit false` points at `--commit=false`, a missing `--preset` is named as such, and "did you mean" no longer guesses at names that share little with what was typed.
 - `grok:auto` now selects the automatic model in ACP sessions instead of failing before the review starts.
 
 ## 1.67.0

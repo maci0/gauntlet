@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/maci0/gauntlet/internal/prompt"
+
 	"github.com/maci0/gauntlet/internal/agent"
 )
 
@@ -169,9 +171,14 @@ func TestBuildWebArgvWebOnlyFields(t *testing.T) {
 			s.Timeout = "30m"
 			s.Retries = intp(defaultRetries)
 			s.KeepRuns = intp(defaultKeepRuns)
+			s.MaxFixes = intp(prompt.DefaultMaxFixes)
+			s.MaxFixLines = intp(prompt.DefaultMaxFixLines)
 			s.ResolveConflicts = boolp(true)
 			s.Stream = boolp(true)
 		}, nil},
+		{"fix limits are spelled", func(s *webState) {
+			s.MaxFixes, s.MaxFixLines = intp(40), intp(0)
+		}, []string{"--max-fixes 40", "--max-fix-lines 0"}},
 		{"non-defaults are spelled", func(s *webState) {
 			s.Timeout = "45m"
 			s.Retries = intp(0)
@@ -211,7 +218,7 @@ func TestBuildWebArgvWebOnlyFields(t *testing.T) {
 				t.Fatalf("argv %q: want exactly one --hot-reload=false", got)
 			}
 			if c.want == nil {
-				for _, f := range []string{"--timeout", "--retries", "--keep-runs", "--resolve-conflicts", "--stream"} {
+				for _, f := range []string{"--timeout", "--retries", "--keep-runs", "--max-fixes", "--max-fix-lines", "--resolve-conflicts", "--stream"} {
 					if strings.Contains(got, f) {
 						t.Fatalf("argv %q: default %s spelled out", got, f)
 					}
@@ -227,6 +234,25 @@ func TestBuildWebArgvWebOnlyFields(t *testing.T) {
 				at += i + len(w)
 			}
 		})
+	}
+}
+
+func TestBuildWebArgvBlocksRefusedFixLimits(t *testing.T) {
+	negative, custom := -1, 40
+	for _, tc := range []struct {
+		fixes, lines *int
+		yolo         bool
+		want         string
+	}{
+		{&negative, nil, false, "--max-fixes must be >= 0"},
+		{nil, &negative, false, "--max-fix-lines must be >= 0"},
+		{&custom, nil, true, "conflict with --yolo"},
+	} {
+		st := webBaseState()
+		st.MaxFixes, st.MaxFixLines, st.Yolo = tc.fixes, tc.lines, tc.yolo
+		if _, blocked := buildWebArgv(st, webFixture()); !strings.Contains(blocked, tc.want) {
+			t.Errorf("blocked = %q, want %q", blocked, tc.want)
+		}
 	}
 }
 

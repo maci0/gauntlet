@@ -4,7 +4,7 @@ Fixing:
 - Then argue the other side: the author knew something you don't, the caller already handles it, the guard would be redundant. That counterargument is a hypothesis, not a verdict. It only kills the finding if you can point at the code that backs it; if you cannot, the finding stands.
 - "Unlikely in practice" is not grounds to drop a deadlock, crash, or data-corruption finding. Only "structurally impossible" is: a wait with no timeout and no other wake path is a real bug even when the trigger needs bad timing.
 - Do not add defensive checks (null/bounds/validation) unless you can name a concrete path where invalid data reaches the code.
-- Fix at most ~10 distinct issues this pass, highest value first, then stop. One issue may span files; a mechanical sweep of one defect across the repo counts as one issue. If a single fix would change more than 300 lines in one file, skip it.
+- {max_fixes} One issue may span files; a mechanical sweep of one defect across the repo counts as one issue.{max_fix_lines}
 - Make the smallest reversible diff possible. Do not delete tests. Do not change public APIs or exported symbols.
 - Skip anything uncertain. Never ask questions.
 - Uncommitted changes already present when you start are someone else's recent work. Do not revert, restyle, or improve them unless they are provably broken.

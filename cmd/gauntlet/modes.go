@@ -53,7 +53,7 @@ func resolveReview(set prompt.Set, name string) (rev prompt.Review, hint string,
 func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 	rev, hint, ok := resolveReview(set, opts.showPrompt)
 	if !ok {
-		return failExit("usage", fmt.Sprintf("Unknown review: %s%s (Reviews: %s)",
+		return failExit("usage", fmt.Sprintf("unknown review in --show-prompt: %s%s (Reviews: %s)",
 			opts.showPrompt, hint, strings.Join(set.Names(), ", ")))
 	}
 	name := rev.Name
@@ -70,7 +70,7 @@ func cmdShowPrompt(out io.Writer, set prompt.Set, opts *options) int {
 	// drive or spoof the terminal and keeps line breaks; a run composes
 	// the same body without Document.
 	if _, err := fmt.Fprintln(out, normalize.Document(
-		prompt.Compose(body, opts.timeout, name, opts.yolo, toolsFor(name), opts.paths, opts.appendInstruction))); err != nil {
+		prompt.Compose(body, opts.timeout, name, opts.yolo, opts.fixLimits, toolsFor(name), opts.paths, opts.appendInstruction))); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write the prompt: %v", err))
 	}
 	return exitOK
@@ -189,7 +189,11 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 	}
 	w.Printf("Agents: %s  |  timeout: %s  |  mode: %s%s\n",
 		strings.Join(agent.Labels(agents), ", "), humanize.Duration(opts.timeout), mode, yolo)
-	limit := "infinite"
+	if !opts.yolo && opts.fixLimits != prompt.DefaultFixLimits() {
+		w.Printf("Fix limits: %s per review, %s per fix in one file\n",
+			limitText(opts.fixLimits.Fixes, "issue", "issues"), limitText(opts.fixLimits.Lines, "line", "lines"))
+	}
+	limit := "unlimited"
 	if opts.maxLoops > 0 {
 		limit = fmt.Sprint(opts.maxLoops)
 	}
@@ -205,6 +209,14 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 		w.Printf("After each review: %s step (agent writes the message, no AI attribution)\n", action)
 	}
 	return w.Err
+}
+
+// limitText names a limit whose zero means none.
+func limitText(n int, one, many string) string {
+	if n == 0 {
+		return "unlimited " + many
+	}
+	return humanize.Plural(n, one, many)
 }
 
 var (

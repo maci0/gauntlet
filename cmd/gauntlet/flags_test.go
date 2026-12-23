@@ -342,6 +342,16 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 		{"negative max-reviews", []string{"--max-reviews", "-1"}, "--max-reviews must be >= 0", nil},
 		{"negative token budget", []string{"--token-budget", "-1"}, "--token-budget must be >= 0", nil},
 		{"negative keep-runs", []string{"--keep-runs", "-1"}, "--keep-runs must be >= 0", nil},
+		{"negative max-fixes", []string{"--max-fixes", "-1"}, "--max-fixes must be >= 0", nil},
+		{"negative max-fix-lines", []string{"--max-fix-lines", "-1"}, "--max-fix-lines must be >= 0", nil},
+		{"max-fixes with yolo", []string{"--yolo", "--max-fixes", "20"}, "conflict with --yolo", nil},
+		{"max-fix-lines with yolo", []string{"--yolo", "--max-fix-lines", "0"}, "conflict with --yolo", nil},
+		{"fix limits", []string{"--max-fixes", "40", "--max-fix-lines", "0"}, "", func(t *testing.T, o *options) {
+			t.Helper()
+			if want := (prompt.FixLimits{Fixes: 40}); o.fixLimits != want {
+				t.Fatalf("fixLimits = %+v, want %+v", o.fixLimits, want)
+			}
+		}},
 		{"zero max-reviews", []string{"--max-reviews", "0"}, "", func(t *testing.T, o *options) {
 			t.Helper()
 			if o.maxReviews != 0 {
@@ -441,7 +451,14 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 		{"dirs with dir", []string{"--dirs", "a", "-C", "b"}, "conflicts", nil},
 		{"two modes", []string{"--list", "--dry-run"}, "mutually exclusive", nil},
 		{"unknown agent", []string{"-a", "nope"}, "unknown tool", nil},
-		{"bad duration", []string{"-t", "5x"}, "invalid duration", nil},
+		{"bad duration", []string{"-t", "5x"}, `invalid value "5x" for flag -t: want a duration such as 90s`, nil},
+		{"number out of range", []string{"--jobs", "99999999999999999999"}, "number out of range", nil},
+		{"usage limit not a number", []string{"--usage-limit", "x"}, `invalid value "x" for flag --usage-limit: want a percentage`, nil},
+		{"empty append", []string{"--append", " "}, "--append is empty", nil},
+		{"suggest timeout alone", []string{"--suggest-timeout", "5m"}, "--suggest-timeout requires --suggest", nil},
+		{"suggest timeout with a suggest agent", []string{"--suggest-timeout", "5m", "--suggest-agent", "gauntlet"}, "", nil},
+		{"value after a switch", []string{"--commit", "false"}, "--commit=false", nil},
+		{"missing preset", []string{"--preset", "absent-preset"}, `no saved preset named "absent-preset"`, nil},
 		{"zero timeout", []string{"-t", "0"}, "must be positive", nil},
 		{"usage limit without a probe", []string{"--usage-limit", "80"}, "used together", nil},
 		{"usage probe without a limit", []string{"--usage-cmd", "true"}, "used together", nil},
@@ -1154,6 +1171,51 @@ func TestHelpSubcommand(t *testing.T) {
 // marked in it, so a known topic is answered. A misspelled one is a usage
 // error: reading it as a plain `gauntlet help` exits 0 over a page of flags
 // and reports success for a request it never answered.
+func TestCommandHelpShowsOnlyItsOwnFlags(t *testing.T) {
+	for _, argv := range [][]string{
+		{"runs", "--help"}, {"help", "runs"}, {"--help", "runs"}, {"help", "runs", "--limit", "5"},
+	} {
+		got := captureStdout(t, func() {
+			if _, err := parseFlags(argv); err != errHelp {
+				t.Errorf("%v: expected errHelp, got %v", argv, err)
+			}
+		})
+		for _, want := range []string{"gauntlet runs", "--restore", "--no-color", "Run 'gauntlet --help'"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%v: missing %q in:\n%s", argv, want, got)
+			}
+		}
+		for _, other := range []string{"--jobs", "--port", "EXIT CODES"} {
+			if strings.Contains(got, other) {
+				t.Errorf("%v: carries %q, which is not about runs", argv, other)
+			}
+		}
+	}
+	// Every flag a subcommand reads must appear on its own screen.
+	for cmd, flags := range subcommandFlags {
+		if cmd == "help" {
+			continue
+		}
+		var b strings.Builder
+		if err := printHelp(&b, report.Palette{}, 100, cmd); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), "gauntlet "+cmd) {
+			t.Errorf("%s: no usage line", cmd)
+		}
+		for _, f := range flags {
+			if !strings.Contains(b.String(), spellFlag(f)) {
+				t.Errorf("%s: help omits %s", cmd, spellFlag(f))
+			}
+		}
+	}
+	// review reads every flag, so it keeps the full screen.
+	full := captureStdout(t, func() { _, _ = parseFlags([]string{"review", "--help"}) })
+	if !strings.Contains(full, "EXIT CODES") {
+		t.Error("review --help lost the full screen")
+	}
+}
+
 func TestHelpRefusesAnUnknownTopic(t *testing.T) {
 	if _, err := parseFlags([]string{"help", "nosuchtopic"}); err == nil ||
 		!strings.Contains(err.Error(), "no help topic") {
@@ -1367,7 +1429,7 @@ func TestParseFlagsRejectsPathsThatAreNotDirectories(t *testing.T) {
 		{"dirs is a file", "not a directory", []string{"--dirs", file}},
 		{"prompt-dir missing", "no such directory", []string{"--prompt-dir", filepath.Join(base, "absent")}},
 		{"prompt-dir is a file", "not a directory", []string{"--prompt-dir", file}},
-		{"sandbox-write missing", "no such file", []string{"--sandbox-write", filepath.Join(base, "absent")}},
+		{"sandbox-write missing", "no such directory", []string{"--sandbox-write", filepath.Join(base, "absent")}},
 		{"sandbox-write is a file", "not a directory", []string{"--sandbox-write", file}},
 		{"sandbox-write unset var", "unset or empty", []string{"--sandbox-write", "$GAUNTLET_TEST_ABSENT_VAR/x"}},
 	} {

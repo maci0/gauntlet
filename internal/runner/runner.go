@@ -135,6 +135,8 @@ type Config struct {
 	// merges into is not one an agent should be editing blind.
 	ResolveConflicts bool
 	Yolo             bool
+	// FixLimits bounds the fixes a review prompt allows; Yolo ignores it.
+	FixLimits prompt.FixLimits
 	// Paths is the operator's --paths scope: files, directories, or globs,
 	// relative to Dir, that review prompts tell the agent to confine findings
 	// and edits to. The agent still works from the whole tree; the scope is

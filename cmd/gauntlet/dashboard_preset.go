@@ -92,9 +92,15 @@ func loadDashboardPreset(name string) (dashboardPreset, error) {
 		return preset, err
 	}
 	if err := checkPresetDir(filepath.Dir(path)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return preset, fmt.Errorf("no saved preset named %q: %w", name, os.ErrNotExist)
+		}
 		return preset, err
 	}
 	f, info, err := safefile.OpenRead(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return preset, fmt.Errorf("no saved preset named %q: %w", name, os.ErrNotExist)
+	}
 	if err != nil {
 		return preset, err
 	}
@@ -153,7 +159,7 @@ func (p dashboardPreset) validate() error {
 				return errors.New("invalid preset agent selection")
 			}
 			required["agents"] = true
-		case "--paths", "--split", "--jobs", "--max-loops", "--max-reviews", "--timeout",
+		case "--paths", "--split", "--jobs", "--max-loops", "--max-reviews", "--max-fixes", "--max-fix-lines", "--timeout",
 			"--runtime", "--retries", "--token-budget", "--seed":
 			if !assigned {
 				return errors.New("preset values must use --flag=value syntax")

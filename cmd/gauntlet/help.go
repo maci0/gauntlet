@@ -12,6 +12,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,7 +82,7 @@ var helpGroups = []flagGroup{
 		{"", "max-reviews", "N", "cap reviews per loop, cut after the seeded shuffle so --seed replays which N ran; a repeated review fills one slot per listing (0 = unlimited)"},
 		{"s", "suggest", "", "pick and weight reviews (1-3 passes); default: file signals; use --suggest-agent for a model; named reviews are scheduled as well"},
 		{"", "suggest-agent", "AGENT", "agent to run the suggest step (default: gauntlet, choosing from file signals with no model)"},
-		{"", "suggest-timeout", "DUR", fmt.Sprintf("timeout for the suggest step (default %dm)", int(defaultTimeout/time.Minute))},
+		{"", "suggest-timeout", "DUR", fmt.Sprintf("timeout for the suggest step (default %dm); needs --suggest", int(defaultTimeout/time.Minute))},
 		{"", "prompt-dir", "DIR", "use *-review.md files from DIR instead of the embedded set"},
 	}},
 	{"Agents", []flagDoc{
@@ -92,10 +93,10 @@ var helpGroups = []flagGroup{
 	}},
 	{"Execution", []flagDoc{
 		{"", "preset", "NAME", "start from a saved dashboard preset"},
-		{"C", "dir", "DIR", "directory to review"},
+		{"C", "dir", "DIR", "directory to review (default: the current one)"},
 		{"", "dirs", "LIST", "review several directories in parallel, each with its own --jobs pool; globs are expanded (repeatable)"},
 		{"", "target-dirs", "LIST", "alias of --dirs, kept for scripts from the Python tool; takes a comma-separated list"},
-		{"j", "jobs", "N", fmt.Sprintf("parallel lanes per directory, at most %d; above 1, each runs in its own worktree and is merged back", maxJobs)},
+		{"j", "jobs", "N", fmt.Sprintf("parallel lanes per directory, at most %d (default 1); above 1, each runs in its own worktree and is merged back", maxJobs)},
 		{"", "jobs-target", "BRANCH", "land parallel reviews on BRANCH (HEAD pins the starting branch)"},
 		{"t", "timeout", "DUR", fmt.Sprintf("per-review timeout: 90s, 30m, 1h, 2d (default %dm)", int(defaultTimeout/time.Minute))},
 		{"", "merge-into", "BRANCH", "after each loop, merge this branch's committed work into BRANCH"},
@@ -104,17 +105,19 @@ var helpGroups = []flagGroup{
 		{"", "pr-base", "BRANCH", "remote base fetched for --stacked-prs (default: current branch name)"},
 		{"", "push-remote", "REMOTE", "remote receiving stacked PR branches (default: origin)"},
 		{"", "retries", "N", fmt.Sprintf("reruns of a failed review on the same agent from the same tree, waiting longer each time, at most %d (default %d)", maxRetries, defaultRetries)},
-		{"", "runtime", "DUR", "elapsed-time budget for the whole run; an NTP step cannot exhaust or extend it (0 = unlimited)"},
+		{"", "runtime", "DUR", "elapsed-time budget for the whole run, unaffected by clock changes (0 = unlimited)"},
 		{"", "token-budget", "N", "stop at N reported tokens for the run, and stop the review that reaches it (0 = unlimited)"},
 		{"", "usage-cmd", "CMD", "command printing the percent of the provider's usage window already spent; must resolve to an executable, and is used with --usage-limit or not at all"},
 		{"", "usage-limit", "PCT", "stop starting reviews at this percent of that window (0 = unlimited); needs --usage-cmd"},
 		{"1", "once", "", "run a single loop and exit"},
-		{"n", "max-loops", "N", "stop after N loops (0 means unlimited; default 1 with --stacked-prs)"},
+		{"n", "max-loops", "N", "stop after N loops (0 = unlimited, the default; default 1 with --stacked-prs)"},
 		{"", "seed", "N", "RNG seed for review order and agent picks, recorded in the journal (default: random)"},
 		{"c", "commit", "", "an agent commits changes after each sequential review or after parallel lanes drain"},
 		{"p", "push", "", "like --commit, and pushes"},
 		{"", "no-sandbox", "", "disable kernel filesystem write confinement for trusted runs"},
 		{"", "sandbox-write", "DIR", "allow writes under an additional existing directory (repeatable)"},
+		{"", "max-fixes", "N", fmt.Sprintf("distinct issues one review may fix, told to the agent (0 = unlimited; default %d); raise --timeout with it; conflicts with --yolo", prompt.DefaultMaxFixes)},
+		{"", "max-fix-lines", "N", fmt.Sprintf("skip a fix that would change more than N lines in one file, told to the agent (0 = unlimited; default %d); conflicts with --yolo", prompt.DefaultMaxFixLines)},
 		{"", "yolo", "", "drop the caution rules: bigger, more ambitious changes"},
 		{"y", "yes", "", "answer yes to confirmation prompts"},
 		{"", "semcode", "", "build a semcode index before the loop; needs semcode-index in PATH"},
@@ -141,7 +144,7 @@ var helpGroups = []flagGroup{
 	{"Updates", []flagDoc{
 		{"", "hot-reload", "", "reload when this binary is replaced (default true; --hot-reload=false to disable)"},
 		{"", "auto-update", "", "install new releases during the run"},
-		{"", "update-repo", "REPO", "GitHub repo to fetch releases from (default " + selfupdate.DefaultRepo + ")"},
+		{"", "update-repo", "REPO", "GitHub repo to fetch releases from, for --auto-update and update (default " + selfupdate.DefaultRepo + ")"},
 		{"", "check", "", "update: report the latest release without installing"},
 	}},
 	{"History", []flagDoc{
@@ -266,6 +269,57 @@ func printUsage(out io.Writer, pal report.Palette, width int) error {
 	w := &captureWriter{dst: out}
 	renderUsage(w, pal, width)
 	return w.err
+}
+
+// printHelp prints command's own screen, or the full one when command is "".
+func printHelp(out io.Writer, pal report.Palette, width int, command string) error {
+	if command == "" {
+		return printUsage(out, pal, width)
+	}
+	w := &captureWriter{dst: out}
+	renderCommandHelp(w, pal, max(width, minTerminalWidth), command)
+	return w.err
+}
+
+// renderCommandHelp prints one subcommand's usage line and the flags it reads,
+// from the tables the full screen is built from.
+func renderCommandHelp(out io.Writer, pal report.Palette, width int, command string) {
+	fmt.Fprintln(out, pal.Bold("USAGE"))
+	for _, c := range helpCommands {
+		if words := strings.Fields(c.Cmd); len(words) > 1 && canonicalCommand(words[1]) == command {
+			fmt.Fprintf(out, "  %s\n      %s\n", c.Cmd, pal.Dim(report.WrapIndent(c.Help, width, 6)))
+		}
+	}
+	own := subcommandFlags[command]
+	var flags, globals []flagDoc
+	col := 0
+	for _, g := range helpGroups {
+		for _, f := range g.Flags {
+			switch {
+			case slices.Contains(globalFlags, f.Long):
+				globals = append(globals, f)
+			case slices.Contains(own, f.Long):
+				f.Help = strings.TrimPrefix(f.Help, command+": ")
+				flags = append(flags, f)
+			default:
+				continue
+			}
+			col = max(col, f.leftLen())
+		}
+	}
+	for _, section := range []struct {
+		title string
+		flags []flagDoc
+	}{{"FLAGS", flags}, {"GLOBAL FLAGS", globals}} {
+		if len(section.flags) == 0 {
+			continue
+		}
+		fmt.Fprintf(out, "\n%s\n", pal.Bold(section.title))
+		for _, f := range section.flags {
+			fmt.Fprintf(out, "  %-*s  %s\n", col, f.left(), pal.Dim(report.WrapIndent(f.Help, width, col+4)))
+		}
+	}
+	fmt.Fprintf(out, "\nRun 'gauntlet --help' for every command, exit code, and environment variable.\n")
 }
 
 type captureWriter struct {

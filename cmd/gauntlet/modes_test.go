@@ -189,7 +189,7 @@ func TestShowPromptPrintsTheExactAgentText(t *testing.T) {
 	stderr := captureStderr(t, func() int {
 		return cmdShowPrompt(io.Discard, set, &options{showPrompt: "nope"})
 	})
-	for _, want := range []string{"Unknown review: nope", "sec-review"} {
+	for _, want := range []string{"unknown review in --show-prompt: nope", "sec-review"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("unknown-review error is missing %q:\n%s", want, stderr)
 		}

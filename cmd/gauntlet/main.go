@@ -1028,7 +1028,7 @@ func run(argv []string) (code int) {
 			Seed:                 opts.seed,
 			// The dashboard renders the feed from these events, so --tui must
 			// not suppress them; only --quiet does.
-			Yolo: opts.yolo, Paths: opts.paths, Split: d.split, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
+			Yolo: opts.yolo, FixLimits: opts.fixLimits, Paths: opts.paths, Split: d.split, AppendInstruction: opts.appendInstruction, Raw: opts.raw, Quiet: opts.quiet, Stream: opts.stream,
 			ContinueSessions: opts.continueSessions,
 			Gate:             tapGate,
 			RunID:            runID, Version: version, OwnArtifacts: ownArtifacts,

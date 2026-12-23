@@ -88,6 +88,8 @@
   var noSandboxEl = $("noSandbox");
 
   var keepRunsEl = $("keepRuns");
+  var maxFixesEl = $("maxFixes");
+  var maxFixLinesEl = $("maxFixLines");
 
   var argvPreviewEl = $("argvPreview");
   var blockedMsgEl = $("blockedMsg");
@@ -533,6 +535,8 @@
       prBase: $("prBase").value.trim(),
       pushRemote: $("pushRemote").value.trim(),
       resolveConflicts: $("resolveConflicts").checked,
+      maxFixes: maxFixesEl.value.trim() === "" ? null : parseIntOr(maxFixesEl.value, 0),
+      maxFixLines: maxFixLinesEl.value.trim() === "" ? null : parseIntOr(maxFixLinesEl.value, 0),
       yolo: yoloEl.checked,
       yes: yesEl.checked,
       noSandbox: noSandboxEl.checked,
@@ -801,6 +805,12 @@
     }
     if (cfg.defaults && cfg.defaults.keepRuns != null) {
       keepRunsEl.placeholder = String(cfg.defaults.keepRuns);
+    }
+    if (cfg.defaults && cfg.defaults.maxFixes != null) {
+      maxFixesEl.placeholder = String(cfg.defaults.maxFixes);
+    }
+    if (cfg.defaults && cfg.defaults.maxFixLines != null) {
+      maxFixLinesEl.placeholder = String(cfg.defaults.maxFixLines);
     }
     currentCpus = cfg.cpus ? parseIntOr(cfg.cpus, 0) : 0;
     if (currentCpus > 0) {
@@ -1527,6 +1537,8 @@
     params.set("prompt_dir", state.promptDir || "");
     params.set("timeout", state.timeout || "");
     params.set("yolo", state.yolo ? "1" : "0");
+    params.set("max_fixes", String(state.maxFixes ?? ""));
+    params.set("max_fix_lines", String(state.maxFixLines ?? ""));
     params.set("paths", (state.paths || []).join(","));
     params.set("append", state.append || "");
     disableKeepingFocus(promptPreviewBtnEl, promptStatusEl);

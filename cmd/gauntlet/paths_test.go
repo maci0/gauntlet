@@ -259,7 +259,7 @@ func TestResolveDirs(t *testing.T) {
 	// the message names what the user actually typed.
 	t.Run("singular flag keeps its own label", func(t *testing.T) {
 		_, err := resolveDirs(&options{dir: filepath.Join(base, "absent")})
-		if err == nil || !strings.Contains(err.Error(), "--dir:") ||
+		if err == nil || !strings.Contains(err.Error(), "--dir ") ||
 			strings.Contains(err.Error(), "--dirs") {
 			t.Fatalf("want a --dir error, got %v", err)
 		}

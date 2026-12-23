@@ -99,15 +99,15 @@ func resolveDirs(opts *options) ([]string, error) {
 				if errors.Is(err, os.ErrNotExist) {
 					// The syscall text ("stat …: no such file or
 					// directory") names the operation, not the mistake.
-					return nil, fmt.Errorf("%s: %s: no such directory", label, abs)
+					return nil, fmt.Errorf("%s %s: no such directory", label, abs)
 				}
-				return nil, fmt.Errorf("%s: %s: %w", label, abs, err)
+				return nil, fmt.Errorf("%s %s: %w", label, abs, err)
 			}
 			if !fi.IsDir() {
 				if globbed {
 					continue
 				}
-				return nil, fmt.Errorf("%s: not a directory: %s", label, abs)
+				return nil, fmt.Errorf("%s %s: not a directory", label, abs)
 			}
 			added++
 			// Deduplicate by identity as well as by resolved text. Two

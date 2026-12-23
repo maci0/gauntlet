@@ -397,6 +397,41 @@ var suffixTemplate = func() struct{ pre, mid, tail string } {
 	return struct{ pre, mid, tail string }{pre, mid, tail}
 }()
 
+// Defaults for FixLimits, and for the flags that set it.
+const (
+	DefaultMaxFixes    = 10
+	DefaultMaxFixLines = 300
+)
+
+// FixLimits bounds what the cautious fixing rules let one review change. Zero
+// in either field means no limit. The yolo rules carry neither limit.
+type FixLimits struct {
+	Fixes int // distinct issues fixed per review
+	Lines int // lines one fix may change in one file
+}
+
+// DefaultFixLimits is what a run without --max-fixes or --max-fix-lines uses.
+func DefaultFixLimits() FixLimits {
+	return FixLimits{Fixes: DefaultMaxFixes, Lines: DefaultMaxFixLines}
+}
+
+// rules renders the cautious fixing rules with the limits filled in.
+func (l FixLimits) rules() string {
+	fixes := "There is no fix count limit this pass: work highest value first."
+	if l.Fixes > 0 {
+		noun := "issues"
+		if l.Fixes == 1 {
+			noun = "issue"
+		}
+		fixes = fmt.Sprintf("Fix at most ~%d distinct %s this pass, highest value first, then stop.", l.Fixes, noun)
+	}
+	lines := ""
+	if l.Lines > 0 {
+		lines = fmt.Sprintf(" If a single fix would change more than %d lines in one file, skip it.", l.Lines)
+	}
+	return strings.NewReplacer("{max_fixes}", fixes, "{max_fix_lines}", lines).Replace(rule("fixing.md"))
+}
+
 // Compose builds the exact text an agent receives: header, stripped review
 // body between markers, then the auto-fix suffix.
 //
@@ -405,10 +440,12 @@ var suffixTemplate = func() struct{ pre, mid, tail string } {
 // body that already contains the end marker is escaped. paths is the
 // operator's --paths scope; empty means the whole tree, and the prompt is then
 // byte-identical to a run without the flag.
-func Compose(body string, timeout time.Duration, review string, yolo bool, tools Tools, paths []string, instruction string) string {
-	fixing := rule("fixing.md")
+func Compose(body string, timeout time.Duration, review string, yolo bool, limits FixLimits, tools Tools, paths []string, instruction string) string {
+	var fixing string
 	if yolo {
 		fixing = rule("fixing-yolo.md")
+	} else {
+		fixing = limits.rules()
 	}
 
 	stripped := stripReportSections(body)

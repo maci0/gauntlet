@@ -323,8 +323,8 @@ func Comparator() func(a, b string) int {
 	}
 }
 
-// Closest returns the candidate nearest want within a small edit distance,
-// compared case-insensitively and after Unicode normalization, or "" when
+// Closest returns the candidate nearest want within a small edit distance
+// (half of want's length, at least one edit and at most Limit), compared case-insensitively and after Unicode normalization, or "" when
 // nothing is close enough.
 //
 // Case comparison is simple case folding, not lowercasing: folding equates
@@ -333,7 +333,7 @@ func Comparator() func(a, b string) int {
 // Normalization to NFC first keeps a decomposed spelling of the same name
 // from looking like several edits' worth of typos.
 func Closest(want string, candidates []string) string {
-	return ClosestWithin(want, candidates, Limit)
+	return ClosestWithin(want, candidates, min(max(utf8.RuneCountInString(want)/2, 1), Limit))
 }
 
 // ClosestWithin is Closest with the caller's own edit-distance ceiling, for a

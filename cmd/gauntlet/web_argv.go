@@ -58,6 +58,8 @@ type webState struct {
 	PushRemote       string `json:"pushRemote"`
 	ResolveConflicts *bool  `json:"resolveConflicts"`
 
+	MaxFixes     *int     `json:"maxFixes"`
+	MaxFixLines  *int     `json:"maxFixLines"`
 	Yolo         bool     `json:"yolo"`
 	Yes          bool     `json:"yes"`
 	NoSandbox    bool     `json:"noSandbox"`
@@ -211,6 +213,9 @@ func buildWebArgv(st webState, ctx webBuildCtx) (argv []string, blocked string) 
 	addStr("--append", st.Append)
 	addIf(len(st.Paths) > 0, "--paths", strings.Join(st.Paths, ","))
 	addInt("--max-reviews", st.MaxReviews)
+	limits := st.fixLimits()
+	addIf(limits.Fixes != prompt.DefaultMaxFixes, "--max-fixes", strconv.Itoa(limits.Fixes))
+	addIf(limits.Lines != prompt.DefaultMaxFixLines, "--max-fix-lines", strconv.Itoa(limits.Lines))
 	addNonEmpty("--bin", st.BinOverrides)
 	addNonEmpty("--agent-cmd", st.AgentCmds)
 	addIf(st.ContinueSessions, "--continue-sessions")
@@ -321,6 +326,31 @@ func webAgentArgs(st webState, ctx webBuildCtx) string {
 	return strings.Join(out, ",")
 }
 
+// fixLimits is the form's fix limits, an empty field meaning the default.
+func (st webState) fixLimits() prompt.FixLimits {
+	limits := prompt.DefaultFixLimits()
+	if st.MaxFixes != nil {
+		limits.Fixes = *st.MaxFixes
+	}
+	if st.MaxFixLines != nil {
+		limits.Lines = *st.MaxFixLines
+	}
+	return limits
+}
+
+// fixLimitsBlocked names why the flag parser would refuse limits, or "".
+func fixLimitsBlocked(limits prompt.FixLimits, yolo bool) string {
+	switch {
+	case limits.Fixes < 0:
+		return "--max-fixes must be >= 0"
+	case limits.Lines < 0:
+		return "--max-fix-lines must be >= 0"
+	case yolo && limits != prompt.DefaultFixLimits():
+		return "--max-fixes and --max-fix-lines conflict with --yolo, which drops both limits"
+	}
+	return ""
+}
+
 // webComboBlocked names the combinations the flag parser refuses, in
 // builder terms, so the preview blocks Launch with the field to fix
 // named instead of a parser error from another panel. jobs is the
@@ -353,6 +383,9 @@ func webComboBlocked(st webState, jobs int) string {
 	}
 	if st.MaxReviews < 0 {
 		return "--max-reviews must be >= 0"
+	}
+	if blocked := fixLimitsBlocked(st.fixLimits(), st.Yolo); blocked != "" {
+		return blocked
 	}
 	if st.Retries != nil && *st.Retries < 0 {
 		return "--retries must be >= 0"

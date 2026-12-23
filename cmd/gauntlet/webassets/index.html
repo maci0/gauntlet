@@ -389,6 +389,46 @@
           </div>
           <div class="opt">
             <div class="opt-text">
+              <label for="maxFixes">Fixes per review</label> <code class="flag">--max-fixes</code>
+              <p id="maxFixesHint">
+                Agents are told to fix at most this many issues in each review. 0 means no limit.
+              </p>
+            </div>
+            <div class="opt-ctl">
+              <input
+                id="maxFixes"
+                type="number"
+                min="0"
+                step="1"
+                placeholder="10"
+                inputmode="numeric"
+                aria-describedby="maxFixesHint"
+              >
+            </div>
+          </div>
+          <div class="opt">
+            <div class="opt-text">
+              <label for="maxFixLines">Lines per fix</label>
+              <code class="flag">--max-fix-lines</code>
+              <p id="maxFixLinesHint">
+                Agents are told to skip a fix that changes more lines than this in one file. 0 means
+                no limit.
+              </p>
+            </div>
+            <div class="opt-ctl">
+              <input
+                id="maxFixLines"
+                type="number"
+                min="0"
+                step="1"
+                placeholder="300"
+                inputmode="numeric"
+                aria-describedby="maxFixLinesHint"
+              >
+            </div>
+          </div>
+          <div class="opt">
+            <div class="opt-text">
               <label for="usageCmd">Usage command</label> <code class="flag">--usage-cmd</code>
               <p id="usageCmdHint">
                 A command that prints the percent of your provider's usage window already spent.

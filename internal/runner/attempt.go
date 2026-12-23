@@ -355,7 +355,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	resume, mayResume := r.shouldResume(spec, wt)
 
 	timeout := r.liveLimits().timeout
-	text := prompt.Compose(body, timeout, review, r.cfg.Yolo, r.toolsFor(review), r.reviewScope(review, laneIdx, wt), r.cfg.AppendInstruction)
+	text := prompt.Compose(body, timeout, review, r.cfg.Yolo, r.cfg.FixLimits, r.toolsFor(review), r.reviewScope(review, laneIdx, wt), r.cfg.AppendInstruction)
 	argv, err := agent.BuildCmd(spec, text, agent.BuildOpts{
 		Context:  ctx,
 		Continue: resume,

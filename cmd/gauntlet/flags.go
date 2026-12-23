@@ -115,6 +115,7 @@ type options struct {
 	noSandbox        bool
 	sandboxWrite     []string
 	yolo             bool
+	fixLimits        prompt.FixLimits
 	yes              bool
 	semcode          bool
 	continueSessions bool
@@ -183,14 +184,14 @@ func printHelpScreen(o *options, fs *flag.FlagSet) error {
 	}
 	pal := report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}
 	if o.logFile == "" {
-		return printUsage(os.Stdout, pal, o.width)
+		return printHelp(os.Stdout, pal, o.width, helpCommand(o, fs))
 	}
 	f, err := openLogFile(o.logFile)
 	if err != nil {
 		return fmt.Errorf("cannot write the help screen: %w", err)
 	}
 	tee := &teeWriter{first: os.Stdout, second: f}
-	werr := printUsage(tee, pal, o.width)
+	werr := printHelp(tee, pal, o.width, helpCommand(o, fs))
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
@@ -241,12 +242,13 @@ func (f durationFlag) String() string {
 }
 
 func (f durationFlag) Set(v string) error {
-	d, err := parseDuration(v)
+	// The flag package already prints the value and the flag name.
+	d, err := scanDuration(v)
 	if err != nil {
 		return err
 	}
 	if !f.allowZero && d <= 0 {
-		return fmt.Errorf("duration must be positive: %q", v)
+		return errors.New("duration must be positive")
 	}
 	*f.d = d
 	return nil
@@ -270,18 +272,15 @@ func (f intFlag) String() string {
 
 func (f intFlag) Set(v string) error {
 	n, err := strconv.ParseInt(v, 10, strconv.IntSize)
+	if errors.Is(err, strconv.ErrRange) {
+		return errors.New("number out of range")
+	}
 	if err != nil {
-		return errParseInt
+		return errors.New("want a whole number")
 	}
 	*f.dst = int(n)
 	return nil
 }
-
-// errParseInt keeps the flag package's error text for a bad integer: it
-// reports every parse failure as "parse error" beside the value and flag
-// name it already prints, which is the shape the usage errors above are
-// pinned to. The value that failed is the user's to read back there.
-var errParseInt = errors.New("parse error")
 
 // intVar registers an intFlag under name, writing def through first the
 // way flag.IntVar does: Var never calls Set at registration, so without
@@ -292,10 +291,25 @@ func intVar(fs *flag.FlagSet, dst *int, name string, def int, usage string) {
 	fs.Var(intFlag{dst: dst}, name, usage)
 }
 
+var (
+	errDurationSyntax = errors.New("want a duration such as 90s, 30m, 1h, or 2d")
+	errDurationRange  = errors.New("duration is too large")
+)
+
+// parseDuration is scanDuration with the value named in the error, for callers
+// that do not print it themselves.
 func parseDuration(s string) (time.Duration, error) {
+	d, err := scanDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid duration %q: %w", s, err)
+	}
+	return d, nil
+}
+
+func scanDuration(s string) (time.Duration, error) {
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
-		return 0, fmt.Errorf("invalid duration: %q (for example 90s, 30m, 1h, 2d)", s)
+		return 0, errDurationSyntax
 	}
 	unit := time.Second
 	digits := trimmed
@@ -311,10 +325,10 @@ func parseDuration(s string) (time.Duration, error) {
 	}
 	n, err := strconv.ParseInt(digits, 10, 64)
 	if errors.Is(err, strconv.ErrRange) || (err == nil && n > math.MaxInt64/int64(unit)) {
-		return 0, fmt.Errorf("duration is too large: %q", s)
+		return 0, errDurationRange
 	}
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("invalid duration: %q (for example 90s, 30m, 1h, 2d)", s)
+		return 0, errDurationSyntax
 	}
 	return time.Duration(n) * unit, nil
 }
@@ -364,7 +378,7 @@ func parseUsageLimit(v string) (float64, error) {
 			return n, nil
 		}
 	}
-	return 0, fmt.Errorf("--usage-limit %q: want a percentage between 0 and %d", v, maxUsageLimit)
+	return 0, fmt.Errorf("want a percentage between 0 and %d", maxUsageLimit)
 }
 
 // Flag defaults the documentation quotes. They live here so docs/CLI.md, the
@@ -450,6 +464,7 @@ func defaultOptions() *options {
 		stream:         true,
 		runsLimit:      defaultRunsLimit,
 		keepRuns:       defaultKeepRuns,
+		fixLimits:      prompt.DefaultFixLimits(),
 	}
 }
 
@@ -645,6 +660,8 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 		return nil
 	})
 	fs.BoolVar(&o.yolo, "yolo", false, "drop the caution rules: bigger, more ambitious changes")
+	intVar(fs, &o.fixLimits.Fixes, "max-fixes", prompt.DefaultMaxFixes, "distinct issues one review may fix (0 = unlimited)")
+	intVar(fs, &o.fixLimits.Lines, "max-fix-lines", prompt.DefaultMaxFixLines, "skip a fix that would change more than N lines in one file (0 = unlimited)")
 	alias("y", "yes", func(n string) { fs.BoolVar(&o.yes, n, false, "answer yes to confirmation prompts") })
 	fs.BoolVar(&o.semcode, "semcode", false, "build a semcode index before the loop")
 	fs.BoolVar(&o.continueSessions, "continue-sessions", false, "resume each agent's session between reviews")
@@ -678,7 +695,7 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	raw.restore.dst = &o.restoreRun
 	fs.Var(&raw.restore, "restore", "runs: put a pruned run back in the listing by run id")
 	fs.Var(&raw.fields, "fields", "runs: keep these fields of each run when the output is JSON")
-	fs.IntVar(&o.webPort, "port", 0, "web: listen port (0 = pick a free port)")
+	intVar(fs, &o.webPort, "port", 0, "web: listen port (0 = pick a free port)")
 	fs.StringVar(&o.webHost, "host", "127.0.0.1", "web: bind address, one concrete IP")
 	fs.BoolVar(&o.webNoOpen, "no-open", false, "web: do not open the browser on startup")
 
@@ -772,7 +789,10 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 	// states, and a value that underflows to 0 in float64 (2e-324) is still
 	// the limit the operator wrote.
 	if (o.usageCmd == "") != !o.usageLimitSet {
-		return errors.New("--usage-cmd and --usage-limit are used together, or not at all")
+		if o.usageCmd == "" {
+			return errors.New("--usage-limit requires --usage-cmd: the two are used together")
+		}
+		return errors.New("--usage-cmd requires --usage-limit: the two are used together")
 	}
 	// ParseFloat accepts "NaN" and the infinities as valid floats. Every
 	// comparison against NaN is false, so the range check below cannot see
@@ -843,9 +863,8 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	// The `help` word is the same request, and is parsed rather than handled
 	// before flags so `gauntlet --no-color help` still honors --no-color.
 	//
-	// A word after it names the topic. There is one screen, so a known command
-	// prints the same thing `gauntlet help` does, which the SUBCOMMAND FLAGS
-	// section answers. An unknown one is refused rather than swallowed: reading
+	// A word after it names the topic, whose own short screen is printed
+	// (see helpCommand). An unknown one is refused rather than swallowed: reading
 	// `gauntlet helo runs` as a plain `gauntlet help` exits 0 over a page of
 	// flags and reports success for a request it never answered.
 	//
@@ -1076,6 +1095,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	// --append is pasted into every review prompt, so an unbounded value is an
 	// unbounded prompt resent once per review. Refuse it here, where the
 	// operator can shorten it, rather than dispatching it.
+	if isFlagSet(fs, "append") && strings.TrimSpace(o.appendInstruction) == "" {
+		return nil, errors.New("--append is empty")
+	}
 	if len(o.appendInstruction) > prompt.AppendInstructionMax {
 		return nil, fmt.Errorf("--append is %d bytes, over the %d-byte cap: "+
 			"shorten it, or put a longer brief in a project prompt",
@@ -1100,6 +1122,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	if isFlagSet(fs, "suggest-agent") {
 		o.suggest = true
 	}
+	if isFlagSet(fs, "suggest-timeout") && !o.suggest {
+		return nil, errors.New("--suggest-timeout requires --suggest")
+	}
 	if slices.Contains(splitNames(o.exclude), prompt.Suggest) {
 		return nil, fmt.Errorf("%q is not a review name; it cannot be excluded", prompt.Suggest)
 	}
@@ -1116,12 +1141,17 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags) (*options, error) 
 	}{
 		{"--max-loops", o.maxLoops},
 		{"--max-reviews", o.maxReviews},
+		{"--max-fixes", o.fixLimits.Fixes},
+		{"--max-fix-lines", o.fixLimits.Lines},
 		{"--keep-runs", o.keepRuns},
 		{"--token-budget", o.tokenBudget},
 	} {
 		if bound.val < 0 {
 			return nil, fmt.Errorf("%s must be >= 0", bound.name)
 		}
+	}
+	if o.yolo && isFlagSet(fs, "max-fixes", "max-fix-lines") {
+		return nil, errors.New("--max-fixes and --max-fix-lines conflict with --yolo, which drops both limits")
 	}
 	if cap := maxTokenBudget(); o.tokenBudget > cap {
 		fmt.Fprintf(os.Stderr, "Warning: --token-budget %d is above the cap; using %d\n", o.tokenBudget, cap)
@@ -1547,11 +1577,14 @@ func validateSandboxWrite(raw string) (string, error) {
 		return raw, nil
 	}
 	info, err := os.Stat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("--sandbox-write %s: no such directory", p)
+	}
 	if err != nil {
 		return "", fmt.Errorf("--sandbox-write %s: %w", p, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("--sandbox-write: not a directory: %s", p)
+		return "", fmt.Errorf("--sandbox-write %s: not a directory", p)
 	}
 	return p, nil
 }
@@ -1772,7 +1805,7 @@ func peelShowRunExtra(fs *flag.FlagSet, argv []string) (id string, rest, extra [
 // typoDistance of a candidate. The shared fuzzy limit alone turns "doc" into
 // "pick" and "xyz" into "web", guesses at words the reader did not half-write.
 func closestHint(word string, candidates []string) string {
-	if c := fuzzy.ClosestWithin(word, candidates, typoDistance(word)); c != "" {
+	if c := fuzzy.Closest(word, candidates); c != "" {
 		return fmt.Sprintf(" (did you mean %q?)", c)
 	}
 	return ""
@@ -1811,15 +1844,31 @@ func checkHelpTopics(fs *flag.FlagSet) error {
 }
 
 // helpTopic refuses a word after `help` or -h that names nothing, with the
-// same shape the first-word unknown command has. The screen covers every
-// command at once, so a known one is answered by it and only a misspelling
-// needs saying.
+// same shape the first-word unknown command has.
 func helpTopic(word string) error {
 	if slices.Contains(commandNames, word) {
 		return nil
 	}
 	return fmt.Errorf("no help topic: %q%s (topics: %s)",
 		word, closestHint(word, commandNames), strings.Join(commandNames, ", "))
+}
+
+// helpCommand is the subcommand whose own screen a help request asks for, or
+// "" for the full one: the command itself (`runs --help`), else the first
+// topic after `help` or --help. review takes every flag, so it gets the full
+// screen. Topics are already checked by checkHelpTopics.
+func helpCommand(o *options, fs *flag.FlagSet) string {
+	name := o.command
+	if name == "" || name == "help" {
+		name = ""
+		if args := fs.Args(); len(args) > 0 {
+			name = canonicalCommand(args[0])
+		}
+	}
+	if _, ok := subcommandFlags[name]; !ok || name == "help" {
+		return ""
+	}
+	return name
 }
 
 // flagSpelling matches the flag name in each message the flag package writes
@@ -1917,6 +1966,11 @@ func enhanceFlagError(err error, o *options, fs *flag.FlagSet, argv []string) er
 		}
 		return prefix + typedFlagSpelling(name, argv)
 	})
+	// The flag package's own wording, restated in this CLI's terms.
+	msg = strings.Replace(msg, "flag provided but not defined: ", "unknown flag: ", 1)
+	if head, ok := strings.CutSuffix(msg, ": parse error"); ok && strings.HasPrefix(msg, "invalid boolean value ") {
+		msg = head + ": want true or false"
+	}
 	const prefix = "flag provided but not defined: -"
 	name, ok := strings.CutPrefix(err.Error(), prefix)
 	// A one-letter miss is one substitution from every short flag; guessing
@@ -1924,7 +1978,7 @@ func enhanceFlagError(err error, o *options, fs *flag.FlagSet, argv []string) er
 	if !ok || utf8.RuneCountInString(name) < 2 {
 		return errors.New(msg)
 	}
-	c := fuzzy.ClosestWithin(name, readableFlags(o, fs), typoDistance(name))
+	c := fuzzy.Closest(name, readableFlags(o, fs))
 	if c == "" {
 		return errors.New(msg)
 	}
@@ -1944,26 +1998,20 @@ func typedFlagSpelling(name string, argv []string) string {
 	return spellFlag(name)
 }
 
-// typoDistance is how far a name may sit from a candidate and still read as a
-// typo of it: half the name, never less than one edit and never more than the
-// fuzzy package's shared ceiling. A name is short, so the ceiling on its own
-// would turn "limt" into "--log", and it would turn "vers" into "help" -- both
-// guesses at something the reader did not half-write.
-func typoDistance(name string) int {
-	return min(max(utf8.RuneCountInString(name)/2, 1), fuzzy.Limit)
-}
-
 // misplacedArgument explains a stray word left where a subcommand should have
 // been read. A subcommand is only one when it is the first word, so a flag
 // that is not global ends the search and `gauntlet --limit 3 runs` arrives
 // here with "runs" as a leftover. Naming the leftover alone points the reader
 // at the wrong end of the line, so the order is what the message says.
 func misplacedArgument(word string) error {
+	if word == "true" || word == "false" {
+		return fmt.Errorf("unexpected argument: %q (a switch takes its value after an equals sign: --commit=%s)", word, word)
+	}
 	if !slices.Contains(commandNames, word) {
-		return fmt.Errorf("unexpected argument: %q (see: gauntlet help)", word)
+		return fmt.Errorf("unexpected argument: %q", word)
 	}
 	return fmt.Errorf("unexpected argument: %q (a subcommand's own flags go after "+
-		"it: gauntlet %s ...) (see: gauntlet help)", word, word)
+		"it: gauntlet %s ...)", word, word)
 }
 
 // readableFlags lists the flags a "did you mean" may point at: every one for

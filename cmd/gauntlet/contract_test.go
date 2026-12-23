@@ -45,7 +45,7 @@ var goldenFlagNames = []string{
 	"h", "help", "host", "hot-reload",
 	"j", "jobs", "jobs-target", "json", "keep-runs",
 	"l", "limit", "list", "log",
-	"max-loops", "max-reviews", "merge-into",
+	"max-fix-lines", "max-fixes", "max-loops", "max-reviews", "merge-into",
 	"n", "no-color", "no-open", "no-sandbox",
 	"o", "offset", "once", "opencode-db", "output",
 	"p", "paths", "port", "pr-base", "preset", "prompt-dir", "push", "push-remote",
@@ -232,17 +232,19 @@ func TestDocsCLIMatchesTheContract(t *testing.T) {
 // auto-detect, a duration) are a reader's, not a comparison's: a change to
 // one shows in the help screen and belongs in the changelog.
 var goldenFlagDefaults = map[string]string{
-	"host":        "127.0.0.1",
-	"jobs":        "1",
-	"no-open":     "false",
-	"keep-runs":   "200",
-	"limit":       "20",
-	"offset":      "0",
-	"output":      "auto",
-	"port":        "0",
-	"push-remote": "origin",
-	"retries":     "2",
-	"update-repo": "maci0/gauntlet",
+	"host":          "127.0.0.1",
+	"jobs":          "1",
+	"no-open":       "false",
+	"keep-runs":     "200",
+	"limit":         "20",
+	"max-fix-lines": "300",
+	"max-fixes":     "10",
+	"offset":        "0",
+	"output":        "auto",
+	"port":          "0",
+	"push-remote":   "origin",
+	"retries":       "2",
+	"update-repo":   "maci0/gauntlet",
 }
 
 // A default that moved out from under the documentation is a release that

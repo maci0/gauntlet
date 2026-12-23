@@ -158,7 +158,7 @@ func TestShowDashDashRunId(t *testing.T) {
 
 func TestParseErrorReportedOnce(t *testing.T) {
 	got := captureStderr(t, func() int { return run([]string{"--bogus-flag"}) })
-	if n := strings.Count(got, "flag provided but not defined"); n != 1 {
+	if n := strings.Count(got, "unknown flag"); n != 1 {
 		t.Errorf("parse error printed %d times, want exactly once:\n%s", n, got)
 	}
 	if strings.Contains(got, "USAGE") || !strings.Contains(got, "gauntlet --help") {
@@ -209,8 +209,8 @@ func TestShowReportsTheFlagBeforeTheMissingRunID(t *testing.T) {
 		argv []string
 		want string
 	}{
-		{[]string{"show", "--limt"}, "flag provided but not defined: --limt"},
-		{[]string{"show", "--nope"}, "flag provided but not defined: --nope"},
+		{[]string{"show", "--limt"}, "unknown flag: --limt"},
+		{[]string{"show", "--nope"}, "unknown flag: --nope"},
 		{[]string{"show", "--limit", "3"}, "--limit requires 'gauntlet runs'"},
 		{[]string{"show", "--jobs", "2"}, "does not apply to 'gauntlet show'"},
 		{[]string{"show"}, "show needs a run id"},
@@ -1059,11 +1059,11 @@ func TestFlagErrorSpellingMatchesTheHelpScreen(t *testing.T) {
 		argv []string
 		want string
 	}{
-		{[]string{"--json=banana", "version"}, `invalid boolean value "banana" for --json: parse error`},
-		{[]string{"--jobs=banana", "--list"}, `invalid value "banana" for flag --jobs: parse error`},
-		{[]string{"-qV"}, "flag provided but not defined: -qV (did you mean -V?)"},
-		{[]string{"-unknownlong"}, "flag provided but not defined: -unknownlong"},
-		{[]string{"runs", "--limt", "5"}, "flag provided but not defined: --limt (did you mean --limit?)"},
+		{[]string{"--json=banana", "version"}, `invalid boolean value "banana" for --json: want true or false`},
+		{[]string{"--jobs=banana", "--list"}, `invalid value "banana" for flag --jobs: want a whole number`},
+		{[]string{"-qV"}, "unknown flag: -qV (did you mean -V?)"},
+		{[]string{"-unknownlong"}, "unknown flag: -unknownlong"},
+		{[]string{"runs", "--limt", "5"}, "unknown flag: --limt (did you mean --limit?)"},
 	} {
 		got, _ := captureParseStderr(t, tt.argv)
 		if msg, _, _ := strings.Cut(got, "\n"); msg != tt.want {

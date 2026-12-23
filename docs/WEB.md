@@ -115,7 +115,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   membership, origin, full `Desc()` (the prompt's goal lines), an include
   checkbox, and **Show the exact prompt** — the composed text
   `prompt.Compose` would send that agent (same composition as
-  `--show-prompt`, including current timeout/yolo/paths/append settings),
+  `--show-prompt`, including current timeout/yolo/fix-limit/paths/append settings),
   rendered escaped.
   Toggles are instant and client-side; nothing reaches the server until
   Start run, where the argv builder re-derives `-r`/`-x` with pick's
@@ -155,8 +155,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
     browser launch until switched back, rather than launching against the
     wrong checkout.
   - **Scale and limits**: jobs stepper (1..CPUs), `--jobs-target`,
-    timeout / runtime / token budget / max reviews / usage command and
-    limit (duration syntax identical to flags). Dirty-tree state from the
+    timeout / runtime / token budget / max reviews / max fixes / max fix
+    lines / usage command and limit (duration syntax identical to flags). Dirty-tree state from the
     same probe pick uses; dirty + parallel stays blocked pre-launch with
     the worktree explanation.
   - **Passes and retries**: once / max-loops, retries (clamped ≤5
@@ -259,7 +259,7 @@ Phase 3 routes stay unadvertised until they exist.
 |---|---|
 | `GET /meta` | version, protocol version, start directory, capabilities (`configure`, `launch`, `dry_run`, `prompt_preview`, `suggest_preview`, `live_run`, `run_control`, `live_controls`) |
 | `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary (full text on a review's first group occurrence, name-only after), local branches, dirty flag, CPUs, defaults (timeout etc.) |
-| `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed or zero `timeout`, an unrecognized `yolo`, a bad `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
+| `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed or zero `timeout`, an unrecognized `yolo`, a bad `max_fixes` or `max_fix_lines` (or a non-default one with `yolo`), a bad `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the pool; a scan that cannot run is a 400 envelope error, a partial scan answers 200 with its error in `data.error` |
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
 | `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept) |

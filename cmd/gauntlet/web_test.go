@@ -340,7 +340,7 @@ func TestWebPromptPreviewMatchesShowPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := normalize.Document(
-		prompt.Compose(body, defaultTimeout, rev.Name, false, toolsFor(rev.Name), nil, ""))
+		prompt.Compose(body, defaultTimeout, rev.Name, false, prompt.DefaultFixLimits(), toolsFor(rev.Name), nil, ""))
 
 	status, env, _ := webDo(t, http.MethodGet, base+"/api/v1/config/prompt?name=sec&dir="+url.QueryEscape(dir), token, nil)
 	if status != http.StatusOK {
@@ -371,17 +371,34 @@ func TestWebPromptPreviewMatchesShowPrompt(t *testing.T) {
 		{"unsafe paths entry beats unknown review", "name=secc&paths=../outside"},
 		{"over-cap append beats unknown review", "name=secc&append=" + strings.Repeat("x", prompt.AppendInstructionMax+1)},
 		{"unrecognized yolo beats unknown review", "name=secc&yolo=later"},
+		{"bad max_fixes beats unknown review", "name=secc&max_fixes=many"},
+		{"negative max_fix_lines beats unknown review", "name=secc&max_fix_lines=-1"},
+		{"fix limit with yolo beats unknown review", "name=secc&max_fixes=40&yolo=1"},
 	} {
 		status, env, _ = webDo(t, http.MethodGet, base+"/api/v1/config/prompt?"+tc.q+"&dir="+url.QueryEscape(dir), token, nil)
 		if status != http.StatusBadRequest {
 			t.Fatalf("%s = %d msg %q, want 400", tc.name, status, env.Msg)
 		}
 	}
+	status, env, _ = webDo(t, http.MethodGet, base+"/api/v1/config/prompt?name=sec&max_fixes=40&max_fix_lines=0&dir="+url.QueryEscape(dir), token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("fix limits = %d msg %q, want 200", status, env.Msg)
+	}
+	var limited struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := json.Unmarshal(env.Data, &limited); err != nil {
+		t.Fatal(err)
+	}
+	if want := normalize.Document(prompt.Compose(body, defaultTimeout, rev.Name, false,
+		prompt.FixLimits{Fixes: 40}, toolsFor(rev.Name), nil, "")); limited.Prompt != want {
+		t.Fatal("the preview did not apply max_fixes and max_fix_lines")
+	}
 	// Every spelling the CLI's bool flags accept (strconv.ParseBool plus
 	// the page's 1/0) selects or clears yolo; any other value is refused
 	// above rather than silently previews the guarded prompt.
 	yoloWant := normalize.Document(
-		prompt.Compose(body, defaultTimeout, rev.Name, true, toolsFor(rev.Name), nil, ""))
+		prompt.Compose(body, defaultTimeout, rev.Name, true, prompt.DefaultFixLimits(), toolsFor(rev.Name), nil, ""))
 	for _, raw := range []string{"1", "true", "True", "TRUE", "t", "T", "yes", "on"} {
 		status, env, _ = webDo(t, http.MethodGet, base+"/api/v1/config/prompt?name=sec&yolo="+raw+"&dir="+url.QueryEscape(dir), token, nil)
 		if status != http.StatusOK {

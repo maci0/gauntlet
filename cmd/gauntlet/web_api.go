@@ -205,6 +205,26 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 		writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid yolo: %q", q.Get("yolo")))
 		return
 	}
+	limits := prompt.DefaultFixLimits()
+	for _, limit := range []struct {
+		key string
+		dst *int
+	}{{"max_fixes", &limits.Fixes}, {"max_fix_lines", &limits.Lines}} {
+		raw := q.Get(limit.key)
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writeWebError(w, http.StatusBadRequest, fmt.Sprintf("invalid %s: %q", limit.key, raw))
+			return
+		}
+		*limit.dst = n
+	}
+	if blocked := fixLimitsBlocked(limits, yolo); blocked != "" {
+		writeWebError(w, http.StatusBadRequest, blocked)
+		return
+	}
 	paths := splitNames(q.Get("paths"))
 	// Preview only what a launchable run would send: the parser refuses
 	// unsafe path entries and over-cap appends (flags.go), so refuse them
@@ -238,7 +258,7 @@ func (s *webServer) handleWebPromptPreview(w http.ResponseWriter, r *http.Reques
 	// The exact composition --show-prompt prints, Document form included:
 	// what the browser shows is what the agent would receive.
 	text := normalize.Document(
-		prompt.Compose(body, timeout, rev.Name, yolo, toolsFor(rev.Name), paths, q.Get("append")))
+		prompt.Compose(body, timeout, rev.Name, yolo, limits, toolsFor(rev.Name), paths, q.Get("append")))
 	writeWebJSON(w, http.StatusOK, map[string]any{"name": rev.Name, "prompt": text})
 }
 

@@ -66,6 +66,8 @@ type webDefaults struct {
 	SuggestTimeout string `json:"suggestTimeout"`
 	Retries        int    `json:"retries"`
 	KeepRuns       int    `json:"keepRuns"`
+	MaxFixes       int    `json:"maxFixes"`
+	MaxFixLines    int    `json:"maxFixLines"`
 }
 
 type webSuggestDoc struct {
@@ -229,6 +231,8 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 			SuggestTimeout: webDurString(defaultTimeout),
 			Retries:        defaultRetries,
 			KeepRuns:       defaultKeepRuns,
+			MaxFixes:       prompt.DefaultMaxFixes,
+			MaxFixLines:    prompt.DefaultMaxFixLines,
 		},
 		Suggest: webSuggestDoc{
 			FileSignalName: evidence.AgentName,
