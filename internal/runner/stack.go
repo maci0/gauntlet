@@ -746,7 +746,8 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	if err != nil {
 		return branch, branchTip, true, stackKeep{err}
 	}
-	if prURL == "" {
+	reused := prURL != ""
+	if !reused {
 		body := r.stackBody(ctx, review, title, r.cfg.Dir, parentTip, branchTip, parent, layer, nil)
 		prURL, err = r.ensurePullRequest(ctx, branch, parent, body)
 		if err != nil {
@@ -766,7 +767,7 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		res.Ins, res.Del, res.HaveLines = ins, del, true
 	}
 	if pass == stackRecoverCurrent {
-		r.publishPullRequest(loopNo, review, branch, parent, prURL, true, res)
+		r.publishPullRequest(loopNo, review, branch, parent, prURL, reused, res)
 		r.recordTaken(res, q)
 	}
 	return branch, branchTip, true, nil

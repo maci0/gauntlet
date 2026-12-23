@@ -673,7 +673,12 @@ echo 'RESULT: changed=1'`)
 	t.Setenv("GAUNTLET_GH_FAIL_CREATE", "1")
 	runQuiet(t, cfg)
 	t.Setenv("GAUNTLET_GH_FAIL_CREATE", "")
-	runQuiet(t, cfg)
+	for _, want := range []string{"Opened PR for first-review", "Reused PR for first-review"} {
+		_, events := runRecorded(t, cfg)
+		if !slices.ContainsFunc(events, func(ev Event) bool { return ev.Kind == EvLog && strings.HasPrefix(ev.Text, want) }) {
+			t.Errorf("no %q in the log", want)
+		}
+	}
 
 	started, _ := os.ReadFile(marker)
 	if strings.Count(string(started), "x") != 1 {
