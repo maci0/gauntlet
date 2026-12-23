@@ -375,7 +375,7 @@ func buildSchema() schemaDoc {
 				Name: "pick", Effects: "non_idempotent", OutputKind: "opaque",
 				MediaType: "text/plain", RequiresTTY: true,
 				Description: "Compose a run on a terminal, then run the command it built. The format flag does not re-encode a successful launch.",
-				Errors:      []string{"usage", "tty_required", "failed", "interrupted"},
+				Errors:      runErrors,
 				Args:        argsByName(subcommandFlags["pick"]),
 			},
 			{
@@ -408,7 +408,7 @@ func buildSchema() schemaDoc {
 				Name: "resume", Effects: "non_idempotent", OutputKind: "data", Cardinality: "bounded",
 				StdoutSchema: json.RawMessage("{}"),
 				Description:  "With no id, list runs a crash cut off. With an id, continue that run. The two successes have different shapes, so the stdout schema accepts either document.",
-				Errors:       []string{"usage", "not_found", "failed", "locked", "interrupted"},
+				Errors:       append([]string{"not_found"}, runErrors...),
 			},
 			{
 				Name: "web", Effects: "non_idempotent", OutputKind: "data", Cardinality: "single",
@@ -460,11 +460,14 @@ func buildSchema() schemaDoc {
 	}
 }
 
+// runErrors are what a run can end with, whichever command starts it.
+var runErrors = []string{"usage", "tty_required", "confirmation_required", "failed", "locked", "interrupted"}
+
 func reviewCommand() schemaCommand {
 	return schemaCommand{
 		Name: "review", Effects: "non_idempotent", OutputKind: "stream", StreamFormat: "ndjson",
 		Description: "Run bundled review prompts on the working tree. The same command is a bare gauntlet. The tree is the input. --dry-run, --list, --once, and --seed are the safe moves. A retry can change more files, so there is no idempotency key.",
-		Errors:      []string{"usage", "tty_required", "confirmation_required", "failed", "locked", "interrupted"},
+		Errors:      runErrors,
 		Args:        reviewArgs(),
 		Extensions: map[string]any{
 			"retry":        "The tree is the input. --dry-run, --list, --once, and --seed are the safe moves. A retry can change more files.",

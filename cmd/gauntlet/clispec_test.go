@@ -1469,6 +1469,21 @@ func TestSchemaPublishesInterruptedForEveryCommand(t *testing.T) {
 	}
 }
 
+// pick and resume start a run, so they can end with whatever ends one.
+func TestSchemaPublishesTheErrorsOfTheRunACommandStarts(t *testing.T) {
+	commands := map[string][]string{}
+	for _, c := range buildSchema().Commands {
+		commands[c.Name] = c.Errors
+	}
+	for _, name := range []string{"pick", "resume"} {
+		for _, kind := range commands["review"] {
+			if !slices.Contains(commands[name], kind) {
+				t.Errorf("%s does not publish %s", name, kind)
+			}
+		}
+	}
+}
+
 // A directory name reaches these documents from outside. json escapes the C0
 // controls in it and leaves the rest raw, and a terminal acts on those: U+009B
 // begins an escape sequence. The parsed value stays what it was.
