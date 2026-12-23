@@ -243,8 +243,8 @@ func (d *Document) Write(w io.Writer) error {
 
 // serialNumber is the CycloneDX document identifier, a UUID in the urn:uuid
 // namespace. A release must be byte-reproducible, so the bytes are hashed
-// rather than generated and the version and variant bits are set to say a
-// name-based UUID.
+// rather than generated. The version and variant bits are those of a version 4
+// UUID: the name-based versions 3 and 5 promise MD5 and SHA-1.
 func serialNumber(d *Document) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s@%s\n", d.Metadata.Component.Name, d.Metadata.Component.Version)
