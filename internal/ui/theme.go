@@ -148,89 +148,45 @@ type hueSlotPair struct {
 	slot  uint8
 }
 
-// hueMap assigns one stable color per agent label, in first-seen order.
+// hueMap assigns one stable color per agent label, in first-seen order. A run
+// names a handful of agents, so a scan finds one without hashing its label for
+// every cell drawn.
 type hueMap struct {
-	mu     sync.RWMutex
-	order  []string
-	byName map[string]lipgloss.AdaptiveColor
-	bySlot map[string]uint8
-	taken  map[lipgloss.AdaptiveColor]bool
-	snap   atomic.Pointer[[]hueSlotPair]
+	pairs []hueSlotPair
 }
 
-func newHueMap() *hueMap {
-	return &hueMap{
-		byName: map[string]lipgloss.AdaptiveColor{},
-		bySlot: map[string]uint8{},
+func (h *hueMap) find(label string) (uint8, bool) {
+	for _, p := range h.pairs {
+		if p.label == label {
+			return p.slot, true
+		}
 	}
+	return 0, false
 }
 
 func (h *hueMap) slot(label string) uint8 {
 	if label == "" {
 		return hueSlotDim
 	}
+	if s, ok := h.find(label); ok {
+		return s
+	}
 	// One agent, one hue: labels arrive from agent output and the command
 	// line in whatever normalization form typed them, so the composed and
 	// decomposed spellings of one name key the same entry instead of
-	// taking two hues for one agent. An immutable snapshot slice lets the
-	// hot render path resolve small agent sets lock-free without hashing.
-	if pairs := h.snap.Load(); pairs != nil {
-		if len(*pairs) <= 16 {
-			for _, p := range *pairs {
-				if p.label == label {
-					return p.slot
-				}
-			}
-		} else {
-			h.mu.RLock()
-			s, ok := h.bySlot[label]
-			h.mu.RUnlock()
-			if ok {
-				return s
-			}
-		}
-	}
-	if !fuzzy.IsASCII(label) {
-		label = fuzzy.NFC(label)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.byName == nil {
-		h.byName = map[string]lipgloss.AdaptiveColor{}
-	}
-	if h.bySlot == nil {
-		h.bySlot = map[string]uint8{}
-	}
-	if s, ok := h.bySlot[label]; ok {
+	// taking two hues for one agent.
+	label = fuzzy.NFC(label)
+	if s, ok := h.find(label); ok {
 		return s
 	}
 	// The vendor color goes to the first agent of that vendor. A second one
 	// (two models of the same CLI) takes the rotation instead: telling two
 	// lanes apart matters more than showing the brand twice.
 	slot, ok := brandHueSlot(label)
-	var c lipgloss.AdaptiveColor
-	if ok {
-		c = hueColors[slot]
+	if !ok || slices.ContainsFunc(h.pairs, func(p hueSlotPair) bool { return p.slot == slot }) {
+		slot = hueSlotAgentBase + uint8(len(h.pairs)%len(agentHues))
 	}
-	if !ok || h.taken[c] {
-		slot = hueSlotAgentBase + uint8(len(h.order)%len(agentHues))
-		c = hueColors[slot]
-	}
-	if h.taken == nil {
-		h.taken = map[lipgloss.AdaptiveColor]bool{}
-	}
-	h.taken[c] = true
-	h.order = append(h.order, label)
-	h.byName[label] = c
-	h.bySlot[label] = slot
-	var prev []hueSlotPair
-	if p := h.snap.Load(); p != nil {
-		prev = *p
-	}
-	next := make([]hueSlotPair, len(prev)+1)
-	copy(next, prev)
-	next[len(prev)] = hueSlotPair{label: label, slot: slot}
-	h.snap.Store(&next)
+	h.pairs = append(h.pairs, hueSlotPair{label: label, slot: slot})
 	return slot
 }
 

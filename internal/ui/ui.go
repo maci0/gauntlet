@@ -507,7 +507,7 @@ func newModel(cfg Config) *model {
 	// start they are measured from, for no gain.
 	now := cfg.now()()
 	m := &model{
-		cfg: cfg, hues: newHueMap(),
+		cfg: cfg, hues: &hueMap{},
 		reviews: map[string]*reviewState{},
 		lanes:   map[string]*laneState{},
 		counts:  map[string]int{},

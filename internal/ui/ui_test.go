@@ -1693,7 +1693,7 @@ func TestPadBlockStripsCarriageReturns(t *testing.T) {
 // identifiable before its name is read. Two models of one vendor must still
 // be distinguishable, so the second takes the rotation.
 func TestAgentHuesPreferTheVendorColor(t *testing.T) {
-	h := newHueMap()
+	h := &hueMap{}
 	if got := h.get("claude"); got != brandHues["claude"] {
 		t.Fatalf("claude got %v, want the vendor color", got)
 	}
@@ -1718,7 +1718,7 @@ func TestAgentHuesPreferTheVendorColor(t *testing.T) {
 	// The vendor row folds case too: "CLAUDE" is the agent whose labels
 	// ParseSpecs folds to "claude", so it takes claude's brand hue rather
 	// than a rotation slot.
-	h2 := newHueMap()
+	h2 := &hueMap{}
 	if got := h2.get("CLAUDE"); got != brandHues["claude"] {
 		t.Fatalf("CLAUDE got %v, want the vendor color", got)
 	}

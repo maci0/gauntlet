@@ -232,7 +232,7 @@ func newPicker(cfg PickConfig) *picker {
 	}
 	p := &picker{
 		cfg:          cfg,
-		hues:         newHueMap(),
+		hues:         &hueMap{},
 		open:         make([]bool, len(cfg.Groups)),
 		selected:     map[string]bool{},
 		agents:       make([]bool, len(cfg.Agents)),

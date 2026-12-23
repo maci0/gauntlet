@@ -28,7 +28,7 @@ func renderModel(b *testing.B) *model {
 		reviews:    map[string]*reviewState{},
 		counts:     map[string]int{},
 		filter:     feedAll,
-		hues:       newHueMap(),
+		hues:       &hueMap{},
 		cfg: Config{
 			Version: "0.1.0", RunID: "20260825T130000Z-abcd", Dirs: dirs,
 			Started: time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC),
