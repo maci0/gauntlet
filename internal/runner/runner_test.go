@@ -391,11 +391,14 @@ echo "RESULT: changed=1"`)
 	cfg.Jobs = 2
 	cfg.ResolveConflicts = false // the branch is the human's to merge
 
-	r := runQuiet(t, cfg)
+	r, events := runRecorded(t, cfg)
 
 	c := r.Stats().Counts()
 	if c.Conflict != 1 || c.OK != 1 {
 		t.Fatalf("want one merge and one conflict, got %+v", c)
+	}
+	if told := outcomes(events); told != c {
+		t.Fatalf("events tell %+v, the run counts %+v", told, c)
 	}
 	// The conflicting work is preserved, not dropped.
 	if out := gitOut(t, repo, "branch", "--list", "gauntlet/*"); out == "" {
@@ -2177,6 +2180,21 @@ func TestAcquireClearsAStaleNote(t *testing.T) {
 	if len(body) != 0 {
 		t.Fatalf("the dead run's note survived: %q", body)
 	}
+}
+
+// outcomes counts the reviews as a reader of events does.
+func outcomes(events []Event) Counts {
+	var c Counts
+	for _, ev := range events {
+		switch {
+		case ev.Kind == EvReviewEnd:
+			c.tally(Result{Status: ev.Status, unstarted: ev.NeverStarted()})
+		case ev.NotLanded():
+			c.OK--
+			c.tally(Result{Status: ev.Status})
+		}
+	}
+	return c
 }
 
 func countKind(events []Event, kind Kind) int {

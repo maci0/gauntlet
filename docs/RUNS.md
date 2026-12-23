@@ -468,7 +468,9 @@ jq 'select(.ev=="review_end")' ~/.local/state/gauntlet/runs/*/*.jsonl   # or use
 Events are one JSON object per line (`run_start`, `loop_start`,
 `review_start`, `review_end`, `merge`, `pull_request`, `commit`, `loop_end`,
 `reload`, `run_end`, plus the runner's own `log` lines, which carry the
-narration in `text`). The high-volume `output` and `usage` events are not
+narration in `text`). A `merge` or `pull_request` that names an `agent` with a
+`status` other than `ok` overturns the `ok` of the `review_end` before it: the
+review passed, but its work did not land. The high-volume `output` and `usage` events are not
 written to the journal: their final counts ride on `review_end`, and a
 `jq` query over a journal never sees them. The `text` field and the `args` on
 an index row are written with the home directory shortened to `~` and email addresses

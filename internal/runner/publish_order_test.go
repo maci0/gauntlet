@@ -86,10 +86,17 @@ echo 'RESULT: changed=1'`)
 // step earlier while the layer's branch is being cut.
 func TestCancelDuringStackPublicationIsNotAFailure(t *testing.T) {
 	r := &Runner{bus: NewBus(), st: &Stats{}}
+	events := r.bus.Subscribe(4)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	r.failStackLayer(ctx, &Result{Review: "a-review"}, 1, queued{review: "a-review", seq: -1}, "branch", "main", errors.New("signal: killed"))
+	r.failStackLayer(ctx, &Result{Review: "a-review", Agent: agent.Spec{Tool: "claude"}}, 1, queued{review: "a-review", seq: -1}, "branch", "main", errors.New("signal: killed"))
 	if got := r.Stats().Counts(); got.Interrupted != 1 || got.Failures() != 0 {
 		t.Fatalf("counts = %+v, want one interrupted", got)
+	}
+	r.bus.Close()
+	for ev := range events {
+		if ev.Kind == EvPullRequest && (ev.Status != StatusInterrupted || !ev.NotLanded()) {
+			t.Fatalf("event = %+v, want the interruption the run counts", ev)
+		}
 	}
 }

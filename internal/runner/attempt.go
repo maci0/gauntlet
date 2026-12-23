@@ -121,7 +121,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 		r.logReview(loopNo, laneIdx, review, "Cannot commit %s worktree: %v", review, err)
 		res.Status = StatusFail
 		r.bus.Publish(Event{
-			Kind: EvMerge, Dir: r.cfg.Dir, Review: review, Loop: loopNo, Lane: laneIdx + 1,
+			Kind: EvMerge, Dir: r.cfg.Dir, Review: review, Agent: res.Agent.Label(), Loop: loopNo, Lane: laneIdx + 1,
 			Branch: wt.Branch, Status: StatusFail, Text: err.Error(),
 		})
 		if errors.Is(err, errWorkKept) {
@@ -201,7 +201,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 			r.logReview(loopNo, laneIdx, review, "MERGE FAILED: %s kept on branch %s (%s)", review, wt.Branch, mr.Detail)
 		}
 		r.bus.Publish(Event{
-			Kind: EvMerge, Dir: r.cfg.Dir, Review: review, Loop: loopNo, Lane: laneIdx + 1,
+			Kind: EvMerge, Dir: r.cfg.Dir, Review: review, Agent: res.Agent.Label(), Loop: loopNo, Lane: laneIdx + 1,
 			Branch: wt.Branch, Status: res.Status, Text: mr.Detail,
 		})
 		// Branch kept for human inspection; advance the lane without deleting it.
