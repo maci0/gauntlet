@@ -282,7 +282,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		if parent != previous {
 			published = saturatingAdd(published, 1)
 			pushed = true
-			r.rememberStackHead(parent, parentTip, published)
+			r.stackNext = stackHead{parent, parentTip, published}
 		}
 		if err != nil {
 			r.recordStackFailure(ctx, loopNo, q,
@@ -301,6 +301,9 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 				return false
 			}
 		}
+		r.pendingMu.Lock()
+		r.stack = r.stackNext // these layers have no result to move it with
+		r.pendingMu.Unlock()
 	}
 
 	var err error
@@ -384,9 +387,7 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 		}
 		parent, parentTip, published = next, nextTip, saturatingAdd(published, 1)
 		pushed = true
-		r.rememberStackHead(parent, parentTip, published)
 	}
-	r.rememberStackHead(parent, parentTip, published)
 	if pushed && !r.holdStackCheckout && ctx.Err() == nil {
 		dropWorktree = true
 	}
@@ -477,30 +478,27 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 		return "", "", true
 	}
 	prURL, err := r.ensurePullRequest(ctx, branch, parent, body)
+	// The commit is on the remote, so later reviews stack on it. One this pass
+	// cannot read cannot be the next base, and continuing would branch later
+	// reviews from the previous parent.
+	branchTip, tipErr := r.repo.Tip(context.WithoutCancel(ctx), "refs/heads/"+branch)
+	if tipErr == nil {
+		r.stackNext = stackHead{branch, branchTip, layer}
+	}
 	if err != nil {
+		// The missing pull request stays a failed layer until a lookup sees it.
 		r.failStackLayer(ctx, res, loopNo, q, branch, parent, err)
 		r.holdStackCheckout = true
-		// The commit is on the remote, so later reviews stack on it. The
-		// missing pull request stays a failed layer until a lookup sees it.
-		tip, tipErr := r.repo.Tip(context.WithoutCancel(ctx), "refs/heads/"+branch)
-		if tipErr != nil {
-			// The commit is on the remote, but this pass cannot read it, so
-			// it cannot be the next base. Continuing would branch later
-			// reviews from the previous parent.
-			return "", "", false
-		}
-		return branch, tip, true
+		return branch, branchTip, tipErr == nil
 	}
 	res.URL = prURL
 	r.publishPullRequest(loopNo, review, branch, parent, prURL, false, *res)
 	r.recordTaken(*res, q)
-	branchTip, err := r.repo.Tip(context.WithoutCancel(ctx), "refs/heads/"+branch)
-	if err != nil {
+	if tipErr != nil {
 		r.st.addCommitFail()
-		r.publishStackFailure(Event{Review: review, Loop: loopNo, Branch: branch, Base: parent, Status: StatusFail}, err)
-		return "", "", false
+		r.publishStackFailure(Event{Review: review, Loop: loopNo, Branch: branch, Base: parent, Status: StatusFail}, tipErr)
 	}
-	return branch, branchTip, true
+	return branch, branchTip, tipErr == nil
 }
 
 func (r *Runner) renameProvisionalBranch(loopNo, index int, review, title, branch string, probe *stackProbe, rename func(string) error) string {
@@ -768,6 +766,7 @@ func (r *Runner) recoverStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	}
 	if pass == stackRecoverCurrent {
 		r.publishPullRequest(loopNo, review, branch, parent, prURL, reused, res)
+		r.stackNext = stackHead{branch, branchTip, layer}
 		r.recordTaken(res, q)
 	}
 	return branch, branchTip, true, nil

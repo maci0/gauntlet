@@ -267,12 +267,10 @@ type Runner struct {
 
 	stackBase    string
 	stackBaseTip string
-	// stackHead / stackHeadTip are the last published layer (branch name and
-	// commit), or the original base when nothing has published yet. Each
-	// stacked --max-loops pass cuts its worktree from this tip.
-	stackHead      string
-	stackHeadTip   string
-	stackPublished int
+	// stack is the head a handoff carries, guarded by pendingMu. stackNext is
+	// the one the pass has reached: recordTaken makes it the head together
+	// with the result of its layer.
+	stack, stackNext stackHead
 	// stackReadFromPush records whether ls-remote and fetch must read from the
 	// remote's push URL instead of its fetch URL (fork workflows).
 	stackReadFromPush bool
@@ -435,12 +433,11 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 		r.cfg.PRBase = prep.Base
 		r.gh = prep.GH
 		r.stackBase, r.stackBaseTip = prep.Base, prep.BaseTip
-		r.stackHead, r.stackHeadTip = prep.Base, prep.BaseTip
+		r.stack = stackHead{prep.Base, prep.BaseTip, 0}
 		if cfg.ResumeStackHeadTip != "" {
-			r.stackHead = cfg.ResumeStackHead
-			r.stackHeadTip = cfg.ResumeStackHeadTip
-			r.stackPublished = cfg.ResumeStackPublished
+			r.stack = stackHead{cfg.ResumeStackHead, cfg.ResumeStackHeadTip, cfg.ResumeStackPublished}
 		}
+		r.stackNext = r.stack
 		r.stackReadFromPush = prep.ReadFromPushURL
 	} else if cfg.JobsTarget == "" {
 		if err := r.pinBranch(ctx); err != nil {
@@ -709,6 +706,7 @@ func (r *Runner) queueSnapshotLocked(includeRunning bool) (queue []string, stack
 // the review.
 func (r *Runner) recordTaken(res Result, q queued) {
 	r.pendingMu.Lock()
+	r.stack = r.stackNext
 	i := slices.Index(r.taken, q)
 	if q.seq >= 0 && i < 0 {
 		r.pendingMu.Unlock()
@@ -738,20 +736,27 @@ func (r *Runner) laneTag(loopNo int) string {
 	return fmt.Sprintf("%s-l%d", r.cfg.RunID, loopNo)
 }
 
+// stackHead is the last published layer, or the original base when nothing has
+// published yet. Each stacked --max-loops pass cuts its worktree from its tip.
+type stackHead struct {
+	branch, tip string
+	published   int
+}
+
 // StackHead is the last published stacked layer (branch name and tip), or the
 // original --pr-base when nothing has published yet. A hot-reload successor
 // cuts the next pass from this tip.
 func (r *Runner) StackHead() (branch, tip string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.stackHead, r.stackHeadTip
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	return r.stack.branch, r.stack.tip
 }
 
 // StackPublished is how many layers this stacked run has opened PRs for.
 func (r *Runner) StackPublished() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.stackPublished
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	return r.stack.published
 }
 
 // Stats exposes the accumulated results.

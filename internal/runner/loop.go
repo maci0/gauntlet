@@ -335,14 +335,6 @@ func (r *Runner) dropPending() {
 	r.pending = nil
 }
 
-func (r *Runner) rememberStackHead(branch, tip string, published int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.stackHead = branch
-	r.stackHeadTip = tip
-	r.stackPublished = published
-}
-
 // stackPass is the 1-based stacked pass a loop number belongs to, counting
 // loops a predecessor already finished so branch names stay stable across a
 // hot reload. It saturates at math.MaxInt rather than wrapping negative:

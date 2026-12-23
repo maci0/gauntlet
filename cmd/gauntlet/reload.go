@@ -265,8 +265,7 @@ func buildHandoff(runID string, start time.Time, elapsed time.Duration, seed uin
 		}
 		if d.r != nil {
 			dh.JobsTarget, dh.Branch = d.r.JobsTarget(), d.r.Branch()
-			dh.StackHead, dh.StackHeadTip = d.r.StackHead()
-			dh.StackPublished = d.r.StackPublished()
+			dh.StackHead, dh.StackHeadTip, dh.StackPublished = controls.StackHead, controls.StackHeadTip, controls.StackPublished
 		}
 		h.Dirs[handoffKey(d.dir)] = dh
 	}

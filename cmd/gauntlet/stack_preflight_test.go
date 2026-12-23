@@ -20,6 +20,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/maci0/gauntlet/internal/prompt"
+	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/selfupdate"
 )
 
@@ -244,6 +245,20 @@ func TestStackPreflightKeepsThePinnedBaseOnResume(t *testing.T) {
 	cleanupSnapshots([]*dirRun{resumedRun})
 	if resumedRun.prep.BaseTip != pinned {
 		t.Fatalf("resumed base tip = %s, want the pinned %s", resumedRun.prep.BaseTip, pinned)
+	}
+	set, _, err := prompt.Discover(t.Context(), "", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedRun.r, err = runner.New(t.Context(), runner.Config{Dir: repo, Set: set, StackedPRs: true, StackPrep: resumedRun.prep, Jobs: 1,
+		ResumeStackHead: "review/01-layer", ResumeStackHeadTip: advanced, ResumeStackPublished: 1}, runner.NewBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedRun.stats = resumedRun.r.Stats()
+	dh := buildHandoff("test-run", time.Now(), 0, 1, 1, 0, []*dirRun{resumedRun}, true).Dir(repo)
+	if dh.StackBaseTip != pinned || dh.StackHead != "review/01-layer" || dh.StackHeadTip != advanced || dh.StackPublished != 1 {
+		t.Errorf("the next handoff carries base %s, head %s at %s, %d layers", dh.StackBaseTip, dh.StackHead, dh.StackHeadTip, dh.StackPublished)
 	}
 
 	freshRun := &dirRun{dir: repo}
