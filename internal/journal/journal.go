@@ -859,7 +859,7 @@ func (j *Journal) Close(s Summary) error {
 
 func (j *Journal) formatErrLocked() error {
 	if j.err != nil && j.dropped > 0 {
-		return fmt.Errorf("%w (%d further events were not recorded)", j.err, j.dropped)
+		return fmt.Errorf("%w (%s not recorded)", j.err, humanize.Plural(j.dropped, "event was", "events were"))
 	}
 	return j.err
 }

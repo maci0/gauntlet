@@ -91,7 +91,7 @@ func TestStreamFailureAfterAnOversizedEvent(t *testing.T) {
 		t.Fatalf("Close = %v, want both the refused event and the failed write", err)
 	}
 	// The oversized event, and the three after the write that failed.
-	if !strings.Contains(err.Error(), "4 further events were not recorded") {
+	if !strings.Contains(err.Error(), "4 events were not recorded") {
 		t.Fatalf("Close = %v, want the turned-away events counted", err)
 	}
 }

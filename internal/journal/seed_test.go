@@ -33,7 +33,7 @@ func TestSeededErrorSurvivesAcrossReload(t *testing.T) {
 	if lost == nil {
 		t.Fatal("a quiet close after write failures reported no error to hand over")
 	}
-	if !strings.Contains(lost.Error(), "further events were not recorded") {
+	if !strings.Contains(lost.Error(), "events were not recorded") {
 		t.Fatalf("the handed-over error should carry the dropped count, got %v", lost)
 	}
 
@@ -78,7 +78,7 @@ func TestSeededErrorKeepsRecordingEvents(t *testing.T) {
 	j.SeedError(errors.New("predecessor lost"), 1)
 	j.Write(map[string]any{"ev": "review_end", "ts": now, "dir": "/repo", "review": "fix-review", "status": "ok"})
 	if closeErr := j.Close(Summary{Version: "test", Start: now, End: now}); closeErr == nil ||
-		!strings.Contains(closeErr.Error(), "1 further events were not recorded") {
+		!strings.Contains(closeErr.Error(), "1 event was not recorded") {
 		t.Fatalf("Close = %v, want only the predecessor's loss counted", closeErr)
 	}
 	s, err := summarizeFile("seed-then-write-run", j.path)
@@ -102,7 +102,7 @@ func TestSeedErrorRefusesANegativeDroppedCount(t *testing.T) {
 	j.SeedError(errors.New("predecessor lost"), 3)
 	j.SeedError(errors.New("second loss"), -10)
 	if closeErr := j.Close(Summary{Version: "test", Start: now, End: now}); closeErr == nil ||
-		!strings.Contains(closeErr.Error(), "3 further events were not recorded") {
+		!strings.Contains(closeErr.Error(), "3 events were not recorded") {
 		t.Fatalf("the negative seed hid dropped events, got %v", closeErr)
 	}
 }
@@ -122,7 +122,7 @@ func TestSeedErrorSaturatesDroppedCount(t *testing.T) {
 	j.SeedError(errors.New("more lost"), 5)
 	j.Write(map[string]string{"ev": "log"})
 	if closeErr := j.Close(Summary{Version: "test", Start: now, End: now}); closeErr == nil ||
-		!strings.Contains(closeErr.Error(), "further events were not recorded") {
+		!strings.Contains(closeErr.Error(), "events were not recorded") {
 		t.Fatalf("saturated dropped count vanished from Close, got %v", closeErr)
 	}
 	// Saturation, not merely non-vanishing: MaxInt-1 + 5 + one Write holds
@@ -157,7 +157,7 @@ func TestWriteAfterCloseQuietIsCountedAndNamed(t *testing.T) {
 	if lost == nil {
 		t.Fatal("a write after close reported no error")
 	}
-	if !strings.Contains(lost.Error(), "1 further events were not recorded") {
+	if !strings.Contains(lost.Error(), "1 event was not recorded") {
 		t.Fatalf("post-close write should be counted dropped, got %v", lost)
 	}
 }
