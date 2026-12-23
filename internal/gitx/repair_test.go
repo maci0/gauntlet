@@ -132,6 +132,43 @@ func TestCommitAllCommitsWhatGitCanAdd(t *testing.T) {
 	}
 }
 
+// Git adds a repository inside the checkout as the id of its commit: a commit
+// of that lands a submodule nobody can check out and loses the files.
+func TestCommitAllLeavesOutARepositoryInTheCheckout(t *testing.T) {
+	r := newRepo(t)
+	w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nest := func(name string) {
+		t.Helper()
+		shIn(t, w.Dir, "git init -q '"+name+"'; cd '"+name+"'; echo x > x.txt; git add x.txt; git -c user.name=t -c user.email=t@example.com commit -qm own")
+	}
+	nest("ne[s]ted")
+	if changed, err := w.CommitAll(t.Context(), "fix: edit"); changed || err == nil || !strings.Contains(err.Error(), "ne[s]ted") {
+		t.Errorf("CommitAll = %v, %v, want no commit and an error that names the repository", changed, err)
+	}
+	shIn(t, w.Dir, "echo a > a.txt")
+	if changed, err := w.CommitAll(t.Context(), "fix: edit"); !changed || err == nil || !strings.Contains(err.Error(), "ne[s]ted") {
+		t.Errorf("CommitAll = %v, %v, want a commit and an error that names the repository", changed, err)
+	}
+	if got := gitOut(t, r.Dir, "show", "--format=", "--name-only", w.Branch); got != "a.txt" {
+		t.Errorf("the commit holds %q, want a.txt", got)
+	}
+
+	if err := os.RemoveAll(filepath.Join(w.Dir, "ne[s]ted")); err != nil {
+		t.Fatal(err)
+	}
+	nest("sub")
+	shIn(t, w.Dir, "git config -f .gitmodules submodule.lib.path sub")
+	if changed, err := w.CommitAll(t.Context(), "feat: add a submodule"); !changed || err != nil {
+		t.Errorf("CommitAll = %v, %v, want the submodule committed", changed, err)
+	}
+	if got := gitOut(t, r.Dir, "ls-tree", w.Branch, "sub"); !strings.HasPrefix(got, "160000 commit ") {
+		t.Errorf("the commit holds %q, want a submodule", got)
+	}
+}
+
 // Without its .git a checkout is no repository to its handle, never the one
 // around it: the next command would switch, clean, or commit the user's.
 func TestCheckoutWithoutGitIsNotTheUsersRepository(t *testing.T) {

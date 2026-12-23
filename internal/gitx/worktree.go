@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
@@ -805,10 +806,14 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	if err := os.Remove(filepath.Join(w.gitDir, "MERGE_HEAD")); err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	if clean, err := sub.nothingStaged(ctx); err != nil || clean {
+	staged, err := sub.stagedEntries(ctx)
+	if err == nil {
+		addErr = errors.Join(addErr, sub.unstageRepositories(ctx, staged))
+	}
+	if err != nil || len(staged) == 0 {
 		return false, errors.Join(addErr, err)
 	}
-	err := sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
+	err = sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
 		"-c", "core.logAllRefUpdates=true")
 	return err == nil, errors.Join(addErr, err)
 }
@@ -826,6 +831,42 @@ func (r *Repo) stageAll(ctx context.Context, extra ...string) error {
 		return fmt.Errorf("git add: %w", err)
 	}
 	return nil
+}
+
+// unstageRepositories takes the repositories inside the checkout off the index
+// and staged, and names them in an error. Git stages the commit of one and none
+// of its files, which are gone with the checkout. One that .gitmodules names is
+// a submodule, and stays.
+func (r *Repo) unstageRepositories(ctx context.Context, staged map[string]string) error {
+	var found []string
+	for path, entry := range staged {
+		if was, is, _ := strings.Cut(entry, " "); was != ":160000" && strings.HasPrefix(is, "160000 ") {
+			found = append(found, path)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	// It fails without a .gitmodules, or with none in there.
+	out, _ := r.run(ctx, gitQuick, "config", "-z", "-f", ".gitmodules", "--get-regexp", `^submodule\..*\.path$`)
+	for _, entry := range splitNUL(out) {
+		_, path, _ := strings.Cut(entry, "\n")
+		found = slices.DeleteFunc(found, func(p string) bool { return p == path })
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	slices.Sort(found)
+	if _, err := r.runIn(ctx, strings.NewReader(strings.Join(found, "\x00")+"\x00"), gitNormal,
+		"update-index", "-z", "--force-remove", "--stdin"); err != nil {
+		return fmt.Errorf("git update-index: %w", err)
+	}
+	quoted := make([]string, len(found))
+	for i, path := range found {
+		delete(staged, path)
+		quoted[i] = strconv.Quote(path)
+	}
+	return fmt.Errorf("a commit cannot hold the files of a repository inside the checkout: %s", nameList(quoted))
 }
 
 // commitAllReason is the reflog reason of a CommitAll commit, where git itself
