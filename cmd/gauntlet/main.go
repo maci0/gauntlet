@@ -531,6 +531,12 @@ func run(argv []string) (code int) {
 		return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s "+
 			"(named by --semcode; `gauntlet doctor` reports it)", semcodeIndexer))
 	}
+	// A resumed run passed this check when it began.
+	if !opts.list && opts.showPrompt == "" && !resumed {
+		if err := refuseSharedCheckout(dirs); err != nil {
+			return failExit("usage", err.Error())
+		}
+	}
 
 	runs := make([]*dirRun, 0, len(dirs))
 	for _, dir := range dirs {
