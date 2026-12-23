@@ -230,17 +230,20 @@ func TestLivePoolBudgetReroutesLaterReviews(t *testing.T) {
 	}
 }
 
-func TestSoftStopAfterClaim(t *testing.T) {
+func TestSoftStopRefusesNewLeases(t *testing.T) {
 	r := &Runner{cfg: Config{Agents: []agent.Spec{{Tool: "test"}}}, st: &Stats{}}
 	r.RequestStop()
-	lease, err := r.acquireAgent(t.Context(), "a-review", nil, "", true)
+	for _, only := range []string{"", "test"} {
+		if _, err := r.acquireAgent(t.Context(), "a-review", nil, only, true); !errors.Is(err, errPoolStopped) {
+			t.Fatalf("lease for %q after stop = %v", only, err)
+		}
+	}
+	// The commit step of a review already done still gets its helper.
+	lease, err := r.acquireAgent(t.Context(), "commit", nil, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.releaseAgent(&lease, procResult{}, 0, false)
-	if _, err := r.acquireAgent(t.Context(), "a-review", nil, lease.id, true); !errors.Is(err, errPoolStopped) {
-		t.Fatalf("retry after stop = %v", err)
-	}
 }
 
 func TestLivePoolShutdownWakesCapacityWaits(t *testing.T) {

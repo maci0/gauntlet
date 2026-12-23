@@ -378,19 +378,12 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			return agentLease{}, fmt.Errorf("%w: %s budget blocks new launches", errPoolStopped, why)
 		}
 		now := r.now()
-		// A soft stop can land between claiming a review and reserving its
-		// agent. Let the claim finish if capacity is immediately available.
-		stopping := r.finish.Load() || (r.soft.Load() && (waited || !firstAttempt))
-		if (waited || review) && (stopping || r.budgetStop.Load() || r.budgetExhausted() != "") {
+		if (waited || review) && r.dispatchStopped(ctx) {
 			return agentLease{}, errPoolStopped
 		}
 		if review {
 			r.pendingMu.Lock()
 			if r.live.paused {
-				if r.soft.Load() || r.finish.Load() {
-					r.pendingMu.Unlock()
-					return agentLease{}, errPoolStopped
-				}
 				wake := r.controlWakeLocked()
 				r.pendingMu.Unlock()
 				waited = true

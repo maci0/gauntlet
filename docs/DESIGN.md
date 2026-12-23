@@ -686,7 +686,8 @@ When a replacement is detected, the swap proceeds like this:
 
 1. Every runner is asked to stop softly. A soft stop never signals an agent:
    reviews in flight run to completion, including their commit, publication,
-   and merge work.
+   and merge work. A review claimed but not launched, because it waits for an
+   agent or a pause, returns to the queue.
 2. Each directory's unfinished queue, results, loop count, and commit tallies
    are written to `state/<run-id>.json` under the state root, which is
    `~/.local/state/gauntlet` unless `GAUNTLET_HOME` says otherwise.

@@ -455,23 +455,23 @@ func (r *Runner) runLane(ctx context.Context, wt *gitx.Worktree, lane int) {
 		if !ok {
 			return
 		}
-		if r.finish.Load() || r.budgetStop.Load() {
-			r.pendingMu.Lock()
-			r.workerResultLocked(lane, "")
-			r.pendingMu.Unlock()
-			// Another lane stopped the run while this lane was taking.
-			r.putBack(q)
-			return
-		}
 		var res Result
-		if q.parts > 0 {
+		switch {
+		case r.finish.Load() || r.budgetStop.Load():
+			// Another lane stopped the run while this lane was taking.
+			res = unstarted(q.review)
+		case q.parts > 0:
 			res = r.runSplitPart(ctx, wt, q, lane)
-		} else {
+		default:
 			res = r.runLaneReview(ctx, wt, q, lane)
 		}
 		r.pendingMu.Lock()
 		r.workerResultLocked(lane, res.Status)
 		r.pendingMu.Unlock()
+		if res.unstarted {
+			r.putBack(q)
+			continue // nextFor sees the stop that kept it from starting
+		}
 		r.settle(q, res)
 		r.endLoops(ctx)
 	}
@@ -557,13 +557,15 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 	if ctx.Err() == nil {
 		r.endLoops(ctx)
 	}
+	canceled := ctx.Err() != nil
+	ending := canceled || r.stopForBudget() || r.finish.Load()
 	r.pendingMu.Lock()
 	queued := r.roll.queue
-	if ctx.Err() != nil || r.finish.Load() {
+	if ending {
 		r.roll.queue = nil
 	}
 	r.pendingMu.Unlock()
-	if ctx.Err() != nil {
+	if canceled {
 		// A hard cancel has no successor to hand the queue to, so every
 		// review an opened loop never started is recorded, not dropped.
 		for _, q := range queued {
@@ -574,12 +576,7 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 		r.progress()
 		return true
 	}
-	if r.stopForBudget() {
-		r.pendingMu.Lock()
-		r.roll.queue = nil
-		r.pendingMu.Unlock()
-	}
-	if !r.finish.Load() && !r.budgetStop.Load() {
+	if !ending {
 		return true // every loop ran, or a soft stop left the queue for a successor
 	}
 	// A run that is ending on purpose counts its oldest unfinished loop as

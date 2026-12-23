@@ -45,9 +45,7 @@ func (r *Runner) runLaneReview(ctx context.Context, wt *gitx.Worktree, q laneIte
 	review, loopNo := q.review, q.loop
 
 	if ctx.Err() != nil {
-		res := r.interrupted(review)
-		r.publishReviewEnd(res, loopNo, laneIdx, "", "", 1)
-		return res
+		return unstarted(review)
 	}
 
 	cleanCtx := context.WithoutCancel(ctx)
@@ -227,7 +225,11 @@ func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx i
 		return res
 	}
 	if start.repo != nil {
-		defer func() { r.policyReviewDone(ctx, start, res, laneIdx, wt) }()
+		defer func() {
+			if !res.unstarted {
+				r.policyReviewDone(ctx, start, res, laneIdx, wt)
+			}
+		}()
 	}
 	var snap gitx.Snapshot
 	if wt == nil && r.repo != nil && r.mayRetry() && gitx.Available() {
@@ -239,16 +241,19 @@ func (r *Runner) runReview(ctx context.Context, review string, loopNo, laneIdx i
 	}
 	lease, err := r.acquireAgent(ctx, review, nil, "", true)
 	if err != nil {
-		res := Result{Review: review, ExitCode: -1, Status: StatusFail, Detail: err.Error()}
-		interruptedOnCancel(ctx, &res)
-		if errors.Is(err, errPoolStopped) {
-			res.Status = StatusInterrupted
+		if ctx.Err() != nil || errors.Is(err, errPoolStopped) {
+			return unstarted(review)
 		}
+		res := Result{Review: review, ExitCode: -1, Status: StatusFail, Detail: err.Error()}
 		r.logReview(loopNo, laneIdx, review, "%s", res.Detail)
 		r.publishReviewEnd(res, loopNo, laneIdx, "", "", 1)
 		return res
 	}
 	return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, nil, lease, 1, 0, snap)
+}
+
+func unstarted(review string) Result {
+	return Result{Review: review, ExitCode: -1, Status: StatusInterrupted, unstarted: true}
 }
 
 // mayRetry reports whether a failed launch or nonzero exit can run again:
@@ -321,17 +326,10 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 		lane = wt.Branch
 	}
 
-	// The web pause holds every attempt before it publishes a start.
-	if gate := r.cfg.Gate; gate != nil {
-		if err := gate.Wait(ctx); err != nil {
-			res.Status, res.Detail = StatusInterrupted, err.Error()
-			r.publishReviewEnd(res, loopNo, laneIdx, "", lane, number)
-			return res
-		}
-		if r.soft.Load() || r.finish.Load() {
-			res.Status = StatusInterrupted
-			return res
-		}
+	// The web pause holds every attempt before it publishes a start. A stop
+	// releases it, and an attempt the stop catches here does not launch.
+	if err := r.cfg.Gate.Wait(ctx); err != nil || r.soft.Load() || r.finish.Load() {
+		return unstarted(review)
 	}
 
 	rev, ok := r.cfg.Set.Get(review)
@@ -796,7 +794,8 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 				r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
 				return Result{}, false
 			default:
-				return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, exclude, lease, firstAttempt, saturatingAdd(attempt, 1), snap), true
+				res := r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, exclude, lease, firstAttempt, saturatingAdd(attempt, 1), snap)
+				return res, !res.unstarted
 			}
 		}
 	}
@@ -812,7 +811,8 @@ func (r *Runner) retry(ctx context.Context, review, note string, terminal bool, 
 		r.releaseAgent(&lease, procResult{Canceled: true}, 0, false)
 		return Result{}, false
 	}
-	return r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, next, lease, saturatingAdd(saturatingAdd(firstAttempt, attempt), 1), 0, snap), true
+	res := r.runReviewAttempt(ctx, review, loopNo, laneIdx, wt, next, lease, saturatingAdd(saturatingAdd(firstAttempt, attempt), 1), 0, snap)
+	return res, !res.unstarted
 }
 
 func (r *Runner) resetForRetrySnap(ctx context.Context, review string, loopNo, laneIdx int, wt *gitx.Worktree, snap gitx.Snapshot) bool {

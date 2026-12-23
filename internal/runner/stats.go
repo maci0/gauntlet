@@ -49,6 +49,10 @@ type Result struct {
 	// carried so review_end closes the same span instead of the consumer
 	// re-deriving it from a key that collides across retries.
 	SpanID string
+	// unstarted marks a review a stop reached before its first launch. It
+	// has no result: nothing was published, and the caller puts it back on
+	// the queue the stop hands over, drops, or records as interrupted.
+	unstarted bool
 }
 
 // maxDetailResults bounds the per-result detail a Stats keeps. A run with

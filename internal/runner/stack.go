@@ -431,16 +431,17 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 			// Recorded before anything that can fail below it: a discard that
 			// breaks must not also erase the failure that led to it, or the
 			// run reports no failed review and exits 0.
-			r.recordTaken(res, q)
+			if res.unstarted {
+				r.returnTaken(q)
+			} else {
+				r.recordTaken(res, q)
+			}
 			if err := wt.DiscardCurrent(context.WithoutCancel(ctx)); err != nil {
 				r.publishStackFailure(loopNo, review, branch, parent,
 					fmt.Errorf("discard failed layer: %w", err))
 				return false
 			}
-			if res.Status == StatusInterrupted {
-				return false // the defer records what the cancel stranded
-			}
-			continue
+			continue // a stop ends the pass above
 		}
 
 		next, nextTip, done := r.publishStackLayer(ctx, loopNo, i, q, branch, wt, &res,

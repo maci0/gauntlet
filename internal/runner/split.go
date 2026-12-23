@@ -494,6 +494,9 @@ func (r *Runner) runSplitPart(ctx context.Context, wt *gitx.Worktree, q laneItem
 		return res
 	}
 	scope, err := r.splitScope(ctx, wt, q)
+	if ctx.Err() != nil {
+		return unstarted(q.review)
+	}
 	if err != nil {
 		r.logReview(q.loop, lane, q.review, "Cannot list the tree to split %s: %v", q.review, err)
 		return finish(StatusFail, "split: cannot list the tree: "+err.Error())

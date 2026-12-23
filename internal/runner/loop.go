@@ -255,6 +255,16 @@ func (r *Runner) takeQueuedLocked(i int) queued {
 	return next
 }
 
+// returnTaken puts a review that never started back at the head of the queue.
+func (r *Runner) returnTaken(q queued) {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	if i := slices.Index(r.taken, q); i >= 0 {
+		r.taken = slices.Delete(r.taken, i, i+1)
+		r.pending = slices.Insert(r.pending, 0, q)
+	}
+}
+
 func (r *Runner) setPending(names []string) {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
@@ -491,19 +501,10 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			return false
 		}
 		r.checkUsageLimit(ctx)
-		if r.finish.Load() {
+		if r.finish.Load() || r.stopForBudget() {
 			// No new review starts, and what was never started is dropped:
 			// there is no successor to hand it to. What this loop did still
 			// commits and merges below.
-			r.dropPending()
-			break
-		}
-		if why := r.budgetExhausted(); why != "" {
-			// What this loop already ran still commits and merges below, the
-			// same as the graceful quit: the budget stops what starts next, not
-			// what has already run.
-			r.log("%s budget exhausted, finishing up", why)
-			r.budgetStop.Store(true)
 			r.dropPending()
 			break
 		}
@@ -519,6 +520,10 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			continue // recheck the queue and finish conditions under their guards
 		}
 		res := r.runReview(ctx, q.review, loopNo, noLane, nil)
+		if res.unstarted {
+			r.returnTaken(q)
+			continue
+		}
 		r.recordTaken(res, q)
 		if ctx.Err() != nil {
 			// The cancel landed while this review ran or right after it; the
