@@ -27,7 +27,7 @@ func TestFoldNameComposesAfterLowercase(t *testing.T) {
 // (U+017F) folds to "s" there and stays itself in foldName. So
 // "cur\u017For-agent" passed validation as a built-in while CustomDef, the flag
 // tables, and BuildCmd all missed it, and the name failed at launch instead of
-// being refused where it was typed -- and the same spelling could not be
+// being refused where it was typed. The same spelling could not be
 // defined either, because Register read it as a redefinition of the built-in.
 func TestBuiltinNamesKeyOnTheNameFold(t *testing.T) {
 	t.Cleanup(resetCustom(t))

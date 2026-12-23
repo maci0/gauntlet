@@ -10,7 +10,7 @@ import (
 	"unicode"
 )
 
-var refAnsiRe = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]" +
+var refAnsiRe = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]" +
 	"|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)" +
 	"|\x1b\\][^\x07\x1b]*$" +
 	"|\x1b[@-Z\\\\-_]")
@@ -25,6 +25,8 @@ func TestFusedANSIMatchesRegexReference(t *testing.T) {
 		"\x1b[31mred\x1b[0m",
 		"\x1b[?25lhidden\x1b[?25h",
 		"\x1b[0;1;38;5;196mcolor\x1b[m",
+		"\x1b[>4;2mkeys\x1b[<u\x1b[=1;1u",
+		"\x1b[38:2::255:0:0mcolor\x1b[m",
 		"\x1b[12;34 !\"#/@",
 		"\x1b[12;34",
 		"\x1b[12;34\x80",

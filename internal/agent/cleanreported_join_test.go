@@ -11,7 +11,7 @@ import (
 // Dropping a hidden rune joins the characters on either side: "alice@\x00x.test"
 // cleans to "alice@x.test". Redaction ran before the strip, so the joined
 // address (and a credential name joined the same way) reached the commit
-// subject and PR body unredacted, and only a second pass saw it — the
+// subject and PR body unredacted, and only a second pass saw it, the
 // non-idempotence the control journal fixed by re-redacting after Display.
 func TestCleanReportedLineRedactsJoinedText(t *testing.T) {
 	cases := []struct{ in, want string }{

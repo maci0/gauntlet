@@ -11,8 +11,8 @@ import (
 )
 
 // TestDefaultDumpDshConfigRunsTheRealProbe: every other dsh probe test
-// stubs dumpDshConfig, so defaultDumpDshConfig itself — the argv it
-// builds, the bounded capture, and the error wrapping — ran in no test.
+// stubs dumpDshConfig, so defaultDumpDshConfig itself (the argv it
+// builds, the bounded capture, and the error wrapping) ran in no test.
 // A regression there (wrong --profile/--dump-config args, stderr dropped,
 // unbounded output accepted) passed the whole suite while real launches
 // failed to resolve a bare dsh:model. This drives the real function

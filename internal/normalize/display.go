@@ -37,7 +37,7 @@ func Sanitize(s string) string {
 // starting at s[i] == 0x1b, or i+1 when no sequence matches (dropping ESC).
 // Mirrors:
 //
-//	\x1b\[[0-9;?]*[ -/]*[@-~]
+//	\x1b\[[0-?]*[ -/]*[@-~]
 //	|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
 //	|\x1b\][^\x07\x1b]*$
 //	|\x1b[@-Z\\-_]
@@ -49,7 +49,7 @@ func ansiSeqEnd(s string, i int) int {
 	switch s[i+1] {
 	case '[':
 		j := i + 2
-		for j < n && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';' || s[j] == '?') {
+		for j < n && s[j] >= '0' && s[j] <= '?' {
 			j++
 		}
 		for j < n && s[j] >= ' ' && s[j] <= '/' {

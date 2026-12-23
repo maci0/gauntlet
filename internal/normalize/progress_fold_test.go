@@ -38,7 +38,7 @@ func TestProgressPrefilterDeferToFoldedVerbs(t *testing.T) {
 			cp := append([]rune(nil), runes...)
 			cp[i] = alt
 			in := string(cp) + " files"
-			if !progressRe.MatchString(in) {
+			if !progressRe().MatchString(in) {
 				continue
 			}
 			checked++
@@ -73,11 +73,11 @@ func TestProgressPrefilterDeferToFoldedVerbs(t *testing.T) {
 	// Plain unless progressRe matches it.
 	for _, in := range []string{"café résumé, no verbs here", "résumé reading files", "reaſding files"} {
 		want := Plain
-		if progressRe.MatchString(in) {
+		if progressRe().MatchString(in) {
 			want = Progress
 		}
 		if kind, _ := New(Config{}).classify(in); kind != want {
-			t.Errorf("classify(%q) = %v, want %v (progressRe match=%v)", in, kind, want, progressRe.MatchString(in))
+			t.Errorf("classify(%q) = %v, want %v (progressRe match=%v)", in, kind, want, progressRe().MatchString(in))
 		}
 	}
 	// A folded rune beyond the verb window does not trip the prefilter:

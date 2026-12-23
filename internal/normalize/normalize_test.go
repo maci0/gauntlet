@@ -285,7 +285,7 @@ func TestMaybeErrorCoversErrorWords(t *testing.T) {
 			cp := append([]rune(nil), runes...)
 			cp[i] = alt
 			s := string(cp)
-			if errorRe.MatchString("msg " + s) {
+			if errorRe().MatchString("msg " + s) {
 				if !maybeError(s) {
 					t.Errorf("maybeError(%q) = false, errorRe matches %q", s, w)
 				}

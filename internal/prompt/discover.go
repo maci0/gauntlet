@@ -41,30 +41,8 @@ var skipDirs = map[string]bool{
 	".gradle": true, "pods": true, ".terraform": true,
 }
 
-// foldPath is fuzzy.FoldKey; see its comment for why the second
-// composition matters.
-func foldPath(s string) string { return fuzzy.FoldKey(s) }
-
 // skipDir reports whether a directory name is one of skipDirs, folded.
-//
-// Exact hit first, then a lowercase-ASCII name needs no fold: its folded
-// form is itself, so the exact miss above is definitive. Only a name
-// carrying an uppercase or non-ASCII byte pays foldPath; that gate keeps
-// the tree walk (one call per directory) off a ToLower+NFC allocation per
-// name. Folding can only differ from the name itself when such a byte is
-// present, and every skipDirs key is lowercase ASCII, so a name without
-// one either hits above or folds to a non-key.
-func skipDir(name string) bool {
-	if skipDirs[name] {
-		return true
-	}
-	for i := 0; i < len(name); i++ {
-		if c := name[i]; c >= 0x80 || ('A' <= c && c <= 'Z') {
-			return skipDirs[foldPath(name)]
-		}
-	}
-	return false
-}
+func skipDir(name string) bool { return skipDirs[fuzzy.FoldKey(name)] }
 
 // Discover maps review name to prompt for one target tree.
 //
@@ -84,25 +62,19 @@ func skipDir(name string) bool {
 // run behind it would quietly skip the reviews the walk never found. A single
 // unreadable directory inside the tree is not that: the walk skips it and
 // carries on, because nothing is discoverable in a corner it cannot read.
-//
-// The tree is read through one git handle. The listing and the ignore check
-// are two questions about one repository, and a handle per question pays the
-// per-repo safe-config overlay -- three git children -- twice.
 func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string, error) {
 	byName, warnings, err := seedSet(promptDir)
 	if err != nil {
 		return Set{}, warnings, err
 	}
 
-	repo := gitx.Open(projectRoot)
-	candidates, err := walkProject(ctx, repo, projectRoot, promptDir)
+	candidates, err := walkProject(ctx, gitx.Open(projectRoot), projectRoot, promptDir)
 	if err != nil {
 		// A walk that stopped early found some of the project's prompts, and
 		// the set built from them would read as the whole set. Say so instead.
 		return Set{}, warnings, fmt.Errorf("cannot walk %s for project prompts: %w", projectRoot, err)
 	}
-	ignored := repo.CheckIgnore(ctx, candidates)
-	warnings = append(warnings, addProjectPrompts(byName, candidates, ignored)...)
+	warnings = append(warnings, addProjectPrompts(byName, candidates)...)
 
 	return buildSet(byName), warnings, nil
 }
@@ -112,11 +84,11 @@ func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string
 func buildSet(byName map[string]Review) Set {
 	names := slices.Collect(maps.Keys(byName))
 	fuzzy.Sort(names)
-	byFold := make(map[string]Review, len(names))
+	byFold := make(map[string]string, len(names))
 	for _, n := range names {
 		key := fuzzy.FoldKey(n)
 		if _, exists := byFold[key]; !exists {
-			byFold[key] = byName[n]
+			byFold[key] = n
 		}
 	}
 	return Set{names: names, byName: byName, byFold: byFold}
@@ -210,16 +182,12 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 // addProjectPrompts folds the tree's own prompts into byName, in the order
 // candidates came back, and reports what it did. A stem already claimed by an
 // earlier candidate is left alone, so the first copy in the walk wins.
-func addProjectPrompts(byName map[string]Review, candidates []string, ignored map[string]bool) []string {
+func addProjectPrompts(byName map[string]Review, candidates []string) []string {
 	var warnings []string
-	seen := map[string]string{} // name -> winning path
 	for _, path := range candidates {
-		if ignored[path] {
-			continue
-		}
 		stem, warn, ok := validatePromptPath(path, "project prompt", func(s string) (string, bool) {
-			p, dup := seen[s]
-			return p, dup
+			p := byName[s]
+			return p.Path, p.IsProject()
 		})
 		if warn != "" {
 			warnings = append(warnings, warn)
@@ -233,7 +201,6 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 			// reporting; only a divergent override is news.
 			warnings = append(warnings, fmt.Sprintf("project prompt %s overrides the bundled one", normalize.Sanitize(path)))
 		}
-		seen[stem] = path
 		byName[stem] = Review{Name: stem, Path: path, Origin: Project}
 	}
 	return warnings
@@ -247,17 +214,17 @@ func addProjectPrompts(byName map[string]Review, candidates []string, ignored ma
 // and --exclude and reads out of a picker row, so a name that renders as
 // another name is a name two reviews answer to.
 func printableStem(stem string) bool {
-	return normalize.Sanitize(stem) == stem && stripInvisible(stem) == stem
+	return normalize.Sanitize(stem) == stem && !strings.ContainsFunc(stem, isInvisibleMark)
 }
 
 // stripInvisible drops the characters a renderer is told to pretend are
 // absent but sanitize does not: Unicode's Default_Ignorable set minus the
 // controls and format characters isControl already removes. What is left is
-// a handful of marks and fillers — the combining grapheme joiner (U+034F),
+// a handful of marks and fillers: the combining grapheme joiner (U+034F),
 // the Hangul choseong and jungseong fillers (U+115F, U+1160), the Khmer
 // inherent vowels (U+17B4, U+17B5), the Mongolian free variation selectors
-// (U+180B–U+180D), and the variation selectors (U+FE00–U+FE0F,
-// U+E0100–U+E01EF). None is a control or a format character, so sanitize
+// (U+180B to U+180D), and the variation selectors (U+FE00 to U+FE0F, U+E0100
+// to U+E01EF). None is a control or a format character, so sanitize
 // leaves every one of them standing, and every one renders as nothing: a
 // prompt named "spoof" plus a variation selector lists, prints, and
 // grid-renders exactly like "spoof" while remaining a different key, so the
@@ -266,17 +233,12 @@ func printableStem(stem string) bool {
 // keeps the rejection warning from printing the mark back into the terminal
 // the name was rejected for.
 func stripInvisible(s string) string {
-	if !strings.ContainsFunc(s, isInvisibleMark) {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if !isInvisibleMark(r) {
-			b.WriteRune(r)
+	return strings.Map(func(r rune) rune {
+		if isInvisibleMark(r) {
+			return -1
 		}
-	}
-	return b.String()
+		return r
+	}, s)
 }
 
 // isInvisibleMark reports whether r is one of the Default_Ignorable
@@ -307,41 +269,27 @@ func isRegularFile(path string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// walkProject lists *-review.md files in the tree, skipping hidden and
-// generated directories and anything inside promptDir.
-//
-// The walk takes the caller's git handle rather than opening one: discovery
-// asks the same repository a second question (CheckIgnore), and the handle is
-// where the safe-config overlay lives, so a second handle rebuilds it.
+// walkProject lists the *-review.md files in the tree that git does not
+// ignore, skipping hidden and generated directories and anything inside
+// promptDir.
 //
 // A git repository is asked for the files by name: walking every directory
 // just to find a handful of prompts is the startup cost that misses the
 // sub-100ms first-output budget on a large tree. The walk remains the
 // fallback when git is missing or the directory is not a repository.
 func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) ([]string, error) {
-	absPromptDir := ""
-	if promptDir != "" {
-		absPromptDir = gitx.RealPath(promptDir)
-	}
-	// One Abs for the whole walk, not one per directory: filepath.Abs reads
-	// the working directory every call, and the trees under review can hold
-	// tens of thousands of them. WalkDir yields root-joined paths, so a
-	// cleaned root makes the prefix cut below exact.
+	// WalkDir yields root-joined paths, so a cleaned root makes the prefix cut
+	// in abspath exact, and one RealPath serves the whole tree.
 	root = filepath.Clean(root)
 	absRoot := gitx.RealPath(root)
 	abspath := func(path string) string {
 		return filepath.Join(absRoot, strings.TrimPrefix(path, root))
 	}
-	// The prompt-dir's fold and FileInfo are properties of one directory,
-	// computed once for both the git listing and fallback walk rather than
-	// per entry: sameDir folds and stats both sides.
-	foldedPromptDir := ""
-	var promptDirInfo fs.FileInfo
-	if absPromptDir != "" {
-		foldedPromptDir = foldPath(absPromptDir)
-		promptDirInfo, _ = os.Stat(absPromptDir)
+	var exclude directory
+	if promptDir != "" {
+		exclude = directoryAt(gitx.RealPath(promptDir))
 	}
-	if found, ok := gitProjectPrompts(ctx, repo, root, absPromptDir, foldedPromptDir, promptDirInfo, abspath); ok {
+	if found, ok := gitProjectPrompts(ctx, repo, root, exclude, abspath); ok {
 		return found, nil
 	}
 	var found []string
@@ -365,7 +313,7 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 			if skipDir(name) || strings.HasPrefix(name, ".") {
 				return fs.SkipDir
 			}
-			if absPromptDir != "" && sameDirFolded(abspath(path), absPromptDir, foldedPromptDir, promptDirInfo) {
+			if exclude.is(abspath(path)) {
 				return fs.SkipDir
 			}
 			return nil
@@ -385,6 +333,8 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 	if walkErr != nil {
 		return nil, walkErr
 	}
+	ignored := repo.CheckIgnore(ctx, found)
+	found = slices.DeleteFunc(found, func(path string) bool { return ignored[path] })
 	// Collation, not bytes: this order decides which copy of a duplicated
 	// project prompt wins in addProjectPrompts, and the discovery comment
 	// there promises "the first found in the walk (depth first, directories
@@ -399,82 +349,60 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 // cannot list the tree, so the caller walks. An empty listing is a successful
 // miss: walking would only find ignored or generated-directory files, both
 // of which discovery already drops.
-func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir, foldedPromptDir string, promptDirInfo fs.FileInfo, abspath func(string) string) ([]string, bool) {
+func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root string, exclude directory, abspath func(string) string) ([]string, bool) {
 	rels, err := repo.ListFilesMatching(ctx, "*"+reviewFileSuffix)
 	if err != nil {
 		return nil, false
 	}
+	// The walk's collation order, taken before the root is put in front: every
+	// comparison would read through that first.
+	rels = slices.DeleteFunc(rels, skipProjectRel)
+	fuzzy.Sort(rels)
 	found := make([]string, 0, len(rels))
-	sep := string(os.PathSeparator)
 	for _, rel := range rels {
-		if skipProjectRel(rel) {
-			continue
-		}
 		path := filepath.Join(root, filepath.FromSlash(rel))
-		if absPromptDir != "" {
-			// The listing is per file, so a prompt inside promptDir has to
-			// be cut on the prefix; the walk cuts the directory instead.
-			abs := abspath(path)
-			if abs == absPromptDir || strings.HasPrefix(abs, absPromptDir+sep) {
-				continue
-			}
-			// A --prompt-dir that is also a project directory is skipped by the
-			// prefix test only when the two spell it the same way. A
-			// case-insensitive volume (macOS by default) can spell one
-			// directory two ways, so ask the filesystem about the directory
-			// holding the file rather than about its text.
-			if sameDirFolded(filepath.Dir(abs), absPromptDir, foldedPromptDir, promptDirInfo) {
-				continue
-			}
+		if exclude.holds(abspath(path)) {
+			continue
 		}
 		if !isRegularFile(path) {
 			continue
 		}
 		found = append(found, path)
 	}
-	fuzzy.Sort(found) // collation order; see walkProject's sort
 	return found, true
 }
 
-// sameDirFolded is the fold-and-stat test both callers share. The string
-// compare is the common case and costs nothing. The rest exists for
-// case-insensitive volumes (the macOS default), where one directory has as many
-// spellings as it has cases and no string form of its path can tell. A fold
-// mismatch needs no stat: two spellings of one path on a case-insensitive
-// volume always fold equal under foldPath's NFC-lowercase-NFC fold (the same
-// fold evidence.foldKey uses), so a name that does not fold equal is a
-// different directory. EqualFold on the NFC forms would miss the pair
-// lowercasing composes ("T" plus a combining diaeresis versus the composed
-// lowercase "ẗ"), so the stat would never run for that spelling of one
-// directory and the prompt-dir exclusion would miss. A caller asking about
-// the same resolved directory many times (the tree walk, the git listing)
-// computes foldedResolved and resolvedInfo once and passes them in; sameDir
-// is the one-shot form that computes them itself.
-func sameDirFolded(path, resolved, foldedResolved string, resolvedInfo fs.FileInfo) bool {
-	if path == resolved {
-		return true
-	}
-	if foldPath(path) != foldedResolved {
-		return false
-	}
-	if resolvedInfo == nil {
-		return false
-	}
-	a, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(a, resolvedInfo)
+// directory identifies one resolved directory whatever spelling a path gives
+// it. The zero value is no directory.
+type directory struct {
+	path, folded string
+	info         fs.FileInfo
 }
 
-func sameDir(path, resolved string) bool {
-	// One-shot form of sameDirFolded: compute the resolved side's fold and
-	// FileInfo here, once, rather than leaving the shared test to fold it
-	// per call. Behaviour is the shared test's: equal strings, then a fold
-	// gate, then a stat of each side. Stat'ing resolved here saves the
-	// shared test's nil check nothing on this path, so it stays verbatim.
-	fi, _ := os.Stat(resolved)
-	return sameDirFolded(path, resolved, foldPath(resolved), fi)
+func directoryAt(resolved string) directory {
+	info, _ := os.Stat(resolved)
+	return directory{path: resolved, folded: fuzzy.FoldKey(resolved), info: info}
+}
+
+// is reports whether path names d. On a case-insensitive volume (the macOS
+// default) one directory has as many spellings as it has cases, so a path that
+// folds like d is settled by the filesystem; two spellings of one path always
+// fold alike, so any other needs no stat.
+func (d directory) is(path string) bool {
+	if d.path == "" || path == d.path {
+		return d.path != ""
+	}
+	if d.info == nil || fuzzy.FoldKey(path) != d.folded {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && os.SameFile(info, d.info)
+}
+
+// holds reports whether the file at path is inside d: by its path, or because
+// its own directory is d under another spelling.
+func (d directory) holds(path string) bool {
+	return d.path != "" && strings.HasPrefix(path, d.path+"/") || d.is(filepath.Dir(path))
 }
 
 // skipProjectRel reports whether a repo-relative path sits in a directory
@@ -482,23 +410,13 @@ func sameDir(path, resolved string) bool {
 // The file's own name is not judged; walk skips hidden directories, not
 // hidden files.
 func skipProjectRel(rel string) bool {
-	// Directory segments only, scanned in place without splitting: the
-	// file's own name (after the last '/') is not judged. '/' is the
-	// separator on the only platforms this tool runs (Linux/macOS) and
-	// the spelling git lists; the filepath.ToSlash this replaces was a
-	// no-op there.
-	rest := rel
-	for {
-		i := strings.IndexByte(rest, '/')
-		if i < 0 {
-			return false
-		}
-		seg := rest[:i]
-		if skipDir(seg) || strings.HasPrefix(seg, ".") {
+	dir, _ := filepath.Split(rel)
+	for name := range strings.SplitSeq(dir, "/") {
+		if skipDir(name) || strings.HasPrefix(name, ".") {
 			return true
 		}
-		rest = rest[i+1:]
 	}
+	return false
 }
 
 // sameContent reports whether a project file matches the review it shadows.
@@ -514,17 +432,10 @@ func sameContent(prev Review, path string) bool {
 	if err != nil {
 		return false
 	}
+	// Body strips a UTF-8 BOM and decodes a UTF-16 one, so the same text can
+	// take up to twice the bytes and a mark more.
 	size, ok := fileSize(path)
-	if !ok {
-		return false
-	}
-	// Body strips a UTF-8 BOM (and decodes a UTF-16 BOM), so a file that is
-	// the body plus that mark is the same text. A UTF-16 twin is about
-	// twice the bytes, plus its BOM: admit sizes a decoding could produce
-	// and let the decoded comparison below decide, rather than refusing
-	// the twin unread.
-	if !(size == int64(len(want)) || size == int64(len(want))+int64(len("\xef\xbb\xbf")) ||
-		(size >= 2 && size <= 2*int64(len(want))+2)) {
+	if !ok || size > 2*int64(len(want))+3 {
 		return false
 	}
 	got, ok := readBounded(path, size+1)
@@ -557,46 +468,13 @@ func fileSize(path string) (int64, bool) {
 	return fi.Size(), true
 }
 
-// readCapped reads r to EOF, at most limit bytes, into an allocation sized
-// from hint (the open-time stat) clamped to the limit. hint never decides
-// the result: growth past it is still read (up to limit) and the caller
-// still refuses a full limit bytes, so a file swapped between the stat and
-// the read behaves exactly as the limited ReadAll behaved, minus the
-// doubling copies io.ReadAll pays growing from 512B.
+// readCapped reads r to EOF, at most limit bytes. hint, the open-time stat,
+// only sizes the buffer: a file that grew since is still read up to limit.
 func readCapped(r io.Reader, hint, limit int64) ([]byte, error) {
-	capHint := min(max(hint, 0), limit)
-	buf := make([]byte, 0, capHint)
-	for int64(len(buf)) < limit {
-		if int64(cap(buf)) == int64(len(buf)) {
-			// Growth past the hint (file grew after the stat): double like
-			// io.ReadAll, still capped at limit so a hostile file cannot
-			// force an allocation past what the caller allowed.
-			// Saturate the doubling: len(buf)*2 wraps negative past
-			// MaxInt64/2, and the <512 floor would then hand make a tiny
-			// cap that the following Read already filled, looping nowhere.
-			length := int64(len(buf))
-			grow := length * 2
-			if length > 0 && grow/length != 2 {
-				grow = limit
-			}
-			grow = min(max(grow, 512), limit)
-			bigger := make([]byte, len(buf), grow)
-			copy(bigger, buf)
-			buf = bigger
-		}
-		n, err := r.Read(buf[len(buf):cap(buf)])
-		buf = buf[:len(buf)+n]
-		if err != nil {
-			if err == io.EOF {
-				return buf, nil
-			}
-			return nil, err
-		}
-		if n == 0 {
-			return buf, nil
-		}
-	}
-	return buf, nil
+	var buf bytes.Buffer
+	buf.Grow(int(min(max(hint, 0), limit)) + bytes.MinRead)
+	_, err := buf.ReadFrom(io.LimitReader(r, limit))
+	return buf.Bytes(), err
 }
 
 // readBounded reads at most limit bytes of path. ok is false on an error, a

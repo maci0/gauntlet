@@ -323,18 +323,19 @@ func FuzzParseSpecs(f *testing.F) {
 			if sp.Tool != strings.ToLower(strings.TrimSpace(sp.Tool)) {
 				t.Fatalf("ParseSpecs(%q) tool name not normalized: %q", s, sp.Tool)
 			}
-			if !takesModel(sp.Tool) && sp.Model != "" {
+			def, custom := CustomDef(sp.Tool)
+			if !takesModel(sp.Tool, def, custom) && sp.Model != "" {
 				t.Fatalf("ParseSpecs(%q) tool %q does not take model but got %q", s, sp.Tool, sp.Model)
 			}
 			if sp.Effort != "" {
-				if !takesEffort(sp.Tool) {
+				if !takesEffort(sp.Tool, def, custom) {
 					t.Fatalf("ParseSpecs(%q) tool %q does not take effort but got %q", s, sp.Tool, sp.Effort)
 				}
-				if !effortRe.MatchString(sp.Effort) {
+				if !effortRe().MatchString(sp.Effort) {
 					t.Fatalf("ParseSpecs(%q) invalid effort %q", s, sp.Effort)
 				}
 			}
-			if sp.Tool == "dsh" && sp.Model != "" && !dshModelRe.MatchString(sp.Model) {
+			if sp.Tool == "dsh" && sp.Model != "" && !dshModelRe().MatchString(sp.Model) {
 				t.Fatalf("ParseSpecs(%q) invalid dsh model %q", s, sp.Model)
 			}
 		}
@@ -359,7 +360,7 @@ func TestSplitProvider(t *testing.T) {
 func TestParseBinRejects(t *testing.T) {
 	// "nope=/bin/sh" is the unknown-tool case; the colon spelling it
 	// replaces ("nope:/bin/sh") never reaches the tool check, because it
-	// has no "=" and fails the format check first — pinning only err!=nil
+	// has no "=" and fails the format check first. Pinning only err!=nil
 	// let that mislabelled case pass without ever exercising unknown-agent.
 	self, err := os.Executable()
 	if err != nil {
@@ -1296,6 +1297,18 @@ func TestTailWriteLineKeepsLinesWhole(t *testing.T) {
 
 var tailLineRe = regexp.MustCompile(`^\[w[0-3]\] line \d+ padded$`)
 
+// WriteString appends s without the newline WriteLine adds, to reach ring
+// offsets a whole line cannot.
+func (t *Tail) WriteString(s string) (int, error) {
+	if t == nil || t.size <= 0 {
+		return 0, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.writeLocked(s)
+	return len(s), nil
+}
+
 func TestTailKeepsLastBytes(t *testing.T) {
 	tl := NewTail(8)
 	tl.WriteString("abcdef")
@@ -1450,9 +1463,10 @@ func TestTailBytesDoesNotAliasRing(t *testing.T) {
 
 // FuzzUsageTail drives the output-tail ring buffer with arbitrary writes in
 // arbitrary chunkings and checks it against a reference model: the retained
-// bytes are always exactly the last size bytes written, never more. The
-// retained tail is what ParseUsage reads, so its counters are pinned too:
-// absent stays -1, found is positive, and Reported follows Output-then-Total.
+// bytes are always exactly the last size bytes written, never more, less the
+// rune a cut left half of. The retained tail is what ParseUsage reads, so its
+// counters are pinned too: absent stays -1, found is positive, and Reported
+// follows Output-then-Total.
 func FuzzUsageTail(f *testing.F) {
 	f.Add([]byte("abcdefghijkl"), 8, 6)
 	f.Add([]byte("0123456789"), 4, 10)
@@ -1461,6 +1475,7 @@ func FuzzUsageTail(f *testing.F) {
 	f.Add([]byte("héllo wörld — ünïcode tail"), 12, 3)
 	f.Add([]byte{}, 1, 0)
 	f.Add([]byte("x"), 4096, 0)
+	f.Add([]byte("日本語"), 8, 4)
 	f.Fuzz(func(t *testing.T, data []byte, size, split int) {
 		if size < 1 {
 			size = 1
@@ -1485,6 +1500,7 @@ func FuzzUsageTail(f *testing.F) {
 		if len(want) > size {
 			want = want[len(want)-size:]
 		}
+		want = string(dropLeadingPartialRune([]byte(want)))
 		if string(got) != want {
 			t.Fatalf("tail %q, want last %d bytes %q", got, size, want)
 		}
@@ -1719,9 +1735,40 @@ func TestCustomAgentInvocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "myagent run --flag --json --resume --model big PROMPT"
+	want := "myagent run --json --resume --model big --flag PROMPT"
 	if strings.Join(argv, " ") != want {
 		t.Fatalf("argv:\n got %v\nwant %s", argv, want)
+	}
+}
+
+// An option that takes the prompt as its value reads the next argument, so a
+// flag spliced between the two becomes the prompt and the review is lost.
+// copilot's -p and feynman's --prompt are such options.
+func TestCustomAgentFlagsStayOffThePromptOption(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	if err := Register("dashdash", Custom{
+		Argv:   []string{"dashdash", "run", "--", "{prompt}"},
+		Model:  []string{"--model", "{model}"},
+		Stream: []string{"--json"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		spec Spec
+		want []string
+	}{
+		{Spec{Tool: "copilot", Model: "m", Effort: "high"},
+			[]string{"copilot", "--allow-all", "--continue", "--model", "m", "--reasoning-effort", "high", "-p", "PROMPT"}},
+		{Spec{Tool: "feynman", Model: "m"}, []string{"feynman", "--model", "m", "--prompt", "PROMPT"}},
+		{Spec{Tool: "dashdash", Model: "m"}, []string{"dashdash", "run", "--json", "--model", "m", "--", "PROMPT"}},
+	} {
+		argv, err := BuildCmd(c.spec, "PROMPT", BuildOpts{Stream: true, Continue: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(argv, c.want) {
+			t.Errorf("BuildCmd(%+v):\n got %q\nwant %q", c.spec, argv, c.want)
+		}
 	}
 }
 
@@ -1796,7 +1843,7 @@ func TestCustomAgentEffort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "witheffort -p --model m1 --reasoning high PROMPT"; strings.Join(argv, " ") != want {
+	if want := "witheffort --model m1 --reasoning high -p PROMPT"; strings.Join(argv, " ") != want {
 		t.Fatalf("argv:\n got %v\nwant %s", argv, want)
 	}
 
@@ -2113,7 +2160,7 @@ func TestPiFamilyDefinitions(t *testing.T) {
 		if !slices.Equal(argv, want) {
 			t.Errorf("%s: argv\n got %v\nwant %v", name, argv, want)
 		}
-		if !takesModel(name) {
+		if !takesModel(name, def, true) {
 			t.Errorf("%s: should accept a model", name)
 		}
 	}
@@ -2132,9 +2179,9 @@ func TestPiFamilyStreamAndTranscripts(t *testing.T) {
 		// passes on a typo. Each of the three is a pi fork, so the machine
 		// readable mode is the one read off pi's --help.
 		want := map[string][]string{
-			"pi":          {"pi", "-p", "--mode", "json", "PROMPT"},
-			"prime-agent": {"prime-agent", "-p", "--mode", "json", "PROMPT"},
-			"omp":         {"omp", "-p", "--mode", "json", "PROMPT"},
+			"pi":          {"pi", "--mode", "json", "-p", "PROMPT"},
+			"prime-agent": {"prime-agent", "--mode", "json", "-p", "PROMPT"},
+			"omp":         {"omp", "--mode", "json", "-p", "PROMPT"},
 		}[name]
 		if !slices.Equal(streamed, want) {
 			t.Errorf("%s: streamed argv\n got %v\nwant %v", name, streamed, want)
@@ -2374,6 +2421,69 @@ func TestLoadCustomFileReloadIsIdempotent(t *testing.T) {
 	}
 	if _, ok := CustomDef("otherclone"); !ok {
 		t.Fatal("recreated file's definition not registered")
+	}
+}
+
+// The web server revalidates agents.json while a run it started looks agents
+// up. Every version of the file defines aaa, so no lookup may miss it.
+func TestLoadCustomFileSwapHasNoGap(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	path := filepath.Join(t.TempDir(), "agents.json")
+	load := func(version int) {
+		t.Helper()
+		var b strings.Builder
+		b.WriteString(`{"aaa":{"argv":["aaa","{prompt}"]}`)
+		for i := range 50 {
+			fmt.Fprintf(&b, `,"filler%d":{"argv":["v%d","{prompt}"]}`, i, version)
+		}
+		b.WriteString("}")
+		if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := LoadCustomFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load(0)
+	stop := make(chan struct{})
+	misses := make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case <-stop:
+				misses <- n
+				return
+			default:
+				if _, ok := CustomDef("aaa"); !ok {
+					n++
+				}
+			}
+		}
+	}()
+	for version := range 20 {
+		load(version + 1)
+	}
+	close(stop)
+	if n := <-misses; n != 0 {
+		t.Fatalf("%d lookups missed an agent every version of the file defines", n)
+	}
+}
+
+// agents.json may not redefine a shipped name, and the refusal must not claim
+// that two identical spellings differ by case.
+func TestLoadCustomFileRefusesAShippedName(t *testing.T) {
+	t.Cleanup(resetCustom(t))
+	path := filepath.Join(t.TempDir(), "agents.json")
+	if err := os.WriteFile(path, []byte(`{"pi":{"argv":["my-pi","{prompt}"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := LoadCustomFile(path)
+	if err == nil || strings.Contains(err.Error(), "case") || !strings.Contains(err.Error(), "--agent-cmd") {
+		t.Fatalf("err = %v, want a refusal naming --agent-cmd", err)
+	}
+	if !Shipped("pi") {
+		t.Fatal("the refused file replaced the shipped definition")
 	}
 }
 
@@ -3841,9 +3951,11 @@ func TestMayCarryUsage(t *testing.T) {
 	}
 }
 
-// MayCarryUsage is a scan, not a fold of the line: its answer must match
-// the fold-and-search it replaced on every spelling the fold equates,
-// the Kelvin sign in the K orbit included, and on lines with no hit.
+var okenRe = regexp.MustCompile(`(?i)oken`)
+
+// MayCarryUsage is a scan standing in for the usage patterns' own case fold:
+// it must pass every spelling they equate, the Kelvin sign in the K orbit
+// included, and refuse the rest.
 func TestMayCarryUsageMatchesFold(t *testing.T) {
 	for _, in := range []string{
 		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
@@ -3854,9 +3966,8 @@ func TestMayCarryUsageMatchesFold(t *testing.T) {
 		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
 		"TOKE", "okEN",
 	} {
-		want := strings.Contains(fuzzy.Fold(in), "OKEN")
-		if got := MayCarryUsage(in); got != want {
-			t.Errorf("MayCarryUsage(%q) = %v, want %v (folded %q)", in, got, want, fuzzy.Fold(in))
+		if got, want := MayCarryUsage(in), okenRe.MatchString(in); got != want {
+			t.Errorf("MayCarryUsage(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
@@ -3874,8 +3985,8 @@ func TestParseUsageGateMatchesMayCarryUsage(t *testing.T) {
 		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
 		"TOKE", "okEN", "tokens used: 12345", "no usage here",
 	} {
-		if got, want := mayCarryUsageBytes([]byte(in)), MayCarryUsage(in); got != want {
-			t.Errorf("mayCarryUsageBytes(%q) = %v, MayCarryUsage = %v", in, got, want)
+		if got, want := mayCarryUsage([]byte(in)), MayCarryUsage(in); got != want {
+			t.Errorf("mayCarryUsage([]byte(%q)) = %v, MayCarryUsage = %v", in, got, want)
 		}
 		if !MayCarryUsage(in) {
 			if u := ParseUsage([]byte(in)); u.Output != -1 || u.Thinking != -1 || u.Total != -1 {
@@ -4274,7 +4385,7 @@ func TestAllReviewsIsSortedCompleteAndStable(t *testing.T) {
 
 // Every name Valid advertises must build: ParseSpecs accepts it, isBuiltinTool
 // claims it, and only buildBuiltin can still refuse it at launch with
-// "unknown tool" -- after the run has started. Pin the two lists together so
+// "unknown tool", after the run has started. Pin the two lists together so
 // adding a tool to Valid without a buildBuiltin case fails here, not mid-run.
 func TestEveryValidToolBuilds(t *testing.T) {
 	// opencode probes its own --help for the variant syntax, so it needs a

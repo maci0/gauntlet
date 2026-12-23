@@ -4,10 +4,12 @@
 package telemetry
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -350,5 +352,66 @@ func TestScrapeRejectsForeignHost(t *testing.T) {
 	}
 	if resp2, _ := get(t, "http://127.0.0.1:"+port+"/metrics"); resp2.StatusCode != http.StatusOK {
 		t.Fatalf("loopback scrape = %d, want 200", resp2.StatusCode)
+	}
+}
+
+// textSample is one sample line of the 0.0.4 text format: a name, optional
+// quoted labels, a value, and an optional integer timestamp. Anything after
+// that, an exemplar included, fails the whole scrape in a real parser.
+var textSample = regexp.MustCompile(`^[a-z_]+(\{([a-z_]+="([^"\\]|\\.)*",?)*\})? [0-9.eE+-]+( [0-9]+)?$`)
+
+// Exemplars exist only in OpenMetrics, so a plain scrape of a tracing run must
+// stay inside the text format and a negotiated one must be OpenMetrics.
+func TestScrapeCarriesExemplarsOnlyInOpenMetrics(t *testing.T) {
+	clearEnv(t)
+	t.Setenv(envEndpoint, "http://127.0.0.1:1")
+	tel, err := FromEnv("1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan runner.Event, 1)
+	events <- runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review", Agent: "claude", Loop: 1,
+		SpanID: "aaaaaaaaaaaaaaaa", Status: runner.StatusOK, Tokens: 30, Elapsed: 7.5, Time: time.Unix(1_700_000_000, 0)}
+	close(events)
+	tel.Consume(events)
+	scrape := func(accept string) (string, string) {
+		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		req.Header.Set("Accept", accept)
+		rec := httptest.NewRecorder()
+		tel.serveMetrics(rec, req)
+		return rec.Header().Get("Content-Type"), rec.Body.String()
+	}
+
+	for _, accept := range []string{"", "*/*", "text/plain;version=0.0.4"} {
+		ct, body := scrape(accept)
+		if ct != promContentType {
+			t.Errorf("Accept %q: Content-Type = %q", accept, ct)
+		}
+		for line := range strings.Lines(body) {
+			line = strings.TrimSuffix(line, "\n")
+			if !strings.HasPrefix(line, "# HELP ") && !strings.HasPrefix(line, "# TYPE ") && !textSample.MatchString(line) {
+				t.Errorf("Accept %q: not a 0.0.4 line: %s", accept, line)
+			}
+		}
+	}
+
+	ct, body := scrape("application/openmetrics-text;version=1.0.0;q=0.5,text/plain;version=0.0.4;q=0.2")
+	if ct != openMetricsContentType {
+		t.Errorf("negotiated Content-Type = %q", ct)
+	}
+	const ex = ` # {trace_id="%s",span_id="aaaaaaaaaaaaaaaa"} %s` + "\n"
+	for _, want := range []string{
+		"# TYPE gauntlet_tokens counter\n",
+		"# TYPE gauntlet_reviews counter\n",
+		`gauntlet_token_type="output"} 30` + fmt.Sprintf(ex, tel.traceID, "30"),
+		`gauntlet_status="ok"} 1` + fmt.Sprintf(ex, tel.traceID, "1"),
+		`le="+Inf"} 1` + fmt.Sprintf(ex, tel.traceID, "7.5"),
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("OpenMetrics scrape lacks %q:\n%s", want, body)
+		}
+	}
+	if !strings.HasSuffix(body, "\n# EOF\n") {
+		t.Errorf("OpenMetrics scrape does not end in # EOF:\n%s", body)
 	}
 }

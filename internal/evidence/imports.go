@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // An actual source import is stronger evidence than a dependency declaration.
@@ -43,8 +44,14 @@ var importSubjects = map[string]string{
 	"prompt_toolkit": "tui", "ratatui": "tui",
 }
 
-var moduleImport = regexp.MustCompile(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+from\s+)?["']([^"']+)["']|(?:const|let|var)\s+[^=\n]+\s*=\s*(?:await\s+)?(?:require|@?import)\(\s*["']([^"']+)["']\s*\)|(?:use|extern\s+crate)\s+([a-zA-Z_]\w*))`)
-var moduleVersion = regexp.MustCompile(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
+// lazyRegexp compiles expr on first use: compiled at package init, every
+// command pays for patterns only a file-signal scan reads.
+func lazyRegexp(expr string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
+}
+
+var moduleImport = lazyRegexp(`(?m)^\s*(?:import\s+(?:[\w{},*\s$]+\s+from\s+)?["']([^"']+)["']|(?:const|let|var)\s+[^=\n]+\s*=\s*(?:await\s+)?(?:require|@?import)\(\s*["']([^"']+)["']\s*\)|(?:use|extern\s+crate)\s+([a-zA-Z_]\w*))`)
+var moduleVersion = lazyRegexp(`(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`)
 
 // hasModuleVersionDelim reports whether b can match moduleVersion at
 // all, the cheap pre-test for its regex scan: every alternative ends
@@ -72,8 +79,30 @@ func hasModuleVersionDelim(b []byte) bool {
 	return false
 }
 
+// mayImport gates moduleImport as hasModuleVersionDelim gates moduleVersion:
+// every alternative spells "import", "require(", or "use" or "crate" with
+// white space behind it.
+func mayImport(b []byte) bool {
+	return bytes.Contains(b, impImport) || bytes.Contains(b, impRequire) ||
+		spacedAfter(b, impUse) || spacedAfter(b, impCrate)
+}
+
+// spacedAfter reports whether white space follows word anywhere in b.
+func spacedAfter(b, word []byte) bool {
+	for {
+		_, after, ok := bytes.Cut(b, word)
+		if !ok || len(after) == 0 {
+			return false
+		}
+		if after[0] == ' ' || '\t' <= after[0] && after[0] <= '\r' {
+			return true
+		}
+		b = after
+	}
+}
+
 func markReleaseVersion(s *signals, b []byte, isTest bool) {
-	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(b) && moduleVersion.Match(b) {
+	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(b) && moduleVersion().Match(b) {
 		s.setMark("release")
 	}
 }
@@ -93,8 +122,8 @@ var (
 	impImportType  = []byte("import type ")
 	impPytestSect  = []byte("[pytest]")
 	impRequire     = []byte("require(")
-	impUse         = []byte("use ")
-	impExternCrate = []byte("extern crate")
+	impUse         = []byte("use")
+	impCrate       = []byte("crate")
 )
 
 // importedFolded marks subject for module: inFixture is
@@ -252,11 +281,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 		return
 	}
 	markReleaseVersion(s, code, isTest)
-	// Every moduleImport alternative needs "import", "require(",
-	// "use ", or "extern crate": skip the regex scan over a head with
-	// none, as hasModuleVersionDelim gates moduleVersion above.
-	if !bytes.Contains(code, impImport) && !bytes.Contains(code, impRequire) &&
-		!bytes.Contains(code, impUse) && !bytes.Contains(code, impExternCrate) {
+	if !mayImport(code) {
 		return
 	}
 	// SubmatchIndex spans, not FindAllSubmatch: the latter copies every
@@ -265,7 +290,7 @@ func sourceImportsFolded(s *signals, rel string, head []byte, ext string, isTest
 	// spans keep each capture in code, and only the groups that are
 	// actually imported are copied to a string below, the same bytes
 	// importedFolded consumed before.
-	for _, m := range moduleImport.FindAllSubmatchIndex(code, -1) {
+	for _, m := range moduleImport().FindAllSubmatchIndex(code, -1) {
 		if bytes.HasPrefix(bytes.TrimSpace(code[m[0]:m[1]]), impImportType) {
 			continue
 		}

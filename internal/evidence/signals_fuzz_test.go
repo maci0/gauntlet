@@ -148,6 +148,8 @@ func FuzzScanFileSignals(f *testing.F) {
 		{"server.ts", "import express from 'express';\nimport {redis} from \"ioredis\";\nexport const VERSION = '1.0';"},
 		{"app.js", "const pg = require('pg');\nimport(\"openai\");\n"},
 		{"mod.rs", "use sqlx;\nextern crate rocket;\n"},
+		{"tabbed.rs", "use\tsqlx;\n"},
+		{"spaced.rs", "extern  crate\n\trusqlite;\n"},
 		{"main.rs", "use crate::redis;\nmod redis;\n"},
 		{"setup.py", "from fastapi import FastAPI\nimport redis, openai\n"},
 		{"setup.py", "def f():\n    version = '1.0'\n"},
@@ -204,6 +206,14 @@ func FuzzScanFileSignals(f *testing.F) {
 			for key, n := range s.mark {
 				t.Fatalf("%s %q recorded mark %q (%d) from an empty head", name, head, key, n)
 			}
+		}
+
+		// The gates that spare a head the import regexes never hide a match.
+		if moduleImport().Match(head) && !mayImport(head) {
+			t.Fatalf("%q holds a module import its gate refuses", head)
+		}
+		if moduleVersion().Match(head) && !hasModuleVersionDelim(head) {
+			t.Fatalf("%q holds a module version its gate refuses", head)
 		}
 
 		// Determinism is what lets a replay of the same tree on the same seed

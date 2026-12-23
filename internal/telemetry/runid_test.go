@@ -64,7 +64,7 @@ func TestRunIDOnSpansResourceAndScrape(t *testing.T) {
 	if !found {
 		t.Errorf("run span lacks gauntlet.run_id: %v", run.Attributes)
 	}
-	body := tel.exposition()
+	body := tel.exposition(false)
 	if !strings.Contains(body, `gauntlet_run_id="20261212T190000Z-abc123"`) {
 		t.Fatalf("target_info lacks run id:\n%s", body)
 	}

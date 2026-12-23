@@ -52,7 +52,7 @@ func TestAgentLabelStaysOutOfTelemetry(t *testing.T) {
 	if got := reviewName(review); got != "[redacted]" {
 		t.Fatalf("reviewName = %q", got)
 	}
-	body := tel.exposition()
+	body := tel.exposition(false)
 	if strings.Contains(body, home) || strings.Contains(body, "alice@myhost") {
 		t.Fatalf("scrape names the operator: %s", body)
 	}

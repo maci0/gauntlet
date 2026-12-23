@@ -585,7 +585,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			seg = p[:idx]
 		}
 		switch seg {
-		case "test", "tests", "spec", "__tests__", "testdata", "fixtures", "examples":
+		case "test", "tests", "spec", "specs", "__tests__", "testdata", "fixtures", "examples":
 			return
 		}
 		if idx < 0 {

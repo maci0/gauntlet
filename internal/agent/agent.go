@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -118,13 +117,10 @@ var streamFlags = map[string][]string{
 }
 
 // foldName is the one spelling an agent name is keyed on, at every site that
-// stores one or looks one up: fuzzy.FoldKey of the trimmed name. ToLower
-// rather than fuzzy.Fold, which would also equate the long s with the s
-// and the final sigma with the ordinary one, because this is not only a
-// key: it is the name a run selects an agent by, prints in the journal,
-// and shows in the launcher. Folding to the smallest rune of each orbit
-// turns "işık" into "IŞIK", so the two would have to disagree about what
-// the operator wrote.
+// stores one or looks one up: fuzzy.FoldKey of the trimmed name. It lowercases
+// rather than folding each rune to its case orbit, because this is not only a
+// key: a run selects an agent by it, the journal prints it, and the launcher
+// shows it, and an orbit fold would turn "işık" into "IŞIK".
 func foldName(s string) string {
 	return fuzzy.FoldKey(strings.TrimSpace(s))
 }
@@ -165,19 +161,13 @@ func didYouMean(tool string) string {
 
 // AllNames lists every usable agent name, built in and defined, in order.
 func AllNames() []string {
-	out := append([]string(nil), Valid...)
-	out = append(out, CustomNames()...)
+	out := slices.Concat(Valid, CustomNames())
 	fuzzy.Sort(out)
 	return out
 }
 
 // takesModel reports whether the agent accepts a model on the command line.
-func takesModel(tool string) bool {
-	d, custom := CustomDef(tool)
-	return takesModelDef(tool, d, custom)
-}
-
-func takesModelDef(tool string, d Custom, custom bool) bool {
+func takesModel(tool string, d Custom, custom bool) bool {
 	if custom {
 		return len(d.Model) > 0 || containsPlaceholder(d.Argv, modelPlaceholder)
 	}
@@ -197,12 +187,7 @@ var effortFlags = map[string]string{
 
 // takesEffort reports whether the agent accepts a reasoning effort on the
 // command line.
-func takesEffort(tool string) bool {
-	d, custom := CustomDef(tool)
-	return takesEffortDef(tool, d, custom)
-}
-
-func takesEffortDef(tool string, d Custom, custom bool) bool {
+func takesEffort(tool string, d Custom, custom bool) bool {
 	if custom {
 		return len(d.Effort) > 0 || containsPlaceholder(d.Argv, effortPlaceholder)
 	}
@@ -215,43 +200,32 @@ func containsPlaceholder(argv []string, want string) bool {
 
 // IsOptIn reports whether the agent must be named explicitly to be used.
 func IsOptIn(tool string) bool {
-	if optIn[foldName(tool)] {
-		return true
-	}
-	if d, ok := CustomDef(tool); ok {
-		return d.OptIn
-	}
-	return false
+	d, custom := CustomDef(tool)
+	return isOptInDef(tool, d, custom)
 }
 
 // isOptInDef is IsOptIn over a definition already fetched, so a caller
-// walking every name fetches each definition once (see Installed). The
-// builtin optIn table still wins for a tool with no definition, exactly as
-// IsOptIn's does.
+// walking every name fetches each definition once (see Installed).
 func isOptInDef(tool string, d Custom, custom bool) bool {
-	if optIn[foldName(tool)] {
-		return true
-	}
-	return custom && d.OptIn
+	return optIn[foldName(tool)] || custom && d.OptIn
 }
 
-// binaryOfDef is Binary over a definition already fetched. ok reports a
-// custom definition with a non-empty Argv, the only case Binary reads the
-// definition for.
-func binaryOfDef(tool string, d Custom, custom bool) (bin string, ok bool) {
-	if custom && len(d.Argv) > 0 {
-		bin = d.Argv[0]
-		if needsExpand(bin) {
-			if expanded, err := gauntlethome.ExpandPath(bin); err == nil && expanded != "" {
-				return expanded, true
-			}
-		}
-		return bin, true
-	}
+// binaryOfDef is Binary over a definition already fetched. A custom executable
+// that cannot be expanded is returned as written: BinaryError says why.
+func binaryOfDef(tool string, d Custom, custom bool) string {
 	// Folded, so Binary("CLAUDE") is the executable "claude", not the raw
 	// spelling: a hand-built Spec's tool is the same identity ParseSpecs
 	// folds (see Label).
-	return foldName(tool), false
+	if !custom {
+		return foldName(tool)
+	}
+	bin := d.Argv[0]
+	if needsExpand(bin) {
+		if expanded, err := gauntlethome.ExpandPath(bin); err == nil && expanded != "" {
+			return expanded
+		}
+	}
+	return bin
 }
 
 // Empty PATH slots and "." mean cwd, and relative slots mean $CWD/<slot>:
@@ -303,12 +277,9 @@ func Resolve(name string) string {
 	return resolveIn(name, runx.AbsPATH())
 }
 
-// resolveIn is Resolve against one AbsPATH snapshot. ResolveMany takes the
-// snapshot once for the whole fan-out: calling AbsPATH per name re-read the
-// environment and re-compared the memo key per probe, and -- the point the
-// snapshot matters for -- a PATH change mid-fan-out would file answers for
-// two different PATHs in one result map. One snapshot makes the fan-out one
-// PATH's answers, and each probe still memoizes under that PATH.
+// resolveIn is Resolve against one AbsPATH snapshot. ResolveMany takes one for
+// the whole fan-out, so a PATH change in the middle cannot file answers for two
+// different PATHs in one result map.
 func resolveIn(name, path string) string {
 	if got, ok := resolveLookup(name, path); ok {
 		return got
@@ -327,42 +298,23 @@ const resolveProbeLimit = 32
 // which is well over a hundred names, and one pool of goroutines beats a
 // serial stat walk over all of them.
 func ResolveMany(names []string) map[string]string {
-	// One probe per distinct name: a duplicate pays no second goroutine,
-	// semaphore slot, or Resolve lookup for an answer already in flight.
-	// First-seen order is kept so the fan-out names are the caller's names.
-	seen := make(map[string]bool, len(names))
-	uniq := make([]string, 0, len(names))
-	for _, n := range names {
-		if !seen[n] {
-			seen[n] = true
-			uniq = append(uniq, n)
-		}
-	}
-	out := make(map[string]string, len(uniq))
 	path := runx.AbsPATH()
-	// Names already memoized for this PATH need no probe at all: answer
-	// them inline, verbatim from the memo Resolve would read, and fan out
-	// only over true misses. Repeated batches (Installed, doctor, then
-	// tools) are then mostly table lookups instead of a goroutine and
-	// semaphore slot per name.
+	out := make(map[string]string, len(names))
+	// Names already memoized for this PATH are answered inline, so a repeated
+	// batch (Installed, doctor, then tools) starts no goroutine. A name given
+	// twice is probed once.
+	seen := make(map[string]bool, len(names))
 	var misses []string
-	resolveMu.RLock()
-	if resolvePath == path {
-		for _, n := range uniq {
-			if p, ok := resolveCache[n]; ok {
-				if p != "" {
-					out[n] = p
-				}
-			} else {
-				misses = append(misses, n)
-			}
+	for _, n := range names {
+		if seen[n] {
+			continue
 		}
-	} else {
-		misses = uniq
-	}
-	resolveMu.RUnlock()
-	if len(misses) == 0 {
-		return out
+		seen[n] = true
+		if p, ok := resolveLookup(n, path); !ok {
+			misses = append(misses, n)
+		} else if p != "" {
+			out[n] = p
+		}
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -393,8 +345,7 @@ func needsExpand(p string) bool {
 // For custom agents, it is the first argument of the agent's Argv definition.
 func Binary(tool string) string {
 	def, custom := CustomDef(tool)
-	bin, _ := binaryOfDef(tool, def, custom)
-	return bin
+	return binaryOfDef(tool, def, custom)
 }
 
 // BinaryError reports why Binary's answer for a custom agent is not usable:
@@ -426,10 +377,8 @@ func BinaryError(tool string) error {
 // its own name must be named explicitly (see --bin).
 func Installed() []Spec {
 	all := AllNames()
-	// One definition fetch per name serves both questions (opt-in and
-	// executable): CustomDef clones a custom definition's slices, so
-	// IsOptIn+Binary per name paid that clone plus a locked registry scan
-	// and three foldName normalizations twice.
+	// One definition fetch per name serves both questions, opt-in and
+	// executable: CustomDef clones a custom definition's slices.
 	names := make([]string, 0, len(all))
 	bins := make([]string, 0, len(all))
 	for _, t := range all {
@@ -438,8 +387,7 @@ func Installed() []Spec {
 			continue
 		}
 		names = append(names, t)
-		bin, _ := binaryOfDef(t, def, custom)
-		bins = append(bins, bin)
+		bins = append(bins, binaryOfDef(t, def, custom))
 	}
 	found := ResolveMany(bins)
 	specs := make([]Spec, 0, len(names))
@@ -453,7 +401,7 @@ func Installed() []Spec {
 	return specs
 }
 
-var dshModelRe = regexp.MustCompile(`^[A-Za-z0-9._/:-]+$`)
+var dshModelRe = lazyRegexp(`^[A-Za-z0-9._/:-]+$`)
 
 // effortRe bounds what an @effort may look like. Values are not enumerated,
 // levels are provider-specific (opencode's "minimal" is not in Anthropic's
@@ -464,7 +412,7 @@ var dshModelRe = regexp.MustCompile(`^[A-Za-z0-9._/:-]+$`)
 // character is alphanumeric for the other half of that: a leading dash
 // would read as the next flag to the CLI (`--effort -x`), the same refusal
 // validateModel makes for a model.
-var effortRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var effortRe = lazyRegexp(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // ParseSpecs parses a comma-separated agent list ("claude", "mixed",
 // "claude:opus,codex:gpt-5-codex,claude:opus@xhigh"), preserving order and
@@ -530,14 +478,12 @@ func parseEntry(entry string, add func(Spec)) error {
 		return nil
 	}
 	// One definition fetch serves the validity, model and effort checks:
-	// CustomDef clones a custom definition's slices, so isValid+takesModel+
-	// takesEffort paid that clone thrice per entry. Error precedence is
-	// unchanged (valid, then model support, then the checks below).
+	// CustomDef clones a custom definition's slices.
 	def, custom := CustomDef(tool)
 	if !isBuiltinTool(tool) && !custom {
 		return UnknownToolError{tool}
 	}
-	if !takesModelDef(tool, def, custom) && (model != "" || hasModel) {
+	if hasModel && !takesModel(tool, def, custom) {
 		return fmt.Errorf("%s does not support specifying a model: %q", tool, entry)
 	}
 	if hasModel && model == "" {
@@ -557,7 +503,7 @@ func parseEntry(entry string, add func(Spec)) error {
 	}
 	// The dsh model is spliced into a generated YAML overlay; keep the
 	// charset too narrow to escape the quoted scalar.
-	if tool == "dsh" && model != "" && !dshModelRe.MatchString(model) {
+	if tool == "dsh" && model != "" && !dshModelRe().MatchString(model) {
 		return fmt.Errorf("invalid dsh model name: %q (letters, digits, . _ / : -)", model)
 	}
 	add(Spec{Tool: tool, Model: model, Effort: effort})
@@ -565,10 +511,10 @@ func parseEntry(entry string, add func(Spec)) error {
 }
 
 func validateEffort(tool, label, effort string, def Custom, custom bool) error {
-	if !takesEffortDef(tool, def, custom) {
+	if !takesEffort(tool, def, custom) {
 		return fmt.Errorf("%s does not support specifying a reasoning effort: %q", tool, label)
 	}
-	if !effortRe.MatchString(effort) {
+	if !effortRe().MatchString(effort) {
 		return fmt.Errorf("invalid effort in %q: %q (letters, digits, . _ -)", label, effort)
 	}
 	return nil
@@ -586,7 +532,7 @@ func cutEffort(s string) (base, effort string) {
 }
 
 func sortedValid() []string {
-	out := append([]string(nil), Valid...)
+	out := slices.Clone(Valid)
 	fuzzy.Sort(out)
 	return out
 }
@@ -625,28 +571,24 @@ type BuildOpts struct {
 // The margin below MAX_ARG_STRLEN leaves room for the flags around it.
 const maxPromptArg = 120 << 10
 
-// validateSpec is the Spec invariant every entry point shares. ParseSpecs
-// enforces it for text it parses; BuildCmd enforces it again because a Spec
-// is a plain struct a caller can build directly (the runner's Config.Agents
-// is one), and a builder that silently dropped an unsupported pin or spliced
-// a leading-dash model in as the next flag would run a different agent than
-// the label every log line names.
-//
-// validateSpecDef is validateSpec over a definition already fetched, so
-// BuildCmd's one fetch serves validation and the argv build instead of
-// re-fetching (and re-cloning) per check.
+// validateSpecDef is the Spec invariant, over a definition already fetched.
+// ParseSpecs enforces it for text it parses; BuildCmd enforces it again because
+// a Spec is a plain struct a caller can build directly (the runner's
+// Config.Agents is one), and a builder that silently dropped an unsupported pin
+// or spliced a leading-dash model in as the next flag would run a different
+// agent than the label every log line names.
 func validateSpecDef(spec Spec, def Custom, custom bool) error {
 	if !isBuiltinTool(spec.Tool) && !custom {
 		return fmt.Errorf("unknown tool: %s", spec.Tool)
 	}
 	if spec.Model != "" {
-		if !takesModelDef(spec.Tool, def, custom) {
+		if !takesModel(spec.Tool, def, custom) {
 			return fmt.Errorf("%s does not support specifying a model: %q", spec.Tool, spec.Label())
 		}
 		if err := validateModel(spec.Model); err != nil {
 			return err
 		}
-		if spec.Tool == "dsh" && !dshModelRe.MatchString(spec.Model) {
+		if spec.Tool == "dsh" && !dshModelRe().MatchString(spec.Model) {
 			return fmt.Errorf("invalid dsh model name: %q (letters, digits, . _ / : -)", spec.Model)
 		}
 	}
@@ -810,7 +752,7 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 			// PATH pins a model against a config the review never loads.
 			base[0] = opts.Binary
 		}
-		cmd = append(append([]string{}, base...), "--profile", "headless")
+		cmd = append(slices.Clone(base), "--profile", "headless")
 		if spec.Model != "" {
 			provider, model := splitProvider(spec.Model)
 			if provider == "" {
@@ -877,16 +819,11 @@ func buildBuiltin(spec Spec, prompt string, opts BuildOpts) ([]string, error) {
 	return cmd, nil
 }
 
-// opencodeV2Memo caches one successful help probe per executable. The probe
-// is a subprocess per BuildCmd otherwise — once per review attempt, and again
-// for a commit or suggest launch — while its answer is a property of the
-// binary, like the dsh provider probe's. The key is the resolved path with
-// the file's size and mtime beside it: a binary replaced mid-run (the tests
-// rewrite one in place) must not keep being answered for from before the
-// swap, and a bare name has more than one file it could resolve to, so the
-// probe resolves it through Resolve first. A failed probe is never cached:
-// a missing or hung binary is evidence about a moment, not about the install,
-// and the next launch must get its own chance to say so.
+// opencodeV2Memo caches one successful help probe per executable, which is
+// otherwise a subprocess per launch. The key is the resolved path with the
+// file's size and mtime, so a binary replaced mid-run is asked again. A failed
+// probe is never cached: a missing or hung binary is evidence about a moment,
+// not about the install.
 var opencodeV2Memo = struct {
 	sync.Mutex
 	vals map[opencodeV2Key]bool
@@ -989,13 +926,10 @@ func flagInsertAt(tool string) int {
 // after everything the builder produced.
 func splice(cmd []string, at int, flags []string) []string {
 	at = min(max(at, 0), len(cmd))
-	out := make([]string, 0, len(cmd)+len(flags))
-	out = append(out, cmd[:at]...)
-	out = append(out, flags...)
-	return append(out, cmd[at:]...)
+	return slices.Concat(cmd[:at], flags, cmd[at:])
 }
 
-var modelRe = regexp.MustCompile(`^[A-Za-z0-9._/:@#!+-]+$`)
+var modelRe = lazyRegexp(`^[A-Za-z0-9._/:@#!+-]+$`)
 
 func validateModel(model string) error {
 	if model == "" {
@@ -1004,7 +938,7 @@ func validateModel(model string) error {
 	if strings.HasPrefix(model, "-") {
 		return fmt.Errorf("invalid model %q: must not start with '-'", model)
 	}
-	if !modelRe.MatchString(model) {
+	if !modelRe().MatchString(model) {
 		return fmt.Errorf("invalid model %q: letters, digits, . _ / : @ # ! + - only", model)
 	}
 	return nil

@@ -74,3 +74,24 @@ func TestLiveReviewSurvivesEarlierLoopEnd(t *testing.T) {
 		t.Fatalf("reviews counter = %d, want 1", got)
 	}
 }
+
+// A start for a later attempt used to drop an entry with neither span nor
+// attempt without uncounting it, so the gauge stayed one high for good.
+func TestLostEndDoesNotPinTheInFlightGauge(t *testing.T) {
+	tel := &Telemetry{open: map[openKey]*openReview{}, tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{}}
+	ev := runner.Event{Kind: runner.EvReviewStart, Dir: "/r", Review: "a-review", Agent: "claude", Loop: 1}
+	retry := ev
+	retry.Attempt = 2
+	end := retry
+	end.Kind, end.Status = runner.EvReviewEnd, runner.StatusOK
+	events := make(chan runner.Event, 4)
+	events <- ev
+	events <- retry
+	events <- end
+	events <- runner.Event{Kind: runner.EvLoopEnd, Dir: "/r", Loop: 1}
+	close(events)
+	tel.Consume(events)
+	if tel.inFlight != 0 {
+		t.Fatalf("inFlight = %d after the loop ended, want 0", tel.inFlight)
+	}
+}

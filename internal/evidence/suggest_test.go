@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -1547,14 +1548,16 @@ func TestGamePerfNeedlesMatchRealCode(t *testing.T) {
 // (and prose naming native) marks nothing.
 func TestSimdLevelFlagsOnlyAtShippingPaths(t *testing.T) {
 	flag := "all:\n\tcc -march=native -O2 -o x main.c\n"
-	for _, dir := range []string{"testdata", "fixtures", "examples", "tests"} {
-		root := tree(t, dir+"/Makefile\x00"+flag, "main.c\x00int main(void) { return 0; }\n")
-		s, err := scan(root, nil, func() time.Time { return frozenClock })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.mark["simd"] > 0 {
-			t.Errorf("level flag under %s/ recorded simd", dir)
+	for _, name := range []string{"Makefile", "meson.build", "build.ninja", "build.gradle"} {
+		for _, dir := range []string{"testdata", "fixtures", "examples", "tests", "demo", "."} {
+			root := tree(t, dir+"/"+name+"\x00"+flag, "main.c\x00int main(void) { return 0; }\n")
+			s, err := scan(root, nil, func() time.Time { return frozenClock })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := s.mark["simd"] > 0, dir == "."; got != want {
+				t.Errorf("level flag in %s/%s: simd = %v, want %v", dir, name, got, want)
+			}
 		}
 	}
 	// A CI workflow env carries the level too (YAML `GOAMD64: v3`), so it
@@ -1981,6 +1984,7 @@ func TestFastSuggestUsesImportDeclarations(t *testing.T) {
 		{"JavaScript framework", "main.js\x00import { Hono } from 'hono';\nconst app = new Hono();\n", "api-review", nil},
 		{"CommonJS provider", "main.js\x00const sdk = require('@anthropic-ai/sdk');\n", "llm-review", nil},
 		{"Rust framework", "main.rs\x00use axum::{Router, routing};\n", "api-review", nil},
+		{"Rust framework behind a tab", "main.rs\x00use\tactix_web;\n", "api-review", nil},
 		{"Python cache alias", "main.py\x00import os, redis as cache_client\n", "cache-review", nil},
 		{"Go comment", "main.go\x00package main\n// import \"github.com/gin-gonic/gin\"\n", "code-review", []string{"api-review"}},
 		{"Python docstring", "main.py\x00\"\"\"Example only:\nimport openai\nfrom flask import Flask\n\"\"\"\nprint('hello')\n", "code-review", []string{"api-review", "llm-review"}},
@@ -2710,6 +2714,23 @@ func TestFastSuggestReportsAJournalItCannotRead(t *testing.T) {
 	}
 }
 
+// A vendored update is not work on the language it is written in: the listing
+// leaves those files out, so the churn read has to as well.
+func TestScanChurnLeavesOutSkippedDirectories(t *testing.T) {
+	if !gitx.Available() {
+		t.Skip("git is required to read churn")
+	}
+	dir := tree(t, "main.go\x00package main\n", "vendor/lib/a.c\x00int a;\n", "sub/Third_Party/b.cpp\x00int b;\n", "build.c\x00int c;\n")
+	commit := commitAll(t, dir, "2026-03-01T12:00:00Z")
+	s, err := scan(dir, nil, func() time.Time { return commit.Add(time.Hour) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{".go": 1, ".c": 1}; !s.churn || !maps.Equal(s.hot, want) {
+		t.Fatalf("churn = %v, hot = %v, want %v", s.churn, s.hot, want)
+	}
+}
+
 // TestScanChurnWindowReadsTheInjectedClock pins the property the cutoff exists
 // for: the same tree scanned under two different clocks sees the history the
 // caller asked for, not whatever git thinks is recent. The window reaches back
@@ -3057,6 +3078,12 @@ func TestScoreUnitsSaturate(t *testing.T) {
 	}
 }
 
+// withoutProgramKinds is the table a head under a test path is searched for,
+// as a list: the reference for skipping those kinds in the one automaton.
+func withoutProgramKinds(wanted []markEntry) []markEntry {
+	return slices.DeleteFunc(slices.Clone(wanted), func(m markEntry) bool { return programKinds[m.says] })
+}
+
 func TestMarkACMatchesReference(t *testing.T) {
 	refScan := func(wanted []markEntry, head []byte, skip [2]uint64) map[string]int {
 		s := signals{mark: map[string]int{}}
@@ -3090,9 +3117,11 @@ func TestMarkACMatchesReference(t *testing.T) {
 		}
 		return s.mark
 	}
-	if defaultWantedBuckets.ac == nil || defaultInTestsBuckets.ac == nil {
-		t.Fatal("expected init-compiled Aho-Corasick automata for built-in marks")
+	buckets := builtinBuckets()
+	if buckets.ac == nil {
+		t.Fatal("expected a compiled Aho-Corasick automaton for built-in marks")
 	}
+	clientOrProgram := [2]uint64{clientKinds[0] | programKindBits[0], clientKinds[1] | programKindBits[1]}
 	heads := [][]byte{
 		[]byte(""),
 		// Duplicate needle: fetch( must emit both uidata and httpclient (or only httpclient when clientKinds skipped).
@@ -3120,20 +3149,20 @@ func TestMarkACMatchesReference(t *testing.T) {
 	}
 	tables := []struct {
 		name    string
-		buckets *markBuckets
 		wanted  []markEntry
+		refSkip [2]uint64
 		skip    [2]uint64
 	}{
-		{"wanted_no_skip", &defaultWantedBuckets, marks, [2]uint64{}},
-		{"wanted_skip_client", &defaultWantedBuckets, marks, clientKinds},
-		{"in_tests_skip_client", &defaultInTestsBuckets, withoutProgramKinds(marks), clientKinds},
+		{"wanted_no_skip", marks, [2]uint64{}, [2]uint64{}},
+		{"wanted_skip_client", marks, clientKinds, clientKinds},
+		{"in_tests_skip_client", withoutProgramKinds(marks), clientKinds, clientOrProgram},
 	}
 	for _, tb := range tables {
 		for _, raw := range heads {
 			head := asciiFold(nil, raw)
 			got := signals{mark: map[string]int{}}
-			markFoundBucketed(&got, tb.buckets, head, tb.skip)
-			want := refScan(tb.wanted, head, tb.skip)
+			markFoundBucketed(&got, buckets, head, tb.skip)
+			want := refScan(tb.wanted, head, tb.refSkip)
 			if len(got.mark) != len(want) {
 				t.Fatalf("%s head %q: got %v, want %v", tb.name, raw, got.mark, want)
 			}
@@ -3149,7 +3178,9 @@ func TestMarkACMatchesReference(t *testing.T) {
 	s.mark = map[string]int{}
 	unityHead := asciiFold(nil, []byte("unityengine monobehaviour gameobject\n"))
 	for i := range langMinFiles + 2 {
-		markFoundBucketed(&s, &defaultWantedBuckets, unityHead, [2]uint64{})
+		// A test's head in between neither counts nor uses up the cap.
+		markFoundBucketed(&s, buckets, unityHead, clientOrProgram)
+		markFoundBucketed(&s, buckets, unityHead, [2]uint64{})
 		want := min(i+1, langMinFiles)
 		if got := s.mark["unitytype"]; got != want {
 			t.Fatalf("after %d heads: unitytype = %d, want %d", i+1, got, want)
@@ -3189,11 +3220,12 @@ func BenchmarkMarkFoundBucketed(b *testing.B) {
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
 			s := signals{mark: make(map[string]int, 16)}
+			buckets := builtinBuckets()
 			b.ResetTimer()
 			for b.Loop() {
 				clear(s.mark)
 				s.satisfied = [2]uint64{}
-				markFoundBucketed(&s, &defaultWantedBuckets, tc.head, [2]uint64{})
+				markFoundBucketed(&s, buckets, tc.head, [2]uint64{})
 			}
 		})
 	}

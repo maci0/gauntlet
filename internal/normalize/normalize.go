@@ -49,43 +49,49 @@ type Line struct {
 	Repeat int // >1 when identical consecutive lines were collapsed into this one
 }
 
+// lazyRegexp compiles expr on first use: compiled at package init, every
+// command pays for patterns only a run reads.
+func lazyRegexp(expr string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
+}
+
 var (
 	// A line made only of spinner glyphs, block/braille noise, or bullets
 	// carries no information once the animation is gone.
-	spinnerRe = regexp.MustCompile(`^[\s\p{Z}⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒⠁⠂⠄⡀⢀⠠⠐⠈|/\-\\●○◎◌⣿▁▂▃▄▅▆▇█▏▎▍▌▋▊▉·．]*$`)
+	spinnerRe = lazyRegexp(`^[\s\p{Z}⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷◐◓◑◒⠁⠂⠄⡀⢀⠠⠐⠈|/\-\\●○◎◌⣿▁▂▃▄▅▆▇█▏▎▍▌▋▊▉·．]*$`)
 
 	// Box drawing only: agent CLIs frame their panels, which a dashboard
 	// re-frames anyway.
-	boxRe = regexp.MustCompile(`^[\s\p{Z}─│┌┐└┘├┤┬┴┼━┃┏┓┗┛┣┫┳┻╋╭╮╰╯═║╔╗╚╝╠╣╦╩╬▔▁]*$`)
+	boxRe = lazyRegexp(`^[\s\p{Z}─│┌┐└┘├┤┬┴┼━┃┏┓┗┛┣┫┳┻╋╭╮╰╯═║╔╗╚╝╠╣╦╩╬▔▁]*$`)
 
 	// Agent CLIs draw a gutter down the left of tool output: opencode uses
 	// "|", claude uses "⏺" and "⎿", codex uses "•". The gutter is decoration;
 	// what follows it is the line.
-	gutterRe = regexp.MustCompile(`^[\s\p{Z}]*(?:[|│┃⎿⏺•▌]+[\s\p{Z}]*)+`)
+	gutterRe = lazyRegexp(`^[\s\p{Z}]*(?:[|│┃⎿⏺•▌]+[\s\p{Z}]*)+`)
 
 	// After the gutter is gone, a line of nothing but punctuation carries no
 	// information. Bare "\x1b[0m" resets, which opencode prints between
 	// blocks, reduce to empty here.
-	punctOnlyRe = regexp.MustCompile(`^[\s\p{Z}|│┃⎿⏺•▌·:;,.\-_=+~^*]*$`)
+	punctOnlyRe = lazyRegexp(`^[\s\p{Z}|│┃⎿⏺•▌·:;,.\-_=+~^*]*$`)
 
 	// opencode's session header: "> build · ox-alpha-free" (mode and model).
-	opencodeHeaderRe = regexp.MustCompile(`^>\s+\S+\s+·\s+\S+\s*$`)
+	opencodeHeaderRe = lazyRegexp(`^>\s+\S+\s+·\s+\S+\s*$`)
 
-	progressRe = regexp.MustCompile(`(?i)^[\s\p{Z}]*(reading|searching|scanning|thinking|indexing|analyzing|analysing|processing|loading|writing|compiling|running|checking|fetching|downloading|uploading|applying|saving|generating|querying|watching|waiting)\b`)
+	progressRe = lazyRegexp(`(?i)^[\s\p{Z}]*(reading|searching|scanning|thinking|indexing|analyzing|analysing|processing|loading|writing|compiling|running|checking|fetching|downloading|uploading|applying|saving|generating|querying|watching|waiting)\b`)
 
-	errorRe = regexp.MustCompile(`(?i)\b(error|failed|failure|exception|traceback|panic|fatal|refused|denied|timed out)\b`)
+	errorRe = lazyRegexp(`(?i)\b(error|failed|failure|exception|traceback|panic|fatal|refused|denied|timed out)\b`)
 
 	// Diff recognition. Agents paste unified diffs constantly, and a diff read
 	// as prose is unreadable: the sign at the start of the line is the whole
 	// meaning. These match the shapes that can only be a diff.
-	diffStartRe = regexp.MustCompile(`^(diff --git |index [0-9a-f]{4,}|--- (a/|/dev/null)|\+\+\+ (b/|/dev/null)|@@ .* @@|=== modified file)`)
+	diffStartRe = lazyRegexp(`^(diff --git |index [0-9a-f]{4,}|--- (a/|/dev/null)|\+\+\+ (b/|/dev/null)|@@ .* @@|=== modified file)`)
 
 	// A host with no dot is still an address when git prints one:
 	// alice@myhost.(none) is the auto-detect error, and user@localhost
 	// names the account on the machine. Require the host part to start
 	// and end alphanumeric, so a sentence-ending dot or a trailing
 	// separator is not taken for part of the address.
-	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?:\.\(none\))?`)
+	emailRe = lazyRegexp(`[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?:\.\(none\))?`)
 )
 
 // RedactEmails replaces email addresses in s with [redacted].
@@ -93,7 +99,7 @@ func RedactEmails(s string) string {
 	if !strings.Contains(s, "@") {
 		return s
 	}
-	return emailRe.ReplaceAllString(s, "[redacted]")
+	return emailRe().ReplaceAllString(s, "[redacted]")
 }
 
 // Config tunes one Normalizer. The zero value is usable: no rate limiting.
@@ -251,7 +257,7 @@ func clean(raw string) (string, bool) {
 	// lines into either real content or nothing. The index pair, not
 	// FindString, so the matched gutter is not allocated per line.
 	if maybeGutter(s) {
-		if g := gutterRe.FindStringIndex(s); g != nil && g[1] < len(s) {
+		if g := gutterRe().FindStringIndex(s); g != nil && g[1] < len(s) {
 			s = s[g[1]:]
 		}
 	}
@@ -261,7 +267,7 @@ func clean(raw string) (string, bool) {
 	}
 	// Spinner, box-drawing, and punctuation-only lines have no ASCII letter.
 	// Typical agent output does, so the three regexes are skipped for it.
-	if !hasASCIILetter(s) && (punctOnlyRe.MatchString(s) || spinnerRe.MatchString(s) || boxRe.MatchString(s)) {
+	if !hasASCIILetter(s) && (punctOnlyRe().MatchString(s) || spinnerRe().MatchString(s) || boxRe().MatchString(s)) {
 		return "", false
 	}
 	return s, true
@@ -322,7 +328,7 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 	// spaces; compute that strip once per line.
 	start := anchoredStart(s, "")
 	switch {
-	case len(s) > 1 && s[0] == '>' && opencodeHeaderRe.MatchString(s):
+	case len(s) > 1 && s[0] == '>' && opencodeHeaderRe().MatchString(s):
 		// Which model an agent picked is worth knowing once; opencode reprints
 		// it, so it is treated as progress and collapsed by verb.
 		return Progress, ""
@@ -334,7 +340,7 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 	if verb, ok := matchProgress(s, start); ok {
 		return Progress, verb
 	}
-	if maybeError(s) && errorRe.MatchString(s) {
+	if maybeError(s) && errorRe().MatchString(s) {
 		return Error, ""
 	}
 	return Plain, ""
@@ -469,7 +475,7 @@ func matchProgress(s, start string) (string, bool) {
 		return w, true
 	}
 	if hasNonASCIIPrefix(start, maxProgressRunes) {
-		if m := progressRe.FindStringSubmatchIndex(s); m != nil {
+		if m := progressRe().FindStringSubmatchIndex(s); m != nil {
 			return strings.ToLower(s[m[2]:m[3]]), true
 		}
 	}
@@ -654,7 +660,7 @@ func maybeDiffStart(s string) bool {
 }
 
 func (n *Normalizer) classifyDiff(s string) (Kind, bool) {
-	if maybeDiffStart(s) && diffStartRe.MatchString(s) {
+	if maybeDiffStart(s) && diffStartRe().MatchString(s) {
 		n.inDiff = true
 		// maybeDiffStart already proved the "+" and "-" arms carry
 		// "+++ " and "--- " (space included), so the first byte alone

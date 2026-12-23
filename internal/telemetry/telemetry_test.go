@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
@@ -126,6 +127,8 @@ func TestFromEnv(t *testing.T) {
 		{name: "header value with CRLF refused", env: map[string]string{envHeaders: "Authorization=Bearer%20x%0d%0aInjected:%20s3cret"},
 			errHas: envHeaders, errNot: "s3cret"},
 		{name: "header value with LF refused", env: map[string]string{envHeaders: "Authorization=Bearer%0as3cret"},
+			errHas: envHeaders, errNot: "s3cret"},
+		{name: "header value with another control character refused", env: map[string]string{envHeaders: "Authorization=Bearer%01s3cret"},
 			errHas: envHeaders, errNot: "s3cret"},
 		{name: "header value with NUL refused", env: map[string]string{envHeaders: "Authorization=Bearer%00s3cret"},
 			errHas: envHeaders, errNot: "s3cret"},
@@ -453,6 +456,49 @@ func TestExportFailureWarnsOnceWithoutHeaders(t *testing.T) {
 	}
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Reviews finish minutes apart. The idle time between two failed batches is
+// not a success, so a dead collector stays one warning, and no request goes
+// out for an empty queue.
+func TestIdleGapKeepsTheFailureStreak(t *testing.T) {
+	clearEnv(t)
+	t.Setenv(envEndpoint, "http://127.0.0.1:1")
+	t.Setenv(envMetricsExport, "none")
+	synctest.Test(t, func(t *testing.T) {
+		tel, err := FromEnv("1.2.3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		posts := 0
+		tel.client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			posts++
+			return nil, errors.New("collector down")
+		})}
+		var warned []string
+		tel.Start(time.Now, func(s string) { warned = append(warned, s) })
+		for range 3 {
+			events := make(chan runner.Event, 1)
+			events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK}
+			close(events)
+			tel.Consume(events)
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}
+		if posts != 3 {
+			t.Errorf("posts = %d, want one per batch", posts)
+		}
+		if len(warned) != 1 {
+			t.Errorf("warned = %q, want one line for the streak", warned)
+		}
+		if err := tel.Close(); err == nil {
+			t.Error("Close = nil, want the failed flush of the run span")
+		}
+	})
+}
+
 // A run that measured no tokens sends no gauntlet.tokens metric, not an
 // empty one. The same review carries no measured elapsed, so it sends no
 // duration histogram either: a zero sample would read as a 0s review.
@@ -516,7 +562,7 @@ func TestUntimedReviewRecordsNoDurationSample(t *testing.T) {
 		t.Errorf("duration = %v, want one 7s sample and no 0s sample", hist)
 	}
 	c.mu.Unlock()
-	expo := tel.exposition()
+	expo := tel.exposition(false)
 	if !strings.Contains(expo, `gauntlet_review_duration_seconds_count{gen_ai_agent_name="a",gauntlet_review="r"} 1`+"\n") {
 		t.Errorf("scrape carries no single-sample duration count:\n%s", expo)
 	}
@@ -570,7 +616,7 @@ func TestNonFiniteElapsedRecordsNoDurationSample(t *testing.T) {
 // nanosecond is below the resolution every producer rounds to, and
 // humanize.Seconds refuses it as missing because the +0.5 round still
 // lands under 1.5ns. Recording it would put a sample in the le="0"
-// bucket, dragging percentiles toward zero for a measured attempt —
+// bucket, dragging percentiles toward zero for a measured attempt,
 // the same false-zero the zero guard exists to refuse, reached through
 // a journaled or replayed event rather than the bus. At the floor
 // (1ns) a sample is recorded, as humanize.Seconds accepts it.
@@ -615,7 +661,7 @@ func TestTokenDeltaWidenedBeforeSubtract(t *testing.T) {
 		durations: map[point]*histogram{},
 	}
 	key := openKey{base: reviewKey{"", "r", "a", 1}}
-	tel.open[key] = &openReview{tokens: math.MinInt / 4, thinking: math.MinInt / 4}
+	tel.open[key] = &openReview{agent: "a", review: "r", tokens: math.MinInt / 4, thinking: math.MinInt / 4}
 	tel.addTokens(tel.open[key], runner.Event{Agent: "a", Review: "r", Tokens: 2000000000, Thinking: 2000000000})
 	want := int64(2000000000) - int64(math.MinInt/4)
 	if got := tel.tokens[point{"a", "r", "output"}]; got != want {

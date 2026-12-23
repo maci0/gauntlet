@@ -21,12 +21,12 @@ func TestTokenDeltaSaturatesAtInt64Range(t *testing.T) {
 		reviews:   map[point]int64{},
 		durations: map[point]*histogram{},
 	}
-	o := &openReview{tokens: math.MinInt, thinking: math.MinInt}
+	o := &openReview{agent: "a", review: "r", tokens: math.MinInt, thinking: math.MinInt}
 	tel.addTokens(o, runner.Event{Agent: "a", Review: "r", Tokens: math.MaxInt, Thinking: math.MaxInt})
 	if got := tel.tokens[point{"a", "r", "output"}]; got != math.MaxInt64 {
 		t.Fatalf("output delta saturated = %d, want %d", got, int64(math.MaxInt64))
 	}
-	o2 := &openReview{tokens: math.MinInt, thinking: math.MinInt}
+	o2 := &openReview{agent: "a", review: "r", tokens: math.MinInt, thinking: math.MinInt}
 	tel.addTokens(o2, runner.Event{Agent: "a", Review: "r", Tokens: math.MaxInt, Thinking: math.MaxInt})
 	if got := tel.tokens[point{"a", "r", "output"}]; got != math.MaxInt64 {
 		t.Fatalf("output total after second delta = %d, want saturation %d", got, int64(math.MaxInt64))
