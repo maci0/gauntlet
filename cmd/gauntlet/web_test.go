@@ -1323,7 +1323,7 @@ func TestWebReviewsEmptyStateOffersRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".detail-close", "margin-block-end:"} {
+	for _, want := range []string{".detail-close", "inset-block: 0"} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("app.css lost %q: the narrow detail drawer must keep its Close reachable", want)
 		}
