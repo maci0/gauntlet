@@ -2442,6 +2442,28 @@ func TestRightColumnFillsTheFrame(t *testing.T) {
 	}
 }
 
+// The tree and the column stand side by side. Counting them as if they were
+// stacked cut the run pane to two of its nine options on a 30-row terminal, over
+// a dozen empty rows, as soon as the tree listed every bundled set.
+func TestPanesHideRowsOnlyWhenTheirSideIsFull(t *testing.T) {
+	cfg := demoPicker().cfg
+	for i := range 14 {
+		cfg.Groups = append(cfg.Groups, PickGroup{Name: fmt.Sprintf("set-%d", i)})
+	}
+	p := newPicker(cfg)
+	for h := minPickerH; h <= 50; h++ {
+		p.Update(tea.WindowSizeMsg{Width: 100, Height: h})
+		tree, agents, run := p.paneHeight(paneReviews), p.paneHeight(paneAgents), p.paneHeight(paneOptions)
+		if side := h - viewChrome - panelChrome; tree != min(len(p.rows()), side) {
+			t.Errorf("h=%d: the tree shows %d of %d rows with room for %d", h, tree, len(p.rows()), side)
+		}
+		all := len(p.cfg.Agents) + len(p.opts)
+		if side := h - viewChrome - 2*panelChrome; agents+run != min(all, side) {
+			t.Errorf("h=%d: the column shows %d agents and %d options of %d rows with room for %d", h, agents, run, all, side)
+		}
+	}
+}
+
 // The frame is as tall as the terminal, whatever the panes hold. The tree
 // used to take the whole free height, so opening a set drew a frame taller
 // than the screen: the rows that did not fit came off the top, and they were
