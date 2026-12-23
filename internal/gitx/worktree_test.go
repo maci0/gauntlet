@@ -1302,3 +1302,36 @@ func TestANestedRepositoryGoesWithTheAttempt(t *testing.T) {
 		}
 	}
 }
+
+// A cancelled git worktree add leaves its record locked, with the checkout or
+// without it, and the next checkout of that name takes its place.
+func TestALockedLeftoverIsReplaced(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	for _, gone := range []bool{false, true} {
+		wt, err := r.AddWorktree(ctx, "a", "run-l1", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, r.Dir, "worktree", "lock", wt.Dir)
+		if gone {
+			if err := os.RemoveAll(wt.Dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		again, err := r.AddWorktree(ctx, "a", "run-l1", base)
+		if err != nil {
+			t.Fatalf("checkout gone %v: %v", gone, err)
+		}
+		if err := again.Remove(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitOut(t, r.Dir, "worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 1 {
+			t.Errorf("checkout gone %v: a record is left:\n%s", gone, got)
+		}
+		if err := r.DeleteBranch(ctx, again.Branch); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

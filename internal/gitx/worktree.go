@@ -427,16 +427,17 @@ func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("refusing to remove worktree path outside %s: %s", worktreeRoot, dir)
 	}
-	// A cancel during "git worktree add" can leave the entry locked;
-	// unlock it and try removing before falling back to manual cleanup.
-	_, _ = r.run(ctx, gitQuick, "worktree", "unlock", dir)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && !r.registered(dir) {
+		return nil
+	}
 	// The directory goes whenever git's remove did not take it away. Only a
 	// stat that says it is gone is proof of that: a stat that fails for any
 	// other reason says nothing about the checkout, and reading it as gone
 	// leaves a full copy of the repository on disk with nothing left naming
 	// it. RemoveAll on an absent path is a no-op, so the stat only has to
-	// rule that case out.
-	_, removeErr := r.run(ctx, gitNormal, "worktree", "remove", "--force", dir)
+	// rule that case out. The second --force is for the lock that a cancelled
+	// "git worktree add" leaves.
+	_, removeErr := r.run(ctx, gitNormal, "worktree", "remove", "--force", "--force", dir)
 	_, statErr := os.Stat(dir)
 	if removeErr != nil || !errors.Is(statErr, fs.ErrNotExist) {
 		if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
@@ -445,6 +446,19 @@ func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
 		_, _ = r.run(ctx, gitNormal, "worktree", "prune")
 	}
 	return nil
+}
+
+// registered reports whether git can have a worktree at dir on record. It files
+// one under the last part of the path, with a number behind that when taken.
+func (r *Repo) registered(dir string) bool {
+	at, err := r.place()
+	if err != nil {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(at.commonDir, "worktrees"))
+	return err != nil && !errors.Is(err, fs.ErrNotExist) || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return strings.HasPrefix(e.Name(), filepath.Base(dir))
+	})
 }
 
 // abortWorktreeAdd drops a half-created checkout and, when named, its branch.
