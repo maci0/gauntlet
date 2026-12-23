@@ -17,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/journal"
@@ -667,11 +670,39 @@ func cmdSchema(out io.Writer, filter []string) int {
 }
 
 // writeIndentedJSON encodes v as two-space indented JSON without HTML escaping.
+// Strings in it come from reviewed repositories, so the control and format
+// characters json leaves raw (C1 controls, bidi overrides) are written as \u
+// escapes: a parser reads the same value and a terminal is not driven by it.
 func writeIndentedJSON(w io.Writer, v any) error {
-	enc := json.NewEncoder(w)
+	var doc bytes.Buffer
+	enc := json.NewEncoder(&doc)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
-	return enc.Encode(v)
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	_, err := w.Write(escapeUnprintable(doc.Bytes()))
+	return err
+}
+
+// escapeUnprintable replaces every control and format character in a JSON
+// document but its line breaks with the \u escape of the same character.
+func escapeUnprintable(doc []byte) []byte {
+	unprintable := func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) }
+	if !bytes.ContainsFunc(doc, unprintable) {
+		return doc
+	}
+	out := make([]byte, 0, len(doc)+16)
+	for _, r := range string(doc) {
+		if !unprintable(r) {
+			out = utf8.AppendRune(out, r)
+			continue
+		}
+		for _, unit := range utf16.AppendRune(nil, r) {
+			out = fmt.Appendf(out, `\u%04x`, unit)
+		}
+	}
+	return out
 }
 
 func writeVersionJSON(out io.Writer) int {
