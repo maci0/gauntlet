@@ -559,8 +559,7 @@ func TestReleaseConcurrencyIsPerTag(t *testing.T) {
 // `gauntlet update` verifies an asset against, sbom.json is the inventory of
 // what shipped, and LICENSE is the text of the grant the binaries are offered
 // under, which a consumer who installs the binary alone has nowhere else to
-// read. The two upload sites (a draft being repaired, a first publish) have to
-// carry the same set, so the list is read out of both.
+// read.
 func TestReleaseUploadsEveryArtifact(t *testing.T) {
 	text := workflowText(t, "release.yml")
 	var uploads int
@@ -575,8 +574,8 @@ func TestReleaseUploadsEveryArtifact(t *testing.T) {
 			}
 		}
 	}
-	if uploads != 2 {
-		t.Errorf("release.yml has %d upload lines, want 2 (repairing a draft, and the first publish)", uploads)
+	if uploads != 1 {
+		t.Errorf("release.yml has %d upload lines, want 1 (a repaired draft and a first publish share it)", uploads)
 	}
 }
 
@@ -787,23 +786,11 @@ func TestReleasePublicationClassification(t *testing.T) {
 	if !strings.Contains(body, "release publish: wall") || !strings.Contains(body, `exit "$rc"`) {
 		t.Fatal("Publish must print its elapsed line and exit the captured status like the other stamped release steps")
 	}
-	for _, want := range []string{
-		`gh release upload "$GITHUB_REF_NAME" --clobber \` + "\n" + `              dist/gauntlet_* dist/checksums.txt dist/sbom.json dist/LICENSE || rc=$?`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("Publish upload must fold into rc (%q), or under `set +e` a failed upload publishes anyway", want)
-		}
-	}
-	if !strings.Contains(body, `if [ "$rc" -eq 0 ]; then`+"\n"+"              gh release edit") {
-		t.Error("Publish must run its publish edit only while rc is still 0, so a failed upload never publishes")
-	}
 	var script strings.Builder
 	script.WriteString(`gh() {
   printf '%s\n' "$*" >> gh.log
-  if [ "$1 $2" = "release view" ]; then
-    if [ "$RELEASE_STATE" = missing ]; then return 1; fi
-    printf '%s\n' "$RELEASE_STATE"
-  fi
+  if [ "$2" = "$FAIL" ]; then echo "HTTP 502" >&2; return 1; fi
+  if [ "$2" = list ]; then printf '%s\n' "$RELEASE_STATE"; fi
 }
 `)
 	for line := range strings.SplitSeq(body, "\n") {
@@ -825,16 +812,28 @@ func TestReleasePublicationClassification(t *testing.T) {
 		{"v1.2.3-rc.1+build.4", "true"},
 		{"v1.2.3+build-4", "false"},
 	} {
-		for _, state := range []string{"missing", "true", "false"} {
+		for _, state := range []string{"none", "true", "false", "fail list", "fail create", "fail upload"} {
 			t.Run(tc.tag+"/"+state, func(t *testing.T) {
+				state, fail := state, ""
+				if _, after, ok := strings.Cut(state, "fail "); ok {
+					state, fail = "none", after
+				}
 				dir := t.TempDir()
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				cmd := exec.CommandContext(ctx, "bash", "-e", "-o", "pipefail", "-c", script.String())
 				cmd.Dir = dir
-				cmd.Env = append(os.Environ(), "GITHUB_REF_NAME="+tc.tag, "RELEASE_STATE="+state)
+				cmd.Env = append(os.Environ(), "GITHUB_REF_NAME="+tc.tag, "RELEASE_STATE="+state, "FAIL="+fail)
 				out, err := cmd.CombinedOutput()
 				calls := readRepoFile(t, filepath.Join(dir, "gh.log"))
+				if fail != "" {
+					// The failed call is the last one.
+					last := calls[strings.LastIndexByte(strings.TrimSpace(calls), '\n')+1:]
+					if err == nil || !strings.HasPrefix(last, "release "+fail+" ") {
+						t.Fatalf("a failed %s must end the step: err=%v, calls=%s", fail, err, calls)
+					}
+					return
+				}
 				if state == "false" {
 					if err == nil || !strings.Contains(string(out), "already published") {
 						t.Fatalf("published release must be refused: err=%v, output=%s", err, out)
@@ -922,9 +921,15 @@ func TestReleaseRefusesAStaleOrUnmergedTag(t *testing.T) {
 			dir, sha := releaseGuardRepo(t, tc.side)
 			// gh is the only part of the guard that leaves the machine, and
 			// the answer it would give is the whole question: it prints the
-			// published tags the way the real --jq filter does.
+			// published tags the way the real --jq filter does, and the tag of
+			// a draft unless told not to.
 			var script strings.Builder
-			script.WriteString("gh() { [ -n \"$PUBLISHED\" ] && printf '%s\\n' \"$PUBLISHED\"; }\n")
+			script.WriteString(`gh() {
+  [ -n "$PUBLISHED" ] || return
+  case " $* " in *" --exclude-drafts "*) ;; *) echo v9.0.0 ;; esac
+  printf '%s\n' "$PUBLISHED"
+}
+`)
 			script.WriteString(guard.String())
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
