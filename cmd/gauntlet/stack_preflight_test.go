@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/selfupdate"
@@ -251,6 +252,7 @@ func TestStackPreflightKeepsThePinnedBaseOnResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumedRun.r, err = runner.New(t.Context(), runner.Config{Dir: repo, Set: set, StackedPRs: true, StackPrep: resumedRun.prep, Jobs: 1,
+		Reviews: []string{"doc-review"}, Agents: []agent.Spec{{Tool: "claude"}}, Bin: map[string]string{"claude": "/bin/true"},
 		ResumeStackHead: "review/01-layer", ResumeStackHeadTip: advanced, ResumeStackPublished: 1}, runner.NewBus())
 	if err != nil {
 		t.Fatal(err)
