@@ -75,11 +75,13 @@ func TestSnapshotRestoreConverges(t *testing.T) {
 	assertRestored(t, r, head, main, wip, staged, wantMain, wantWIP, wantStaged, wantIndex)
 }
 
-// What a failed attempt's own ignore file hides, and a repository it made, go
-// with the attempt. The user's ignored files and nested repository stay.
+// What a failed attempt's own ignore file hides goes with the attempt. The
+// user's ignored files stay, and every nested repository: one made meanwhile
+// may be the user's.
 func TestRestoreRemovesWhatTheAttemptHid(t *testing.T) {
 	r := newRepo(t)
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	put := func(name, text string) {
 		t.Helper()
 		p := filepath.Join(r.Dir, name)
@@ -107,18 +109,16 @@ func TestRestoreRemovesWhatTheAttemptHid(t *testing.T) {
 	put("sub/left.o", "x")
 	put("sub/deep/.gitignore", "*.tmp\n")
 	put("sub/deep/left.tmp", "x")
-	nested("agentrepo")
+	nested("new.gitignore")
 	if err := r.Restore(ctx, snap); err != nil {
 		t.Fatal(err)
 	}
-	for _, gone := range []string{"sub", "agentrepo"} {
-		if _, err := os.Lstat(filepath.Join(r.Dir, gone)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s of the failed attempt is still there: %v", gone, err)
-		}
+	if _, err := os.Lstat(filepath.Join(r.Dir, "sub")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("sub of the failed attempt is still there: %v", err)
 	}
-	for _, kept := range []string{"user.log", ".gitignore", "userrepo/file", "userrepo/.git/HEAD"} {
+	for _, kept := range []string{"user.log", ".gitignore", "userrepo/file", "userrepo/.git/HEAD", "new.gitignore/file", "new.gitignore/.git/HEAD"} {
 		if _, err := os.Lstat(filepath.Join(r.Dir, kept)); err != nil {
-			t.Errorf("the user's %s is gone: %v", kept, err)
+			t.Errorf("%s is gone: %v", kept, err)
 		}
 	}
 }
