@@ -129,7 +129,11 @@ exists, and only then is pushed. A resumed run finds already-published
 layers by listing branches under the deterministic prefix, then verifies each
 candidate by commit graph -- a recovered layer must be a one-commit child of
 the previous layer's tip -- so a same-named leftover from an older stack is
-rejected by ancestry rather than mistaken for this run's work. When the topic
+rejected by ancestry rather than mistaken for this run's work. A branch that
+is not on the remote yet is published only when this repository's reflog shows
+that a run committed it. Commits an agent made before its run was killed move
+to `gauntlet/<run>-l<loop>-<NN>-earlier/<review>`, the log names that branch
+and the command that lands it, and the review runs again. When the topic
 name is already taken by such a leftover, the new layer appends the stack's
 short base commit at the end of the name.
 
