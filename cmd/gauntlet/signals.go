@@ -17,10 +17,10 @@ import (
 
 // watchSignals maps process signals onto the two kinds of stop.
 //
-// Ctrl-C (SIGINT) is staged: the first one is the graceful quit -- the review
-// in flight finishes and lands its work, commit, push, PR and merge included,
+// Ctrl-C (SIGINT) is staged. The first is the graceful quit: the review in
+// flight finishes and lands its work, commit, push, PR and merge included,
 // exactly as SIGQUIT, `s` on the dashboard, and a tripped usage limit stop a
-// run -- the second terminates the running reviews, and the third force-kills
+// run. The second terminates the running reviews, and the third force-kills
 // the process. An agent mid-review never sees the terminal's SIGINT at all
 // (every agent runs in its own process group, whichever CLI it is), so what
 // Ctrl-C means is decided entirely here, and a review that is seconds from
@@ -78,9 +78,9 @@ func watchInterrupts(ctx context.Context, ch <-chan os.Signal, stop context.Canc
 		case <-ctx.Done():
 			return
 		}
-		// The first Ctrl-C asks for the graceful quit -- unless one was
-		// already asked for by any path, in which case the operator has
-		// seen the "finishing" message and this press means "stop now".
+		// The first Ctrl-C asks for the graceful quit, unless one was
+		// already asked for by any path: the operator has then seen the
+		// "finishing" message, and this press means "stop now".
 		if sig == os.Interrupt && !graceful.asking() {
 			graceful.request(out)
 			continue

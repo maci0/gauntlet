@@ -214,7 +214,7 @@ var helpEnvVars = []helpEnvVar{
 	{"XDG_CACHE_HOME", "absolute XDG cache root; its opencode subdirectory is writable by OpenCode in the sandbox", false},
 	{"XDG_CONFIG_HOME", "absolute OpenCode config root; its opencode directory is prepared before sandboxing (relative ignored)", false},
 	{"OPENCODE_CONFIG_DIR", "absolute OpenCode config directory override; prepared before sandboxing (relative ignored)", false},
-	{"GAUNTLET_HOME", "root of the state tree: journals, reload handoff, agents.json; ~ and $VAR expand, an empty value is the variable unset, and one naming something that is not a directory -- or a tilde left unexpanded -- is refused (default $XDG_STATE_HOME/gauntlet, else ~/.local/state/gauntlet; a tree left at ~/.gauntlet is moved there)", false},
+	{"GAUNTLET_HOME", "root of the state tree: journals, reload handoff, agents.json; ~ and $VAR expand, an empty value is the variable unset, and one naming something that is not a directory, or a tilde left unexpanded, is refused (default $XDG_STATE_HOME/gauntlet, else ~/.local/state/gauntlet; a tree left at ~/.gauntlet is moved there)", false},
 	{"GAUNTLET_NO_ANIMATION", "stop the dashboard moving (reduced motion): the reasoning glyph holds one frame and the screen stops redrawing ten times a second; read first, so set to 0 or false it outranks the two below", false},
 	{"NO_MOTION", "same as GAUNTLET_NO_ANIMATION; read in order, the first non-blank name decides: an explicit false here outranks REDUCED_MOTION, a blank one defers to it", false},
 	{"REDUCED_MOTION", "same as GAUNTLET_NO_ANIMATION; read in order, the first non-blank name decides: an explicit false in either name above outranks it, a blank one defers", false},
@@ -312,23 +312,19 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 			len(prompt.BundledNames()))))
 	fmt.Fprintln(out, pal.Dim("the AI coding agents you have installed. Fixes land in the working tree."))
 
+	commands := func(rows []struct{ Cmd, Help string }) {
+		col := 0
+		for _, r := range rows {
+			col = max(col, len(r.Cmd))
+		}
+		for _, r := range rows {
+			fmt.Fprintf(out, "  %-*s  %s\n", col, r.Cmd, pal.Dim(r.Help))
+		}
+	}
 	head("usage")
-	col := 0
-	for _, c := range helpCommands {
-		col = max(col, len(c.Cmd))
-	}
-	for _, c := range helpCommands {
-		fmt.Fprintf(out, "  %-*s  %s\n", col, c.Cmd, pal.Dim(c.Help))
-	}
-
+	commands(helpCommands)
 	head("examples")
-	col = 0
-	for _, e := range helpExamples {
-		col = max(col, len(e.Cmd))
-	}
-	for _, e := range helpExamples {
-		fmt.Fprintf(out, "  %-*s  %s\n", col, e.Cmd, pal.Dim(e.Help))
-	}
+	commands(helpExamples)
 
 	// A subcommand reads its own flags and refuses the rest, so the screen
 	// says which are its own. The list is the one rejectStrayFlags checks, so

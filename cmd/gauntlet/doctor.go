@@ -446,8 +446,8 @@ func stateRootProblem(root string) string {
 // in the root succeeds while every journal write is still refused, because each
 // one goes through MkdirAllPrivateDurable, which will not create through a
 // component that is not a real directory. That is a root whose runs/ or
-// pruned/ arrived as a symlink -- the reviewed tree ships one when the root
-// degraded to .gauntlet beside it -- and a root reached through such a
+// pruned/ arrived as a symlink (the reviewed tree can ship one when the root
+// degraded to .gauntlet beside it), or a root reached through such a
 // component, such as /var on macOS or a home directory that is a link. A run
 // that cannot journal says so in one warning line that scrolls past mid-run,
 // so the tree then stops recording with nothing else to notice it: here it is

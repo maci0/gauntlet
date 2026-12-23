@@ -98,18 +98,6 @@ func setExitJSON() {
 	exitMu.Unlock()
 }
 
-func exitKind() string {
-	exitMu.Lock()
-	defer exitMu.Unlock()
-	return exitState.kind
-}
-
-func setLastFailExit(msg string) {
-	exitMu.Lock()
-	exitState.lastWrite = msg
-	exitMu.Unlock()
-}
-
 // buildInfo is this binary's recorded build info, read once: both the
 // version stamp and the build mode come from it.
 var buildInfo, _ = debug.ReadBuildInfo()
@@ -300,16 +288,13 @@ func run(argv []string) (code int) {
 	defer func() { writeExitEnvelope(code) }()
 	var feed *ndjsonText
 	defer func() {
-		if feed != nil {
-			if err := feed.Flush(); err != nil {
-				// A write failure the command already reported (its prose
-				// line and the envelope naming it) needs no second line:
-				// a flush retry of the same dead pipe only duplicates it.
-				// Only a failure no failExit named reaches here.
-				if lastFailExit() == "" {
-					fmt.Fprintf(os.Stderr, "cannot write JSON output: %v\n", err)
-				}
-			}
+		if feed == nil {
+			return
+		}
+		// A write failure the command already reported needs no second line:
+		// a flush retry of the same dead pipe only duplicates it.
+		if err := feed.Flush(); err != nil && lastFailExit() == "" {
+			fmt.Fprintf(os.Stderr, "cannot write JSON output: %v\n", err)
 		}
 	}()
 
@@ -621,9 +606,7 @@ func run(argv []string) (code int) {
 	// pinned base fetch, and the snapshot worktree that discovery reads. The
 	// locks come first, so the fetch and the snapshot never race another
 	// gauntlet in the same clone. Informational modes skip all of it: they
-	// read the local tree and open no remote of their own. They are not
-	// silent, though -- the suggest step below runs before --list and
-	// --dry-run print, because the schedule they print is what it decides.
+	// read the local tree and open no remote of their own.
 	informational := opts.showPrompt != "" || opts.list || opts.dryRun
 	if opts.stackedPRs && !informational {
 		if code := lockAll(); code >= 0 {
@@ -954,19 +937,12 @@ func run(argv []string) (code int) {
 				r, err = runner.New(ctx, cfg, bus)
 			} else if refused {
 				noteExit("confirmation_required", err.Error(), "Pass --yes or --yolo.")
-			} else {
-				noteExit("usage", err.Error(), "")
 			}
 		}
 		if err != nil {
-			code := exitUsage
-			if interrupted(ctx, err) {
-				code = exitInterrupted
-			} else {
-				fmt.Fprintln(os.Stderr, err)
-				if exitKind() == "" {
-					noteExit("usage", err.Error(), "")
-				}
+			code := exitInterrupted
+			if !interrupted(ctx, err) {
+				code = failExit("usage", err.Error())
 			}
 			bus.Close()
 			consumers.Wait()
@@ -1143,25 +1119,19 @@ func run(argv []string) (code int) {
 		cutShort = ctx.Err() != nil
 	}
 	code = exitCode(cutShort, runs)
-	failWrite := func(msg string) {
-		fmt.Fprintln(os.Stderr, msg)
-		replaceExit("failed", msg, "")
-		setLastFailExit(msg)
-		code = exitFail
-	}
 	if reloadFailed {
 		code = exitFail
 	}
 	if logRec != nil {
 		if err := logRec.firstErr(); err != nil && lastFailExit() == "" {
-			failWrite(fmt.Sprintf("cannot write the run log %s: %v", opts.logFile, err))
+			code = failLast(fmt.Sprintf("cannot write the run log %s: %v", opts.logFile, err))
 		}
 	}
 	if err := console.firstErr(); err != nil && lastFailExit() == "" {
 		// The reporter and the summary above wrote unchecked, so this is
 		// the first signal that stdout died: name it once and fail on it
 		// rather than exiting on the reviews as though the report landed.
-		failWrite(fmt.Sprintf("cannot write the run report: %v", err))
+		code = failLast(fmt.Sprintf("cannot write the run report: %v", err))
 	}
 	writeSummary(jrnl, argv, origin, runClock(), wall, dirs, agents, runs, code, opts.keepRuns)
 	// The run ended on its own and its index row is written: nothing is left

@@ -53,20 +53,10 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 	}
 	short := errors.Join(listErr, truncatedError(st.Truncated))
 	if short != nil {
-		msg := fmt.Sprintf("run listing is incomplete: %v", short)
-		fmt.Fprintln(os.Stderr, msg)
-		noteExit("failed", msg, "")
+		failExit("failed", fmt.Sprintf("run listing is incomplete: %v", short))
 	}
 	if asJSON {
-		if code := writeRunsJSON(out, entries, st, offset, limit, total, fields); code != 0 {
-			if short != nil {
-				// The envelope is the last stderr line, so it names the
-				// write failure that ends the run, not the shortfall
-				// noted above it. Both prose lines stay.
-				if m := lastFailExit(); m != "" {
-					replaceExit("failed", m, "")
-				}
-			}
+		if code := writeRunsJSON(out, entries, st, offset, limit, total, fields); code != exitOK {
 			return code
 		}
 		return exitCodeFor(short)
@@ -82,10 +72,7 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 			w.Err = err
 		}
 		if w.Err != nil {
-			msg := fmt.Sprintf("cannot write the run listing: %v", w.Err)
-			fmt.Fprintln(os.Stderr, msg)
-			replaceExit("failed", msg, "")
-			code = exitFail
+			code = failLast(fmt.Sprintf("cannot write the run listing: %v", w.Err))
 		}
 	}()
 	if len(entries) == 0 {
@@ -324,7 +311,7 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	// could not be read would read as a claim that nothing is recoverable.
 	pruned, err := journal.Quarantined()
 	if err != nil {
-		return failExit("failed", fmt.Sprintf("cannot read the pruned run list: %v", err))
+		return failLast(fmt.Sprintf("cannot read the pruned run list: %v", err))
 	}
 	pruned = nonNil(pruned)
 	entries = nonNil(entries)
@@ -351,7 +338,7 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	home := journal.Home()
 	definitions, defErr := agent.DefinitionsOnDisk(filepath.Join(home, "agents.json"))
 	if defErr != nil {
-		return failExit("failed", fmt.Sprintf("cannot read the agent definitions: %v", defErr))
+		return failLast(fmt.Sprintf("cannot read the agent definitions: %v", defErr))
 	}
 	// Presets are counted from the same tree as the definitions above, for
 	// the same reason: a presets directory that cannot be read is not a
@@ -360,12 +347,12 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	// the ordinary fresh-install answer and counts as zero.
 	presets, presetErr := presetsOnDisk(filepath.Join(home, "presets"))
 	if presetErr != nil {
-		return failExit("failed", fmt.Sprintf("cannot read the dashboard presets: %v", presetErr))
+		return failLast(fmt.Sprintf("cannot read the dashboard presets: %v", presetErr))
 	}
 	rows := redactSummaryPaths(entries)
 	records, rerr := presentSummaries(rows, fields)
 	if rerr != nil {
-		return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", rerr))
+		return failLast(fmt.Sprintf("cannot write the run listing: %v", rerr))
 	}
 	doc := runsJSON{
 		Home:     normalize.RedactHome(home),
@@ -392,7 +379,7 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 		Truncated: len(entries) < max(total-max(offset, 0), 0),
 	}
 	if err := writeIndentedJSON(out, doc); err != nil {
-		return failExit("failed", fmt.Sprintf("cannot write the run listing: %v", err))
+		return failLast(fmt.Sprintf("cannot write the run listing: %v", err))
 	}
 	return exitOK
 }
@@ -788,8 +775,7 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 	// in both modes, with the note on stderr and stdout carrying only the
 	// replay, so a script sees the same exit whichever format it asked for.
 	if events == 0 {
-		msg := fmt.Sprintf("run %s recorded no events: it was interrupted before its first event was written", runID)
-		return failExit("failed", msg)
+		return failExit("failed", fmt.Sprintf("run %s recorded no events: it was interrupted before its first event was written", runID))
 	}
 	return exitOK
 }

@@ -480,12 +480,6 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 		return nil, reportUsage(o.command, err)
 	}
 	if err := fs.Parse(expanded); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			if werr := printHelpScreen(o, fs); werr != nil {
-				return nil, errHelpWrite{werr}
-			}
-			return nil, errHelp
-		}
 		return nil, reportUsage(o.command, enhanceFlagError(err, o, fs, argv))
 	}
 	if isFlagSet(fs, "preset") && !raw.help && !raw.showVersion && (o.command == "" || o.command == "review") {
@@ -832,13 +826,10 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// `gauntlet helo runs` as a plain `gauntlet help` exits 0 over a page of
 	// flags and reports success for a request it never answered.
 	//
-	// The leftovers are walked as flags, not read as topic words. The flag
-	// package stops at the first positional, so `help runs --limit 5` leaves
-	// ["--limit" "5"] behind it, and both the flag and its value were parsed
-	// and honored before the screen was asked for. Reading them as topics
-	// refused a request the screen answers -- "no help topic: \"--limit\"",
-	// then "no help topic: \"5\"" -- and made --help the one flag whose
-	// presence turned a trailing flag into an error.
+	// The leftovers are walked as flags, not read as topic words: the flag
+	// package stops at the first positional, so `--help runs --limit 5` leaves
+	// ["runs" "--limit" "5"] behind it, and a trailing flag must not turn a
+	// request the screen answers into "no help topic".
 	//
 	// show, resume, and schema peel their one word before Parse, so a word
 	// typed before --help (the run id) is not in those leftovers, and an

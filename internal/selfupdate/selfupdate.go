@@ -284,8 +284,8 @@ func Apply(ctx context.Context, rel *Release) (string, error) {
 }
 
 // withInstallLock holds an exclusive flock on a sibling lock file for fn, so
-// two updaters -- goroutines of one process, or two processes sharing one
-// install directory -- cannot interleave the check-then-copy-then-rename
+// two updaters (goroutines of one process, or two processes sharing one
+// install directory) cannot interleave the check-then-copy-then-rename
 // sequence in applyTo: without it, a second installer can copy the first's
 // freshly renamed binary into the rollback copy, leaving no way back.
 func withInstallLock(self string, fn func() error) (err error) {

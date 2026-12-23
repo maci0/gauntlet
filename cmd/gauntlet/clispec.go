@@ -65,24 +65,14 @@ func resetExit() {
 	exitMu.Unlock()
 }
 
-func setExit(kind, msg, hint string, overwrite bool) {
+// noteExit records the envelope's error. The first one noted stays.
+func noteExit(kind, msg, hint string) {
 	exitMu.Lock()
 	defer exitMu.Unlock()
-	if !overwrite && exitState.kind != "" {
-		return
+	if exitState.kind == "" {
+		exitState.kind, exitState.msg, exitState.hint = kind, msg, hint
 	}
-	exitState.kind = kind
-	exitState.msg = msg
-	exitState.hint = hint
 }
-
-func noteExit(kind, msg, hint string) { setExit(kind, msg, hint, false) }
-
-// replaceExit overwrites a noted exit. Only a later failure that happened
-// after the noted one was printed may use it: the envelope is the last
-// stderr line, so it has to name the failure that made the exit nonzero
-// last, not the first warning on the way to it.
-func replaceExit(kind, msg, hint string) { setExit(kind, msg, hint, true) }
 
 // lastFailExit returns the most recent failExit sentence.
 func lastFailExit() string {
@@ -113,6 +103,16 @@ func failExit(kind, msg string) int {
 	default:
 		return exitFail
 	}
+}
+
+// failLast is failExit("failed", msg) for a failure that can follow a noted
+// one: the envelope is the last stderr line, so it names the failure that ended
+// the command, not the first warning on the way to it.
+func failLast(msg string) int {
+	exitMu.Lock()
+	exitState.kind = ""
+	exitMu.Unlock()
+	return failExit("failed", msg)
 }
 
 func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
