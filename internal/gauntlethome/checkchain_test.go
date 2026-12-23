@@ -6,6 +6,7 @@ package gauntlethome
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -68,7 +69,7 @@ func TestCheckChainAnswersWithoutCreating(t *testing.T) {
 // between the check of the parent and the mkdir of the child. The
 // assertion is the one the refusal exists for: nothing is ever created
 // through the link, however the race lands.
-func TestWalkChainCannotBeSlippedThroughASwappedComponent(t *testing.T) {
+func TestMkdirAllPrivateCannotBeSlippedThroughASwappedComponent(t *testing.T) {
 	root := t.TempDir()
 	if err := CheckChain(root); err != nil {
 		t.Skipf("the scratch directory's own chain is not creatable: %v", err)
@@ -162,11 +163,19 @@ func TestWalkChainPassesAnAncestorItCannotRead(t *testing.T) {
 	if _, err := os.Lstat(state); !os.IsNotExist(err) {
 		t.Fatalf("CheckChain created %s: %v", state, err)
 	}
-	if err := MkdirAllPrivateDurable(runs); err != nil {
+	for _, want := range [][]string{{state, runs}, nil} {
+		if made, err := walkChain(runs, true); err != nil || !slices.Equal(made, want) {
+			t.Fatalf("walkChain made %q, %v, want %q", made, err, want)
+		}
+	}
+	other := filepath.Join(home, "other", "runs")
+	if err := MkdirAllPrivateDurable(other); err != nil {
 		t.Fatalf("MkdirAllPrivateDurable: %v", err)
 	}
-	if fi, err := os.Lstat(runs); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("%s: %v, %v, want a directory at 0700", runs, fi, err)
+	for _, dir := range []string{state, runs, other} {
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v, %v, want a directory at 0700", dir, fi, err)
+		}
 	}
 	for _, planted := range []string{"link", "file"} {
 		for _, create := range []bool{false, true} {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -348,8 +349,7 @@ func NewTempFile(dir, prefix string, now func() time.Time) (*os.File, error) {
 // prefix.
 const sweepMinInterval = time.Minute
 
-// sweepSeen holds the last sweep of each directory and prefix, a handful in one
-// process: the state root's own directories and the binary's.
+// sweepSeen holds the last sweep of each directory and prefix.
 var sweepSeen = struct {
 	sync.Mutex
 	last map[string]time.Time
@@ -367,6 +367,10 @@ func sweepDue(dir, prefix string, now time.Time) bool {
 	if t, ok := sweepSeen.last[key]; ok && now.Sub(t) < sweepMinInterval {
 		return false
 	}
+	// A marker past the interval says what no marker says. Dropping those keeps
+	// a long-lived process, whose checkpoint prefixes each name a run, from
+	// holding one per run.
+	maps.DeleteFunc(sweepSeen.last, func(_ string, t time.Time) bool { return now.Sub(t) >= sweepMinInterval })
 	sweepSeen.last[key] = now
 	return true
 }

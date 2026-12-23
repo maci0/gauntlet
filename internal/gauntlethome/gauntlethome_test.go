@@ -5,6 +5,7 @@ package gauntlethome
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -846,7 +847,7 @@ func TestNewTempFileSweepsItsOwnPrefixThenCreates(t *testing.T) {
 // The state root can sit inside the reviewed tree, so a chain is built only
 // out of real directories, private ones, and a tree already on disk costs no
 // sync.
-func TestMkdirAllPrivateDurable(t *testing.T) {
+func TestMkdirAllPrivateDurableBuildsTheChainAndKeepsTheRefusal(t *testing.T) {
 	root := t.TempDir()
 	chain := filepath.Join(root, "state", "runs", "2026-08-25")
 	if err := MkdirAllPrivateDurable(chain); err != nil {
@@ -938,5 +939,38 @@ func TestSweepDueRefusesAClockBehindTheLastSweep(t *testing.T) {
 	}
 	if !sweepDue(dir, ".sweepdue-", now.Add(sweepMinInterval)) {
 		t.Fatal("a clock at the interval is due")
+	}
+}
+
+// A run's checkpoint is written under a prefix naming the run, so a process
+// that starts many runs asks about a new pair for each. The table keeps the
+// markers that still throttle something and no others.
+func TestSweepDueKeepsOnlyMarkersInsideTheInterval(t *testing.T) {
+	sweepSeen.Lock()
+	saved := sweepSeen.last
+	sweepSeen.last = make(map[string]time.Time)
+	sweepSeen.Unlock()
+	defer func() {
+		sweepSeen.Lock()
+		sweepSeen.last = saved
+		sweepSeen.Unlock()
+	}()
+
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	step := sweepMinInterval / 4
+	for i := range 100 {
+		now = now.Add(step)
+		if !sweepDue("/state", fmt.Sprintf(".run%02d-", i), now) {
+			t.Fatalf("the first write of run %d is not due", i)
+		}
+	}
+	if n := len(sweepSeen.last); n != 4 {
+		t.Errorf("%d markers are held, want the 4 inside the interval", n)
+	}
+	if sweepDue("/state", ".run96-", now.Add(step-1)) {
+		t.Error("a marker inside the interval no longer throttles")
+	}
+	if !sweepDue("/state", ".run96-", now.Add(step)) {
+		t.Error("a marker at the interval still throttles")
 	}
 }
