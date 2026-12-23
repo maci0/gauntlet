@@ -118,7 +118,4 @@ func (r *Runner) restoreSettings(ch ControlHandoff) {
 	}
 	s.adaptive, s.frequency, s.skipPaths, s.memory = h.Adaptive, h.Frequency, h.SkipPaths, h.Memory
 	s.stopUnchanged, s.unchanged = max(h.StopUnchanged, 0), max(h.Unchanged, 0)
-	if !s.resumeAt.IsZero() || s.jobsFor > 0 || s.memory || s.lastJobs != 0 {
-		s.signalWakeLocked()
-	}
 }

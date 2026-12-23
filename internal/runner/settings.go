@@ -51,20 +51,12 @@ func (s *liveSettings) wakeChan() chan struct{} {
 	return s.wake
 }
 
-func (s *liveSettings) signalWakeLocked() {
-	if s.wake == nil {
-		return
-	}
+// signalWake makes the settings goroutine look at its deadlines again.
+func (s *liveSettings) signalWake() {
 	select {
-	case s.wake <- struct{}{}:
+	case s.wakeChan() <- struct{}{}:
 	default:
 	}
-}
-
-func (s *liveSettings) needsPolling() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.resumeAt.IsZero() || s.jobsFor > 0 || s.memory || s.lastJobs != 0
 }
 
 func (r *Runner) limitsLocked() runLimits {
@@ -154,12 +146,10 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			return fmt.Errorf("resume-at requires a future RFC3339 timestamp or 0")
 		}
 		s.resumeAt = at
-		s.signalWakeLocked()
 		return nil
 	case "jobs-for":
 		if value == "0" || value == "off" {
 			s.jobsFor, s.jobsEnd = 0, time.Time{}
-			s.signalWakeLocked()
 			return nil
 		}
 		count, duration, found := strings.Cut(value, "@")
@@ -169,7 +159,6 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			return fmt.Errorf("jobs-for requires N@duration, with 1 to %d jobs and a positive duration, or 0", maxLiveJobs)
 		}
 		s.jobsFor, s.jobsEnd = n, now.Add(d)
-		s.signalWakeLocked()
 		return nil
 	case "adaptive-priority", "reduce-frequency", "skip-unchanged-paths", "memory-pressure":
 		on, err := strconv.ParseBool(value)
@@ -191,7 +180,6 @@ func (r *Runner) settingControl(c ControlCommand) error {
 			if !on {
 				s.lowMemory, s.memoryKnown = false, false
 			}
-			s.signalWakeLocked()
 		}
 		if !s.adaptive && !s.frequency && !s.skipPaths {
 			s.reviews = nil
@@ -218,7 +206,6 @@ func (r *Runner) resetSettings() {
 	s.lowMemory, s.memoryKnown = false, false
 	s.stopUnchanged, s.unchanged = 0, 0
 	s.reviews = nil
-	s.signalWakeLocked()
 }
 
 // liveDuration reads a duration typed into the live controls: the syntax the
@@ -295,7 +282,8 @@ func (r *Runner) settingRows() []ControlRow {
 }
 
 // timedActions retains one baseline across overlapping limits. A jobs edit
-// supersedes the baseline when it differs from the last limit we applied.
+// supersedes the baseline when it differs from the last limit we applied, and
+// a baseline the run is already at leaves no limit to undo.
 // now is the run clock the jobs window is measured on; wallNow is the wall
 // clock resume-at is judged on, because it names a wall instant and the
 // run clock does not move when the wall clock steps.
@@ -318,7 +306,7 @@ func (s *liveSettings) timedActions(now, wallNow time.Time, jobs int, low, known
 	if jobs < 1 {
 		return resume, jobs
 	}
-	if s.lastJobs != jobs {
+	if s.lastJobs != jobs || s.baseJobs == jobs {
 		s.lastJobs, s.baseJobs = 0, jobs
 	}
 	next = s.baseJobs

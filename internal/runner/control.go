@@ -119,6 +119,7 @@ func (r *Runner) Control(c ControlCommand) error {
 			c.Action == "cost-budget", c.Action == "reset", strings.HasPrefix(c.Action, costRatePrefix):
 			r.wakeAgentPool()
 		}
+		r.settings.signalWake()
 		r.wakeLanes()
 		r.progress()
 	}
