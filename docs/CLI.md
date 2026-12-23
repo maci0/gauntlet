@@ -278,9 +278,9 @@ that stays at the bottom of Configure.
   suggester's picks (each with its reason and weight); tick which to
   include and Apply makes them the selection, clearing every other
   review. The default suggester previews for
-  free; an agent suggester runs only at launch. With **Let the suggester
-  choose at launch** on, the run also includes suggester picks as
-  `--suggest` does.
+  free; an agent suggester runs only at launch. **Let the suggester choose
+  at launch** is `--suggest`: selected reviews run as well, so turning it on
+  clears the selection when every review is selected.
 - **Agents**: the installed agents with model/effort pins, and
   `--continue-sessions`.
 - **Options**: the same options as the flags below, each with its flag

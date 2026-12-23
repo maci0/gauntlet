@@ -1191,14 +1191,15 @@
     var included = agentRowsState.filter((r) => r.includeEl.checked).length;
     var jobs = clampJobs(parseIntOr(jobsEl.value, 1));
     var loops = parseIntOr(maxLoopsEl.value, 0);
+    var suggest = suggestOnEl.checked;
     return {
-      count: on || total,
-      reviews:
-        on === 0
-          ? "No review selected, so the run uses the command's default set"
-          : (suggestOnEl.checked ? "The suggester picks from " : "") +
-            (on === total ? `all ${fmtCount(total)}` : `${fmtCount(on)} of ${fmtCount(total)}`) +
-            " reviews",
+      count: on || (suggest ? 0 : total),
+      reviews: on
+        ? (on === total ? `all ${fmtCount(total)}` : `${fmtCount(on)} of ${fmtCount(total)}`) +
+          (suggest ? " reviews and what the suggester picks" : " reviews")
+        : suggest
+          ? "the suggester chooses the reviews"
+          : `no review selected, so all ${fmtCount(total)} run`,
       agents: included
         ? fmtCount(included) + (pluralCategory(included) === "one" ? " agent" : " agents")
         : "auto-detected agents",
@@ -2822,6 +2823,17 @@
   $("reviewsAllOn").addEventListener("click", () => setAllReviews(true));
   $("reviewsAllOff").addEventListener("click", () => setAllReviews(false));
 
+  // Every review starts selected, and a selected one runs whatever the
+  // suggester picks: left alone, it would choose nothing.
+  suggestOnEl.addEventListener("change", () => {
+    var on = suggestOnEl.checked;
+    if (selectedReviewCount() === (on ? reviewEntries.length : 0)) {
+      for (var entry of reviewEntries) {
+        entry.toggleEl.checked = !on;
+      }
+      refreshReviews();
+    }
+  });
   suggestAgentEl.addEventListener("change", () => {
     updateSuggestPreviewState();
     if (suggestPreviewBtnEl.disabled) {

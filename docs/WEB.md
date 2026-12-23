@@ -137,7 +137,10 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
     (from `/meta`), and a non-repository directory previews the bundled
     set after a bounded scan instead of walking the whole tree. Suggest
     composes with named reviews; the builder emits `--suggest` /
-    `--suggest-agent` exactly as pick does.
+    `--suggest-agent` exactly as pick does. The page starts with every review
+    selected, where pick starts with none, so the switch clears a full
+    selection when it goes on and restores it when it goes off with none
+    selected.
 - **Agents**: a table of installed agents (`agent.Installed()`), each with
   its mark, an include checkbox, and model and effort text fields (what
   `--pick` lacks vs `agent.Spec{Tool, Model, Effort}`); custom agents from

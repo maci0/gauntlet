@@ -441,6 +441,28 @@ test("the page loads the server's configuration and previews its command", async
   assert.notEqual(page.$("reviewGroups").children.length, 0);
 });
 
+test("the suggester chooses in place of a full selection, beside a partial one", async () => {
+  const page = new Page();
+  await page.run(1000);
+  const all = page.text("runSummary");
+  assert.match(all, /^All \d+ reviews, /);
+  const turn = async (id, on) => {
+    page.$(id).checked = on;
+    page.$(id).fire("change");
+    await page.run(1000);
+    return page.text("runSummary");
+  };
+  assert.match(await turn("suggestOn", true), /^The suggester chooses the reviews, /);
+  assert.match(page.text("reviewCount"), /^0 of /);
+  assert.match(page.text("argvPreview"), / --suggest (?!-r)/);
+  assert.equal(await turn("suggestOn", false), all);
+  const first = page.$("reviewGroups").querySelector("input");
+  first.checked = false;
+  first.fire("change");
+  assert.match(await turn("suggestOn", true), /^\d+ of \d+ reviews and what the suggester picks, /);
+  assert.match(page.text("argvPreview"), / --suggest -r /);
+});
+
 test("a page with no run holds no timer", async () => {
   const page = new Page();
   await page.send("connect");
