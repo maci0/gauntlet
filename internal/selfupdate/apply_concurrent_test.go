@@ -5,6 +5,8 @@ package selfupdate
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -49,7 +51,11 @@ func TestApplyConcurrentLeavesRollbackCopyAlone(t *testing.T) {
 	if string(kept) != string(old) {
 		t.Fatalf("rollback copy is %q, want the binary the install replaced", kept)
 	}
-	if err := VerifyPrevious(target); err != nil {
-		t.Fatalf("rollback copy does not verify: %v", err)
+	digest, err := os.ReadFile(target + PreviousDigestSuffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%x\n", sha256.Sum256(old)); string(digest) != want {
+		t.Fatalf("rollback digest is %q, want %q", digest, want)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/evidence"
 	"github.com/maci0/gauntlet/internal/gitx"
+	"github.com/maci0/gauntlet/internal/humanize"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/prompt"
 	"github.com/maci0/gauntlet/internal/ui"
@@ -108,8 +109,14 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 		}
 		return exitOK
 	}
-	fmt.Fprintln(out, "gauntlet "+normalize.Sanitize(strings.Join(argv, " ")))
+	fmt.Fprintln(out, commandLine(argv))
 	return run(argv)
+}
+
+// commandLine is the command that starts the CLI with argv, quoted so that a
+// shell reads the same arguments from it.
+func commandLine(argv []string) string {
+	return normalize.Sanitize("gauntlet " + strings.Join(mapSlice(argv, humanize.ShellWord), " "))
 }
 
 // availableCPUs is the picker's concurrency ceiling: what a run started

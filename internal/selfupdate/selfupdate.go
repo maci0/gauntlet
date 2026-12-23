@@ -263,9 +263,9 @@ func (r *Release) NewerThan(current string) bool {
 // The new binary is written next to the current one (same filesystem, so the
 // rename is atomic) and only renamed after its checksum matches. A failed
 // verification leaves the running binary untouched. The binary being replaced
-// is kept beside it under PreviousSuffix, with its SHA-256 beside that. A
-// rollback verifies the copy against that digest (VerifyPrevious) before
-// renaming it back.
+// is kept beside it under PreviousSuffix, with its SHA-256 beside that. The
+// rollback in docs/CLI.md checks the copy against that digest before renaming
+// it back.
 //
 // Installing a release that is already on disk is a no-op rather than a second
 // install: the rollback copy is the only state an update changes besides the
@@ -433,8 +433,8 @@ func keepPrevious(self string) error {
 	}
 	// The digest is what makes the copy verifiable at rollback time, so it
 	// is written through the same atomic path and recorded the same way;
-	// a copy whose digest could not be recorded is still kept, but
-	// VerifyPrevious refuses it, which is the safe direction.
+	// a copy whose digest could not be recorded is still kept, but the
+	// rollback refuses it, which is the safe direction.
 	if err := gauntlethome.WriteStreamAtomic(dir, "."+filepath.Base(self)+PreviousDigestSuffix+"-", self+PreviousDigestSuffix, 0o644, func(w io.Writer) error {
 		_, err := io.WriteString(w, digest+"\n")
 		return err
@@ -447,49 +447,6 @@ func keepPrevious(self string) error {
 // PreviousDigestSuffix names the SHA-256 keepPrevious records beside the
 // rollback copy: the hex digest of the previous binary's bytes, one line.
 const PreviousDigestSuffix = ".previous.sha256"
-
-// VerifyPrevious checks the rollback copy at self+PreviousSuffix against
-// the digest keepPrevious recorded for it, so a documented rollback
-// installs the binary the update replaced and not whatever a writer of
-// the install directory left at that name since. A copy with no recorded
-// digest, or whose bytes no longer match it, is refused.
-//
-// The check runs under the install lock: an Apply in flight swaps the copy
-// and its digest as two renames inside that lock, so reading them unlocked
-// can pair the new copy with the old digest (a false refusal) or the old
-// copy with a digest written for a different copy (a false pass once a
-// writer plants bytes hashing to the recorded digest). Holding the same
-// lock keepPrevious renames under makes the pair one consistent snapshot.
-func VerifyPrevious(self string) error {
-	return withInstallLock(self, func() error { return verifyPreviousLocked(self) })
-}
-
-func verifyPreviousLocked(self string) error {
-	prev := self + PreviousSuffix
-	// Bounded like every other whole-file read: the digest is one hex line,
-	// so a planted oversized file cannot size the allocation here.
-	digestFile, err := os.Open(self + PreviousDigestSuffix)
-	if err != nil {
-		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
-	}
-	want, err := io.ReadAll(io.LimitReader(digestFile, 256))
-	_ = digestFile.Close()
-	if err != nil {
-		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
-	}
-	expect := strings.TrimSpace(string(want))
-	if !isHexDigest(expect) {
-		return fmt.Errorf("recorded rollback digest for %s is malformed", prev)
-	}
-	got, err := fileSum(prev)
-	if err != nil {
-		return fmt.Errorf("cannot verify rollback copy %s: %w", prev, err)
-	}
-	if subtle.ConstantTimeCompare([]byte(got), []byte(strings.ToLower(expect))) != 1 {
-		return fmt.Errorf("rollback copy %s does not match its recorded digest", prev)
-	}
-	return nil
-}
 
 // validateAssetURL ensures the URL points to an authorized GitHub release
 // host over HTTPS (or loopback in tests), preventing cleartext transfers or

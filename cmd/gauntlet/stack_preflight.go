@@ -97,8 +97,8 @@ var errStackConfirm = errors.New("stacked PRs need confirmation to exclude uncom
 // surprising. Unattended callers must opt in with --yes.
 func confirmStackIsolationWith(ctx context.Context, out io.Writer, in *bufio.Reader, interactive bool, opts *options,
 	dirty *runner.StackDirtyError) (bool, error) {
-	// Order and sanitization match DisplayPaths, which would sanitize every
-	// path of a tree with thousands of untracked files to print twenty.
+	// Only the paths shown are sanitized: a tree can hold thousands of
+	// untracked files.
 	const displayLimit = 20
 	paths := slices.Concat(dirty.Tracked, dirty.Untracked)
 	fmt.Fprintf(out, "\nUNCOMMITTED FILES (%d)\n", len(paths))
