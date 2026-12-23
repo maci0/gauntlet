@@ -3939,9 +3939,11 @@ func TestMayCarryUsage(t *testing.T) {
 	}
 }
 
-// MayCarryUsage is a scan, not a fold of the line: its answer must match
-// the fold-and-search it replaced on every spelling the fold equates,
-// the Kelvin sign in the K orbit included, and on lines with no hit.
+var okenRe = regexp.MustCompile(`(?i)oken`)
+
+// MayCarryUsage is a scan standing in for the usage patterns' own case fold:
+// it must pass every spelling they equate, the Kelvin sign in the K orbit
+// included, and refuse the rest.
 func TestMayCarryUsageMatchesFold(t *testing.T) {
 	for _, in := range []string{
 		"", "x", "oken", "OKEN", "ToKeN used: 12", "tOkEn count: 3",
@@ -3952,9 +3954,8 @@ func TestMayCarryUsageMatchesFold(t *testing.T) {
 		"o\u0308ken", "\u00f6ken", "tok", "oke", "okenx", "xoken",
 		"TOKE", "okEN",
 	} {
-		want := strings.Contains(fuzzy.Fold(in), "OKEN")
-		if got := MayCarryUsage(in); got != want {
-			t.Errorf("MayCarryUsage(%q) = %v, want %v (folded %q)", in, got, want, fuzzy.Fold(in))
+		if got, want := MayCarryUsage(in), okenRe.MatchString(in); got != want {
+			t.Errorf("MayCarryUsage(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
