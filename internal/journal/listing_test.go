@@ -200,6 +200,27 @@ func TestRecentListsAHoleItCannotRepair(t *testing.T) {
 	}
 }
 
+// A repair larger than one batch still writes every run once, oldest first.
+func TestRecoverIndexInBatches(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	at := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+	const runs = 9
+	want := make([]string, runs)
+	for i := range want {
+		want[i] = orphanRun(t, at.Add(time.Duration(i)*time.Hour), "/"+strings.Repeat("d", recoverBatch/4), "doc-review")
+	}
+	if _, err := Recent(1); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readAllIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runIDs(rows); !slices.Equal(got, want) {
+		t.Fatalf("index holds %v, want %v", got, want)
+	}
+}
+
 // An index that cannot be read costs the listing what only Close records,
 // never the runs.
 func TestRecentListsTheJournalsBesideAnUnreadableIndex(t *testing.T) {

@@ -644,6 +644,10 @@ func walkIndexBackward(visit func(Summary) bool) error {
 	return nil
 }
 
+// recoverBatch is about how many bytes of rows recoverIndexLocked appends at a
+// time, which is what it holds in memory.
+const recoverBatch = 1 << 20
+
 // recoverIndexLocked appends a row, oldest run first, for every journal the
 // index does not name, which is all of them when the index is gone. The rows
 // Close wrote stay as they are. folded holds the summaries the caller already
@@ -674,7 +678,13 @@ func recoverIndexLocked(folded map[string]Summary) error {
 		if err != nil {
 			continue
 		}
-		lines = append(lines, line...)
+		if lines = append(lines, line...); len(lines) < recoverBatch {
+			continue
+		}
+		if err := appendLinesLocked(lines); err != nil {
+			return err
+		}
+		lines = lines[:0]
 	}
 	if len(lines) == 0 {
 		return nil
