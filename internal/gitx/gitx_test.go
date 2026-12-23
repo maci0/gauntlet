@@ -1235,6 +1235,17 @@ func TestListFilesAtMostStopsAfterN(t *testing.T) {
 	}
 }
 
+func TestListFilesNamesAConflictedFileOnce(t *testing.T) {
+	r := landingRepo(t)
+	_ = exec.Command("git", "-C", r.Dir, "merge", "-q", "clash").Run()
+	for _, limit := range []int{0, 10} {
+		files, err := r.ListFilesAtMost(t.Context(), limit)
+		if want := []string{"main.go", "ours.txt"}; err != nil || !slices.Equal(files, want) {
+			t.Errorf("limit %d: files = %q, %v, want %q", limit, files, err, want)
+		}
+	}
+}
+
 func TestSplitNULAtMostDropsEmptyAndCaps(t *testing.T) {
 	got := splitNULAtMost([]byte("a\x00\x00b\x00c"), 2)
 	if !slices.Equal(got, []string{"a", "b"}) {

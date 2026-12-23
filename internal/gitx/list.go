@@ -6,6 +6,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,10 +48,14 @@ func (r *Repo) listFiles(ctx context.Context, limit int, pathspec ...string) ([]
 	if err != nil {
 		return nil, err
 	}
+	var paths []string
 	if limit > 0 {
-		return splitNULAtMost(out, limit), nil
+		paths = splitNULAtMost(out, limit)
+	} else {
+		paths = splitNUL(out)
 	}
-	return splitNUL(out), nil
+	// A conflicted file has an index entry for each side.
+	return slices.Compact(paths), nil
 }
 
 // changedSinceMax bounds the paths ChangedSince returns and the commits it asks
