@@ -55,7 +55,7 @@ type Result struct {
 	unstarted bool
 }
 
-// maxDetailResults bounds the per-result detail a Stats keeps. A run with
+// MaxDetailResults bounds the per-result detail a Stats keeps. A run with
 // --max-loops 0 records a result per review per loop for as long as it is left
 // going, so the detail has no bound the run itself imposes: it grew for the
 // life of the process, and every tally walked it, so a stacked run paid
@@ -67,11 +67,7 @@ type Result struct {
 // result arrives and stays exact for all of them. Past the cap, rows are
 // dropped oldest-first and detailDropped records how many, so a summary
 // listing fewer rows than the run produced says so.
-const maxDetailResults = 2000
-
-// MaxDetailResults is the bound maxDetailResults names above, exported so
-// the summary can print it next to the number of rows it left out.
-const MaxDetailResults = maxDetailResults
+const MaxDetailResults = 2000
 
 // Stats accumulates results across a run. Safe for concurrent use: parallel
 // review lanes Add results while the commit step records its runs, and a
@@ -161,15 +157,9 @@ type Tokens struct {
 // many plausible figures reaches it.
 const maxPlausibleTotal int64 = 1 << 40
 
-// maxInt64Value is math.MaxInt widened once, so the bound comparison stays a
-// value comparison on a 32-bit target (see agent.maxInt64).
-var maxInt64Value int64 = math.MaxInt
-
-// maxPlausibleTotalValue is the bound as a value: int(constant) is a
-// constant conversion the compiler rejects on a 32-bit target even in a
-// dead branch, where converting the variable is a defined conversion
-// (see streamjson.maxPlausibleValue).
-var maxPlausibleTotalValue int64 = maxPlausibleTotal
+// plausibleTotalValue is maxPlausibleTotal as an int, or MaxInt where int never
+// reaches the bound.
+const plausibleTotalValue = int(min(maxPlausibleTotal, math.MaxInt))
 
 // boundedCount reads one figure as a measurement or as zero: negative, and
 // past the parser bound, are not counts. It mirrors journal.count so the
@@ -180,17 +170,6 @@ func boundedCount(v int) int {
 	}
 	return v
 }
-
-// plausibleTotalValue is maxPlausibleTotal as an int: MaxInt where int never
-// reaches the bound, which is the same refusal on that word size. Computed
-// once, at init: maxInt64Value never changes, and addBounded folds it per
-// added figure.
-var plausibleTotalValue = func() int {
-	if maxInt64Value >= maxPlausibleTotal {
-		return int(maxPlausibleTotalValue)
-	}
-	return math.MaxInt
-}()
 
 // maxDuration is the largest representable elapsed time. Summed elapsed times
 // saturate here rather than wrapping: an unwrapped sum goes negative past
@@ -366,10 +345,10 @@ func (s *Stats) detail() []Result { return s.results[s.resultsStart:] }
 
 // detailReclaim is how many dropped rows have to pile up at the front of the
 // ring before they are moved out of the way. Reclaiming on every drop would
-// shift maxDetailResults wide Results per Add, under the mutex every lane
+// shift MaxDetailResults wide Results per Add, under the mutex every lane
 // contends for; waiting for a fraction of the cap makes the cost amortized
 // constant, at the price of a buffer up to 1.5x the cap.
-const detailReclaim = maxDetailResults / 2
+const detailReclaim = MaxDetailResults / 2
 
 // keepDetail appends to the capped detail ring, dropping the oldest result
 // once it is full. The caller holds s.mu.
@@ -382,18 +361,16 @@ func (s *Stats) keepDetail(r Result) {
 		s.resultsStart = 0
 	}
 	s.results = append(s.results, r)
-	if n := len(s.results) - s.resultsStart; n > maxDetailResults {
-		drop := n - maxDetailResults
+	if n := len(s.results) - s.resultsStart; n > MaxDetailResults {
+		drop := n - MaxDetailResults
 		clear(s.results[s.resultsStart : s.resultsStart+drop])
 		s.resultsStart += drop
 		addSaturating(&s.detailDropped, drop)
 	}
 }
 
-// cloneResult copies the one slice a Result carries, so a kept row never
-// aliases the caller's backing array. Exec fills FileNotes after Add returns
-// (a late parse of the agent's final block), so without the copy that fill
-// raced with every reader of the stored row.
+// cloneResult copies the one slice a Result carries, so a kept row and the
+// caller's never alias each other.
 func cloneResult(r Result) Result {
 	if r.FileNotes != nil {
 		r.FileNotes = append([]agent.FileNote(nil), r.FileNotes...)
@@ -424,7 +401,7 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	s.seeded = true
 	carried := 0
 	previous := maps.Clone(s.byReview)
-	kept := make([]Result, 0, min(len(results), maxDetailResults))
+	kept := make([]Result, 0, min(len(results), MaxDetailResults))
 	// Oldest first, so the detail kept is the most recent work, the same end
 	// of the run the cap keeps when results arrive one at a time.
 	for i, r := range results {
@@ -433,7 +410,7 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 		// Clone only a row the cap can keep (see the trim below): cloning
 		// every carried row first allocates a FileNotes copy for each row
 		// the trim then discards unseen.
-		if i >= len(results)-maxDetailResults {
+		if i >= len(results)-MaxDetailResults {
 			kept = append(kept, cloneResult(r))
 		}
 	}
@@ -448,8 +425,8 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 		addSaturating(&s.detailDropped, dropped)
 	}
 	merged := append(kept, s.detail()...)
-	if n := len(merged) - maxDetailResults; n > 0 {
-		merged = append([]Result(nil), merged[len(merged)-maxDetailResults:]...)
+	if n := len(merged) - MaxDetailResults; n > 0 {
+		merged = append([]Result(nil), merged[len(merged)-MaxDetailResults:]...)
 		addSaturating(&s.detailDropped, n)
 	}
 	s.results = merged
@@ -478,7 +455,7 @@ func (s *Stats) DetailDropped() int {
 }
 
 // Results returns a copy of the results still held, in review-name order. The
-// slice is bounded at maxDetailResults; a result older than the bound is
+// slice is bounded at MaxDetailResults; a result older than the bound is
 // counted everywhere but not listed here, and DetailDropped reports how many.
 //
 // Lanes finish in whatever order the OS scheduler picks, so insertion order
@@ -727,7 +704,7 @@ func (s *Stats) ByAgent() []AgentSummary {
 // order on every replay of a seeded parallel run.
 //
 // The list covers the results the detail slice still holds, so a run longer
-// than maxDetailResults lists only its recent failures. Every failure is
+// than MaxDetailResults lists only its recent failures. Every failure is
 // still counted in Counts and Failures(), and DetailDropped says how many rows
 // the list left out.
 //

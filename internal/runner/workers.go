@@ -20,8 +20,6 @@ import (
 // drift reason as MaxRetriesReruns.
 const MaxLiveJobs = 64
 
-const maxLiveJobs = MaxLiveJobs
-
 // liveWorkers is guarded by pendingMu, so worker commands and queue claims
 // have the same ordering. Worker IDs are stable slice positions.
 type liveWorkers struct {
@@ -64,8 +62,8 @@ func (r *Runner) workerControl(c ControlCommand) error {
 	switch c.Action {
 	case "jobs":
 		n, err := strconv.Atoi(c.Value)
-		if err != nil || n < 1 || n > maxLiveJobs {
-			return fmt.Errorf("jobs must be between 1 and %d", maxLiveJobs)
+		if err != nil || n < 1 || n > MaxLiveJobs {
+			return fmt.Errorf("jobs must be between 1 and %d", MaxLiveJobs)
 		}
 		if n > 1 && r.cfg.ContinueSessions {
 			return fmt.Errorf("--continue-sessions cannot be used with more than one worker")
@@ -99,8 +97,8 @@ func (r *Runner) workerControl(c ControlCommand) error {
 			w.paused = true
 		case "worker-resume":
 			if !w.enabled {
-				if p.jobs >= maxLiveJobs {
-					return fmt.Errorf("jobs cannot exceed %d", maxLiveJobs)
+				if p.jobs >= MaxLiveJobs {
+					return fmt.Errorf("jobs cannot exceed %d", MaxLiveJobs)
 				}
 				p.jobs++
 			}

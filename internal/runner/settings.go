@@ -111,8 +111,8 @@ func (r *Runner) settingControl(c ControlCommand) error {
 		}
 		switch c.Action {
 		case "retries":
-			if n > maxRetriesReruns {
-				return fmt.Errorf("retries cannot exceed %d", maxRetriesReruns)
+			if n > MaxRetriesReruns {
+				return fmt.Errorf("retries cannot exceed %d", MaxRetriesReruns)
 			}
 			limits.retries = n
 		case "token-budget":
@@ -155,8 +155,8 @@ func (r *Runner) settingControl(c ControlCommand) error {
 		count, duration, found := strings.Cut(value, "@")
 		n, countErr := strconv.Atoi(count)
 		d, durationErr := settingDuration(duration)
-		if !found || countErr != nil || n < 1 || n > maxLiveJobs || durationErr != nil || d == 0 {
-			return fmt.Errorf("jobs-for requires N@duration, with 1 to %d jobs and a positive duration, or 0", maxLiveJobs)
+		if !found || countErr != nil || n < 1 || n > MaxLiveJobs || durationErr != nil || d == 0 {
+			return fmt.Errorf("jobs-for requires N@duration, with 1 to %d jobs and a positive duration, or 0", MaxLiveJobs)
 		}
 		s.jobsFor, s.jobsEnd = n, now.Add(d)
 		return nil

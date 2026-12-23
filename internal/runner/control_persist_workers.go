@@ -23,7 +23,7 @@ func (r *Runner) workersHandoffLocked() workersHandoff {
 		return workersHandoff{r.workers.jobs, r.workers.shared, slices.Clone(r.resumeWorkers.Slots)}
 	}
 	h := workersHandoff{Jobs: r.workers.jobs, Shared: r.workers.shared}
-	for _, w := range r.workers.lanes[:min(len(r.workers.lanes), maxLiveJobs)] {
+	for _, w := range r.workers.lanes[:min(len(r.workers.lanes), MaxLiveJobs)] {
 		h.Slots = append(h.Slots, workerHandoff{w.enabled, w.paused, w.ok, w.failed})
 	}
 	return h
@@ -33,9 +33,9 @@ func (r *Runner) restoreWorkers(h workersHandoff) {
 	if r.cfg.StackedPRs || r.cfg.ContinueSessions {
 		return
 	}
-	h.Slots = h.Slots[:min(len(h.Slots), maxLiveJobs)]
+	h.Slots = h.Slots[:min(len(h.Slots), MaxLiveJobs)]
 	if len(h.Slots) == 0 {
-		if h.Jobs > 0 && h.Jobs <= maxLiveJobs {
+		if h.Jobs > 0 && h.Jobs <= MaxLiveJobs {
 			r.workers.jobs = h.Jobs
 		}
 		return

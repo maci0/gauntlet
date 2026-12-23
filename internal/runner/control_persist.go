@@ -301,7 +301,7 @@ func (r *Runner) restoreControls(h ControlHandoff) {
 			review.weight = new(*saved.Weight)
 		}
 		if saved.Split != nil && (*saved.Split == 0 ||
-			canSplit && *saved.Split >= 2 && *saved.Split <= maxLiveJobs && len(r.cfg.Paths) == 0) {
+			canSplit && *saved.Split >= 2 && *saved.Split <= MaxLiveJobs && len(r.cfg.Paths) == 0) {
 			review.split = new(*saved.Split)
 		}
 		split := r.cfg.Split[name]

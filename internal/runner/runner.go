@@ -33,7 +33,7 @@ type Config struct {
 	ExcludedReviews map[string]bool
 
 	// Timeout bounds one review attempt. Zero or negative means the
-	// default (30m, defaultReviewTimeout): New substitutes it, so a
+	// default (30m, DefaultReviewTimeout): New substitutes it, so a
 	// Config built in code cannot launch unbounded by omission. The
 	// CLI refuses --timeout 0 outright; there is no unlimited review.
 	Timeout  time.Duration
@@ -80,7 +80,7 @@ type Config struct {
 	// launch failure or a nonzero exit, with a growing delay between tries.
 	// The failures worth waiting out are transient: a rate limit, a dropped
 	// connection, a CLI that died before it started. Zero keeps only the
-	// fallback to a different agent. New clamps it to maxRetriesReruns,
+	// fallback to a different agent. New clamps it to MaxRetriesReruns,
 	// so a programmatic caller cannot turn the count into a spend
 	// multiplier either: each rerun is a whole agent launch on the same
 	// model.
@@ -229,8 +229,6 @@ var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 // accepted (or the reverse).
 const MaxRetriesReruns = 5
 
-const maxRetriesReruns = MaxRetriesReruns
-
 // DefaultReviewTimeout bounds one review when a Config built in code
 // leaves Timeout unset. It is the CLI's --timeout default (30m): long
 // enough for a real review of a large tree, short enough that a wedged
@@ -240,11 +238,6 @@ const maxRetriesReruns = MaxRetriesReruns
 // usage. Exported so the CLI flag default derives from the same
 // constant instead of restating 30m.
 const DefaultReviewTimeout = 30 * time.Minute
-
-const defaultReviewTimeout = DefaultReviewTimeout
-
-// pendingMu guards the queues, live schedule, and dispatch decisions.
-type pendingMu = sync.Mutex
 
 // Runner executes Config until it is stopped, the loop limit is reached, or
 // the runtime budget runs out.
@@ -311,7 +304,7 @@ type Runner struct {
 	// can appear twice (a weighted review) and only one occurrence retires
 	// when its result is recorded.
 	taken     []queued
-	pendingMu pendingMu
+	pendingMu sync.Mutex
 	pending   []queued
 	// queueSeq mints queued identities. It never resets: setPending arms a
 	// new loop over the same taken list, and an identity reused across
@@ -367,14 +360,14 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	// could read as a budget of attempts: attempt starts at 0, so
 	// attempt < Retries is already false, but the log line would name
 	// Retries+1 as its total.
-	cfg.Retries = min(max(cfg.Retries, 0), maxRetriesReruns)
+	cfg.Retries = min(max(cfg.Retries, 0), MaxRetriesReruns)
 	// A zero or negative Timeout is no bound at the launch layer, so a
 	// programmatic caller that omits it would run every review to
 	// completion however long a wedged agent thinks. The flag parser
 	// already refuses --timeout 0 for the same reason; New carries
 	// the refusal for a Config built in code: the CLI's 30 minutes.
 	if cfg.Timeout <= 0 {
-		cfg.Timeout = defaultReviewTimeout
+		cfg.Timeout = DefaultReviewTimeout
 	}
 	if len(cfg.Split) > 0 && (cfg.Jobs < 2 || cfg.StackedPRs) {
 		return nil, errors.New("--split needs --jobs 2 or more and no --stacked-prs: its copies run side by side in lanes")

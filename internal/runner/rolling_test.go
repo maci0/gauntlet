@@ -148,7 +148,7 @@ func TestStatsCountersSaturateAtMaxInt(t *testing.T) {
 	st.results = nil
 	st.resultsStart = 0
 	st.mu.Unlock()
-	for range maxDetailResults + 1 {
+	for range MaxDetailResults + 1 {
 		st.mu.Lock()
 		st.keepDetail(Result{Review: "b-review"})
 		st.mu.Unlock()

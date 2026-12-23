@@ -614,18 +614,13 @@ type usageWatch struct {
 	bestThink int
 }
 
-// watchUsage starts following spec's transcript, which only counts what it
-// writes from since onward. onProvider is called with each reading the
+// watchUsageAttempt starts following spec's transcript, which only counts what
+// it writes from since onward. onProvider is called with each reading the
 // transcript itself reports, which is the provider's record rather than
-// anything the model printed: the review's token cap acts on it. attempt
-// and spanID are this attempt's own, the same pair EvReviewStart carries
-// (attempt.go:395) and EvReviewEnd copies from Result (publishReviewEnd):
-// telemetry pairs a usage tick to its open span by SpanID and, on replay,
-// by attempt (findOpen, telemetry.go), so a tick carrying neither pairs by
-// base key alone and a retry's ticks can land on the previous attempt's
-// span while it is still the most recent open. Journal replay has no
-// SpanID (it is not journaled), so those pair on attempt, which the
-// journal does carry.
+// anything the model printed: the review's token cap acts on it. Each tick
+// carries the attempt and spanID its review_start did: telemetry pairs a tick
+// to its open span by span ID, or on replay by attempt, and without them a
+// retry's ticks can land on the previous attempt's span.
 func (r *Runner) watchUsageAttempt(ctx context.Context, spec agent.Spec, dir, review string,
 	loopNo, laneIdx int, since time.Time, onProvider func(tokens int), attempt int, spanID string) *usageWatch {
 
@@ -735,13 +730,6 @@ func setRetryDelays(base, max time.Duration) {
 	retryBaseDelay, retryMaxDelay = base, max
 	retryDelayMu.Unlock()
 }
-
-// maxBackoffDoublings bounds the doubling loop in backoff: a Duration has
-// 63 bits, so past 32 doublings even a 1ns base is owed the cap, and stopping
-// there keeps the loop short when the cap itself is enormous. Attempts at or
-// past it still double under the cap (see backoff), they just stop early
-// once the cap is reached.
-const maxBackoffDoublings = 63
 
 // retry reruns a review after a launch failure or a nonzero exit: first on the
 // same agent, backing off between tries, then on a different one. Timeouts are
@@ -862,47 +850,16 @@ func (r *Runner) forgetToolSessions(tool string) {
 // how many lanes are retrying at once.
 func (r *Runner) backoff(review string, attempt int) time.Duration {
 	base, maxDelay := retryDelays()
-	d := maxDelay
-	if attempt <= 0 {
-		// The cap bounds every attempt, first included: the base is a
-		// var tests may raise past the cap, and an uncapped first wait
-		// would exceed the stated maximum.
-		d = min(base, maxDelay)
-	} else {
-		// Doubled by repeated addition under the cap rather than one shift:
-		// base<<attempt wraps a large base (a var tests raise) past the
-		// Duration ceiling, and a wrap landing small and positive would
-		// pass both guards and wait a wrapped sliver where the cap is
-		// owed. The loop stops at the cap, so it runs at most
-		// log-doublings past it before the bound is honest again. The
-		// cap check is written without subtraction: grown + grown can
-		// itself overflow when the cap is past half the Duration range,
-		// and the wrapped sum would read as a small grown instead of
-		// the cap. Attempt is bounded by maxBackoffDoublings so a
-		// caller passing MaxInt loops no longer than any Duration needs.
-		grown := base
-		for i := 0; i < attempt && i < maxBackoffDoublings; i++ {
-			if grown >= maxDelay {
-				break
-			}
-			if grown > maxDelay-grown {
-				// The next doubling reaches or passes the cap.
-				grown = maxDelay
-				break
-			}
-			grown += grown
-		}
-		if grown > 0 && grown < maxDelay {
-			d = grown
-		}
-	}
-	// A non-positive bound makes the wait negative or meaningless: a
-	// negative base or cap (both vars are settable) gives d <= 0 on attempt
-	// 0, and a negative base on a later attempt still falls back to the cap
-	// above, waiting minutes where no wait was configured. Clamp every
-	// non-positive bound to no wait.
-	if d <= 0 || (attempt > 0 && base <= 0) {
+	d := min(base, maxDelay)
+	if d <= 0 {
 		return 0
+	}
+	for range attempt {
+		if d > maxDelay-d { // not d+d > maxDelay, which can wrap
+			d = maxDelay
+			break
+		}
+		d += d
 	}
 	jitter := drawIndex64(r.seed, fmt.Sprintf("backoff\x00%s\x00%d", review, attempt),
 		int64(d/2)+1)
