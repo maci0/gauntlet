@@ -429,9 +429,9 @@ func lazyRegexp(expr string) func() *regexp.Regexp {
 }
 
 // conflictTokenRe matches what a listed path must not hold: the closing fence
-// tag in any spelling a model reads as one (case variants, whitespace before
+// tag in any spelling a model reads as one (case variants, any space before
 // `>`), and the resolver's own output token.
-var conflictTokenRe = lazyRegexp(`(?i)</files\s*/?\s*>|RESOLVE\s*:`)
+var conflictTokenRe = lazyRegexp(`(?i)</files[\s\p{Z}]*/?[\s\p{Z}]*>|RESOLVE[\s\p{Z}]*:`)
 
 // ConflictPrompt is the instruction for the step that resolves a review's
 // merge conflict. The paths are the ones git could not merge on its own; the
@@ -468,21 +468,22 @@ func conflictPathOK(p string) bool {
 	// Omit rather than rewrite: a mutated path does not exist on disk, and
 	// the marker scan still requires the original to be clean.
 	return p != "" && utf8.RuneCountInString(p) <= conflictPathMax &&
-		p == normalize.Sanitize(p) && !conflictTokenRe().MatchString(p)
+		p == normalize.Sanitize(p) && !conflictTokenRe().MatchString(stripInvisible(p))
 }
 
 // catalogDescMax bounds one suggest-catalog description.
 const catalogDescMax = 200
 
 var (
-	relevantTokenRe = lazyRegexp(`(?i)RELEVANT\s*:`)
-	catalogCloseRe  = lazyRegexp(`(?i)</catalog\s*>`)
+	relevantTokenRe = lazyRegexp(`(?i)RELEVANT[\s\p{Z}]*:`)
+	catalogCloseRe  = lazyRegexp(`(?i)</catalog[\s\p{Z}]*>`)
 )
 
 // catalogSafe neutralizes the two strings a planted review can use to escape
 // the catalog fence or prime the output protocol. A name and a description get
 // the same treatment, so a caller cannot leave one of the two half escaped.
 func catalogSafe(s string) string {
+	s = stripInvisible(s) // a model reads a string split by one as whole
 	// Each regex is gated on the one byte it cannot match without.
 	if strings.Contains(s, "<") {
 		s = catalogCloseRe().ReplaceAllString(s, "</ catalog>")
