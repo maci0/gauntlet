@@ -412,7 +412,8 @@ Rules the runner enforces:
    one, or one a side deleted) that the agent left as it was; and every failure
    path leaves exactly what a plain conflict leaves. The marker scan covers every path the commit would
    contain, which `git add -A` makes the whole checkout, not only the files
-   git reported as conflicted. The prompt names only the conflicted files and
+   git reported as conflicted. It leaves out what git merged by itself and the
+   agent did not change. The prompt names only the conflicted files and
    forbids git, like every other agent this tool launches. A conflict with
    more files than the prompt will name, or with no path safe to put in the
    prompt, is left for a human instead of launching. The lane then advances

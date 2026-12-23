@@ -45,9 +45,11 @@ type Worktree struct {
 	// unmarked holds the files the last merge conflicted on without writing a
 	// marker, as it left them: binary ones, and ones a side deleted.
 	unmarked map[string]fs.FileInfo
-	link     []byte // what git wrote in the checkout's .git file
-	gitDir   string // the directory it names
-	dirty    bool   // cleanAt failed, so another review's edits may be there
+	// merged is what the last merge staged by itself, as stagedEntries lists it.
+	merged map[string]string
+	link   []byte // what git wrote in the checkout's .git file
+	gitDir string // the directory it names
+	dirty  bool   // cleanAt failed, so another review's edits may be there
 }
 
 // newWorktree builds the handle and the repository that drives the checkout.
@@ -873,6 +875,7 @@ func (w *Worktree) mergeIn(ctx context.Context, ref string, mode ...string) ([]s
 	}
 	sub := w.subRepo()
 	out, err := sub.run(ctx, gitSlow, append(append([]string{"merge"}, mode...), "--no-verify", "--", ref)...)
+	w.merged, _ = sub.stagedEntries(ctx) // nil leaves everything to the scan
 	if err == nil {
 		return nil, nil
 	}
@@ -941,18 +944,57 @@ func (w *Worktree) CommitMerge(ctx context.Context, message string) error {
 }
 
 // CommitScope lists the paths CommitAll would stage in this checkout, tracked
-// and untracked alike. It is the set a conflict-marker scan has to cover: the
-// resolver edits the files git reported as conflicted, but it runs with the
-// whole tree open, and `git add -A` commits whatever else it touched.
+// and untracked alike, without those the last merge staged and nobody changed
+// since. It is the set a conflict-marker scan has to cover: the resolver edits
+// the files git reported as conflicted, but it runs with the whole tree open,
+// and `git add -A` commits whatever else it touched. Git wrote no marker into
+// what it merged by itself, which can be a symlink, a submodule, or a file too
+// long to scan.
 func (w *Worktree) CommitScope(ctx context.Context) ([]string, error) {
 	if w == nil || w.repo == nil || w.Dir == "" {
 		return nil, errors.New("nil worktree")
 	}
-	ch, err := w.subRepo().Status(ctx, nil)
+	sub := w.subRepo()
+	out, err := sub.run(ctx, gitQuick, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
 	if err != nil {
 		return nil, fmt.Errorf("git status: %w", err)
 	}
-	return slices.Concat(ch.Tracked, ch.Untracked), nil
+	var staged map[string]string
+	if len(w.merged) > 0 {
+		if staged, err = sub.stagedEntries(ctx); err != nil {
+			return nil, err
+		}
+	}
+	var scope []string
+	for _, entry := range splitNUL(out) {
+		if len(entry) < 4 {
+			continue
+		}
+		path := entry[3:] // behind the states of the index and the file, and a space
+		if was, ok := w.merged[path]; ok && was == staged[path] && entry[1] == ' ' {
+			continue
+		}
+		scope = append(scope, path)
+	}
+	return scope, nil
+}
+
+// stagedEntries maps every path the index holds otherwise than HEAD to the
+// modes and object ids of both, without the paths of a conflict.
+func (r *Repo) stagedEntries(ctx context.Context) (map[string]string, error) {
+	out, err := r.run(ctx, gitNormal, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev",
+		"--ignore-submodules=none")
+	if err != nil {
+		return nil, fmt.Errorf("cannot read what is staged: %w", err)
+	}
+	entries := map[string]string{}
+	fields := splitNUL(out)
+	for i := 1; i < len(fields); i += 2 {
+		if entry := fields[i-1]; !strings.HasSuffix(entry, "U") {
+			entries[fields[i]] = entry
+		}
+	}
+	return entries, nil
 }
 
 // maxScanBytes bounds one file the marker scan reads. Anything larger is not

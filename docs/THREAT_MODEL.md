@@ -697,9 +697,9 @@ depends on the mode, and each is a real privilege transition:
   most ten minutes (`conflictTimeout`, `internal/runner/conflict.go:26-29`) with a
   prompt that names only sanitization-safe paths and forbids git
   (`ConflictPrompt`, `compose.go:436-447`). An agent that commits or changes branch
-  itself fails the step. The marker scan covers the whole commit, the conflicted
-  paths plus everything else the agent touched, because the commit stages it
-  whole; a status that cannot be read keeps the branch for a human
+  itself fails the step. The marker scan covers the conflicted
+  paths plus everything else the agent touched, because the commit stages the
+  checkout whole; a status that cannot be read keeps the branch for a human
   (`resolveAndVerifyConflict`, `internal/runner/conflict.go:195-225`; `commitScope`,
   `internal/runner/conflict.go:227-249`). The runner commits and merges a clean result.
   Same advisory fence, same permission-bypassed process, narrower file set.
@@ -936,7 +936,7 @@ is a warning: the run's own report is already written.
 | Injection through `Signals:` into the file-signal suggester | known kinds, a restricted character set, at most 12 tokens of 40 code points, folded and NFC-composed on both sides. A `mark:` value is searched for in file heads, never executed. A head whose read failed is skipped: a wrong signal steers which reviews run | `signalsFromBody`, `internal/prompt/prompt.go:267-305`; `peek`, `internal/evidence/suggest.go:1639-1694` |
 | Terminal escapes or spoofed layout in anything displayed | escape sequences, controls, bidi and format characters, and separators are removed, invalid UTF-8 is repaired, and cuts land on whole grapheme clusters; the runner also limits the line rate and width and collapses duplicates | `Sanitize`, `internal/normalize/display.go:20-33`; `Display`, `display.go:127-140`; `Clip`, `display.go:419-433`; `outputRateLimit`, `internal/runner/attempt.go:27-37`; `streamLineCols`, `internal/runner/exec.go:62-66` |
 | Hostile file names forging conflict-prompt instructions | a path holding controls, format characters, `RESOLVE:`, or the fence closer, or longer than 1024 code points, is dropped; the list is fenced in `<files>`; more than 50 files skips the launch; markers left behind still block the merge | `conflictPathOK`, `internal/prompt/compose.go:467-472`; `ConflictPrompt`, `compose.go:436-447`; `Runner.runConflictAgent`, `internal/runner/conflict.go:251-337` |
-| A conflict marker outside the conflicted files reaching the merge | the scan covers everything the commit would stage; a file or a status it cannot read refuses the resolution | `resolveAndVerifyConflict`, `internal/runner/conflict.go:195-225`; `commitScope`, `conflict.go:227-249`; `Worktree.CommitScope`, `internal/gitx/worktree.go:943-956` |
+| A conflict marker outside the conflicted files reaching the merge | the scan covers everything the commit would stage except what git merged by itself and the agent left as it was; a file or a status it cannot read refuses the resolution | `resolveAndVerifyConflict`, `internal/runner/conflict.go:195-225`; `commitScope`, `conflict.go:227-249`; `Worktree.CommitScope`, `internal/gitx/worktree.go:943-956` |
 | Shell injection through the printed conflict command | branch and message are quoted for a POSIX shell | `conflictHint`, `internal/runner/conflict.go:347-350`; `ShQuote`, `internal/runx/runx.go:945-950` |
 | Model output becoming a commit subject, a PR title, or a stored note | secrets, home paths, and addresses are redacted as each line is parsed, controls and format characters stripped, and the line cut to 100 code points, 300 for a skip reason. Every subject, whatever its source (the agent, the changed files, or history read back during stack recovery), then passes one function that repeats this and cuts to 72, so a source added later inherits it | `cleanReportedLine`, `internal/agent/notes.go:138-171`; `ParseSubject`, `notes.go:91-101`; `ParseSkip`, `notes.go:110-136`; `clipSubject`, `internal/runner/subject.go:326-346` |
 | A generated branch name cut inside a multi-byte character | the text is cut on grapheme boundaries after invalid bytes are repaired | `Clip`, `internal/normalize/display.go:419-433`; `shortTipLen`, `internal/runner/stack.go:207` |
