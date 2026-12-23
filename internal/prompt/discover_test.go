@@ -15,10 +15,10 @@ import (
 // Discovery asks git about one repository once. The listing already leaves
 // ignored files out, so no check-ignore follows it: that one compares every
 // path with every index entry, and took seconds in a tree of ten thousand
-// prompts. The per-repo safe-config overlay (rev-parse --absolute-git-dir,
-// hash-object -t tree, and config --list --show-scope --show-origin) is built
-// once. Every further child is paid on the startup path the sub-100ms
-// first-output budget is measured on.
+// prompts. The per-repo safe-config overlay (a rev-parse for the git directory
+// and config --list --show-scope --show-origin) is built once. Every further
+// child is paid on the startup path the sub-100ms first-output budget is
+// measured on.
 func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 	dir := gitRepo(t)
 	write(t, filepath.Join(dir, "kept-review.md"), "Your goal is to stay.\n")
@@ -54,7 +54,7 @@ func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 	}
 	log := string(body)
 	for call, want := range map[string]int{
-		"hash-object -t tree": 1, "config --list --show-scope --show-origin": 1, "ls-files": 1, "check-ignore": 0,
+		"rev-parse": 1, "config --list --show-scope --show-origin": 1, "ls-files": 1, "check-ignore": 0,
 	} {
 		if n := strings.Count(log, call); n != want {
 			t.Fatalf("%q ran %d times, want %d:\n%s", call, n, want, log)
