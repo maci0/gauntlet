@@ -228,3 +228,39 @@ func TestHangupIsIgnoredUnderNohup(t *testing.T) {
 		t.Errorf("exit code %d, want %d", code, exitOK)
 	}
 }
+
+// A process hands an ignored signal to its children and a handled one it does
+// not. An agent that inherits an ignored SIGPIPE runs every shell pipeline
+// with it, where a producer whose reader has gone never ends.
+func TestAgentsStartWithTheDefaultSIGPIPE(t *testing.T) {
+	home := t.TempDir()
+	repo, _ := gitRepo(t, "package main\n\nfunc main() {}\n")
+	promptDir, bin := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(promptDir, "a-review.md"), []byte("Your goal is to test.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	said := filepath.Join(t.TempDir(), "said")
+	writeScript(t, filepath.Join(bin, "claude"), `#!/bin/sh
+sh -c 'kill -PIPE $$; echo survived' > '`+said+`'
+echo "RESULT: no-changes"
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cmd := childCLI(t, home, "--dirs", repo, "--agents", "claude", "--prompt-dir", promptDir,
+		"--once", "--no-sandbox", "--quiet")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitWithin(t, cmd, "it started"); code != exitOK {
+		t.Fatalf("exit code %d, want %d\n%s", code, exitOK, out.String())
+	}
+	got, err := os.ReadFile(said)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("a shell the agent started ignored SIGPIPE: %q", got)
+	}
+}

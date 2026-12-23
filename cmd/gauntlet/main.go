@@ -47,9 +47,11 @@ func main() {
 	// Go's runtime exits with SIGPIPE (141) on a broken stdout/stderr pipe
 	// before any handler runs, so `gauntlet --help | head -n1` died 141 while
 	// `schema | head -n1` (one buffered write) and `runs --json | head -n1`
-	// (exit 1) disagreed. Ignoring it lets every write path report EPIPE the
+	// (exit 1) disagreed. Handling it lets every write path report EPIPE the
 	// same way its other write failures already do: exit 1, named on stderr.
-	signal.Ignore(syscall.SIGPIPE)
+	// Handled and not ignored: an ignored signal stays ignored in every agent
+	// this process starts, and in the shell pipelines the agent runs.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	os.Exit(run(os.Args[1:]))
 }
 
