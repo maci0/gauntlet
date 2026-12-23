@@ -98,8 +98,8 @@ func TestPushAfterCommitRefusesADivergentRemoteWithoutYolo(t *testing.T) {
 
 // --yolo recovers the divergence the way the agent used to: rebase, strip the
 // replayed commit again, push. The rebase rewrites the commit the step just
-// made, so StripAITrailers runs in its "clean HEAD whatever it is" mode, and
-// that is the load-bearing step in the whole path: the agent's attribution
+// made, so its hash no longer says it is new, and stripping it all the same
+// is the load-bearing step in the whole path: the agent's attribution
 // lives in the commit the rebase replayed, and a recovery that pushed
 // without re-stripping publishes it to the remote where no sweep will take it
 // back. This is the regression guard for that, and it also pins that the
@@ -152,6 +152,31 @@ func TestPushAfterCommitRecoversADivergentRemoteUnderYolo(t *testing.T) {
 	if parent := strings.TrimSpace(runGit(t, origin, "rev-parse", "HEAD~1")); !strings.Contains(
 		runGit(t, origin, "log", "-1", "--format=%s", parent), "upstream moved") {
 		t.Fatalf("the rebased commit does not sit on the upstream one; its parent is %s", parent)
+	}
+}
+
+// A rebase drops a local commit whose change the upstream already holds, which
+// leaves HEAD on the upstream's own commit. That one is published and somebody
+// else's, so the recovery must neither amend it nor push an amended copy.
+func TestPushRecoveryLeavesTheUpstreamTipAlone(t *testing.T) {
+	origin, dir := pushFixture(t)
+	for tree, message := range map[string]string{
+		origin: "fix: the guard\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>",
+		dir:    "fix: the same guard",
+	} {
+		if err := os.WriteFile(filepath.Join(tree, "guard.go"), []byte("package guard\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, tree, "add", "-A")
+		runGit(t, tree, "commit", "-qm", message)
+	}
+	upstream := runGit(t, origin, "rev-parse", "HEAD")
+
+	if err := pushAfterCommit(t.Context(), gitx.Open(dir), true, nil); err != nil {
+		t.Errorf("recovery failed: %v", err)
+	}
+	if head := runGit(t, dir, "rev-parse", "HEAD"); head != upstream {
+		t.Errorf("the checkout is on %s, want the upstream tip %s", head, upstream)
 	}
 }
 

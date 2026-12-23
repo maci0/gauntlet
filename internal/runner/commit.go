@@ -171,7 +171,13 @@ func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream
 		}
 		return r.Push(ctx)
 	}
-	if _, err := r.StripAITrailers(ctx, ""); err != nil {
+	// The rebase drops a local commit the upstream already holds, and then HEAD
+	// is the upstream's own commit.
+	upstream, err := r.Tip(ctx, "FETCH_HEAD")
+	if err != nil {
+		return fmt.Errorf("cannot read the upstream tip after the rebase: %w", err)
+	}
+	if _, err := r.StripAITrailers(ctx, upstream); err != nil {
 		return err
 	}
 	return r.Push(ctx)
