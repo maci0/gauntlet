@@ -568,7 +568,8 @@ that and adds what a dashboard needs:
    only the last segment of a rewritten line (that is what the terminal would
    have shown).
 2. Drop lines that carry no information: empty, spinner-only, box-drawing-only.
-3. Collapse consecutive duplicates into one line with a repeat count.
+3. Collapse consecutive duplicates into one line with a repeat count. The last
+   line waits for a duplicate, but no longer than 200 ms once the agent pauses.
 4. Collapse consecutive progress lines of the same verb, as the original did.
 5. Rate-limit per lane. A burst beyond the cap is summarized
    (`… N lines suppressed`) rather than flooding the feed.

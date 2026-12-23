@@ -979,21 +979,142 @@ func TestAgentOutputReadsTheClockPerRead(t *testing.T) {
 	if n := reads.Load(); n > lines/10 {
 		t.Errorf("%d lines cost %d clock readings", lines, n)
 	}
-	want := fmt.Sprintf("… %d lines suppressed (rate limit)", lines-outputRateLimit)
-	if len(got) != outputRateLimit+1 || got[outputRateLimit].Text != want {
-		t.Errorf("%d lines emitted, the last %+v, want %d and %q", len(got), got[len(got)-1], outputRateLimit, want)
+	// A pause of the agent, on a loaded machine, splits the note in two.
+	suppressed := 0
+	for _, l := range got[min(outputRateLimit, len(got)):] {
+		var n int
+		if _, err := fmt.Sscanf(l.Text, "… %d lines suppressed (rate limit)", &n); err != nil {
+			t.Fatalf("line %q past the rate limit", l.Text)
+		}
+		suppressed += n
+	}
+	if suppressed != lines-outputRateLimit {
+		t.Errorf("%d lines noted as suppressed, want %d", suppressed, lines-outputRateLimit)
 	}
 
 	now := start
-	clock := &readClock{r: strings.NewReader("ab"), now: func() time.Time { return now }}
+	pipe := &agentPipe{pipe: &scriptedPipe{reads: []string{"a", "b"}}, now: func() time.Time { return now }}
 	for i := range 2 {
 		now = start.Add(time.Duration(i) * time.Second)
-		if _, err := clock.Read(make([]byte, 1)); err != nil {
+		if _, err := pipe.Read(make([]byte, 1)); err != nil {
 			t.Fatal(err)
 		}
-		if at := clock.Now(); !at.Equal(now) {
+		if at := pipe.Now(); !at.Equal(now) {
 			t.Errorf("read %d is dated %s, want %s", i, at, now)
 		}
+	}
+}
+
+// scriptedPipe returns one of reads at a time. An empty one is a pause longer
+// than any deadline: it ends the read that has one, and log tells the two apart.
+type scriptedPipe struct {
+	reads []string
+	armed bool
+	log   []string
+}
+
+func (p *scriptedPipe) SetReadDeadline(at time.Time) error {
+	p.armed = !at.IsZero()
+	return nil
+}
+
+func (p *scriptedPipe) Read(b []byte) (int, error) {
+	for len(p.reads) > 0 {
+		next := p.reads[0]
+		p.reads = p.reads[1:]
+		switch {
+		case next != "":
+			return copy(b, next), nil
+		case p.armed:
+			p.log = append(p.log, "woke")
+			return 0, os.ErrDeadlineExceeded
+		}
+		p.log = append(p.log, "slept")
+	}
+	return 0, io.EOF
+}
+
+// A held line goes out when the agent pauses, after one wakeup, and a pause
+// with nothing held costs none. Duplicates that arrive before a pause fold.
+func TestAgentPauseShowsTheHeldLineOnce(t *testing.T) {
+	const pause = ""
+	pipe := &scriptedPipe{reads: []string{
+		pause, "same\n", "same\n", pause, pause,
+		"same\nother\n", pause,
+		"reading a\n", pause, "reading b\n", pause, // folded into the line above
+		"cut", pause, " short\n", "last\n",
+	}}
+	norm := normalize.New(normalize.Config{})
+	emit := func(l normalize.Line) { pipe.log = append(pipe.log, fmt.Sprintf("%s x%d", l.Text, l.Repeat)) }
+	agentPipe := &agentPipe{pipe: pipe, now: time.Now, held: []heldLines{{norm, emit}}}
+	if err := scanLines(agentPipe, func(line string) {
+		for _, l := range norm.Push(line) {
+			emit(l)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agentPipe.flush()
+
+	if want := []string{
+		"slept", "woke", "same x2", "slept",
+		"same x1", "woke", "other x1",
+		"woke", "reading a x1", "slept",
+		"slept", "cut short x1", "last x1",
+	}; !slices.Equal(pipe.log, want) {
+		t.Errorf("got  %q\nwant %q", pipe.log, want)
+	}
+}
+
+// Every way an agent prints shows a line while the agent waits: here, for the
+// test to have seen that line.
+func TestAgentLineShowsBeforeTheNextOne(t *testing.T) {
+	update := func(fields string) string {
+		return `{"method":"session/update","params":{"sessionId":"s","update":{` + fields + `}}}`
+	}
+	acp := func(update string) string {
+		return `
+read -r init; echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r session; echo '{"id":2,"result":{"sessionId":"s"}}'
+read -r prompt; printf '%s\n' '` + update + `'; wait_seen
+echo '{"id":5,"result":{"stopReason":"end_turn"}}'`
+	}
+	prompt := "review"
+	for name, c := range map[string]struct {
+		script string
+		opts   procOpts
+	}{
+		"stdout": {script: "echo first; wait_seen"},
+		"stderr": {script: "echo first >&2; wait_seen"},
+		"stream": {opts: procOpts{Stream: true},
+			script: `echo '{"type":"assistant","message":{"content":[{"type":"text","text":"first"}]}}'; wait_seen`},
+		"ACP text": {opts: procOpts{ACPPrompt: &prompt},
+			script: acp(update(`"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first\n"}`))},
+		"ACP tool": {opts: procOpts{ACPPrompt: &prompt},
+			script: acp(update(`"sessionUpdate":"tool_call","title":"first"`))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fifo := filepath.Join(t.TempDir(), "seen")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			seen, err := os.OpenFile(fifo, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer seen.Close()
+			o := c.opts
+			o.Argv = []string{fakeAgent(t, t.TempDir(), "agent", "wait_seen() { read -r seen < '"+fifo+"'; }\n"+c.script)}
+			o.NoSandbox, o.Timeout = true, 10*time.Second
+			o.Sink = func(l normalize.Line) {
+				if l.Text == "first" {
+					_, _ = seen.WriteString("seen\n")
+				}
+			}
+			if res := runProc(t.Context(), o); res.TimedOut || res.Err != nil || res.StreamErr != nil {
+				t.Errorf("the line stayed hidden while the agent waited: %+v", res)
+			}
+		})
 	}
 }
 

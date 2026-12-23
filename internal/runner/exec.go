@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -495,14 +496,15 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 	}
 	var streamCost streamBilling // owned by the stdout pump
 	var acpCost billingReport    // owned by the ACP goroutine
-	newStreamSink := func(name string, now func() time.Time) (handle func(line string), flush func()) {
+	newNorm := func(pipe *agentPipe, emit func(normalize.Line)) *normalize.Normalizer {
+		norm := normalize.New(normalize.Config{MaxLinesPerSec: o.MaxLinesPerSec, MaxWidth: streamLineCols, Now: pipe.Now})
+		pipe.held = append(pipe.held, heldLines{norm, emit})
+		return norm
+	}
+	newStreamSink := func(name string, pipe *agentPipe) (handle func(line string), flush func()) {
 		var norm *normalize.Normalizer
 		if o.Sink != nil {
-			norm = normalize.New(normalize.Config{
-				MaxLinesPerSec: o.MaxLinesPerSec,
-				MaxWidth:       streamLineCols,
-				Now:            now,
-			})
+			norm = newNorm(pipe, emitSink)
 		}
 		// A stream may deliver its text as fragments, so each stream keeps the
 		// decoder that joins them into lines for its own stream.
@@ -571,18 +573,14 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					emitStream(ev, norm, emitSink)
 				}
 			}
-			if norm != nil {
-				for _, l := range norm.Flush() {
-					emitSink(l)
-				}
-			}
+			pipe.flush()
 		}
 		return handle, flush
 	}
-	pump := func(name string, r io.Reader) {
-		clock := &readClock{r: r, now: o.Now}
-		handle, flush := newStreamSink(name, clock.Now)
-		if err := scanLines(clock, handle); err != nil {
+	pump := func(name string, r *os.File) {
+		pipe := &agentPipe{pipe: r, now: o.Now}
+		handle, flush := newStreamSink(name, pipe)
+		if err := scanLines(pipe, handle); err != nil {
 			recordStreamErr(fmt.Errorf("reading %s of %s: %w", name, o.Argv[0], err))
 		}
 		flush()
@@ -592,27 +590,40 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		finished := make(chan error, 1)
 		acpDone = finished
 		wg.Go(func() {
-			var norm *normalize.Normalizer
-			if o.Sink != nil && !o.Raw {
-				norm = normalize.New(normalize.Config{MaxLinesPerSec: o.MaxLinesPerSec, MaxWidth: streamLineCols, Now: o.Now})
-			}
-			emitTool := func(lines []normalize.Line) {
-				for _, line := range lines {
-					line.Kind = normalize.Tool
-					emitSink(line)
-				}
-			}
-			progress := func(s string) {
-				if norm != nil {
-					emitTool(norm.Push(s))
-				}
-			}
-			handle, flushText := newStreamSink("stdout", o.Now)
+			pipe := &agentPipe{pipe: outR, now: o.Now}
+			handle, flushText := newStreamSink("stdout", pipe)
 			splitter := newLineSplitter(handle)
-			err := acpSession(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
-			if norm != nil {
-				emitTool(norm.Flush())
+			emitTool := func(l normalize.Line) {
+				l.Kind = normalize.Tool
+				emitSink(l)
 			}
+			var tools *normalize.Normalizer
+			if o.Sink != nil && !o.Raw {
+				tools = newNorm(pipe, emitTool)
+			}
+			// Text and tool titles fold apart, so what one holds goes out
+			// before the other's next line.
+			inTool := false
+			turn := func(tool bool) {
+				if inTool != tool {
+					pipe.flush()
+					inTool = tool
+				}
+			}
+			text := func(s string) {
+				turn(false)
+				splitter.WriteString(s)
+			}
+			progress := func(title string) {
+				if tools == nil {
+					return
+				}
+				turn(true)
+				for _, l := range tools.Push(title) {
+					emitTool(l)
+				}
+			}
+			err := acpSession(pipe, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, text, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			acpIn.Close()
 			splitter.Flush()
 			flushText()
@@ -767,26 +778,68 @@ func resetLineBuf(buf []byte) []byte {
 	return buf[:0]
 }
 
-// readClock reads now at most once between two reads of r. The lines of one
-// read arrived together, so the rate limit needs no reading for each of them.
-type readClock struct {
-	r    io.Reader
-	now  func() time.Time
-	at   time.Time
-	read bool // at was taken since the last Read
+// foldWait is how long a line waits for a duplicate to fold into it once the
+// agent prints nothing more.
+const foldWait = 200 * time.Millisecond
+
+// heldLines is a normalizer and where the line it holds back goes.
+type heldLines struct {
+	norm *normalize.Normalizer
+	emit func(normalize.Line)
 }
 
-func (c *readClock) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.read = false
-	return n, err
-}
-
-func (c *readClock) Now() time.Time {
-	if !c.read {
-		c.at, c.read = c.now(), true
+// agentPipe reads one output pipe of an agent. The lines of one read arrived
+// together, so Now reads the clock at most once between two of them. A read
+// that waits longer than foldWait first emits what held holds back. That wait
+// is the pipe's own read deadline: the reading goroutine is the only one woken,
+// once per pause, and not at all while nothing is held.
+type agentPipe struct {
+	pipe interface {
+		io.Reader
+		SetReadDeadline(time.Time) error
 	}
-	return c.at
+	now   func() time.Time
+	at    time.Time
+	read  bool // at was taken since the last Read
+	armed bool // pipe has a read deadline
+	held  []heldLines
+}
+
+func (p *agentPipe) Read(b []byte) (int, error) {
+	p.read = false
+	if slices.ContainsFunc(p.held, func(h heldLines) bool { return h.norm.Holding() }) {
+		p.arm(time.Now().Add(foldWait))
+		n, err := p.pipe.Read(b)
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return n, err
+		}
+		p.flush()
+	}
+	if p.armed {
+		p.arm(time.Time{})
+	}
+	return p.pipe.Read(b)
+}
+
+// arm sets the read deadline. A pipe that takes none shows a held line with
+// the next one.
+func (p *agentPipe) arm(at time.Time) {
+	p.armed = p.pipe.SetReadDeadline(at) == nil && !at.IsZero()
+}
+
+func (p *agentPipe) flush() {
+	for _, h := range p.held {
+		for _, l := range h.norm.Flush() {
+			h.emit(l)
+		}
+	}
+}
+
+func (p *agentPipe) Now() time.Time {
+	if !p.read {
+		p.at, p.read = p.now(), true
+	}
+	return p.at
 }
 
 // scanLines splits r into lines and hands each to handle, as lineSplitter
