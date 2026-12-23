@@ -184,25 +184,25 @@ func getLineCountCacheMax() int { return int(lineCountCacheMax.Load()) }
 
 func setLineCountCacheMax(n int) { lineCountCacheMax.Store(int64(n)) }
 
-// configStamp identifies one reading of a config file. Size and mtime are the
-// same pair an entry of lineCounts is trusted on, and for the same reason: a
-// rewrite inside one filesystem timestamp tick reads as unchanged, and the
-// consequence there is one stale line count on a display number rather than a
-// driver git executes.
+// configStamp identifies one reading of a file the overlay was built from. An
+// agent can write as many bytes as before and set the modification time back,
+// but not the time the inode changed. A rewrite within one tick of the
+// filesystem's clock still reads as unchanged.
 type configStamp struct {
-	size    int64
-	modTime time.Time
+	inode             uint64
+	size              int64
+	modified, changed time.Time
 }
 
-// stampConfig reads a config file's identity. A file that cannot be read
-// stamps as the zero value, so a config that is missing and one that cannot be
-// opened do not read differently from a config that was never there.
+// stampConfig reads the identity of a file, or of the one a link leads to, as
+// git reads it. One that is not there stamps as the zero value.
 func stampConfig(path string) configStamp {
-	fi, err := os.Lstat(path)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return configStamp{}
 	}
-	return configStamp{size: fi.Size(), modTime: fi.ModTime()}
+	inode, changed := inodeOf(fi)
+	return configStamp{inode, fi.Size(), fi.ModTime(), changed}
 }
 
 // Open prepares a repo handle. The baseline commit used for line stats is
