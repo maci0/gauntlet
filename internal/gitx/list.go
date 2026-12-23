@@ -122,17 +122,10 @@ func splitNUL(out []byte) []string {
 	// is sized once; git -z usually terminates the last record, but a missing
 	// terminator still fits in +1.
 	paths := make([]string, 0, bytes.Count(out, nulByte)+1)
-	text := string(out)
-	for len(text) > 0 {
-		i := strings.IndexByte(text, 0)
-		if i < 0 {
-			paths = append(paths, text)
-			break
+	for path := range strings.SplitSeq(string(out), "\x00") {
+		if path != "" {
+			paths = append(paths, path)
 		}
-		if i > 0 {
-			paths = append(paths, text[:i])
-		}
-		text = text[i+1:]
 	}
 	return paths
 }
@@ -148,23 +141,11 @@ func splitNULAtMost(out []byte, n int) []string {
 	// passing a bound past what this output holds would otherwise over-allocate,
 	// and counting NULs avoids ~40x over-allocation on typical path lengths.
 	paths := make([]string, 0, min(n, bytes.Count(out, nulByte)+1))
-	start := 0
-	for start < len(out) {
-		rel := bytes.IndexByte(out[start:], 0)
-		end := len(out)
-		if rel >= 0 {
-			end = start + rel
+	for len(out) > 0 && len(paths) < n {
+		var path []byte
+		if path, out, _ = bytes.Cut(out, nulByte); len(path) > 0 {
+			paths = append(paths, string(path))
 		}
-		if end > start {
-			paths = append(paths, string(out[start:end]))
-			if len(paths) == n {
-				return paths
-			}
-		}
-		if rel < 0 {
-			break
-		}
-		start = end + 1
 	}
 	return paths
 }

@@ -547,11 +547,12 @@ plain zero would have claimed the run succeeded. Rebuilds and Close serialize
 so a listing cannot drop a summary that landed while the index was being
 rewritten.
 
-`tokens` and `thinking` are sums over `review_end` events, `thinking` the
-reasoning share of `tokens` where an agent reported a split; a row rebuilt
-from its journal carries both, and a row written before `thinking` existed
-omits it. Run summaries and per-agent rows show the share the same
-way.
+`tokens` is what the agents reported over the whole run, and `thinking` its
+reasoning share where an agent reported a split. The row a clean close writes
+includes commit steps, conflict resolutions, and attempts a retry replaced; a
+reconstructed row has only the sums over `review_end` events, which leave those
+out. A row written before `thinking` existed omits it. Run summaries and
+per-agent rows show the share the same way.
 
 `ins` and `del` carry the same rule through `lines_measured`. Line counts are
 skipped where they cannot be attributed, and a run with no counts is listed

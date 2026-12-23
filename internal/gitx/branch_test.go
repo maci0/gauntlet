@@ -473,10 +473,16 @@ func TestPushBranchCanPushBranchAndFetchBranch(t *testing.T) {
 		t.Fatal("CanPushBranch with invalid remote should return error")
 	}
 
-	// Create and push branch
+	// Create and push branch, and nothing beside it: a tag not published yet
+	// is the user's to publish.
 	gitIn(t, cloneDir, "branch", "review/01-sec", baseTip)
+	gitIn(t, cloneDir, "tag", "-a", "-m", "next", "v2.0.0")
+	gitIn(t, cloneDir, "config", "push.followTags", "true")
 	if err := r.PushBranch(ctx, "origin", "review/01-sec"); err != nil {
 		t.Fatalf("PushBranch failed: %v", err)
+	}
+	if tags := gitOut(t, origin.Dir, "tag"); tags != "" {
+		t.Errorf("PushBranch published the tags %q", tags)
 	}
 
 	// Verify remote has the branch
@@ -573,15 +579,16 @@ func TestPushURLReadsAndFetchBranch(t *testing.T) {
 	gitIn(t, r.Dir, "push", "-q", forkDir, "review/01-sec")
 	gitIn(t, r.Dir, "config", "remote.origin.url", filepath.Join(t.TempDir(), "upstream.git"))
 	gitIn(t, r.Dir, "config", "remote.origin.pushurl", forkDir)
-	got, found, err := r.RemotePushBranchTip(ctx, "origin", "review/01-sec")
+	gitIn(t, r.Dir, "config", "remote.fork.url", forkDir)
+	got, found, err := r.RemoteBranchTip(ctx, "fork", "review/01-sec")
 	if err != nil || !found || got != baseTip {
-		t.Fatalf("RemotePushBranchTip = %q, %v, %v; want %q, true, nil", got, found, err, baseTip)
+		t.Fatalf("RemoteBranchTip = %q, %v, %v; want %q, true, nil", got, found, err, baseTip)
 	}
-	if _, found, err := r.RemotePushBranchTip(ctx, "origin", "review/99-missing"); err != nil || found {
-		t.Fatalf("RemotePushBranchTip(missing) found=%v err=%v, want false, nil", found, err)
+	if _, found, err := r.RemoteBranchTip(ctx, "fork", "review/99-missing"); err != nil || found {
+		t.Fatalf("RemoteBranchTip(missing) found=%v err=%v, want false, nil", found, err)
 	}
-	if _, _, err := r.RemotePushBranchTip(ctx, "evil/x", "review/01-sec"); err == nil {
-		t.Fatal("RemotePushBranchTip accepted a remote shaped like a path")
+	if _, _, err := r.RemoteBranchTip(ctx, "evil/x", "review/01-sec"); err == nil {
+		t.Fatal("RemoteBranchTip accepted a remote shaped like a path")
 	}
 	// ls-remote patterns are globs: "review/01" selects review/01-sec the
 	// way the stack's own prefix does, and "review/" alone matches nothing.

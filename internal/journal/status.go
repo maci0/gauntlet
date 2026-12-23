@@ -98,24 +98,9 @@ func Inspect() (Status, error) {
 // truncated: it is a run that has not recorded anything yet, or one whose
 // events are all still in the write buffer.
 //
-// One byte is read, at the end, through safefile.OpenRead, whose stat at
-// open time is the one used here rather than a second Stat on the descriptor:
-// Inspect asks this for every journal in the tree, twice per listing, so the
-// extra syscall was paid per journal for a size the open already returned. A
-// file that cannot be opened as a regular journal is left to the walk that
+// A file that cannot be opened as a regular journal is left to the walk that
 // already reported it, rather than counted as a short one.
 func truncated(path string) bool {
-	f, fi, err := safefile.OpenRead(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	if fi.Size() == 0 {
-		return false
-	}
-	var last [1]byte
-	if _, err := f.ReadAt(last[:], fi.Size()-1); err != nil {
-		return false
-	}
-	return last[0] != '\n'
+	last, ok := safefile.LastByte(path)
+	return ok && last != '\n'
 }

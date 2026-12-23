@@ -351,3 +351,31 @@ func landed(mr MergeResult) error {
 	}
 	return errors.New(mr.Detail)
 }
+
+// A review may add or change a file beyond the patterns of a sparse checkout.
+func TestCommitAllBeyondASparseCheckout(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	for _, name := range []string{"in/x", "out/x", "far/x"} {
+		put(t, "x\n", r.Dir, name)
+	}
+	gitIn(t, r.Dir, "add", "-A")
+	gitIn(t, r.Dir, "commit", "-qm", "more")
+	gitIn(t, r.Dir, "sparse-checkout", "set", "in")
+	wt, err := r.AddWorktree(ctx, "a", "run-l1", gitOut(t, r.Dir, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Dir, "out")); err == nil {
+		t.Skip("this git checks a new worktree out in full")
+	}
+	for _, name := range []string{"in/x", "out/x", "out/new"} {
+		put(t, "edited\n", wt.Dir, name)
+	}
+	if _, err := wt.CommitAll(ctx, "test: edit"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, r.Dir, "diff", "--name-status", "main", wt.Branch); got != "M\tin/x\nA\tout/new\nM\tout/x" {
+		t.Errorf("the commit holds\n%s", got)
+	}
+}

@@ -40,3 +40,27 @@ func Open(path string, flag int, perm os.FileMode) (*os.File, os.FileInfo, error
 	}
 	return f, fi, nil
 }
+
+// LastByte is the last byte of the regular file at path, false when there is
+// none: the file is empty, cannot be read, or is one Open refuses. A listing
+// asks it of every journal, so it goes without an os.File.
+func LastByte(path string) (byte, bool) {
+	fd, err := -1, error(syscall.EINTR)
+	for err == syscall.EINTR {
+		fd, err = syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	}
+	if err != nil {
+		return 0, false
+	}
+	defer syscall.Close(fd)
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Size == 0 {
+		return 0, false
+	}
+	var last [1]byte
+	n, err := 0, error(syscall.EINTR)
+	for err == syscall.EINTR {
+		n, err = syscall.Pread(fd, last[:], st.Size-1)
+	}
+	return last[0], n == 1
+}

@@ -22,3 +22,5 @@ var ErrUnsupportedPlatform = errors.New("safefile: O_NOFOLLOW open unavailable o
 func Open(path string, flag int, perm os.FileMode) (*os.File, os.FileInfo, error) {
 	return nil, nil, &os.PathError{Op: "open", Path: path, Err: ErrUnsupportedPlatform}
 }
+
+func LastByte(string) (byte, bool) { return 0, false }

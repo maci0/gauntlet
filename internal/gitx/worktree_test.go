@@ -1278,3 +1278,60 @@ func TestCommittedHereKnowsOnlyTheRunnersCommits(t *testing.T) {
 	gitIn(t, wt.Dir, "-c", "core.logAllRefUpdates=true", "commit", "-q", "--allow-empty", "-m", "agent words")
 	expect("review/02-b-wip-abc123", false)
 }
+
+// A repository an attempt made in its checkout goes with everything else it
+// left: the next commit there would hold it as a submodule nobody can fetch.
+func TestANestedRepositoryGoesWithTheAttempt(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	wt, err := r.AddWorktree(ctx, "a", "run-l1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, clean := range map[string]func() error{
+		"ResetToBase": func() error { return wt.ResetToBase(ctx) },
+		"Advance":     func() error { return wt.Advance(ctx, base) },
+	} {
+		armRepo(t, filepath.Join(wt.Dir, "nested"), "true")
+		if err := clean(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(wt.Dir, "nested")); err == nil {
+			t.Errorf("%s left the repository in place", name)
+		}
+	}
+}
+
+// A cancelled git worktree add leaves its record locked, with the checkout or
+// without it, and the next checkout of that name takes its place.
+func TestALockedLeftoverIsReplaced(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	for _, gone := range []bool{false, true} {
+		wt, err := r.AddWorktree(ctx, "a", "run-l1", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, r.Dir, "worktree", "lock", wt.Dir)
+		if gone {
+			if err := os.RemoveAll(wt.Dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		again, err := r.AddWorktree(ctx, "a", "run-l1", base)
+		if err != nil {
+			t.Fatalf("checkout gone %v: %v", gone, err)
+		}
+		if err := again.Remove(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitOut(t, r.Dir, "worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 1 {
+			t.Errorf("checkout gone %v: a record is left:\n%s", gone, got)
+		}
+		if err := r.DeleteBranch(ctx, again.Branch); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

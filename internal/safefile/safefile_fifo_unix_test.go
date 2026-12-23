@@ -6,6 +6,8 @@
 package safefile
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -56,5 +58,39 @@ func TestRefusesAFIFO(t *testing.T) {
 				t.Fatalf("%s blocked on the FIFO at %s", tc.name, fifo)
 			}
 		})
+	}
+}
+
+// The last byte is read of a regular file only, and nothing else is waited for.
+func TestLastByte(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	for name, text := range map[string]string{"whole": "a\nb\n", "cut": "a\nb", "empty": ""} {
+		if err := os.WriteFile(at(name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(
+		os.Symlink(at("whole"), at("link")),
+		syscall.Mkfifo(at("fifo"), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		last byte
+		ok   bool
+	}{
+		{"whole", '\n', true},
+		{"cut", 'b', true},
+		{"empty", 0, false},
+		{"missing", 0, false},
+		{"link", 0, false},
+		{"fifo", 0, false},
+		{".", 0, false},
+	} {
+		if last, ok := LastByte(at(tc.name)); last != tc.last || ok != tc.ok {
+			t.Errorf("%s: %q, %v, want %q, %v", tc.name, last, ok, tc.last, tc.ok)
+		}
 	}
 }

@@ -1536,7 +1536,7 @@ func journaledArgs(args []string) []string {
 }
 
 // mapSlice is a copy of in with fn applied to each element.
-func mapSlice[T any](in []T, fn func(T) T) []T {
+func mapSlice(in []string, fn func(string) string) []string {
 	out := slices.Clone(in)
 	for i, s := range out {
 		out[i] = fn(s)

@@ -6,6 +6,7 @@ package gitx
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -427,16 +428,17 @@ func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("refusing to remove worktree path outside %s: %s", worktreeRoot, dir)
 	}
-	// A cancel during "git worktree add" can leave the entry locked;
-	// unlock it and try removing before falling back to manual cleanup.
-	_, _ = r.run(ctx, gitQuick, "worktree", "unlock", dir)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && !r.registered(dir) {
+		return nil
+	}
 	// The directory goes whenever git's remove did not take it away. Only a
 	// stat that says it is gone is proof of that: a stat that fails for any
 	// other reason says nothing about the checkout, and reading it as gone
 	// leaves a full copy of the repository on disk with nothing left naming
 	// it. RemoveAll on an absent path is a no-op, so the stat only has to
-	// rule that case out.
-	_, removeErr := r.run(ctx, gitNormal, "worktree", "remove", "--force", dir)
+	// rule that case out. The second --force is for the lock that a cancelled
+	// "git worktree add" leaves.
+	_, removeErr := r.run(ctx, gitNormal, "worktree", "remove", "--force", "--force", dir)
 	_, statErr := os.Stat(dir)
 	if removeErr != nil || !errors.Is(statErr, fs.ErrNotExist) {
 		if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
@@ -445,6 +447,19 @@ func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
 		_, _ = r.run(ctx, gitNormal, "worktree", "prune")
 	}
 	return nil
+}
+
+// registered reports whether git can have a worktree at dir on record. It files
+// one under the last part of the path, with a number behind that when taken.
+func (r *Repo) registered(dir string) bool {
+	at, err := r.place()
+	if err != nil {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(at.commonDir, "worktrees"))
+	return err != nil && !errors.Is(err, fs.ErrNotExist) || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return strings.HasPrefix(e.Name(), filepath.Base(dir))
+	})
 }
 
 // abortWorktreeAdd drops a half-created checkout and, when named, its branch.
@@ -663,11 +678,25 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 		return false, errors.New("nil worktree")
 	}
 	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "add", "-A"); err != nil {
-		return false, fmt.Errorf("git add: %w", err)
+	if err := sub.stageAll(ctx); err != nil {
+		return false, err
 	}
 	return sub.commitIndex(ctx, message, []string{"GIT_REFLOG_ACTION=" + commitAllReason},
 		"-c", "core.logAllRefUpdates=true")
+}
+
+// stageAll stages the whole checkout, with what lies beyond the patterns of a
+// sparse one: git leaves that out otherwise, and fails over a new file there.
+func (r *Repo) stageAll(ctx context.Context) error {
+	_, err := r.run(ctx, gitNormal, "add", "-A", "--sparse")
+	if exitsWith(err, 129) {
+		// Git before 2.34 has no such option.
+		_, err = r.run(ctx, gitNormal, "add", "-A")
+	}
+	if err != nil {
+		return fmt.Errorf("git add: %w", err)
+	}
+	return nil
 }
 
 // commitAllReason is the reflog reason of a CommitAll commit, where git itself
@@ -751,8 +780,8 @@ func (w *Worktree) CommitMerge(ctx context.Context, message string) error {
 		return errors.New("nil worktree")
 	}
 	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "add", "-A"); err != nil {
-		return fmt.Errorf("git add: %w", err)
+	if err := sub.stageAll(ctx); err != nil {
+		return err
 	}
 	// MERGE_HEAD names the merge MergeIn started. Without it the merge is
 	// already committed (or never started), and a commit here would be an
@@ -953,8 +982,8 @@ func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	if err := sub.forceCheckout(ctx, branch, commit); err != nil {
 		return err
 	}
-	if _, err := sub.run(ctx, gitNormal, "clean", "-fd"); err != nil {
-		return fmt.Errorf("git clean -fd: %w", err)
+	if _, err := sub.run(ctx, gitNormal, "clean", "-ffd"); err != nil {
+		return fmt.Errorf("git clean: %w", err)
 	}
 	return nil
 }
@@ -1280,22 +1309,13 @@ func (r *Repo) CleanWorktreeRoot() error {
 // are one review with two refs. ValidateBranchName and check-ref-format are
 // left to refuse whatever survives that is still not a legal ref.
 func BranchSlug(s string) string {
-	var b strings.Builder
-	for _, r := range norm.NFC.String(s) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
-			r == '-', r == '_',
-			unicode.IsLetter(r), unicode.IsDigit(r):
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
+	slug := strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
 		}
-	}
-	out := strings.Trim(b.String(), "-")
-	if out == "" {
-		return "review"
-	}
-	return out
+		return '-'
+	}, norm.NFC.String(s))
+	return cmp.Or(strings.Trim(slug, "-"), "review")
 }
 
 // StackLoopPrefix is the deterministic head of every branch name one stack
@@ -1397,7 +1417,7 @@ func TopicSlug(subject string) string {
 	pending := false // a hyphen is owed only between words
 	for _, r := range norm.NFC.String(strings.ToLower(norm.NFC.String(subject))) {
 		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', unicode.IsLetter(r), unicode.IsDigit(r):
+		case unicode.IsLetter(r), unicode.IsDigit(r):
 			// The budget is on the bytes of the ref fragment, so a rune is
 			// measured by what it costs rather than counted as one. Charging
 			// every rune one unit let a subject of two-byte Cyrillic overshoot
@@ -1405,10 +1425,9 @@ func TopicSlug(subject string) string {
 			// what lands in refs/heads. A rune that does not fit ends the
 			// topic, which is what the ASCII-only loop did for every rune past
 			// the budget.
-			size := max(utf8.RuneLen(r), 1)
-			need := size
+			need := utf8.RuneLen(r)
 			if pending {
-				need += 1
+				need++
 			}
 			if b.Len()+need > topicSlugMax {
 				return b.String()
@@ -1444,16 +1463,9 @@ func isConventionalType(head string) bool {
 	if head == "" || utf8.RuneCountInString(head) > conventionalTypeMax {
 		return false
 	}
-	for _, r := range head {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
-			unicode.IsLetter(r), unicode.IsDigit(r),
-			r == '(', r == ')', r == '-', r == '_', r == '!':
-		default:
-			return false
-		}
-	}
-	return true
+	return !strings.ContainsFunc(head, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("()-_!", r)
+	})
 }
 
 // RenameBranch moves the worktree's current branch to a new name, which is
