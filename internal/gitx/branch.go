@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/maci0/gauntlet/internal/runx"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // trimLineEnd strips the line terminator git wrote, and nothing else. A
@@ -64,6 +67,9 @@ func eachLine(out []byte, fn func(line []byte)) {
 // does not manage is ErrNotRepository so a caller can tell that from a query
 // that failed on a tree it does.
 func (r *Repo) CurrentBranch(ctx context.Context) (string, error) {
+	if branch, ok := r.headBranch(); ok && ctx.Err() == nil {
+		return branch, nil
+	}
 	out, err := r.run(ctx, gitQuick, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		if exitsWith(err, 1) {
@@ -72,6 +78,78 @@ func (r *Repo) CurrentBranch(ctx context.Context) (string, error) {
 		return "", classifyNotRepo(err)
 	}
 	return strings.TrimPrefix(trimLineEnd(string(out)), "refs/heads/"), nil
+}
+
+// headBranch is CurrentBranch without a git process, which every review would
+// otherwise wait for. It answers for a branch or a commit id written as git
+// writes them, and leaves everything else to git: another ref, a branch that is
+// itself a symbolic ref, and the placeholder of a repository that keeps its
+// refs in reftable.
+func (r *Repo) headBranch() (branch string, ok bool) {
+	if r == nil || r.overlay().err != nil {
+		return "", false
+	}
+	g := r.guard()
+	g.Lock()
+	at := g.at
+	g.Unlock()
+	if at.gitDir == "" {
+		return "", false
+	}
+	head, err := readRef(filepath.Join(at.gitDir, "HEAD"))
+	if err != nil {
+		return "", false
+	}
+	branch, isBranch := strings.CutPrefix(head, "ref: refs/heads/")
+	if !isBranch {
+		return "", isObjectID(head)
+	}
+	if !plainBranch(branch) {
+		return "", false
+	}
+	target, err := readRef(filepath.Join(at.commonDir, "refs", "heads", filepath.FromSlash(branch)))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) || strings.HasPrefix(target, "ref:") {
+		return "", false
+	}
+	return branch, true
+}
+
+// refFileMax is more than a file that holds one ref can need.
+const refFileMax = 4096
+
+// readRef reads the line a loose ref file holds. The file is the reviewed
+// repository's, so a link, a pipe, and a large one are refused.
+func readRef(path string) (string, error) {
+	f, fi, err := safefile.OpenRead(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if fi.Size() > refFileMax {
+		return "", fmt.Errorf("%s is too large for a ref", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, refFileMax))
+	return strings.TrimSuffix(string(data), "\n"), err
+}
+
+func isObjectID(s string) bool {
+	return (len(s) == 40 || len(s) == 64) && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// plainBranch reports whether git accepts name as a branch, by the rules of
+// git check-ref-format. It may refuse one that git accepts.
+func plainBranch(name string) bool {
+	if name == "" || name == "@" || strings.ContainsAny(name, " ~^:?*[\\\x7f") ||
+		strings.ContainsFunc(name, func(c rune) bool { return c < ' ' }) ||
+		strings.Contains(name, "..") || strings.Contains(name, "@{") {
+		return false
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 // LaneBranchPrefix namespaces the branches a run's lane work runs on, and
