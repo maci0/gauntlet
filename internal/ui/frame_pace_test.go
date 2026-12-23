@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -102,21 +103,33 @@ func TestEventsArmARedrawWhereNoTickIsDue(t *testing.T) {
 // m on a still screen sets it moving now, not when the still screen's half
 // minute is over, and the tick it overtakes does not start a second loop.
 func TestMotionResumesAtOnce(t *testing.T) {
-	movingScreen(t)
-	m := newModel(demoConfig())
-	m.w, m.h, m.ready = 120, 40, true
-	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")}
-	m.Update(key)
-	overtaken := m.tickOff
-	_, cmd := m.Update(key)
-	if cmd == nil {
-		t.Fatal("m resumed the motion without arming a tick")
-	}
-	if !overtaken.Load() {
-		t.Fatal("the still screen's tick is still armed beside the new one")
-	}
-	if msg, ok := cmd().(tickMsg); !ok {
-		t.Fatalf("the armed command sent %T, want a tick", msg)
+	for _, controls := range []bool{false, true} {
+		t.Run(fmt.Sprintf("controls open %t", controls), func(t *testing.T) {
+			movingScreen(t)
+			cfg := demoConfig()
+			cfg.Controls = controlTestRead(func() runner.ControlSnapshot { return runner.ControlSnapshot{} })
+			m := newModel(cfg)
+			m.w, m.h, m.ready = 120, 40, true
+			if controls {
+				controlApply(t, m, controlPress(m, "c"))
+			}
+			key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")}
+			m.Update(key)
+			overtaken := m.tickOff
+			_, cmd := m.Update(key)
+			if m.controls.open != controls {
+				t.Fatalf("controls open = %t, want %t", m.controls.open, controls)
+			}
+			if cmd == nil {
+				t.Fatal("m resumed the motion without arming a tick")
+			}
+			if overtaken == nil || !overtaken.Load() {
+				t.Fatal("the still screen's tick is still armed beside the new one")
+			}
+			if msg, ok := cmd().(tickMsg); !ok {
+				t.Fatalf("the armed command sent %T, want a tick", msg)
+			}
+		})
 	}
 }
 

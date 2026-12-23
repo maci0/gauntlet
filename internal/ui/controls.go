@@ -417,6 +417,7 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		return false, nil
 	case "m":
 		toggleMotionStill()
+		return true, m.tick()
 	case "esc", "c":
 		if key == "esc" && p.query != "" {
 			p.query, p.cursor = "", 0
