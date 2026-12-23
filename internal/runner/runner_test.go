@@ -557,6 +557,29 @@ esac`)
 	}
 }
 
+// The summary printed "exit 0" for a review that passed and then did not land.
+func TestUnmergedReviewSaysWhy(t *testing.T) {
+	repo := testRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "new.md"), []byte("the user's own\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, repo, set, []string{"a-review"},
+		fakeAgent(t, t.TempDir(), "claude", "echo theirs > new.md\necho 'RESULT: changed=1'"))
+	cfg.Jobs = 2
+
+	r, events := runRecorded(t, cfg)
+
+	failed := r.Stats().Failures()
+	if len(failed) != 1 || !strings.Contains(failed[0].Detail, "kept on branch "+failed[0].Branch) || !strings.Contains(failed[0].Detail, "new.md") {
+		t.Errorf("failures = %+v, want the branch and the file in the way", failed)
+	}
+	hint := `from branch "main", run git merge --squash '` + failed[0].Branch
+	if !slices.ContainsFunc(events, func(ev Event) bool { return strings.Contains(ev.Text, hint) }) {
+		t.Errorf("no log line says %q", hint)
+	}
+}
+
 // TestParallelModeConflictPromptOmitsControlPaths: git happily carries
 // control characters in a filename, and the conflict step names the conflicted
 // paths in an agent prompt. A path with an embedded newline could forge
