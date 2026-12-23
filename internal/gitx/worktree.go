@@ -834,6 +834,19 @@ func (r *Repo) stageAll(ctx context.Context, extra ...string) error {
 	return nil
 }
 
+// SetAside moves the files of a checkout that could not be committed to a
+// directory named name beside it, and returns that. w checks out anew at its
+// next Advance, and the next run's SweepWorktreeRoot removes the directory.
+func (w *Worktree) SetAside(name string) (string, error) {
+	w.repo.wtMu.Lock()
+	defer w.repo.wtMu.Unlock()
+	// The .git file would lead to the index of the checkout that comes next.
+	// A repository the agent made in its place does not go, and may stay.
+	_ = os.Remove(filepath.Join(w.Dir, ".git"))
+	kept := w.repo.worktreeDir(name)
+	return kept, os.Rename(w.Dir, kept)
+}
+
 // commitAllReason is the reflog reason of a CommitAll commit, where git itself
 // writes "commit".
 const commitAllReason = "commit (review)"

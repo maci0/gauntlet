@@ -692,7 +692,7 @@ func TestParallelModeWithNoChangesDeletesTheBranch(t *testing.T) {
 // TestFailedCommitDeletesTheBranch pins the commit-failure path: when the
 // commit step itself fails, the branch still points at the base (nothing was
 // committed), so it is deleted like any other failed review's instead of
-// surviving as litter.
+// surviving as litter. Only the edits are left, in one plain directory.
 func TestFailedCommitDeletesTheBranch(t *testing.T) {
 	repo := testRepo(t)
 	set, _ := promptSet(t, "a-review")
@@ -717,14 +717,15 @@ echo "RESULT: changed=1"`)
 	if out := gitOut(t, repo, "branch", "--list", "gauntlet/*"); out != "" {
 		t.Fatalf("a failed commit must leave no branch:\n%s", out)
 	}
-	if entries, err := os.ReadDir(repo); err != nil {
-		t.Fatalf("reading the reviewed tree back: %v", err)
-	} else {
-		for _, e := range entries {
-			if e.Name() == ".gauntlet" {
-				t.Error("worktree root survived a failed commit")
-			}
-		}
+	left, err := filepath.Glob(filepath.Join(repo, ".gauntlet", "worktrees", "*"))
+	if err != nil || len(left) != 1 {
+		t.Fatalf("left %q (%v), want the directory of the failed review", left, err)
+	}
+	if _, err := os.Lstat(filepath.Join(left[0], ".git")); !os.IsNotExist(err) {
+		t.Errorf("%s is still a checkout: %v", left[0], err)
+	}
+	if data, err := os.ReadFile(filepath.Join(left[0], "main.go")); err != nil || !strings.Contains(string(data), "// touched") {
+		t.Errorf("the edit is gone: %q, %v", data, err)
 	}
 	// The agent only ever touched its own checkout, so the main tree is clean.
 	if out := gitOut(t, repo, "status", "--porcelain"); out != "" {

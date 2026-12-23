@@ -1102,29 +1102,81 @@ echo 'RESULT: changed=1'`)
 	}
 }
 
-// A failed commit is recorded and discarded, and the next review still runs.
-// Nothing half-made is left in the worktree or on the remote.
-func TestStackedPRsCommitFailureContinues(t *testing.T) {
-	repo, _ := stackRepo(t)
-	_, statePath := fakeGH(t)
-	// Signing is demanded in the operator's global config (untouched by
-	// local-repo blanking) but the signer does not exist, so every commit in
-	// this clone (the stack worktree included) fails deterministically.
+// breakCommits demands signing in the operator's global config (untouched by
+// local-repo blanking) with a signer that does not exist, so every commit fails.
+func breakCommits(t *testing.T) {
+	t.Helper()
 	globalCfg := filepath.Join(t.TempDir(), "global.gitconfig")
 	if err := os.WriteFile(globalCfg, []byte("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = "+filepath.Join(t.TempDir(), "no-such-gpg")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", globalCfg)
+}
+
+// checkSetAside requires each of the results to name a directory that still
+// holds the edit its review could not commit, and is no checkout.
+func checkSetAside(t *testing.T, results []Result) {
+	t.Helper()
+	for _, res := range results {
+		_, dir, _ := strings.Cut(res.Detail, "what it left stays in ")
+		dir, _, _ = strings.Cut(dir, " until ")
+		if data, err := os.ReadFile(filepath.Join(dir, "changed.txt")); err != nil || string(data) != "changed "+res.Review+"\n" {
+			t.Errorf("%s left %q (%v): %s", res.Review, data, err, res.Detail)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !os.IsNotExist(err) {
+			t.Errorf("%s still leads to a git directory: %v", dir, err)
+		}
+	}
+}
+
+func TestLaneCommitFailureKeepsTheEdits(t *testing.T) {
+	repo := testRepo(t)
+	breakCommits(t)
+	reviews := []string{"a-review", "b-review", "c-review"}
+	set, _ := promptSet(t, reviews...)
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+test ! -e changed.txt || exit 7
+for name in a-review b-review c-review; do case "$*" in *$name*) echo changed $name > changed.txt ;; esac; done
+echo 'RESULT: changed=1'`)
+	cfg := baseConfig(t, repo, set, reviews, bin)
+	cfg.Jobs = 2
+	r := runQuiet(t, cfg)
+	if got := r.Stats().Counts(); got.Fail != 3 {
+		t.Fatalf("counts: %+v", got)
+	}
+	checkSetAside(t, r.Stats().Results())
+	if list := gitOut(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Errorf("a checkout is still registered:\n%s", list)
+	}
+	if left := gitOut(t, repo, "for-each-ref", "refs/heads/gauntlet"); left != "" {
+		t.Errorf("branches left: %s", left)
+	}
+	if err := gitx.Open(repo).SweepWorktreeRoot(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".gauntlet")); !os.IsNotExist(err) {
+		t.Errorf("the next run's sweep left something: %v", err)
+	}
+}
+
+// A failed commit is recorded, its edits set aside, and the next review still
+// runs. Nothing half-made is left in the worktree or on the remote.
+func TestStackedPRsCommitFailureContinues(t *testing.T) {
+	repo, _ := stackRepo(t)
+	_, statePath := fakeGH(t)
+	breakCommits(t)
 	marker := filepath.Join(t.TempDir(), "reviews")
 	cfg := stackConfig(t, repo, []string{"first-review", "second-review"}, `
 echo x >> "`+marker+`"
-echo changed > changed.txt
+test ! -e changed.txt || exit 7
+for name in first-review second-review; do case "$*" in *$name*) echo changed $name > changed.txt ;; esac; done
 echo 'RESULT: changed=1'`)
 
 	r := runQuiet(t, cfg)
 	if got := r.Stats().Counts(); got.Fail != 2 || got.OK != 0 {
 		t.Fatalf("commit failure counts: %+v", got)
 	}
+	checkSetAside(t, r.Stats().Results())
 	started, _ := os.ReadFile(marker)
 	if strings.Count(string(started), "x") != 2 {
 		t.Fatalf("later review did not run after the commit failed: %q", started)

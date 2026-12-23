@@ -72,6 +72,10 @@ gauntlet -j 4 -a mixed --once
   attempt's files untouched.
 - Lane checkouts are removed at the end of the loop; merged review branches
   are deleted; unmerged ones survive.
+- When git cannot commit a review at all, because the signing key is locked or
+  the disk is full, the review fails and its files move to a directory under
+  `.gauntlet/worktrees`, which the failure names. Copy what you need: the next
+  `--jobs` or `--stacked-prs` run removes it. A stacked layer does the same.
 
 Runs launched with one job start in place, dirty tree and all. Raising the
 worker count from an in-place run takes effect at a loop boundary and requires
