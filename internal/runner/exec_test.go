@@ -1005,20 +1005,27 @@ func TestAgentOutputReadsTheClockPerRead(t *testing.T) {
 	}
 }
 
-// scriptedPipe returns one of reads at a time. An empty one is a pause longer
-// than any deadline: it ends the read that has one, and log tells the two apart.
+// scriptedPipe returns one of reads at a time. An empty one is a pause that
+// outlasts the deadline, if one is set: it ends the read, and log tells the two
+// apart. A passed deadline fails every read until another is set, as a file's.
 type scriptedPipe struct {
-	reads []string
-	armed bool
-	log   []string
+	reads         []string
+	armed, passed bool
+	log           []string
 }
 
 func (p *scriptedPipe) SetReadDeadline(at time.Time) error {
-	p.armed = !at.IsZero()
+	p.armed, p.passed = !at.IsZero(), false
+	if p.armed {
+		p.log = append(p.log, "armed")
+	}
 	return nil
 }
 
 func (p *scriptedPipe) Read(b []byte) (int, error) {
+	if p.passed {
+		return 0, os.ErrDeadlineExceeded
+	}
 	for len(p.reads) > 0 {
 		next := p.reads[0]
 		p.reads = p.reads[1:]
@@ -1027,6 +1034,7 @@ func (p *scriptedPipe) Read(b []byte) (int, error) {
 			return copy(b, next), nil
 		case p.armed:
 			p.log = append(p.log, "woke")
+			p.passed = true
 			return 0, os.ErrDeadlineExceeded
 		}
 		p.log = append(p.log, "slept")
@@ -1034,12 +1042,13 @@ func (p *scriptedPipe) Read(b []byte) (int, error) {
 	return 0, io.EOF
 }
 
-// A held line goes out when the agent pauses, after one wakeup, and a pause
-// with nothing held costs none. Duplicates that arrive before a pause fold.
+// A held line goes out when the agent pauses, and a pause with nothing held
+// wakes nobody. Duplicates that arrive before a pause fold. A burst of reads
+// shares one deadline: a line that came while it ran gets another.
 func TestAgentPauseShowsTheHeldLineOnce(t *testing.T) {
 	const pause = ""
 	pipe := &scriptedPipe{reads: []string{
-		pause, "same\n", "same\n", pause, pause,
+		pause, "same\n", "same\n", "same\n", pause, pause, pause,
 		"same\nother\n", pause,
 		"reading a\n", pause, "reading b\n", pause, // folded into the line above
 		"cut", pause, " short\n", "last\n",
@@ -1057,10 +1066,10 @@ func TestAgentPauseShowsTheHeldLineOnce(t *testing.T) {
 	agentPipe.flush()
 
 	if want := []string{
-		"slept", "woke", "same x2", "slept",
-		"same x1", "woke", "other x1",
-		"woke", "reading a x1", "slept",
-		"slept", "cut short x1", "last x1",
+		"slept", "armed", "woke", "armed", "woke", "same x3", "slept",
+		"same x1", "armed", "woke", "other x1",
+		"armed", "woke", "reading a x1", "slept",
+		"slept", "armed", "cut short x1", "last x1",
 	}; !slices.Equal(pipe.log, want) {
 		t.Errorf("got  %q\nwant %q", pipe.log, want)
 	}

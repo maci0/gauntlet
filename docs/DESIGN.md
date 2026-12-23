@@ -569,7 +569,7 @@ that and adds what a dashboard needs:
    have shown).
 2. Drop lines that carry no information: empty, spinner-only, box-drawing-only.
 3. Collapse consecutive duplicates into one line with a repeat count. The last
-   line waits for a duplicate, but no longer than 200 ms once the agent pauses,
+   line waits for a duplicate, but under half a second once the agent pauses,
    and not past reasoning or a `--raw` line, which never wait.
 4. Collapse consecutive progress lines of the same verb, as the original did.
 5. Rate-limit per lane. A burst beyond the cap is summarized

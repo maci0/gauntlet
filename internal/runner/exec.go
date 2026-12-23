@@ -509,12 +509,11 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		// A stream may deliver its text as fragments, so each stream keeps the
 		// decoder that joins them into lines for its own stream.
 		var dec streamjson.Decoder
-		// verbatim shows text the normalizer does not fold, after what that
-		// holds back. It is untrusted and headed for a terminal or a log file,
-		// so escape sequences and controls go, and the cap bounds the frame a
-		// reader's terminal has to absorb.
+		// verbatim shows text the normalizer does not fold; the caller first
+		// flushes what that holds back. The text is untrusted and headed for a
+		// terminal or a log file, so escape sequences and controls go, and the
+		// cap bounds the frame a reader's terminal has to absorb.
 		verbatim := func(text string, kind normalize.Kind) {
-			pipe.flush()
 			emitSink(normalize.Line{Text: normalize.Truncate(normalize.Display(text), streamLineCols), Kind: kind, Repeat: 1})
 		}
 		push := func(text string) {
@@ -535,6 +534,9 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			}
 			if norm == nil {
 				return
+			}
+			if ev.Thinking != "" {
+				pipe.flush()
 			}
 			for l := range strings.SplitSeq(ev.Thinking, "\n") {
 				if strings.TrimSpace(l) != "" {
@@ -570,6 +572,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				return
 			}
 			if o.Raw {
+				pipe.flush()
 				verbatim(line, normalize.Plain)
 			} else {
 				push(line)
@@ -783,8 +786,8 @@ func resetLineBuf(buf []byte) []byte {
 	return buf[:0]
 }
 
-// foldWait is how long a line waits for a duplicate to fold into it once the
-// agent prints nothing more.
+// foldWait is how long an agent prints nothing before the line held for a
+// duplicate is shown. A line that ends a longer burst waits up to twice that.
 const foldWait = 200 * time.Millisecond
 
 // heldLines is a normalizer and where the line it holds back goes.
@@ -797,7 +800,8 @@ type heldLines struct {
 // together, so Now reads the clock at most once between two of them. A read
 // that waits longer than foldWait first emits what held holds back. That wait
 // is the pipe's own read deadline: the reading goroutine is the only one woken,
-// once per pause, and not at all while nothing is held.
+// and not at all while nothing is held. One deadline serves every read before
+// it, so a flood sets five a second and not one per read.
 type agentPipe struct {
 	pipe interface {
 		io.Reader
@@ -806,30 +810,33 @@ type agentPipe struct {
 	now   func() time.Time
 	at    time.Time
 	read  bool // at was taken since the last Read
-	armed bool // pipe has a read deadline
+	armed bool // pipe has a read deadline, which may have passed
 	held  []heldLines
 }
 
 func (p *agentPipe) Read(b []byte) (int, error) {
 	p.read = false
-	if slices.ContainsFunc(p.held, func(h heldLines) bool { return h.norm.Holding() }) {
-		p.arm(time.Now().Add(foldWait))
+	silent := false // nothing was read since the deadline was set
+	for {
+		holding := slices.ContainsFunc(p.held, func(h heldLines) bool { return h.norm.Holding() })
+		if holding != p.armed {
+			var at time.Time
+			if holding {
+				at, silent = time.Now().Add(foldWait), true
+			}
+			// A pipe that takes no deadline shows a held line with the next.
+			p.armed = p.pipe.SetReadDeadline(at) == nil && holding
+		}
 		n, err := p.pipe.Read(b)
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			return n, err
 		}
-		p.flush()
+		if silent {
+			p.flush()
+		} else {
+			p.armed = false
+		}
 	}
-	if p.armed {
-		p.arm(time.Time{})
-	}
-	return p.pipe.Read(b)
-}
-
-// arm sets the read deadline. A pipe that takes none shows a held line with
-// the next one.
-func (p *agentPipe) arm(at time.Time) {
-	p.armed = p.pipe.SetReadDeadline(at) == nil && !at.IsZero()
 }
 
 func (p *agentPipe) flush() {
