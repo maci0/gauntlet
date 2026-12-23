@@ -103,6 +103,8 @@ var landingValues = map[string]string{
 	"commit.cleanup": "whitespace",
 	// Marks the files of a checkout as unchanged, for git add as well.
 	"core.ignorestat": "false",
+	// Moves the user's edits aside, and into the stash after a conflict.
+	"merge.autostash": "false",
 	// The merge strategies, among them ours.
 	"pull.twohead": "recursive",
 	// Stages a recorded resolution, which leaves a conflict no unmerged path.

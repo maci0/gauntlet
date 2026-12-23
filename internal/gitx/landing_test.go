@@ -227,3 +227,54 @@ func TestCommitAllSeesAnEditUnderIgnoreStat(t *testing.T) {
 		t.Errorf("the commit holds %q", got)
 	}
 }
+
+// The main tree is the one its user works in while reviews land there, so a
+// landing that fails takes back its own changes and none of theirs.
+func TestMergeKeepsTheUsersEdits(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, branch, file string
+		stage, lands       bool
+	}{
+		{"another file, clean", "review", "ours.txt", false, true},
+		{"another file, conflict", "clash", "ours.txt", false, false},
+		{"the same file", "clash", "main.go", false, false},
+		{"staged, clean", "review", "ours.txt", true, false},
+		{"staged, conflict", "clash", "ours.txt", true, false},
+	} {
+		for _, autostash := range []string{"false", "true"} {
+			t.Run(tc.name+", autostash "+autostash, func(t *testing.T) {
+				r := landingRepo(t)
+				gitIn(t, r.Dir, "config", "merge.autoStash", autostash)
+				put(t, "edited\n", r.Dir, tc.file)
+				if tc.stage {
+					gitIn(t, r.Dir, "add", "-A")
+				}
+				before := gitOut(t, r.Dir, "status", "--porcelain")
+				if mr := r.Merge(ctx, tc.branch, "land"); mr.Merged != tc.lands {
+					t.Errorf("Merge = %+v, want merged %v", mr, tc.lands)
+				}
+				if got := gitOut(t, r.Dir, "status", "--porcelain"); got != before {
+					t.Errorf("status is %q, was %q", got, before)
+				}
+				if got := readFile(t, r.Dir+"/"+tc.file); got != "edited\n" {
+					t.Errorf("%s holds %q, not the user's edit", tc.file, got)
+				}
+			})
+		}
+	}
+}
+
+// A merge the user has not concluded is not a landing's to abort.
+func TestMergeLeavesTheUsersOwnMergeOpen(t *testing.T) {
+	r := landingRepo(t)
+	_ = exec.Command("git", "-C", r.Dir, "merge", "-q", "clash").Run()
+	before := gitOut(t, r.Dir, "status", "--porcelain")
+	if mr := r.Merge(context.Background(), "review", "land"); mr.Merged || mr.Conflict {
+		t.Errorf("Merge = %+v, want a refused merge", mr)
+	}
+	if got := gitOut(t, r.Dir, "status", "--porcelain"); got != before || !strings.HasPrefix(got, "UU") {
+		t.Errorf("status is %q, was %q", got, before)
+	}
+	gitIn(t, r.Dir, "rev-parse", "--verify", "MERGE_HEAD")
+}
