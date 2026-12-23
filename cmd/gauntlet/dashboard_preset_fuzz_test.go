@@ -165,7 +165,7 @@ func FuzzLoadDashboardPreset(f *testing.F) {
 // argv replay passes through. Seeded argv is a join/split of a candidate
 // string; the assertions are the inertness contract validate promises:
 // any admitted preset is credential-free, control-free, UTF-8, carries a
-// literal absolute --dir, names only built-in agents and individual
+// --dir that is an absolute path to a directory, names only built-in agents and individual
 // reviews, and keeps every required flag present with the `--flag=value`
 // spelling the allowlist requires for value flags.
 func FuzzValidateDashboardPreset(f *testing.F) {
@@ -230,9 +230,9 @@ func assertPresetInert(t *testing.T, data []byte, p dashboardPreset) {
 		key, value, assigned := strings.Cut(arg, "=")
 		switch key {
 		case "--dir":
-			if !assigned || !filepath.IsAbs(value) || strings.TrimSpace(value) != value ||
-				strings.Contains(value, "$") || isGlob(value) {
-				t.Fatalf("admitted --dir %q is not literal absolute for %q", arg, data)
+			fi, err := os.Stat(value)
+			if !assigned || !filepath.IsAbs(value) || err != nil || !fi.IsDir() {
+				t.Fatalf("admitted --dir %q is not an absolute directory for %q", arg, data)
 			}
 			seen["dir"] = true
 		case "--reviews":

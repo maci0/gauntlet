@@ -1037,8 +1037,10 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	if o.continueSessions && (o.jobs > 1 || o.stackedPRs) {
 		return nil, errors.New("--continue-sessions cannot be used with --jobs > 1 or --stacked-prs: isolated reviews require fresh agent sessions")
 	}
-	if err := trimFlag(fs, &o.dir, "dir", "C"); err != nil {
-		return nil, err
+	if !literalDir(o.dir) {
+		if err := trimFlag(fs, &o.dir, "dir", "C"); err != nil {
+			return nil, err
+		}
 	}
 	if err := trimFlag(fs, &o.pushRemote, "push-remote"); err != nil {
 		return nil, err

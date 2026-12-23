@@ -157,9 +157,6 @@ func effectiveDashboardPreset(d *dirRun, argv []string, bin map[string]string, l
 	if err != nil {
 		return dashboardPreset{}, err
 	}
-	if !literalDir(d.dir) {
-		return dashboardPreset{}, errors.New("the resolved directory cannot be expressed as a literal --dir")
-	}
 	settings := map[string]string{
 		"dir": d.dir, "seed": strconv.FormatUint(live.Seed, 10),
 		"jobs": strconv.Itoa(live.Jobs), "max-loops": strconv.Itoa(live.MaxLoops),

@@ -234,11 +234,11 @@ func TestResolveDirs(t *testing.T) {
 		}
 	})
 
-	// A shell passes a pattern that matches nothing on as it was typed, so a
-	// directory whose own name holds the characters arrives here as one.
-	t.Run("a name that looks like a glob", func(t *testing.T) {
+	// The page and the launcher pass a directory by its absolute path, whatever
+	// its name holds.
+	t.Run("a name that would expand", func(t *testing.T) {
 		odd := t.TempDir()
-		for _, name := range []string{"[slug]", "[x", "s"} {
+		for _, name := range []string{"s", "[slug]", "[x", "$HOME", "a$b", "end "} {
 			dir := filepath.Join(odd, name)
 			if err := os.Mkdir(dir, 0o755); err != nil {
 				t.Fatal(err)
@@ -249,10 +249,9 @@ func TestResolveDirs(t *testing.T) {
 					t.Errorf("resolveDirs(%q) = %q, %v, want %q", dir, got, err, want)
 				}
 			}
-		}
-		// With a match, the pattern still decides.
-		if got, err := resolveDirs(&options{dir: filepath.Join(odd, "[slug]")}); err != nil || !slices.Equal(got, []string{filepath.Join(odd, "s")}) {
-			t.Errorf("resolveDirs([slug]) beside s = %q, %v, want s", got, err)
+			if o, err := parseFlagsMode([]string{"--list", "-C", dir}, false); err != nil || !slices.Equal(o.resolvedDirs, want) {
+				t.Errorf("-C %q: %+v, %v, want %q", dir, o, err, want)
+			}
 		}
 	})
 	t.Run("glob matching no directory is an error", func(t *testing.T) {
