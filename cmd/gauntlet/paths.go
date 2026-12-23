@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 // resolveDirs expands and validates the target directories.
@@ -92,6 +93,52 @@ func resolveDirs(opts *options) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// refuseSharedCheckout is an error when two of dirs are in one git checkout.
+// Each directory gets agents of its own, and those two would share a working
+// tree: a failed review's retry resets all of it, and a commit step commits
+// all of it.
+func refuseSharedCheckout(dirs []string) error {
+	if len(dirs) < 2 {
+		return nil
+	}
+	first := make(map[string]string, len(dirs))
+	for _, dir := range dirs {
+		root := checkoutRoot(dir)
+		if root == "" {
+			continue
+		}
+		if other, taken := first[root]; taken {
+			return fmt.Errorf("--dirs: %s and %s are in one checkout, %s, where their agents would undo "+
+				"each other's work: pass --dir %s, and --paths to review only part of it", other, dir, root, root)
+		}
+		first[root] = dir
+	}
+	return nil
+}
+
+// checkoutRoot is the root of the git checkout that holds dir, or "" outside
+// one: the nearest directory with a repository in .git, or with the .git file
+// of a linked worktree or a submodule.
+func checkoutRoot(dir string) string {
+	dir = gitx.RealPath(dir)
+	for {
+		dotGit := filepath.Join(dir, ".git")
+		if fi, err := os.Stat(dotGit); err == nil {
+			if !fi.IsDir() {
+				return dir
+			}
+			if _, err := os.Lstat(filepath.Join(dotGit, "HEAD")); err == nil {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 // isGlob reports whether a path needs expansion. filepath.Match's

@@ -70,6 +70,9 @@ func cmdPick(ctx context.Context, out io.Writer, opts *options) int {
 
 	branch, targets, dirty, err := treeState(ctx, dir)
 	if err != nil {
+		if interrupted(ctx, err) {
+			return exitInterrupted
+		}
 		// A git failure leaves the launcher with no branch to name, and the
 		// screen renders an empty branch as "this checkout".
 		// An operator composing a run would read that as a tree with nothing to

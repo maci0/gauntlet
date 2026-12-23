@@ -28,6 +28,11 @@ import (
 // comes from a supervisor or a kill, both of which mean "stop now", and a
 // service manager that escalates to SIGKILL on its own schedule must not be
 // met with a run that decided to finish an agent launch first.
+//
+// SIGHUP is a closed terminal. The agents are in sessions of their own and do
+// not get it, so they are killed here, and the process ends at once: what is
+// left is the state `gauntlet resume` continues. A process started with SIGHUP
+// ignored, as nohup does, keeps ignoring it.
 func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, graceful *gracefulStop) {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGQUIT)
@@ -48,13 +53,48 @@ func watchSignals(ctx context.Context, stop context.CancelFunc, out io.Writer, g
 
 	ch := make(chan os.Signal, 3)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(ch, syscall.SIGHUP)
+	}
 	go func() {
 		defer signal.Stop(ch)
-		watchInterrupts(ctx, ch, stop, out, graceful, runner.KillAgents, os.Exit)
+		watchInterrupts(ctx, ch, stop, out, graceful, runner.KillAgents, exitNow)
 	}()
 }
 
-// watchInterrupts is watchSignals' Interrupt/SIGTERM stage machine, split out
+// exitOnInterrupt ends the process on the first SIGINT or SIGTERM. It is for
+// the commands that only read and print, which take no context. stop ends the
+// watch and waits for it, so once it returned no signal can end the process
+// with an exit envelope beside the one run writes.
+func exitOnInterrupt() (stop func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	done, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		select {
+		case <-ch:
+			exitNow(exitInterrupted)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+		<-ended
+	}
+}
+
+// exitNow ends the process from outside run, whose deferred functions os.Exit
+// skips: the exit envelope is written here instead. It names what ended the
+// process, not a failure noted earlier.
+func exitNow(code int) {
+	replaceExit(kindForCode(code))
+	writeExitEnvelope(code)
+	os.Exit(code)
+}
+
+// watchInterrupts is watchSignals' Interrupt/SIGTERM/SIGHUP stage machine, split out
 // so a test can drive it through an ordinary channel: signal.Notify fans every
 // delivery out to all registered channels, so a test that signals the process
 // would leave handlers behind for the next one. watchSignals unregisters on
@@ -76,6 +116,11 @@ func watchInterrupts(ctx context.Context, ch <-chan os.Signal, stop context.Canc
 				return
 			}
 		case <-ctx.Done():
+			return
+		}
+		if sig == syscall.SIGHUP {
+			kill()
+			exit(exitInterrupted)
 			return
 		}
 		// The first Ctrl-C asks for the graceful quit, unless one was
