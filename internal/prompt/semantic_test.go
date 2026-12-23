@@ -13,7 +13,12 @@ import (
 // only finds itself by name.
 func TestSemanticTermsCoverBundledReviews(t *testing.T) {
 	for _, name := range BundledNames() {
-		e := Review{Name: name}.semantic()
+		rev := Review{Name: name}
+		e, ok := rev.semantic()
+		if !ok {
+			t.Errorf("%s: no semantic entry", name)
+			continue
+		}
 		if len(e.Keywords) < 5 {
 			t.Errorf("%s: %d keywords, want at least 5", name, len(e.Keywords))
 		}

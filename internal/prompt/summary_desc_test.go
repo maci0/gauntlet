@@ -6,8 +6,10 @@ package prompt
 import "testing"
 
 // An empty Summary: line before the goal line ends the summary half at the
-// empty line, but not the description half: the goal below it is still the
-// description. A goal above the empty line stands in for the summary.
+// empty line, but Desc is a separate scan with no such stop: the one-pass
+// metadata derivation must still find the goal below it, or a bundled
+// review's Desc and Summary both read empty where the project path finds
+// them. A goal above the empty line is the fallback, as before.
 func TestEmptySummaryLineBeforeGoalStillYieldsDesc(t *testing.T) {
 	for _, body := range []string{
 		"Summary:\nYour goal is to audit the thing.\n",
@@ -18,8 +20,8 @@ func TestEmptySummaryLineBeforeGoalStillYieldsDesc(t *testing.T) {
 		if desc != "audit the thing." {
 			t.Fatalf("summaryAndDescFromBody(%q) desc = %q, want %q (summary %q)", body, desc, "audit the thing.", summary)
 		}
-		if summary != "" {
-			t.Fatalf("summaryAndDescFromBody(%q) summary = %q, want none: the goal sits below the empty line", body, summary)
+		if got := descFromBody(body); got != desc {
+			t.Fatalf("descFromBody(%q) = %q, one-pass desc = %q", body, got, desc)
 		}
 	}
 	summary, desc := summaryAndDescFromBody("Your goal is to audit the thing.\nSummary:\n")

@@ -12,11 +12,13 @@ import (
 	"testing"
 )
 
-// Discovery asks git about one repository once. The listing already leaves
-// ignored files out, so no check-ignore follows it, and the per-repo safe-config
-// overlay (rev-parse --absolute-git-dir, hash-object -t tree, and config --list
-// --show-scope --show-origin) is built once. Every further child is paid on the
-// startup path the sub-100ms first-output budget is measured on.
+// Discovery asks git about one repository twice: once for the prompts it
+// tracks and once for which of them are ignored. Both questions go through one
+// handle, so the per-repo safe-config overlay -- rev-parse
+// --absolute-git-dir, hash-object -t tree, and config --list --show-scope
+// --show-origin -- is built once. A handle per question pays those
+// three children twice, on the startup path the sub-100ms first-output budget
+// is measured on.
 func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 	dir := gitRepo(t)
 	write(t, filepath.Join(dir, "kept-review.md"), "Your goal is to stay.\n")
@@ -51,11 +53,9 @@ func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 		t.Fatalf("discovery ran no git at all: %v", err)
 	}
 	log := string(body)
-	for call, want := range map[string]int{
-		"hash-object -t tree": 1, "config --list --show-scope --show-origin": 1, "ls-files": 1, "check-ignore": 0,
-	} {
-		if n := strings.Count(log, call); n != want {
-			t.Fatalf("%q ran %d times, want %d:\n%s", call, n, want, log)
+	for _, call := range []string{"hash-object -t tree", "config --list --show-scope --show-origin", "ls-files", "check-ignore"} {
+		if n := strings.Count(log, call); n != 1 {
+			t.Fatalf("%q ran %d times, want once:\n%s", call, n, log)
 		}
 	}
 }
