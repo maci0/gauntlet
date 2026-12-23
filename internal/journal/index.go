@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -189,6 +188,12 @@ func homeForWrite() error {
 // replaces index.jsonl by rename, so the lock lives in a sibling file: a
 // flock on the index itself would be left on the old inode after the swap.
 func withIndexLock(fn func() error) error {
+	return withIndexLockIn(indexLockWait, fn)
+}
+
+// withIndexLockIn gives up on a lock another process holds after wait, with an
+// error that is syscall.EWOULDBLOCK.
+func withIndexLockIn(wait time.Duration, fn func() error) error {
 	if err := homeForWrite(); err != nil {
 		return err
 	}
@@ -198,7 +203,7 @@ func withIndexLock(fn func() error) error {
 	}
 	// Closing the descriptor releases the lock.
 	defer f.Close()
-	if err := lockIndex(int(f.Fd()), indexLockWait, nil, nil); err != nil {
+	if err := lockIndex(int(f.Fd()), wait, nil, nil); err != nil {
 		return err
 	}
 	return fn()
@@ -532,12 +537,16 @@ func (j *Journal) closeFileLocked() {
 // which runs those are, and the index what each one did, so listing runs costs
 // what the listing shows rather than reading every journal ever recorded.
 //
-// A journal of the page the index does not name (its process flushed events
-// and died before Close, or is still running) has every such journal in the
-// tree appended to the index first. A reconstructed row has no Args, ExitCode,
-// or Elapsed: only Close records those. The row of a run that was still going
-// when a listing reconstructed it is folded again from the journal once that
-// has grown.
+// A run of the page the index does not name (its process flushed events and
+// died before Close, or is still running) is folded from its journal, and so is
+// one that was still going when its row was reconstructed, once the journal has
+// grown. A reconstructed row has no Args, ExitCode, or Elapsed: only Close
+// records those.
+//
+// The listing then appends every run the index lacks, page or not, to spare the
+// next one the work. It shows the same runs without, so a peer that holds the
+// index is not waited for, and an index that cannot be written is only an error
+// when the newest run is what it lacks: it no longer takes new runs.
 //
 // A truncated or partly corrupt index yields what could be parsed rather than
 // an error: this is a convenience log, not a ledger.
@@ -556,33 +565,33 @@ func Recent(n int) ([]Summary, error) {
 		rows, err := readIndex(n)
 		return rows, errors.Join(walkErr, err)
 	}
-	problems := []error{walkErr}
-	unread := map[string]error{} // by run id
 	rows, err := indexLookup(want)
-	// The repair refuses a tree it cannot read whole, which walkErr has
-	// already reported.
-	if err == nil && walkErr == nil && len(rows) < len(want) {
-		problems = append(problems, withIndexLock(func() error { return recoverIndexLocked(unread) }))
-		rows, err = indexLookup(want)
-	}
-	problems = append(problems, err)
+	problems := []error{walkErr, err}
 	out := make([]Summary, 0, len(want))
+	missing := map[string]Summary{}
 	for _, j := range want {
 		s, ok := rows[j.id]
 		if !ok || s.outgrown(j.path) {
 			fresh, err := summarizeFile(j.id, j.path)
-			if err == nil {
-				s, ok = fresh, true
-			} else {
-				unread[j.id] = err
+			switch {
+			case err != nil:
+				problems = append(problems, fmt.Errorf("cannot read run %s: %w", j.id, err))
+			case ok:
+				s = fresh
+			default:
+				s, ok, missing[j.id] = fresh, true, fresh
 			}
 		}
 		if ok {
 			out = append(out, s)
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(unread)) {
-		problems = append(problems, fmt.Errorf("cannot read run %s: %w", id, unread[id]))
+	// A tree or an index that cannot be read whole does not say what is missing.
+	if len(missing) > 0 && walkErr == nil && err == nil {
+		err := withIndexLockIn(0, func() error { return recoverIndexLocked(missing) })
+		if _, newest := missing[want[0].id]; newest && err != nil && !errors.Is(err, syscall.EWOULDBLOCK) {
+			problems = append(problems, fmt.Errorf("cannot add run %s to the index: %w", want[0].id, err))
+		}
 	}
 	return out, errors.Join(problems...)
 }
@@ -637,9 +646,9 @@ func walkIndexBackward(visit func(Summary) bool) error {
 
 // recoverIndexLocked appends a row, oldest run first, for every journal the
 // index does not name, which is all of them when the index is gone. The rows
-// Close wrote stay as they are. A journal that yields no row goes into unread
-// under its run id and does not hold up the others. The caller holds the lock.
-func recoverIndexLocked(unread map[string]error) error {
+// Close wrote stay as they are. folded holds the summaries the caller already
+// made. A journal that yields no row is left out. The caller holds the lock.
+func recoverIndexLocked(folded map[string]Summary) error {
 	journals, err := allJournals()
 	if err != nil {
 		return err
@@ -655,14 +664,14 @@ func recoverIndexLocked(unread map[string]error) error {
 		if named[j.id] {
 			continue
 		}
-		s, err := summarizeFile(j.id, j.path)
-		if err != nil {
-			unread[j.id] = err
-			continue
+		s, ok := folded[j.id]
+		if !ok {
+			if s, err = summarizeFile(j.id, j.path); err != nil {
+				continue
+			}
 		}
 		line, err := marshalIndexLine(s)
 		if err != nil {
-			unread[j.id] = err
 			continue
 		}
 		lines = append(lines, line...)
@@ -670,10 +679,7 @@ func recoverIndexLocked(unread map[string]error) error {
 	if len(lines) == 0 {
 		return nil
 	}
-	if err := appendLinesLocked(lines); err != nil {
-		return fmt.Errorf("cannot append reconstructed runs to the index: %w", err)
-	}
-	return nil
+	return appendLinesLocked(lines)
 }
 
 // indexedRuns is the set of runs the index names.

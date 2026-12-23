@@ -127,8 +127,8 @@ func TestRecentRepairsAHoleOnce(t *testing.T) {
 }
 
 // Without an index, a journal that cannot be read is a run the rebuilt one does
-// not contain. The other runs are listed and indexed all the same, and the
-// error names the missing one once, on the page or off it.
+// not contain. The other runs are listed and indexed all the same, and every
+// listing the run belongs on names it, no other.
 func TestRebuildNamesTheRunItCannotRead(t *testing.T) {
 	for _, limit := range []int{1, 10} {
 		t.Setenv("GAUNTLET_HOME", t.TempDir())
@@ -139,12 +139,14 @@ func TestRebuildNamesTheRunItCannotRead(t *testing.T) {
 		if err := os.Remove(indexPath()); err != nil {
 			t.Fatal(err)
 		}
-		runs, err := Recent(limit)
-		if err == nil || strings.Count(err.Error(), lost+":") != 1 {
-			t.Errorf("limit %d: error %v, want one line naming %s", limit, err, lost)
-		}
-		if got := runIDs(runs); !slices.Equal(got, []string{kept}) {
-			t.Errorf("limit %d: listing is %v, want only %s", limit, got, kept)
+		for range 2 {
+			runs, err := Recent(limit)
+			if named := err != nil && strings.Count(err.Error(), lost+":") == 1; named != (limit > 1) || !named && err != nil {
+				t.Errorf("limit %d: error %v about %s", limit, err, lost)
+			}
+			if got := runIDs(runs); !slices.Equal(got, []string{kept}) {
+				t.Errorf("limit %d: listing is %v, want only %s", limit, got, kept)
+			}
 		}
 		rows, err := readAllIndex()
 		if err != nil {
@@ -153,6 +155,48 @@ func TestRebuildNamesTheRunItCannotRead(t *testing.T) {
 		if got := runIDs(rows); !slices.Equal(got, []string{kept}) {
 			t.Errorf("limit %d: index holds %v, want only %s", limit, got, kept)
 		}
+	}
+}
+
+// The repair spares later listings work and adds nothing to this one, which
+// therefore neither fails nor waits when the index cannot be written.
+func TestRecentListsAHoleItCannotRepair(t *testing.T) {
+	cases := map[string]func(t *testing.T){
+		"a state directory that cannot be written": func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores mode bits")
+			}
+			for _, path := range []string{indexPath(), indexLockPath(), Home()} {
+				if err := os.Chmod(path, 0o500); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { _ = os.Chmod(Home(), 0o700) })
+		},
+		"a peer that holds the index": func(t *testing.T) { heldIndexLock(t) },
+	}
+	for name, block := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("GAUNTLET_HOME", t.TempDir())
+			at := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+			hole := orphanRun(t, at, "/a", "doc-review")
+			newest := closedRun(t, at.Add(time.Hour), "/b", "--newest")
+			block(t)
+			start := time.Now()
+			runs, err := Recent(10)
+			if err != nil {
+				t.Errorf("a complete listing failed: %v", err)
+			}
+			if took := time.Since(start); took > indexLockWait/2 {
+				t.Errorf("the listing waited %v for the index", took)
+			}
+			if got, want := runIDs(runs), []string{newest, hole}; !slices.Equal(got, want) {
+				t.Errorf("listing is %v, want %v", got, want)
+			}
+			if rows, err := readAllIndex(); err != nil || !slices.Equal(runIDs(rows), []string{newest}) {
+				t.Errorf("index holds %v (%v), want only the closed run", runIDs(rows), err)
+			}
+		})
 	}
 }
 
