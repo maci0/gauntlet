@@ -170,6 +170,42 @@ func TestRetriedAttemptEndsItsSpanAndLeavesTheGauge(t *testing.T) {
 	}
 }
 
+// Without traces no span tells two copies of one review apart that the same
+// agent runs on two workers at once.
+func TestCopiesOnTwoWorkersAreBothInFlight(t *testing.T) {
+	tel := &Telemetry{open: map[openKey]*openReview{}, tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{}}
+	t0 := time.Unix(1_700_000_000, 0)
+	at := func(kind runner.Kind, sec, lane, tokens int) runner.Event {
+		ev := runner.Event{Kind: kind, Dir: "/r", Review: "sec-review", Agent: "claude", Loop: 1, Lane: lane, Attempt: 1,
+			Tokens: tokens, Time: t0.Add(time.Duration(sec) * time.Second)}
+		if kind == runner.EvReviewEnd {
+			ev.Status = runner.StatusOK
+		}
+		return ev
+	}
+	for _, step := range []struct {
+		ev      runner.Event
+		running int64
+		tokens  int64
+	}{
+		{at(runner.EvReviewStart, 0, 1, 0), 1, 0},
+		{at(runner.EvReviewStart, 1, 2, 0), 2, 0},
+		{at(runner.EvUsage, 2, 1, 100), 2, 100},
+		{at(runner.EvUsage, 3, 2, 40), 2, 140},
+		{at(runner.EvReviewEnd, 4, 1, 100), 1, 140},
+		{at(runner.EvReviewEnd, 5, 2, 50), 0, 150},
+	} {
+		ch := make(chan runner.Event, 1)
+		ch <- step.ev
+		close(ch)
+		tel.Consume(ch)
+		if got := tel.tokens[point{"claude", "sec-review", "output"}]; tel.inFlight != step.running || got != step.tokens {
+			t.Errorf("after %s on worker %d: %d in flight and %d tokens, want %d and %d",
+				step.ev.Kind, step.ev.Lane, tel.inFlight, got, step.running, step.tokens)
+		}
+	}
+}
+
 // Metrics-only mode emits no exemplar; tracing mode names the trace on
 // the histogram bucket, so a latency spike pivots to its span.
 func TestPrometheusExemplarsOnlyWithTracing(t *testing.T) {
