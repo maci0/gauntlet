@@ -826,7 +826,7 @@ func TestListingSkipsADirectoryNamedAfterARun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	found, err := listJournals()
+	found, err := allJournals()
 	if err != nil {
 		t.Fatal(err)
 	}

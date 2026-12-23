@@ -261,7 +261,7 @@ func Pruned(runID string) bool {
 }
 
 // listQuarantined walks pruned/ newest first, by the same run id ordering and
-// the same one-entry-per-id rule listJournals uses, so a restore names runs in
+// the same one-entry-per-id rule allJournals uses, so a restore names runs in
 // the order they happened.
 //
 // pruned/ itself is walked as well as its shards: a journal whose run id names

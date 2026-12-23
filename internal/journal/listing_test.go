@@ -4,6 +4,7 @@
 package journal
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -92,6 +93,10 @@ func TestRecentRepairsAHoleOnce(t *testing.T) {
 	hole := orphanRun(t, at.Add(time.Hour), "/b", "doc-review")
 	newest := closedRun(t, at.Add(2*time.Hour), "/c", "--newest")
 	replaceWithDeadLink(t, journalPath(broken))
+	closed, err := os.ReadFile(indexPath())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		runs, err := Recent(10)
 		if err != nil {
@@ -102,6 +107,11 @@ func TestRecentRepairsAHoleOnce(t *testing.T) {
 		}
 		if !slices.Equal(runs[0].Args, []string{"--newest"}) || !slices.Equal(runs[2].Args, []string{"--broken"}) {
 			t.Fatalf("the repair spent a row Close wrote: %+v", runs)
+		}
+		// Args, ExitCode, and Elapsed are on those rows alone, so the repair
+		// adds to the file and never writes them again.
+		if index, err := os.ReadFile(indexPath()); err != nil || !bytes.HasPrefix(index, closed) {
+			t.Fatalf("the repair rewrote the rows Close wrote (%v):\n%s\nwere\n%s", err, index, closed)
 		}
 	}
 	rows, err := readAllIndex()
@@ -227,5 +237,26 @@ func TestIndexRowAtTheLineLimitIsRead(t *testing.T) {
 	s.Args[0] += "x"
 	if err := writeIndex([]Summary{s}); err == nil {
 		t.Fatal("a row past the limit was written")
+	}
+}
+
+// A rewrite that fails part way reports it and leaves the index it was to
+// replace, byte for byte, with nothing beside it.
+func TestFailedIndexRewriteLeavesTheOldIndex(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	const old = `{"run_id":"old-run","reviews":1}` + "\n"
+	if err := os.WriteFile(indexPath(), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oversized := Summary{RunID: "long", Args: []string{strings.Repeat("x", indexLineMax)}}
+	if err := writeIndex([]Summary{{RunID: "new-run"}, oversized}); err == nil {
+		t.Fatal("a rewrite with a row that cannot be written reported success")
+	}
+	if data, err := os.ReadFile(indexPath()); err != nil || string(data) != old {
+		t.Fatalf("index after the failed rewrite = %q (%v), want the old row", data, err)
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 1 {
+		t.Fatalf("the failed rewrite left %v (%v), want only the index", entries, err)
 	}
 }

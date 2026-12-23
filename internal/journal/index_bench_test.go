@@ -406,9 +406,9 @@ func label(n int) string {
 	return strconv.Itoa(n)
 }
 
-// BenchmarkListJournals measures listing the whole runs tree: every journal
+// BenchmarkAllJournals measures listing the whole runs tree: every journal
 // is statted, then ordered newest-first.
-func BenchmarkListJournals(b *testing.B) {
+func BenchmarkAllJournals(b *testing.B) {
 	for _, rows := range []int{100, 1000} {
 		b.Run(label(rows), func(b *testing.B) {
 			home := b.TempDir()
@@ -427,7 +427,7 @@ func BenchmarkListJournals(b *testing.B) {
 			// Count, identity, and order are the work: a walk that returned
 			// rows-many empty entries, or this batch unsorted, would pass a
 			// count-only probe and time less than the listing it names.
-			got, err := listJournals()
+			got, err := allJournals()
 			if err != nil || len(got) != rows {
 				b.Fatalf("seeded %d journals, listed %d (%v)", rows, len(got), err)
 			}
@@ -465,7 +465,7 @@ func BenchmarkListJournals(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				got, err := listJournals()
+				got, err := allJournals()
 				// The full check runs every iteration but untimed: charged
 				// to the listing, an O(n) comparison beside the O(n) walk
 				// would dilute a listing regression by the comparison's
@@ -489,11 +489,47 @@ func BenchmarkListJournals(b *testing.B) {
 	}
 }
 
-// TestNewestFirstNMatchesListJournals pins the bounded listing to the
+// BenchmarkNewestJournal measures the one-journal question `show` and a
+// one-run listing ask: the newest run in the tree, by the path of the copy in
+// its own shard. The whole listing is the reference.
+func BenchmarkNewestJournal(b *testing.B) {
+	home := b.TempDir()
+	b.Setenv("GAUNTLET_HOME", home)
+	base := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+	for i := range 1000 {
+		id := NewRunID(base.Add(time.Duration(i) * time.Second))
+		dir := filepath.Join(home, "runs", shardFromRunID(id))
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	all, err := allJournals()
+	if err != nil || len(all) != 1000 {
+		b.Fatalf("seeded 1000 journals, listed %d (%v)", len(all), err)
+	}
+	want := all[0]
+	if id := NewRunID(base.Add(999 * time.Second)); want.id != id || want.path != filepath.Join(home, "runs", shardFromRunID(id), id+".jsonl") {
+		b.Fatalf("newest = %+v, want the last seeded run in its own shard", want)
+	}
+	root := filepath.Join(home, "runs")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		got, err := newestFirstN(root, 1)
+		if err != nil || len(got) != 1 || got[0] != want {
+			b.Fatalf("newest = %+v (%v), want %+v", got, err, want)
+		}
+	}
+}
+
+// TestNewestFirstNMatchesAllJournals pins the bounded listing to the
 // whole-tree sort it replaces: newestFirstN keeps only n candidates
 // of the tree, so a copy displaced on a tie, or a duplicate id
 // spending two slots, reads as a faster page that lost a run. The
-// reference is listJournals over the same tree, on cases the seeded
+// reference is allJournals over the same tree, on cases the seeded
 // benchmark never reaches: a duplicate id in its own shard and a stray
 // one, same-second ids ordering by pid, and a hand-named id ordering
 // as text. The benchmark's probe checks only the newest ten distinct
@@ -503,7 +539,7 @@ func BenchmarkListJournals(b *testing.B) {
 // The page sizes span namesOnlyPage, past which entries are read with their
 // types, and the tree holds more journals than the smaller pages buffer, so
 // the cut back to the page runs too.
-func TestNewestFirstNMatchesListJournals(t *testing.T) {
+func TestNewestFirstNMatchesAllJournals(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)
 	base := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
@@ -543,7 +579,7 @@ func TestNewestFirstNMatchesListJournals(t *testing.T) {
 	stray := NewRunID(base.Add(500 * time.Second))
 	write(stray, "1999-01-01")
 	root := filepath.Join(home, "runs")
-	all, err := listJournals()
+	all, err := allJournals()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +597,7 @@ func TestNewestFirstNMatchesListJournals(t *testing.T) {
 		}
 		for i := range want {
 			if got[i] != want[i] {
-				t.Fatalf("newestFirstN(%d)[%d] = %+v, want %+v (listJournals reference)", n, i, got[i], want[i])
+				t.Fatalf("newestFirstN(%d)[%d] = %+v, want %+v (allJournals reference)", n, i, got[i], want[i])
 			}
 		}
 	}
@@ -601,10 +637,10 @@ func BenchmarkNewestFirstN(b *testing.B) {
 		}
 	}
 	root := filepath.Join(home, "runs")
-	// The probe compares against listJournals, not the ten newest stamps
+	// The probe compares against allJournals, not the ten newest stamps
 	// alone: a page that displaced a kept copy on a tie or spent two
 	// slots on one id would still name ten newest stamps here while
-	// Recent returned a different page. TestNewestFirstNMatchesListJournals
+	// Recent returned a different page. TestNewestFirstNMatchesAllJournals
 	// pins the same equality on duplicate and same-second cases.
 	want, err := newestFirstN(root, 10)
 	if err != nil || len(want) != 10 {
@@ -615,12 +651,12 @@ func BenchmarkNewestFirstN(b *testing.B) {
 			b.Fatalf("newestFirstN[%d] = %q, want %q", i, j.id, exp)
 		}
 	}
-	if all, err := listJournals(); err != nil || len(all) < len(want) {
-		b.Fatalf("listJournals reference listed %d (%v)", len(all), err)
+	if all, err := allJournals(); err != nil || len(all) < len(want) {
+		b.Fatalf("allJournals reference listed %d (%v)", len(all), err)
 	} else {
 		for i := range want {
 			if want[i] != all[i] {
-				b.Fatalf("newestFirstN[%d] = %+v, listJournals names %+v: the page differs from the whole listing", i, want[i], all[i])
+				b.Fatalf("newestFirstN[%d] = %+v, allJournals names %+v: the page differs from the whole listing", i, want[i], all[i])
 			}
 		}
 	}
@@ -628,7 +664,7 @@ func BenchmarkNewestFirstN(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		got, err := newestFirstN(root, 10)
-		// Untimed, as in BenchmarkListJournals: the per-iteration check
+		// Untimed, as in BenchmarkAllJournals: the per-iteration check
 		// is the harness's, not the listing's.
 		b.StopTimer()
 		if err != nil || len(got) != len(want) {

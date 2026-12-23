@@ -50,7 +50,7 @@ type Status struct {
 // with it. A walk error is returned, since a tree that cannot be read is a
 // finding in itself.
 func Inspect() (Status, error) {
-	journals, err := listJournals()
+	journals, err := allJournals()
 	if err != nil {
 		return Status{}, err
 	}

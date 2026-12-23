@@ -640,7 +640,7 @@ func walkIndexBackward(visit func(Summary) bool) error {
 // Close wrote stay as they are. A journal that yields no row goes into unread
 // under its run id and does not hold up the others. The caller holds the lock.
 func recoverIndexLocked(unread map[string]error) error {
-	journals, err := listJournals()
+	journals, err := allJournals()
 	if err != nil {
 		return err
 	}
@@ -908,7 +908,7 @@ func joinDirEntry(dir, name string) string {
 	return dir + string(filepath.Separator) + name
 }
 
-func listJournals() ([]namedJournal, error) { return newestFirstN(runsDir(), 0) }
+func allJournals() ([]namedJournal, error) { return newestFirstN(runsDir(), 0) }
 
 // lastRunPos maps each run id to the position of its last row.
 func lastRunPos(rows []Summary) map[string]int {
