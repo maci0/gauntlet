@@ -128,6 +128,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - A `GAUNTLET_HOME` that cannot be read is refused with its path and the reason.
 - A file with an open conflict counts once in the file signals.
 - The columns of `gauntlet pick` stay in place when the cursor moves.
+- The live controls keep their columns in place when the cursor moves, offer no
+  action once the run is ending, and tell two directories of one name apart by
+  their path instead of by number.
+- `--dir` and `--dirs` accept an existing directory whose name holds `*`, `?`, or
+  `[`.
 - Reviews land, and their branches are kept until they have, under
   `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
   `core.ignoreStat`, and `commit.cleanup=strip`, which could drop a review's
@@ -348,6 +353,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `rebase.instructionFormat` in a reviewed repository can no longer run a
   command when a rejected push is recovered under `--yolo`.
 - A `core.worktree` that names another directory is refused.
+- A review that replaces its isolated checkout with a symbolic link can no
+  longer make the run commit to and clean the repository the link names.
 - `GIT_DIR`, `GIT_INDEX_FILE`, and related variables no longer redirect git,
   `gh`, or agents to another repository.
 - The operator's credential helper stays off git's command line.

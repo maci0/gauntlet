@@ -367,7 +367,8 @@ Rules the runner enforces:
    The same holds for a review with a path git cannot add: the rest of its
    work is on that branch. What an agent did to the checkout's own git files is
    undone once it ends (`Worktree.Repair`, `internal/gitx/worktree.go`): a
-   `.git` it removed or replaced, a lock, an unfinished rebase. Until then
+   `.git` it removed or replaced, a lock, an unfinished rebase. A checkout it
+   replaced with a link is dropped, and the review fails. While it runs,
    `GIT_CEILING_DIRECTORIES` keeps git, the agent's and the runner's, from
    finding the user's repository around a checkout without one.
 4. **Merges are serialized** in completion order. By default they land in
