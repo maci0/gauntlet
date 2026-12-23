@@ -22,6 +22,8 @@ import (
 const (
 	childArgvEnv = "TEST_CHILD_ARGV"
 	childHomeEnv = "TEST_CHILD_HOME"
+
+	childReloadPoll = 20 * time.Millisecond
 )
 
 // TestChildProcess is the body of the processes the tests below start, and
@@ -40,6 +42,7 @@ func TestChildProcess(t *testing.T) {
 	// TestMain gave this process a state root of its own.
 	os.Setenv("GAUNTLET_HOME", os.Getenv(childHomeEnv))
 	os.Unsetenv(childArgvEnv)
+	reloadPoll = childReloadPoll
 	os.Args = append([]string{"gauntlet"}, argv...)
 	main()
 }
@@ -200,6 +203,42 @@ func TestHangupStopsTheAgentsAndKeepsTheCheckpoint(t *testing.T) {
 	waitFor(t, "the agent ending with the process that launched it", func() bool { return !processAlive(pid) })
 	if paths, _ := filepath.Glob(checkpoints); len(paths) != 1 {
 		t.Errorf("the run cannot be resumed: checkpoints %v", paths)
+	}
+}
+
+// SIGTERM means stop now. A reload already queued must not turn it into a run
+// that goes on in the new binary under the same pid.
+func TestTerminateOutranksAQueuedReload(t *testing.T) {
+	f := newHeldRun(t)
+	cmd := childCLI(t, t.TempDir(), f.argv()...)
+	image, err := os.ReadFile(cmd.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(t.TempDir(), "gauntlet")
+	if err := os.WriteFile(own, image, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Path, cmd.Args[0] = own, own
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForPid(t, f.pid)
+	// What the watcher sees of a new binary at the same path.
+	newer := time.Now().Add(time.Hour)
+	if err := os.Chtimes(own, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing outside the process shows that the reload is queued. A wait that
+	// is too short can hide the fault, not report one.
+	time.Sleep(25 * childReloadPoll)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitWithin(t, cmd, "SIGTERM"); code != exitInterrupted {
+		t.Errorf("exit code %d, want %d\n%s", code, exitInterrupted, out.String())
 	}
 }
 

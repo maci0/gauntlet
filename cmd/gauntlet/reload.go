@@ -202,14 +202,19 @@ func effectiveSeed(flagSeed, priorSeed uint64, now func() time.Time) uint64 {
 
 // pendingReload is the new binary to hand the run to once its runners return,
 // "" for none. A confirmed rerun is a new run with the same arguments, and a
-// finish request (`s`, Ctrl-C, SIGQUIT) asked this run to end, so neither is
-// carried forward into a successor, whichever came first.
-func pendingReload(path *atomic.Pointer[string], rerun, finishing bool) string {
-	if p := path.Load(); p != nil && !rerun && !finishing {
+// request to finish (`s`, Ctrl-C, SIGQUIT) or to stop (`q`, SIGTERM) asked this
+// run to end, so none of them is carried forward into a successor, whichever
+// came first.
+func pendingReload(path *atomic.Pointer[string], rerun, ending bool) string {
+	if p := path.Load(); p != nil && !rerun && !ending {
 		return *p
 	}
 	return ""
 }
+
+// reloadPoll is how often the watcher looks at the executable. A variable so a
+// test's process can look sooner.
+var reloadPoll = 5 * time.Second
 
 // startReloadWatch arms the hot-reload watcher. When the executable changes,
 // every runner is asked to stop at its next quiescent point; the exec happens
@@ -226,7 +231,7 @@ func startReloadWatch(ctx context.Context, opts *options, runs []*dirRun, bus *r
 	if !opts.hotReload {
 		return &pending
 	}
-	w, err := selfupdate.Watch(ctx, 5*time.Second)
+	w, err := selfupdate.Watch(ctx, reloadPoll)
 	if err != nil {
 		// The run can proceed without reloads; staying silent would leave the
 		// user assuming a safety net that is not there.

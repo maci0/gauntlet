@@ -1097,11 +1097,17 @@ func run(argv []string) (code int) {
 	consumers.Wait()
 	closeTelemetry()
 
+	// Without a dashboard, nothing cancels the context on the way out but a
+	// signal, so the two are the same question.
+	if dash == nil {
+		cutShort = ctx.Err() != nil
+	}
+
 	// A pending reload takes over before anything final is printed: the
 	// successor continues this run, and it writes the one summary that covers
 	// all of it. pendingReload says when it does not.
 	reloadFailed := false
-	if path := pendingReload(reloadPath, rerun.Load(), graceful.asking()); path != "" {
+	if path := pendingReload(reloadPath, rerun.Load(), graceful.asking() || cutShort); path != "" {
 		// The quiet close's failure rides the handoff to the successor:
 		// a successful exec ends this process before any Close could
 		// report what the journal dropped, and a silent short journal
@@ -1138,11 +1144,6 @@ func run(argv []string) (code int) {
 		fmt.Fprintf(stdout, "Run %s saved. Replay it with: gauntlet show %s\n", runID, runID)
 	}
 
-	// Without a dashboard, nothing cancels the context on the way out but a
-	// signal, so the two are the same question.
-	if dash == nil {
-		cutShort = ctx.Err() != nil
-	}
 	code = exitCode(cutShort, runs)
 	if reloadFailed {
 		code = exitFail
