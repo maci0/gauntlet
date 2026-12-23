@@ -44,6 +44,24 @@ func TestACPSession(t *testing.T) {
 	}
 }
 
+// A tool call's content is an array where a message chunk's is an object.
+// Decoding both as an object dropped the whole update, title included.
+func TestACPReportsAToolCallThatCarriesContent(t *testing.T) {
+	input := strings.Join([]string{
+		`{"id":1,"result":{"protocolVersion":1}}`,
+		`{"id":2,"result":{"sessionId":"s"}}`,
+		`{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","title":"Read file","content":[{"type":"content","content":{"type":"text","text":"x"}}]}}}`,
+		`{"id":5,"result":{"stopReason":"end_turn"}}`,
+	}, "\n")
+	var text, progress strings.Builder
+	if err := acpExchange(strings.NewReader(input), io.Discard, "/work", "review", "", "", "", "", true, false, func(s string) { text.WriteString(s) }, func(s string) { progress.WriteString(s) }, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if progress.String() != "Read file" || text.String() != "" {
+		t.Fatalf("progress %q, text %q; want the title and no text", progress.String(), text.String())
+	}
+}
+
 // An agent echoes what its tools read, a large file or an image included. One
 // such message must not end the session.
 func TestACPSessionReadsALargeToolUpdate(t *testing.T) {

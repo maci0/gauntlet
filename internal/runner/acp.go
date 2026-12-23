@@ -543,10 +543,8 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 					CurrentModel string            `json:"currentModelId"`
 					CurrentMode  string            `json:"currentModeId"`
 					Options      []acpConfigOption `json:"configOptions"`
-					Content      struct {
-						Type string `json:"type"`
-						Text string `json:"text"`
-					} `json:"content"`
+					// An object in a message chunk, an array in a tool call.
+					Content json.RawMessage `json:"content"`
 				} `json:"update"`
 			}
 			if json.Unmarshal(msg.Params, &event) == nil && event.SessionID == session && session != "" {
@@ -562,8 +560,14 @@ func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume,
 					}
 				}
 				child := len(event.Update.Meta.ChildSession) > 0
-				if event.Update.Kind == "agent_message_chunk" && event.Update.Content.Type == "text" && text != nil && !child {
-					text(event.Update.Content.Text)
+				if event.Update.Kind == "agent_message_chunk" && text != nil && !child {
+					var content struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					}
+					if json.Unmarshal(event.Update.Content, &content) == nil && content.Type == "text" {
+						text(content.Text)
+					}
 				} else if event.Update.Kind == "tool_call" && event.Update.Title != "" && progress != nil {
 					progress(event.Update.Title)
 				}
