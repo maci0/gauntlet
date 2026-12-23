@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -908,4 +909,70 @@ func TestChildMetrics(t *testing.T) {
 			t.Errorf("%q: %q", input, got)
 		}
 	}
+}
+
+// agentLines is an agent that prints n distinct lines, and the launch options
+// a review in a run gives it.
+func agentLines(tb testing.TB, n int, now func() time.Time, sink func(normalize.Line)) procOpts {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "lines.txt")
+	var text strings.Builder
+	for i := range n {
+		fmt.Fprintf(&text, "internal/pkg/file%d.go: checked the bounds before copy %d\n", i, i)
+	}
+	if err := os.WriteFile(path, []byte(text.String()), 0o644); err != nil {
+		tb.Fatal(err)
+	}
+	return procOpts{
+		Argv: []string{"cat", path}, NoSandbox: true, Timeout: time.Minute, Now: now,
+		Stream: true, MaxLinesPerSec: outputRateLimit, Sink: sink, Usage: func(agent.Usage) {},
+	}
+}
+
+// The rate limit needs the time an output arrived, and everything one read of
+// the pipe returns arrived together: a flood costs a clock reading per read,
+// and a line that comes later is judged by a later time.
+func TestAgentOutputReadsTheClockPerRead(t *testing.T) {
+	const lines = 5000
+	var reads atomic.Int64
+	start := time.Now()
+	var got []normalize.Line
+	res := runProc(t.Context(), agentLines(t, lines, func() time.Time {
+		reads.Add(1)
+		return start
+	}, func(l normalize.Line) { got = append(got, l) }))
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("launch = %+v", res)
+	}
+	if n := reads.Load(); n > lines/10 {
+		t.Errorf("%d lines cost %d clock readings", lines, n)
+	}
+	want := fmt.Sprintf("… %d lines suppressed (rate limit)", lines-outputRateLimit)
+	if len(got) != outputRateLimit+1 || got[outputRateLimit].Text != want {
+		t.Errorf("%d lines emitted, the last %+v, want %d and %q", len(got), got[len(got)-1], outputRateLimit, want)
+	}
+
+	now := start
+	clock := &readClock{r: strings.NewReader("ab"), now: func() time.Time { return now }}
+	for i := range 2 {
+		now = start.Add(time.Duration(i) * time.Second)
+		if _, err := clock.Read(make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		if at := clock.Now(); !at.Equal(now) {
+			t.Errorf("read %d is dated %s, want %s", i, at, now)
+		}
+	}
+}
+
+func BenchmarkAgentOutput(b *testing.B) {
+	const lines = 200_000
+	start := time.Now()
+	o := agentLines(b, lines, func() time.Time { return start.Add(time.Since(start)) }, func(normalize.Line) {})
+	for b.Loop() {
+		if res := runProc(b.Context(), o); res.Err != nil || res.ExitCode != 0 {
+			b.Fatalf("launch = %+v", res)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/lines, "ns/line")
 }

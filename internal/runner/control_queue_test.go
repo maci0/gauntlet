@@ -9,6 +9,7 @@ import (
 	"github.com/maci0/gauntlet/internal/gitx"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -231,6 +232,45 @@ func TestDisableLastReviewClosesOpenLoopsWhilePaused(t *testing.T) {
 	if _, ok := r.nextFor(ctx, 0); ok || r.Loops() != 2 || len(r.roll.open) != 0 {
 		t.Fatalf("completed loops = %d, open loops = %d, dispatched = %t", r.Loops(), len(r.roll.open), ok)
 	}
+}
+
+// A lane with nothing to open must sleep until a control changes that, also
+// while unchanged loops are counted. The runtime limit makes every turn of the
+// lane's loop read the clock, so the reads count its turns.
+func TestIdleLaneSleepsWithEveryReviewDisabledWhileCountingUnchangedLoops(t *testing.T) {
+	const name = "code-review"
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		const spinning = 1000
+		var reads atomic.Int64
+		bus := NewBus()
+		bus.SetClock(func() time.Time {
+			if reads.Add(1) == spinning {
+				cancel()
+			}
+			return time.Now()
+		})
+		r := &Runner{cfg: Config{Jobs: 2, MaxLoops: 3, Runtime: time.Hour, Reviews: []string{name}},
+			st: &Stats{Start: time.Now()}, bus: bus, roll: newRolling()}
+		r.live.lanes = true
+		setLive(t, r, "stop-unchanged-loops", "2")
+		applyReviewControl(t, r, "review-disable", name, "")
+
+		took := make(chan bool, 1)
+		go func() {
+			_, ok := r.nextFor(ctx, 0)
+			took <- ok
+		}()
+		synctest.Wait()
+		if n := reads.Load(); n >= spinning {
+			t.Fatalf("an idle lane read the clock %d times without sleeping", n)
+		}
+		applyReviewControl(t, r, "review-enable", name, "")
+		if !<-took {
+			t.Fatal("enabling a review did not wake the lane")
+		}
+	})
 }
 
 func TestRollingLimitsOpenLoopsBehindOutstandingWork(t *testing.T) {

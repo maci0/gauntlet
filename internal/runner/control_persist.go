@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -26,10 +27,10 @@ type ControlChange struct {
 }
 
 type controlJournal struct {
-	applyMu  sync.Mutex // orders mutations, records, handoffs, and completion
-	finished bool
+	applyMu  sync.Mutex  // orders mutations, records, handoffs, and completion
+	finished atomic.Bool // set under applyMu
 	progress sync.WaitGroup
-	mu       sync.Mutex
+	mu       sync.Mutex // guards history, and is never held across a publish
 	history  []ControlChange
 }
 
@@ -108,6 +109,7 @@ func safeControlChange(c ControlCommand) (ControlChange, bool) {
 	return ControlChange{Action: c.Action, Target: controlText(c.Target), Value: controlText(c.Value), Boundary: boundary}, true
 }
 
+// recordControl runs under applyMu, which keeps the log and the history in one order.
 func (r *Runner) recordControl(c ControlCommand) {
 	change, ok := safeControlChange(c)
 	if !ok {
@@ -132,10 +134,10 @@ func (r *Runner) recordControl(c ControlCommand) {
 		}
 	}
 	r.pendingMu.Unlock()
-	r.controlJournal.mu.Lock()
 	if r.bus != nil {
 		r.bus.Publish(Event{Kind: EvLog, Dir: r.cfg.Dir, Text: change.summary(), Control: &change})
 	}
+	r.controlJournal.mu.Lock()
 	r.controlJournal.history = append(r.controlJournal.history, change)
 	if len(r.controlJournal.history) > controlHistoryLimit {
 		r.controlJournal.history = slices.Delete(r.controlJournal.history, 0, 1)
@@ -254,6 +256,12 @@ func (r *Runner) ControlHandoff(includeRunning bool) (int, []string, ControlHand
 	h.History = slices.Clone(r.controlJournal.history)
 	r.controlJournal.mu.Unlock()
 	return loops, queue, h
+}
+
+// SeedOther adds the spend that no carried result accounts for to the stats of
+// a directory that gets no runner; New does it for one that does.
+func (h ControlHandoff) SeedOther(s *Stats) {
+	s.addTokens(h.Settings.OtherTokens, h.Settings.OtherThinking)
 }
 
 // RemainingLoops resolves the handoff's absolute loop cap against completed loops.

@@ -467,7 +467,7 @@ func (r *Runner) Run(ctx context.Context) {
 	})
 	defer func() {
 		r.controlJournal.applyMu.Lock()
-		r.controlJournal.finished = true
+		r.controlJournal.finished.Store(true)
 		r.pendingMu.Lock()
 		r.workers.closed = true
 		r.pendingMu.Unlock()

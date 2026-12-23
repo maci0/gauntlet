@@ -698,8 +698,9 @@ When a replacement is detected, the swap proceeds like this:
    reviews in flight run to completion, including their commit, publication,
    and merge work. A review claimed but not launched, because it waits for an
    agent or a pause, returns to the queue.
-2. Each directory's unfinished queue, results, loop count, and commit tallies
-   are written to `state/<run-id>.json` under the state root, which is
+2. Each directory's unfinished queue, live controls, results, loop count, and
+   commit tallies, and the tokens no result accounts for, are written to
+   `state/<run-id>.json` under the state root, which is
    `~/.local/state/gauntlet` unless `GAUNTLET_HOME` says otherwise.
 3. The journal is flushed and closed **without** an index row, and the
    directory locks are released.

@@ -71,15 +71,13 @@ func ErrControlsFinished(err error) bool {
 
 // ControlsFinished reports whether the run has stopped accepting changes and exports.
 func (r *Runner) ControlsFinished() bool {
-	r.controlJournal.applyMu.Lock()
-	defer r.controlJournal.applyMu.Unlock()
-	return r.controlJournal.finished
+	return r.controlJournal.finished.Load()
 }
 
 // Control applies c to the run and records it in the control history. It returns errControlsFinished once the run has finished.
 func (r *Runner) Control(c ControlCommand) error {
 	r.controlJournal.applyMu.Lock()
-	if r.controlJournal.finished {
+	if r.controlJournal.finished.Load() {
 		r.controlJournal.applyMu.Unlock()
 		return errControlsFinished
 	}

@@ -135,6 +135,43 @@ exec sleep 60`)
 	}
 }
 
+// The tip of a branch the agent switched to can be the user's own commit, so it
+// is never amended, and work that is not on the branch the step started on is
+// not a finished step.
+func TestCommitStepFailsWhenTheAgentLeavesTheBranch(t *testing.T) {
+	for how, script := range map[string]string{
+		"to a branch of the user": `git commit -qam "fix: the edit" && git checkout -q other`,
+		"to a new branch":         `git checkout -qb topic && git commit -qam "fix: the edit"`,
+		"to a detached HEAD":      `git checkout -q --detach && git commit -qam "fix: the edit"`,
+	} {
+		for name, launch := range commitLaunches {
+			t.Run(name+" "+how, func(t *testing.T) {
+				repo := testRepo(t)
+				start := gitOut(t, repo, "rev-parse", "--abbrev-ref", "HEAD")
+				gitOut(t, repo, "checkout", "-qb", "other")
+				if err := os.WriteFile(filepath.Join(repo, "own.go"), []byte("package own\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				gitOut(t, repo, "add", "own.go")
+				gitOut(t, repo, "commit", "-q", "-m",
+					"feat: the user's own\n\nCo-Authored-By: Cursor <cursoragent@cursor.com>")
+				other := gitOut(t, repo, "rev-parse", "HEAD")
+				gitOut(t, repo, "checkout", "-q", start)
+				if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package edited\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				if !launch(t.Context(), t, repo, fakeAgent(t, t.TempDir(), "claude", script), nil) {
+					t.Error("a step that left the branch did not fail")
+				}
+				if got := gitOut(t, repo, "rev-parse", "other"); got != other {
+					t.Errorf("the user's commit %s was amended to %s", other, got)
+				}
+			})
+		}
+	}
+}
+
 // A file staged beside a commit with a trailer stays staged and out of that
 // commit while the strip amends it, and a step that ran to its end fails over
 // the file.
@@ -190,31 +227,6 @@ touch "$GAUNTLET_TEST_STAGED"
 				}
 			})
 		}
-	}
-}
-
-// A branch the commit agent switched to holds its owner's commits, trailers
-// included, so the strip leaves its tip alone.
-func TestCommitStripLeavesTheTipOfABranchTheAgentSwitchedTo(t *testing.T) {
-	for name, launch := range commitLaunches {
-		t.Run(name, func(t *testing.T) {
-			repo := testRepo(t)
-			gitOut(t, repo, "switch", "-q", "-c", "theirs")
-			gitOut(t, repo, "commit", "-q", "--allow-empty", "-m", "feat: theirs", "-m", "Generated-by: Cursor")
-			theirs := gitOut(t, repo, "rev-parse", "HEAD")
-			gitOut(t, repo, "switch", "-q", "-")
-			if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package edited\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			bin := fakeAgent(t, t.TempDir(), "claude", "git switch -q theirs")
-
-			if !launch(t.Context(), t, repo, bin, nil) {
-				t.Error("a step that committed nothing did not fail")
-			}
-			if got := gitOut(t, repo, "rev-parse", "theirs"); got != theirs {
-				t.Errorf("the branch moved from %s to %s", theirs, got)
-			}
-		})
 	}
 }
 
