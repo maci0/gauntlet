@@ -248,8 +248,8 @@ func TestWalkPassesOverAShardThatVanished(t *testing.T) {
 	old := orphanRun(t, at, "/a", "doc-review")
 	kept := orphanRun(t, at.Add(24*time.Hour), "/b", "doc-review")
 	var seen []string
-	err := streamJournals(runsDir(), false, func(_, name string, k runIDKey) {
-		seen = append(seen, k.id)
+	err := streamJournals(runsDir(), false, func(j namedJournal) {
+		seen = append(seen, j.id)
 		if err := os.RemoveAll(filepath.Dir(journalPath(old))); err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +264,7 @@ func TestWalkPassesOverAShardThatVanished(t *testing.T) {
 func TestSortRunsKeepsTheBestCopyOfEachRun(t *testing.T) {
 	const padded, short, stray = "20260825T130000Z-0001", "20260825T130000Z-1", "20260825T120000Z-2"
 	journal := func(shard, id string) namedJournal {
-		return namedJournal{runIDKey: keyOf(id), path: filepath.Join("/runs", shard, id+".jsonl")}
+		return namedJournal{keyOf(id), filepath.Join("/runs", shard)}
 	}
 	want := []namedJournal{
 		journal("2026-08-25", short), journal("2026-08-25", padded), journal("2026-08-26", stray),

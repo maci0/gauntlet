@@ -432,7 +432,7 @@ func BenchmarkAllJournals(b *testing.B) {
 				b.Fatalf("seeded %d journals, listed %d (%v)", rows, len(got), err)
 			}
 			for i, j := range got {
-				if j.id == "" || j.path == "" {
+				if j.id == "" || j.path() == "" {
 					b.Fatalf("listed journal %d has an empty id or path: %+v", i, j)
 				}
 				// Seeded ids differ by second, so text order is newest-first
@@ -452,7 +452,7 @@ func BenchmarkAllJournals(b *testing.B) {
 			if rows >= 1000 {
 				inShard := false
 				for _, j := range got {
-					if filepath.Dir(j.path) != filepath.Join(home, "runs") {
+					if j.dir != filepath.Join(home, "runs") {
 						inShard = true
 						break
 					}
@@ -479,8 +479,8 @@ func BenchmarkAllJournals(b *testing.B) {
 				// timed less than the listing it names. Every id and
 				// path must match want, in order, each iteration.
 				for i, j := range got {
-					if j.id != want[i].id || j.path != want[i].path {
-						b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path, want[i].id, want[i].path)
+					if j != want[i] {
+						b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path(), want[i].id, want[i].path())
 					}
 				}
 				b.StartTimer()
@@ -511,7 +511,7 @@ func BenchmarkNewestJournal(b *testing.B) {
 		b.Fatalf("seeded 1000 journals, listed %d (%v)", len(all), err)
 	}
 	want := all[0]
-	if id := NewRunID(base.Add(999 * time.Second)); want.id != id || want.path != filepath.Join(home, "runs", shardFromRunID(id), id+".jsonl") {
+	if id := NewRunID(base.Add(999 * time.Second)); want.id != id || want.path() != filepath.Join(home, "runs", shardFromRunID(id), id+".jsonl") {
 		b.Fatalf("newest = %+v, want the last seeded run in its own shard", want)
 	}
 	root := filepath.Join(home, "runs")
@@ -610,8 +610,8 @@ func TestNewestFirstNMatchesAllJournals(t *testing.T) {
 	for _, j := range full {
 		if j.id == newest {
 			found = true
-			if filepath.Base(filepath.Dir(j.path)) != shardFromRunID(newest) {
-				t.Fatalf("duplicate %s resolved to %s, want the copy in shard %s", j.id, j.path, shardFromRunID(newest))
+			if filepath.Base(j.dir) != shardFromRunID(newest) {
+				t.Fatalf("duplicate %s resolved to %s, want the copy in shard %s", j.id, j.path(), shardFromRunID(newest))
 			}
 		}
 	}
@@ -671,8 +671,8 @@ func BenchmarkNewestFirstN(b *testing.B) {
 			b.Fatalf("listed %d (%v)", len(got), err)
 		}
 		for i, j := range got {
-			if j.id != want[i].id || j.path != want[i].path {
-				b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path, want[i].id, want[i].path)
+			if j != want[i] {
+				b.Fatalf("listing changed at %d: %q %q, want %q %q", i, j.id, j.path(), want[i].id, want[i].path())
 			}
 		}
 		b.StartTimer()

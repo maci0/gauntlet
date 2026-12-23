@@ -571,8 +571,8 @@ func Recent(n int) ([]Summary, error) {
 	missing := map[string]Summary{}
 	for _, j := range want {
 		s, ok := rows[j.id]
-		if !ok || s.outgrown(j.path) {
-			fresh, err := summarizeFile(j.id, j.path)
+		if !ok || s.outgrown(j.path()) {
+			fresh, err := summarizeFile(j.id, j.path())
 			switch {
 			case err != nil:
 				problems = append(problems, fmt.Errorf("cannot read run %s: %w", j.id, err))
@@ -670,7 +670,7 @@ func recoverIndexLocked(folded map[string]Summary) error {
 		}
 		s, ok := folded[j.id]
 		if !ok {
-			if s, err = summarizeFile(j.id, j.path); err != nil {
+			if s, err = summarizeFile(j.id, j.path()); err != nil {
 				continue
 			}
 		}
@@ -727,12 +727,12 @@ func newestFirstN(root string, n int) ([]namedJournal, error) {
 // notAFile reports whether j names a directory, which a walk by name alone
 // cannot tell from a journal, or nothing at all.
 func notAFile(j namedJournal) bool {
-	fi, err := os.Lstat(j.path)
+	fi, err := os.Lstat(j.path())
 	return err != nil || fi.IsDir()
 }
 
 // newestPage keeps only the runs that can still make the page: whenever the
-// buffer doubles, it is sorted and cut back to n, and from then on a journal
+// buffer fills, it is sorted and cut back to n, and from then on a journal
 // older than the last one kept is passed over without being held.
 func newestPage(root string, n int, namesOnly bool) ([]namedJournal, error) {
 	var page []namedJournal
@@ -745,12 +745,12 @@ func newestPage(root string, n int, namesOnly bool) ([]namedJournal, error) {
 			oldest, full = page[n-1].runIDKey, true
 		}
 	}
-	err := streamJournals(root, namesOnly, func(dir, name string, k runIDKey) {
-		if full && k.compare(oldest) < 0 {
+	err := streamJournals(root, namesOnly, func(j namedJournal) {
+		if full && j.compare(oldest) < 0 {
 			return
 		}
-		page = append(page, namedJournal{runIDKey: k, path: joinDirEntry(dir, name)})
-		if len(page)-n >= max(n, namesOnlyPage) {
+		page = append(page, j)
+		if len(page)-n >= max(n, 4) {
 			cut()
 		}
 	})
@@ -776,21 +776,24 @@ func indexLookup(want []namedJournal) (map[string]Summary, error) {
 	return rows, err
 }
 
-// namedJournal is one journal file and the run its name spells.
+// namedJournal is one journal file: the run its name spells, and the directory
+// it is in.
 type namedJournal struct {
 	runIDKey
-	path string
+	dir string
 }
+
+func (j namedJournal) path() string { return joinDirEntry(j.dir, j.id+".jsonl") }
 
 // misfiled reports whether j sits outside the shard its id names, which is
 // where Open, Restore, and a prune file a run. An id that names none is always
-// misfiled, so its copies are told apart by path alone.
+// misfiled, so its copies are told apart by directory alone.
 func (j namedJournal) misfiled() bool {
-	return filepath.Base(filepath.Dir(j.path)) != shardFromRunID(j.id)
+	return filepath.Base(j.dir) != shardFromRunID(j.id)
 }
 
 // compareJournals orders journals newest first, and the copies of one run best
-// first: the one filed where its id says, then the others by path.
+// first: the one filed where its id says, then the others by directory.
 func compareJournals(a, b namedJournal) int {
 	if c := b.compare(a.runIDKey); c != 0 {
 		return c
@@ -801,7 +804,7 @@ func compareJournals(a, b namedJournal) int {
 		}
 		return -1
 	}
-	return strings.Compare(a.path, b.path)
+	return strings.Compare(a.dir, b.dir)
 }
 
 // sortRuns orders js in place by compareJournals and keeps the best copy of
@@ -823,9 +826,7 @@ func sortRuns(js []namedJournal) []namedJournal {
 // beside the error of any part it could not read.
 func walkJournals(root string) ([]namedJournal, error) {
 	var out []namedJournal
-	err := streamJournals(root, false, func(dir, name string, k runIDKey) {
-		out = append(out, namedJournal{runIDKey: k, path: joinDirEntry(dir, name)})
-	})
+	err := streamJournals(root, false, func(j namedJournal) { out = append(out, j) })
 	return out, err
 }
 
@@ -837,7 +838,7 @@ func walkJournals(root string) ([]namedJournal, error) {
 // namesOnly reads the shards without entry types, which saves an allocation
 // per journal and passes a directory named like a journal to visit, for the
 // caller to refuse.
-func streamJournals(root string, namesOnly bool, visit func(dir, name string, k runIDKey)) error {
+func streamJournals(root string, namesOnly bool, visit func(namedJournal)) error {
 	var shards []string
 	var unread []error
 	entry := func(dir, name string, e os.DirEntry) {
@@ -861,7 +862,7 @@ func streamJournals(root string, namesOnly bool, visit func(dir, name string, k 
 				return
 			}
 		}
-		visit(dir, name, k)
+		visit(namedJournal{k, dir})
 	}
 	err := readDir(root, false, func(name string, e os.DirEntry) {
 		if e.IsDir() {
