@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -227,6 +228,28 @@ func TestRedactSecrets(t *testing.T) {
 		// line is returned with its credential standing.
 		{"TO\u212aEN=abcdefgh12345678", "TO\u212aEN=" + Redacted},
 		{"PA\u017fSWORD=abcdefgh12345678", "PA\u017fSWORD=" + Redacted},
+		// A value of secretValueMin bytes goes, a shorter one stays.
+		{"API_KEY=12345678", "API_KEY=" + Redacted},
+		{"API_KEY=1234567", "API_KEY=1234567"},
+		{"myagent --api-key 12345678", "myagent --api-key " + Redacted},
+		{"myagent --api-key 1234567", "myagent --api-key 1234567"},
+		{"Authorization: Bearer 12345678", "Authorization: Bearer " + Redacted},
+		{"Authorization: Bearer 1234567", "Authorization: Bearer 1234567"},
+		{"API_KEY='abcd1234efgh'", "API_KEY='abcd1234efgh'"},
+		// Every fixed prefix, at the shortest length its issuer uses.
+		{"sk-a1b2c3d4e5f6g7h8", Redacted},
+		{"ghp_0123456789abcdef", Redacted},
+		{"gho_0123456789abcdef", Redacted},
+		{"ghu_0123456789abcdef", Redacted},
+		{"ghs_0123456789abcdef", Redacted},
+		{"ghr_0123456789abcdef", Redacted},
+		{"github_pat_0123456789abcdefghij", Redacted},
+		{"glpat-a1b2c3d4e5f6g7h8", Redacted},
+		{"xoxb-a1b2c3d4e5f6g7h8", Redacted},
+		{"xoxp-a1b2c3d4e5f6g7h8", Redacted},
+		{"AKIA0123456789ABCDEF", Redacted},
+		{"AKIA0123456789ABCDEFG", "AKIA0123456789ABCDEFG"},
+		{"xsk-a1b2c3d4e5f6g7h8", "xsk-a1b2c3d4e5f6g7h8"},
 	}
 	for _, c := range cases {
 		if got := RedactSecrets(c.in); got != c.want {
@@ -238,19 +261,22 @@ func TestRedactSecrets(t *testing.T) {
 	}
 }
 
-// TestRedactSecretsFastPathMatchesScalarReference pins the hints-gated
-// dispatch to running every pass unconditionally: a prefilter miss that
-// skips a pass the regexes would match leaks the credential, so both
-// forms must agree byte-for-byte, including near-boundary and joined
-// cases an earlier pass rewrite can create for a later pass.
-func TestRedactSecretsFastPathMatchesScalarReference(t *testing.T) {
-	refRedact := func(s string) string {
-		s = userinfoRe.ReplaceAllString(s, "$1")
-		s = replaceSubmatch(s, secretFlagRe)
-		s = replaceAssign(s)
-		s = replaceSubmatch(s, secretAuthRe)
-		return secretPrefixRe.ReplaceAllString(s, Redacted)
-	}
+// secretPrefixRe is tokenForms as a pattern.
+var secretPrefixRe = regexp.MustCompile(
+	`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}` +
+		`|glpat-[A-Za-z0-9_-]{16,}|xox[bp]-[A-Za-z0-9-]{16,}|AKIA[0-9A-Z]{16})\b`)
+
+// redactByPattern runs every pattern on every line: what RedactSecrets has to
+// answer whichever passes it skips.
+func redactByPattern(s string) string {
+	s = userinfoRe().ReplaceAllString(s, "$1")
+	s = replaceValue(s, secretFlagRe())
+	s = replaceValue(s, secretAssignRe())
+	s = replaceValue(s, secretAuthRe())
+	return secretPrefixRe.ReplaceAllString(s, Redacted)
+}
+
+func TestRedactSecretsMatchesThePatterns(t *testing.T) {
 	for _, in := range []string{
 		"toke=12345678",
 		"token=x password=y",
@@ -283,8 +309,8 @@ func TestRedactSecretsFastPathMatchesScalarReference(t *testing.T) {
 		"TO\u212aEN=abcd1234efgh https://u:p@h/x",
 		"https://alice:hunter2secret@example.com/repo.git héllo",
 	} {
-		if got, want := RedactSecrets(in), refRedact(in); got != want {
-			t.Errorf("RedactSecrets(%q)=%q, scalar reference %q", in, got, want)
+		if got, want := RedactSecrets(in), redactByPattern(in); got != want {
+			t.Errorf("RedactSecrets(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
