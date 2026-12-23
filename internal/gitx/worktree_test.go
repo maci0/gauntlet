@@ -1278,3 +1278,27 @@ func TestCommittedHereKnowsOnlyTheRunnersCommits(t *testing.T) {
 	gitIn(t, wt.Dir, "-c", "core.logAllRefUpdates=true", "commit", "-q", "--allow-empty", "-m", "agent words")
 	expect("review/02-b-wip-abc123", false)
 }
+
+// A repository an attempt made in its checkout goes with everything else it
+// left: the next commit there would hold it as a submodule nobody can fetch.
+func TestANestedRepositoryGoesWithTheAttempt(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	wt, err := r.AddWorktree(ctx, "a", "run-l1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, clean := range map[string]func() error{
+		"ResetToBase": func() error { return wt.ResetToBase(ctx) },
+		"Advance":     func() error { return wt.Advance(ctx, base) },
+	} {
+		armRepo(t, filepath.Join(wt.Dir, "nested"), "true")
+		if err := clean(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(wt.Dir, "nested")); err == nil {
+			t.Errorf("%s left the repository in place", name)
+		}
+	}
+}

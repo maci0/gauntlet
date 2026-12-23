@@ -967,8 +967,8 @@ func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	if err := sub.forceCheckout(ctx, branch, commit); err != nil {
 		return err
 	}
-	if _, err := sub.run(ctx, gitNormal, "clean", "-fd"); err != nil {
-		return fmt.Errorf("git clean -fd: %w", err)
+	if _, err := sub.run(ctx, gitNormal, "clean", "-ffd"); err != nil {
+		return fmt.Errorf("git clean: %w", err)
 	}
 	return nil
 }
