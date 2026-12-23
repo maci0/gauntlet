@@ -499,7 +499,7 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 		wt, err := r.addLane(ctx, i, base)
 		if err != nil {
 			r.removeLanes(ctx, lanes[:i])
-			return setupFailed("Cannot create lane %d: %v", i, err)
+			return setupFailed("Cannot create worker %d: %v", i+1, err)
 		}
 		lanes[i] = wt
 	}
