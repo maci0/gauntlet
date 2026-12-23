@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -230,7 +231,9 @@ var signalKinds = map[string]bool{"ext": true, "name": true, "path": true, "mark
 // signalValue reports whether s holds only what file names, paths, and short
 // code markers are made of, and nothing that could carry structure.
 func signalValue(s string) bool {
-	return !strings.ContainsFunc(s, func(r rune) bool { return !wordRune(r) && !strings.ContainsRune("._/+-", r) })
+	return !strings.ContainsFunc(s, func(r rune) bool {
+		return !unicode.In(r, unicode.L, unicode.M, unicode.N) && !strings.ContainsRune("._/+-", r)
+	})
 }
 
 // Signals returns the file signals this review declares, lowercased, as
