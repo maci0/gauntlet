@@ -93,6 +93,16 @@ var inertValues = map[string]string{
 	"tag.gpgsign":               "false",
 }
 
+// landingValues maps each key that makes a merge or a commit leave out work and
+// still succeed to the value that has git do what its command line says. They
+// hold whoever set the key: what lands is read off the exit status.
+var landingValues = map[string]string{
+	// More arguments for every merge into the branch, --squash or -s ours too.
+	"branch.mergeoptions": "",
+	// The merge strategies, among them ours.
+	"pull.twohead": "recursive",
+}
+
 // plainKey drops the subsection of a key as `git config --list` prints it, with
 // the section and the name already in lower case.
 func plainKey(key string) string {
@@ -136,6 +146,8 @@ type overlay struct {
 	// packs says the repository or a submodule named a pack program, and
 	// inSubmodule that a submodule names some program no setting here disarms.
 	packs, inSubmodule bool
+	// strategy says a merge strategy was configured.
+	strategy bool
 	// namesFormat says a repository names its object format, so that no index
 	// is taken for one of SHA-1.
 	namesFormat bool
@@ -203,6 +215,10 @@ func (o *overlay) verbFlags(verb string) (flags []string) {
 	case "ls-remote":
 		stayOut = false
 	case "pull":
+		if o.strategy {
+			// A rebase goes by the first pull.twohead it finds.
+			flags = append(flags, "--strategy="+landingValues["pull.twohead"])
+		}
 	case "push":
 		pack = "--receive-pack=git-receive-pack"
 	default:
@@ -407,6 +423,11 @@ func (o *overlay) read(dir, gitDir, top string, nested int) error {
 	}
 	helper, format := false, "sha1"
 	for _, e := range entries {
+		plain := plainKey(e.key)
+		if value, ok := landingValues[plain]; ok && nested == 0 {
+			o.settings = append(o.settings, setting{e.key, value})
+			o.strategy = o.strategy || plain == "pull.twohead"
+		}
 		if !e.repo {
 			continue
 		}
@@ -415,7 +436,6 @@ func (o *overlay) read(dir, gitDir, top string, nested int) error {
 			origin = filepath.Join(top, origin)
 		}
 		o.watch(origin)
-		plain := plainKey(e.key)
 		switch plain {
 		case "include.path", "includeif.path":
 			// Watched here because a target that does not exist yet has no

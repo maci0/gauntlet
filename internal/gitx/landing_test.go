@@ -1,0 +1,161 @@
+// Copyright (C) 2026 Marcel W. Wysocki
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package gitx
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// landingRepo is a repository on main with one commit its upstream lacks, an
+// upstream with one that main lacks, a branch review with a change that merges
+// cleanly, and a branch clash whose change to main.go conflicts with main's.
+func landingRepo(t *testing.T) *Repo {
+	t.Helper()
+	r := newRepo(t)
+	origin := t.TempDir()
+	gitIn(t, origin, "init", "-q", "--bare", "-b", "main")
+	gitIn(t, r.Dir, "remote", "add", "origin", origin)
+	commit := func(branch, file, body string) {
+		t.Helper()
+		gitIn(t, r.Dir, "switch", "-q", branch)
+		put(t, body, r.Dir, file)
+		gitIn(t, r.Dir, "add", "-A")
+		gitIn(t, r.Dir, "commit", "-qm", "change "+file)
+	}
+	for _, branch := range []string{"review", "clash", "theirs"} {
+		gitIn(t, r.Dir, "branch", branch)
+	}
+	commit("review", "review.txt", "x\n")
+	commit("clash", "main.go", "package clash\n")
+	commit("theirs", "theirs.txt", "x\n")
+	commit("main", "main.go", "package other\n")
+	commit("main", "ours.txt", "x\n")
+	gitIn(t, r.Dir, "push", "-q", "origin", "theirs:main")
+	gitIn(t, r.Dir, "branch", "-q", "--set-upstream-to=origin/main")
+	return r
+}
+
+// wantFiles checks that the commit at ref holds the files.
+func wantFiles(t *testing.T, r *Repo, ref string, files ...string) {
+	t.Helper()
+	held := strings.Fields(gitOut(t, r.Dir, "ls-tree", "--name-only", ref))
+	for _, file := range files {
+		if !strings.Contains(" "+strings.Join(held, " ")+" ", " "+file+" ") {
+			t.Errorf("%s holds %q, not %s", ref, held, file)
+		}
+	}
+}
+
+// Whatever merge options and strategies are configured, every landing carries
+// the change it reports, and none loses what was there.
+func TestLandingsIgnoreConfiguredMergeOptions(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ name, key, value string }{
+		{"squash", "mergeOptions", "--squash"},
+		{"no commit", "mergeOptions", "--no-commit"},
+		{"ours", "mergeOptions", "-s ours"},
+		{"twohead", "pull.twohead", "ours"},
+		{"operator", "pull.twohead", "ours"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := landingRepo(t)
+			base := gitOut(t, r.Dir, "rev-parse", "main")
+			gitIn(t, r.Dir, "branch", "into")
+			gitIn(t, r.Dir, "branch", "pinned")
+			gitIn(t, r.Dir, "switch", "-qc", "ahead")
+			put(t, "x\n", r.Dir, "ahead.txt")
+			gitIn(t, r.Dir, "add", "-A")
+			gitIn(t, r.Dir, "commit", "-qm", "ahead")
+			gitIn(t, r.Dir, "switch", "-q", "main")
+			switch {
+			case tc.name == "operator":
+				operatorConfig(t, "[user]\n\tname = t\n\temail = t@example.invalid\n[pull]\n\ttwohead = ours\n")
+			case tc.key == "mergeOptions":
+				for _, branch := range []string{"main", "into", LaneBranch("squash", "a"), LaneBranch("merge", "a")} {
+					gitIn(t, r.Dir, "config", "branch."+branch+".mergeOptions", tc.value)
+				}
+			default:
+				gitIn(t, r.Dir, "config", tc.key, tc.value)
+			}
+			scratch := func(tag string) *Worktree {
+				t.Helper()
+				wt, err := r.AddWorktree(ctx, "a", tag, base)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return wt
+			}
+
+			wt := scratch("squash")
+			if paths, err := wt.SquashIn(ctx, "review"); err != nil || len(paths) > 0 {
+				t.Errorf("SquashIn = %q, %v", paths, err)
+			}
+			if changed, err := wt.CommitAll(ctx, "land"); err != nil || !changed {
+				t.Errorf("CommitAll after SquashIn = %v, %v", changed, err)
+			}
+			wantFiles(t, r, wt.Branch, "ours.txt", "review.txt")
+
+			wt = scratch("merge")
+			if paths, err := wt.MergeIn(ctx, "theirs"); err != nil || len(paths) > 0 {
+				t.Errorf("MergeIn = %q, %v", paths, err)
+			}
+			if err := wt.CommitMerge(ctx, "merge"); err != nil {
+				t.Error(err)
+			}
+			wantFiles(t, r, wt.Branch, "ours.txt", "theirs.txt")
+			if got := gitOut(t, r.Dir, "rev-parse", wt.Branch+"^2"); got != gitOut(t, r.Dir, "rev-parse", "theirs") {
+				t.Errorf("the merge's second parent is %s, not the merged branch", got)
+			}
+
+			if mr := r.MergeInto(ctx, "into", "review", "land"); !mr.Merged {
+				t.Errorf("MergeInto = %+v", mr)
+			}
+			wantFiles(t, r, "into", "ours.txt", "review.txt")
+			if mr := r.MergePinned(ctx, "pinned", "review", "land"); !mr.Merged {
+				t.Errorf("MergePinned = %+v", mr)
+			}
+			wantFiles(t, r, "pinned", "ours.txt", "review.txt")
+
+			if err := r.FastForward(ctx, "ahead"); err != nil {
+				t.Error(err)
+			}
+			wantFiles(t, r, "main", "ours.txt", "ahead.txt")
+			if mr := r.Merge(ctx, "review", "land"); !mr.Merged {
+				t.Errorf("Merge = %+v", mr)
+			}
+			wantFiles(t, r, "main", "ours.txt", "ahead.txt", "review.txt")
+			if err := r.PullRebase(ctx); err != nil {
+				t.Error(err)
+			}
+			wantFiles(t, r, "main", "ours.txt", "ahead.txt", "review.txt", "theirs.txt")
+		})
+	}
+}
+
+// A conflict stays one whatever is configured to settle it: neither side is
+// dropped, and the caller hears of it.
+func TestConfigurationSettlesNoConflict(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ key, value string }{
+		{"branch.main.mergeOptions", "-X ours"},
+		{"branch.main.mergeOptions", "-X theirs"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			r := landingRepo(t)
+			gitIn(t, r.Dir, "config", tc.key, tc.value)
+			main := gitOut(t, r.Dir, "rev-parse", "main")
+			if mr := r.Merge(ctx, "clash", "land"); mr.Merged || !mr.Conflict {
+				t.Errorf("Merge = %+v, want a conflict", mr)
+			}
+			if got := gitOut(t, r.Dir, "rev-parse", "main"); got != main {
+				t.Errorf("a conflicting landing moved main to %s", got)
+			}
+			if got := gitOut(t, r.Dir, "status", "--porcelain"); got != "" {
+				t.Errorf("a conflicting landing left %q", got)
+			}
+		})
+	}
+}
