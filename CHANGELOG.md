@@ -50,6 +50,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   repositories with thousands of prompt files.
 - `gauntlet runs` inspects the run history once when its index is whole, and
   indexes every run the index misses.
+- `gauntlet show` replays a long run in less than half the processor time.
+- An agent's newest line shows within half a second. It used to stay hidden
+  until the next different line came, however long the agent was silent.
+- A run that is stopped counts the reviews that never started as "not started"
+  in the summary and on both dashboards, not as finished or interrupted.
 - Commits an agent makes itself, or leaves on another branch, are kept on a
   `gauntlet/` branch instead of being landed. The review fails and names the
   branch and the command that lands it.
@@ -194,6 +199,20 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - The feed title counts every unmerged branch.
 - `m` resumes the animation at once.
 - Commands shown for copying are quoted for the shell.
+- "Run again" in the web dashboard repeats the finished run's command. After a
+  page reload it started every review.
+- A run started from the web dashboard no longer waits for an answer on the
+  server's terminal, and Stop reaches it while an agent is still choosing its
+  reviews.
+- The web dashboard fits a phone, names the version and protocol apart, and
+  says why a run in one checkout lists no workers.
+- An ACP agent's message ends at the tool call or thought that follows it, so a
+  `SUBJECT:` line after it is found.
+- Standard output, errors, reasoning, and tool titles of an agent show in the
+  order they came.
+- `--suggest-agent gauntlet` counts a test class outside a tests directory as a
+  test suite, reads each tool's own configuration names, and no longer takes a
+  Rust lifetime for the start of a string.
 - The web dashboard says when the connection is lost, shows `n/a` for tokens
   nobody reported, and follows a scheduled resume.
 - The web live controls show the server's answer instead of staying on
@@ -232,7 +251,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - `GIT_DIR`, `GIT_INDEX_FILE`, and related variables no longer redirect git,
   `gh`, or agents to another repository.
 - The operator's credential helper stays off git's command line.
-- The commit step strips attribution trailers however it ends.
+- The commit step strips attribution trailers however it ends, and knows the
+  lines of every supported agent, not only Cursor's. People who share a name
+  with a tool keep their credit.
 - The web token stays out of the browser opener's command line.
 - Remotes with control or bidirectional characters are refused.
 - The credentials of a URL written behind a second scheme, as in
