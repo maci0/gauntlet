@@ -134,7 +134,9 @@ emit_resized_variants() {
 	local src="$1" out_prefix="$2" variant
 	shift 2
 	for variant in "$@"; do
-		"$im" "$src" -resize "${variant}x" -strip -colors 128 \
+		# Half the source's colors: smoothed edges compress worse than sharp
+		# ones, and a copy has to be smaller than what it stands in for.
+		"$im" "$src" -resize "${variant}x" -strip -colors 64 \
 			-define png:compression-level=9 "$out_prefix-$variant.png"
 		echo "${out_prefix#"$root/"}-$variant.png"
 		encode_webp "$out_prefix-$variant.png" "$out_prefix-$variant.webp"
