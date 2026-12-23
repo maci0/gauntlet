@@ -20,6 +20,7 @@ func TestParallelModeNeedsAnAnswerToAConflictWithoutMarkers(t *testing.T) {
 	}{
 		{"binary, left alone", `printf 'b\000' > logo.bin`, cannot, 1},
 		{"binary, written", `printf 'b\000' > logo.bin`, take, 0},
+		{"binary, kept as the prompt says", `printf 'b\000' > logo.bin`, `touch logo.bin; echo "RESOLVE: done"`, 0},
 		{"deleted, left alone", "rm logo.bin", cannot, 1},
 		{"deleted, written", "rm logo.bin", take, 0},
 		{"deleted, removed", "rm logo.bin", `rm logo.bin; echo "RESOLVE: done"`, 0},
