@@ -569,7 +569,8 @@ that and adds what a dashboard needs:
    have shown).
 2. Drop lines that carry no information: empty, spinner-only, box-drawing-only.
 3. Collapse consecutive duplicates into one line with a repeat count. The last
-   line waits for a duplicate, but no longer than 200 ms once the agent pauses.
+   line waits for a duplicate, but no longer than 200 ms once the agent pauses,
+   and not past reasoning or a `--raw` line, which never wait.
 4. Collapse consecutive progress lines of the same verb, as the original did.
 5. Rate-limit per lane. A burst beyond the cap is summarized
    (`… N lines suppressed`) rather than flooding the feed.
@@ -590,8 +591,8 @@ Normalization is pure and table-tested. `--raw` bypasses the classification,
 collapsing, and rate limiting, but not the safety floor: every line that
 reaches a terminal or log passes through `normalize.Display`, which strips
 escapes and control characters while leaving visible text alone. Agent output
-is untrusted, so no mode echoes it byte-for-byte. Stream events (thinking
-lines) get the same treatment at `emitStream`, plus the length cap.
+is untrusted, so no mode echoes it byte-for-byte. Reasoning lines get the same
+treatment. The length cap holds for both.
 
 ## Self-update and hot reload
 

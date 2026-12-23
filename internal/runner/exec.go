@@ -509,6 +509,42 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		// A stream may deliver its text as fragments, so each stream keeps the
 		// decoder that joins them into lines for its own stream.
 		var dec streamjson.Decoder
+		// verbatim shows text the normalizer does not fold, after what that
+		// holds back. It is untrusted and headed for a terminal or a log file,
+		// so escape sequences and controls go, and the cap bounds the frame a
+		// reader's terminal has to absorb.
+		verbatim := func(text string, kind normalize.Kind) {
+			pipe.flush()
+			emitSink(normalize.Line{Text: normalize.Truncate(normalize.Display(text), streamLineCols), Kind: kind, Repeat: 1})
+		}
+		push := func(text string) {
+			for _, l := range norm.Push(text) {
+				emitSink(l)
+			}
+		}
+		// show keeps and prints one event: reasoning first, then visible text,
+		// which folds duplicates and noise as plain output does.
+		show := func(ev streamjson.Event) {
+			// The tail feeds the report-line parsers (SUBJECT:, PATH:), which
+			// anchor on line starts. What the tail keeps is the event's decoded
+			// visible text: inside the JSON envelope those lines sit in one
+			// escaped string where the anchors match nothing, which lost every
+			// streamed subject and note.
+			if ev.Text != "" {
+				tail.WriteLine(ev.Text)
+			}
+			if norm == nil {
+				return
+			}
+			for l := range strings.SplitSeq(ev.Thinking, "\n") {
+				if strings.TrimSpace(l) != "" {
+					verbatim(l, normalize.Thinking)
+				}
+			}
+			for l := range strings.SplitSeq(ev.Text, "\n") {
+				push(l)
+			}
+		}
 		handle = func(line string) {
 			if name == "stdout" && o.Stream && o.ACPPrompt == nil && o.settleCost != nil {
 				streamCost.read(o.Tool, line)
@@ -519,60 +555,29 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			// nothing is swallowed.
 			if o.Stream {
 				if ev, ok := dec.ParseString(line); ok {
-					// The tail feeds the report-line parsers (SUBJECT:, PATH:),
-					// which anchor on line starts. What the tail keeps is the
-					// event's decoded visible text: inside the JSON envelope
-					// those lines sit in one escaped string where the anchors
-					// match nothing, which lost every streamed subject and note.
-					// The envelope's usage is reported live right here, so
-					// dropping it from the tail loses nothing.
-					if ev.Text != "" {
-						tail.WriteLine(ev.Text)
-					}
 					reportEnvelope(agent.Usage{
 						Output:   pick(ev.Usage.Output),
 						Thinking: pick(ev.Usage.Thinking),
 						Total:    pick(ev.Usage.Total),
 					})
-					if norm != nil {
-						emitStream(ev, norm, emitSink)
-					}
+					show(ev)
 					return
 				}
 			}
 			tail.WriteLine(line)
-
 			observe(line)
 			if norm == nil {
 				return
 			}
 			if o.Raw {
-				// Verbatim means the visible characters survive untouched; the
-				// escape sequences and controls that could drive or spoof the
-				// terminal do not. Agent output is untrusted, and this line is
-				// headed for a terminal (or a log file) as-is. The cap
-				// still applies: it bounds the frame size a reader's terminal has
-				// to absorb, without rewriting the text.
-				emitSink(normalize.Line{
-					Text:   normalize.Truncate(normalize.Display(line), streamLineCols),
-					Repeat: 1,
-				})
-				return
-			}
-			for _, l := range norm.Push(line) {
-				emitSink(l)
+				verbatim(line, normalize.Plain)
+			} else {
+				push(line)
 			}
 		}
 		flush = func() {
 			// A fragmented stream can end on a piece with no line break after it.
-			if ev := dec.Flush(); ev.Text != "" || ev.Thinking != "" {
-				if ev.Text != "" {
-					tail.WriteLine(ev.Text)
-				}
-				if norm != nil {
-					emitStream(ev, norm, emitSink)
-				}
-			}
+			show(dec.Flush())
 			pipe.flush()
 		}
 		return handle, flush
@@ -946,49 +951,6 @@ func (ls *lineSplitter) Flush() {
 	if len(ls.buf) > 0 {
 		ls.handle(string(trimTrailingCR(ls.buf)))
 		ls.buf = resetLineBuf(ls.buf)
-	}
-}
-
-// blankLine reports whether l holds no visible text, the emitStream gate
-// strings.TrimSpace(l) == "" answered without TrimSpace's two-end scan of
-// every line: the common line carries text, so one byte settles it once
-// its first byte is not whitespace, and only a line opening with
-// whitespace (a blank or indented line) pays the full TrimSpace. Exact:
-// TrimSpace is "" exactly when every rune is unicode.IsSpace, which the
-// fallback still decides.
-func blankLine(l string) bool {
-	if l == "" {
-		return true
-	}
-	if c := l[0]; c >= '!' && c <= '~' {
-		return false
-	}
-	return strings.TrimSpace(l) == ""
-}
-
-// emitStream turns one parsed event into feed lines: reasoning first, then
-// visible output. Reasoning lines bypass the normalizer's clean() (they are
-// already the text of a JSON event, not terminal output), so they are
-// sanitized and width-capped here; visible output still goes through the
-// normalizer so duplicates and noise collapse the same way they do for text.
-func emitStream(ev streamjson.Event, norm *normalize.Normalizer, emit func(normalize.Line)) {
-	for l := range strings.SplitSeq(ev.Thinking, "\n") {
-		if blankLine(l) {
-			continue
-		}
-		emit(normalize.Line{
-			Text:   normalize.Truncate(normalize.Display(l), streamLineCols),
-			Kind:   normalize.Thinking,
-			Repeat: 1,
-		})
-	}
-	for l := range strings.SplitSeq(ev.Text, "\n") {
-		if blankLine(l) {
-			continue
-		}
-		for _, out := range norm.Push(l) {
-			emit(out)
-		}
 	}
 }
 

@@ -1118,6 +1118,37 @@ echo '{"id":5,"result":{"stopReason":"end_turn"}}'`
 	}
 }
 
+// Reasoning and raw lines are not folded, so they do not wait. The line held
+// back before them must still show first.
+func TestUnfoldedLineKeepsItsPlaceInAStream(t *testing.T) {
+	block := func(kind, text string) string {
+		return `{"type":"assistant","message":{"content":[{"type":"` + kind + `","` + kind + `":"` + text + `"}]}}`
+	}
+	for _, c := range []struct {
+		name string
+		raw  bool
+		then string
+	}{
+		{"reasoning", false, block("thinking", "second")},
+		{"raw", true, "second"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines, res := runFakeProc(t, "printf '%s\\n' '"+block("text", "first")+"' '"+c.then+"' '"+block("text", "third")+"'",
+				func(o *procOpts) { o.Stream, o.Raw = true, c.raw })
+			if res.Err != nil || res.ExitCode != 0 {
+				t.Fatalf("launch = %+v", res)
+			}
+			var got []string
+			for _, l := range lines {
+				got = append(got, l.Text)
+			}
+			if want := []string{"first", "second", "third"}; !slices.Equal(got, want) {
+				t.Errorf("shown %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func BenchmarkAgentOutput(b *testing.B) {
 	start := time.Now()
 	now := func() time.Time { return start.Add(time.Since(start)) }
