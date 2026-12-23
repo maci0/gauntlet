@@ -1142,7 +1142,7 @@ type otlpHistogramPoint struct {
 
 type otlpExemplar struct {
 	FilteredAttributes []kv    `json:"filteredAttributes"`
-	Value              float64 `json:"value"`
+	Value              float64 `json:"asDouble"`
 	TimeUnixNano       string  `json:"timeUnixNano"`
 	SpanID             string  `json:"spanId"`
 	TraceID            string  `json:"traceId"`

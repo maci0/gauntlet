@@ -385,6 +385,9 @@ func TestExportsSpansAndMetrics(t *testing.T) {
 		path(hist, "bucketCounts", 2) != "1" || hist["startTimeUnixNano"] != "1000000000000" {
 		t.Errorf("gauntlet.review.duration = %v", hist)
 	}
+	if ex := path(hist, "exemplars", 0).(map[string]any); ex["asDouble"] != float64(7) || ex["spanId"] != id || ex["traceId"] != inboundTrace {
+		t.Errorf("duration exemplar = %v, want the 7s sample of span %s", ex, id)
+	}
 	if _, ok := attrs(hist["attributes"])["gauntlet.status"]; ok {
 		t.Errorf("duration keyed by status: %v", hist["attributes"])
 	}
