@@ -83,10 +83,9 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 	// nil in production's standalone caller only when no run clock exists,
 	// which pins nothing, exactly as gitx documents for a clockless repo.
 	repo.Now = o.Now
-	// The base tip is what tells the trailer strip whether this step made a
-	// commit, so an unreadable HEAD has to stop the step rather than leave it
-	// to amend a commit this run did not write.
-	before, err := repo.Tip(ctx, "HEAD")
+	// An unreadable HEAD has to stop the step rather than leave the trailer
+	// strip to amend a commit this run did not write.
+	before, err := readCommitBase(ctx, repo)
 	if err != nil {
 		return fmt.Errorf("cannot read HEAD before the commit step: %w", err)
 	}
@@ -236,18 +235,52 @@ func unfinishedCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool)
 	return nil
 }
 
+// commitBase is where a commit step starts. The tip tells a commit the launch
+// made from the user's own, and the branch says where that commit belongs,
+// empty for a detached HEAD.
+type commitBase struct{ tip, branch string }
+
+func readCommitBase(ctx context.Context, repo *gitx.Repo) (commitBase, error) {
+	tip, err := repo.Tip(ctx, "HEAD")
+	if err != nil {
+		return commitBase{}, err
+	}
+	branch, err := repo.CurrentBranch(ctx)
+	if err != nil {
+		return commitBase{}, err
+	}
+	return commitBase{tip: tip, branch: branch}, nil
+}
+
+// headName is a branch for a message; "" is a detached HEAD.
+func headName(branch string) string {
+	if branch == "" {
+		return "a detached HEAD"
+	}
+	return normalize.Sanitize(branch)
+}
+
 // settleCommit strips the AI trailers from the commit a launch made and fails
-// when the launch left tracked changes. It runs however the launch ended, a
-// cancel included: a commit that landed first goes out with the next push.
-// before is HEAD at launch; without it the commit cannot be told from the
+// when the launch left tracked changes or another branch checked out, whose
+// tip can be the user's own commit and is not touched. It runs however the
+// launch ended, a cancel included: a commit that landed first goes out with
+// the next push. Without a tip in before the commit cannot be told from the
 // user's own, so nothing is stripped.
-func settleCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool, before string) error {
+func settleCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool, before commitBase) error {
 	ctx = context.WithoutCancel(ctx)
 	left := unfinishedCommit(ctx, repo, own)
-	if before == "" {
+	if before.tip == "" {
 		return left
 	}
-	if _, err := repo.StripAITrailers(ctx, before); err != nil {
+	branch, err := repo.CurrentBranch(ctx)
+	if err != nil {
+		return errors.Join(left, fmt.Errorf("cannot read the branch after the commit step: %w", err))
+	}
+	if branch != before.branch {
+		return errors.Join(left, fmt.Errorf("the commit step started on %s and left the checkout on %s, so its commit is not checked or pushed",
+			headName(before.branch), headName(branch)))
+	}
+	if _, err := repo.StripAITrailers(ctx, before.tip); err != nil {
 		return errors.Join(left, fmt.Errorf("cannot strip AI trailers after the commit step: %w", err))
 	}
 	return left
@@ -282,7 +315,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	if r.cfg.Push {
 		action = "commit+push"
 	}
-	before, err := r.repo.Tip(ctx, "HEAD")
+	before, err := readCommitBase(ctx, r.repo)
 	if err != nil {
 		// The tip before this step's commit is what tells the trailer strip
 		// whether this step wrote a commit at all. Without it the strip runs
@@ -353,7 +386,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	}
 	if status == StatusOK && r.cfg.Push {
 		var err error
-		if before != "" {
+		if before.tip != "" {
 			err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(ctx, r.log))
 		} else {
 			// The recovery strips HEAD's trailers, which needs the tip this
