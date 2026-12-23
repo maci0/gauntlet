@@ -69,6 +69,45 @@ func TestStripAITrailersRewritesHEAD(t *testing.T) {
 
 // Clean commits must not move: amending without need rewrites the SHA for
 // nothing and breaks the no-op contract the runner relies on.
+// The amend rewrites the message alone: staged and unstaged edits stay as they
+// are, and a merge keeps its parents.
+func TestStripAITrailersAmendsOnlyTheMessage(t *testing.T) {
+	r := newRepo(t)
+	start := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "commit", "-q", "--allow-empty", "-m", "second parent")
+	second := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "reset", "-q", "--hard", start)
+	gitIn(t, r.Dir, "merge", "-q", "--no-ff", "-m", "fix: x\n\nGenerated-by: Cursor", second)
+	tree := gitOut(t, r.Dir, "rev-parse", "HEAD^{tree}")
+	for name, body := range map[string]string{"main.go": "package staged\n", "new.go": "package fresh\n"} {
+		if err := os.WriteFile(filepath.Join(r.Dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, r.Dir, "add", name)
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir, "main.go"), []byte("package unstaged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status := gitOut(t, r.Dir, "status", "--porcelain")
+
+	if stripped, err := r.StripAITrailers(context.Background(), start); err != nil || !stripped {
+		t.Fatalf("StripAITrailers = %v, %v, want a rewrite", stripped, err)
+	}
+
+	if got := gitOut(t, r.Dir, "log", "-1", "--format=%B"); got != "fix: x" {
+		t.Errorf("message = %q, want the trailer gone", got)
+	}
+	if got := gitOut(t, r.Dir, "rev-parse", "HEAD^{tree}"); got != tree {
+		t.Errorf("the commit's tree changed from %s to %s", tree, got)
+	}
+	if got := gitOut(t, r.Dir, "log", "-1", "--format=%P"); got != start+" "+second {
+		t.Errorf("parents = %q, want %s %s", got, start, second)
+	}
+	if got := gitOut(t, r.Dir, "status", "--porcelain"); got != status {
+		t.Errorf("status = %q, want the edits as they were: %q", got, status)
+	}
+}
+
 func TestStripAITrailersLeavesCleanCommitsAlone(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()

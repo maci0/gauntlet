@@ -129,7 +129,8 @@ func stripAITrailers(msg string) string {
 // has not moved there is nothing new to clean and it leaves history alone,
 // unless since is empty, which means "clean HEAD whatever it is"; the yolo
 // push recovery calls it that way after its rebase replay. --amend without
-// --reset-author keeps the original author; --no-verify matches CommitAll.
+// --reset-author keeps the original author; --no-verify matches CommitAll;
+// --only leaves what is staged out of the amended commit, and staged.
 func (r *Repo) StripAITrailers(ctx context.Context, since string) (bool, error) {
 	head, err := r.Tip(ctx, "HEAD")
 	if err != nil {
@@ -153,7 +154,7 @@ func (r *Repo) StripAITrailers(ctx context.Context, since string) (bool, error) 
 		return false, nil
 	}
 	if _, err := r.runIn(ctx, bytes.NewReader([]byte(cleaned)), gitNormal,
-		"commit", "--amend", "--no-verify", "--quiet", "-F", "-"); err != nil {
+		"commit", "--amend", "--only", "--no-verify", "--quiet", "-F", "-"); err != nil {
 		return false, fmt.Errorf("git commit --amend: %w", err)
 	}
 	return true, nil
