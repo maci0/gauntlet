@@ -37,8 +37,9 @@ func chart(vals []float64, w, h int) string {
 		writeSparkline(&row, paletteNow(), vals, w, w)
 		return row.String()
 	}
+	glyphs := chartGlyphTable()
 	var b strings.Builder
-	b.Grow(h * (w*max(len(paletteNow().chart[0][1]), 1) + 1))
+	b.Grow(h * (w*max(len(glyphs[0][1]), 1) + 1))
 	var dotsBuf [256]int
 	var stepsBuf [256]uint8
 	dots, steps := prepareChartCols(vals, w, h, dotsBuf[:], stepsBuf[:])
@@ -47,7 +48,7 @@ func chart(vals []float64, w, h int) string {
 		if cy > 0 {
 			b.WriteByte('\n')
 		}
-		writeChartRow(&b, &paletteNow().chart, dots, steps, dotH-(cy+1)*4, cy == h-1)
+		writeChartRow(&b, glyphs, dots, steps, dotH-(cy+1)*4, cy == h-1)
 	}
 	return b.String()
 }
