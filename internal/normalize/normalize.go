@@ -18,6 +18,7 @@ package normalize
 import (
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,8 +90,21 @@ func RedactEmails(s string) string {
 	if !strings.Contains(s, "@") {
 		return s
 	}
-	return emailRe().ReplaceAllString(s, "[redacted]")
+	return emailRe().ReplaceAllStringFunc(s, func(m string) string {
+		// "claude:opus@high" and "sonnet@20240620" name an agent's effort and
+		// a model's version: redacted, every such agent would read the same.
+		switch host := m[strings.LastIndexByte(m, '@')+1:]; {
+		case strings.Trim(host, "0123456789") == "":
+		case slices.Contains(efforts, host):
+		default:
+			return "[redacted]"
+		}
+		return m
+	})
 }
+
+// efforts are the reasoning efforts the agent CLIs document.
+var efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // Config tunes one Normalizer. The zero value is usable: no rate limiting.
 type Config struct {
