@@ -48,12 +48,12 @@ bind, token, and host fence rather than the operator's OS account alone.
   uncommitted user work, which is why `--jobs N>1` demands a clean tree
   ([DESIGN.md](DESIGN.md#isolated-parallel-reviews---jobs-n), rule 1), and why the runner rewinds
   only its own worktrees to a base commit between retry attempts
-  (`git reset --hard` + `git clean -fd`, `ResetToBase`,
-  `internal/gitx/worktree.go:918-936`). In-place retries restore a snapshot of the
-  user's checkout taken before the attempt (`Snapshot`/`Restore` in
-  `internal/gitx/snapshot.go`): the user's own uncommitted files come back,
-  the failed attempt's edits do not, and HEAD is never moved past that
-  snapshot.
+  (`git checkout --force -B` and `git clean -fd`, `ResetToBase`,
+  `internal/gitx/worktree.go:918-936`; `cleanAt`, `worktree.go:938-949`). In-place retries
+  restore a snapshot of the user's checkout taken before the attempt (`Snapshot`
+  and `Restore`, `internal/gitx/snapshot.go`): the user's own uncommitted files
+  come back, the failed attempt's edits do not, and HEAD is never moved past
+  that snapshot.
 - **Credentials reachable by the user account**: cloud keys, SSH keys,
   `GH_TOKEN`/`GITHUB_TOKEN`, every agent's own API-key store (`~/.claude`,
   `~/.gemini`, and peers). Agents run with full user privileges.
@@ -64,9 +64,8 @@ bind, token, and host fence rather than the operator's OS account alone.
   asset too, not just a spare: an update leaves it beside the installed binary
   as `<binary>.previous` and the documented rollback renames it back into
   execution, so whoever can write that name and its `.previous.sha256` sidecar
-  controls the next install after a rollback (`keepPrevious` and `VerifyPrevious`,
-  `internal/selfupdate/selfupdate.go:408-445,451-465`,
-  [docs/CLI.md](CLI.md#updating)).
+  controls the next install after a rollback (`keepPrevious`,
+  `internal/selfupdate/selfupdate.go:408-445`, [docs/CLI.md](CLI.md#updating)).
 - **Host availability**: reviews and helper launches run CPU/network work
   inside their timeout windows, with token caps where a budget is set and no
   OS CPU or network ceiling (`internal/runner/exec.go`).
@@ -285,8 +284,7 @@ bind, token, and host fence rather than the operator's OS account alone.
   build need not have come through the download verifier. The
   [rollback recipe](CLI.md#updating) copies the current binary aside before
   moving the previous copy into place, after verifying it and its digest
-  sidecar (`<binary>.previous.sha256`, `VerifyPrevious`,
-  `internal/selfupdate/selfupdate.go:451-465`): a missing or mismatched
+  sidecar (`<binary>.previous.sha256`): a missing or mismatched
   digest stops the rollback, but the digest lives beside the copy in the
   same directory, so a writer of that directory can replace both together.
   It also restores
@@ -495,13 +493,13 @@ Untrusted inputs with their validation point:
 | Dashboard directory selection | `submitControl` (`internal/ui/controls.go:163-194`), `dashboardControls.target` (`cmd/gauntlet/dashboard_controls.go:37-42`), `dashboardControls.apply` (`cmd/gauntlet/dashboard_controls.go:52-101`) | An action captures the selected directory when submitted. The bridge matches its path against the resolved run directories, rejects unknown targets, a still-starting runner (`errWebControlsStarting`), and finished ones (`errWebControlsFinished`), and uses that runner's review catalog. The web's status codes for these refusals are in B6. |
 | `--keep-runs N` history prune | `journal.Prune` (`internal/journal/retain.go:32-67`) called from `writeSummary` (`cmd/gauntlet/main.go:1538-1599`); default 200 (`defaultKeepRuns`, `cmd/gauntlet/flags.go:382-386`) | `N <= 0` keeps everything, negative refused at the flag; the walk takes only real shard directories and only `<id>.jsonl` names whose stem is a valid run id (`streamJournals`, `internal/journal/index.go:816-874`; `parseJournalID`, `internal/journal/journal.go:120-137`), so a symlinked shard or a planted name never widens the blast radius, and a tree it could not read whole is not pruned; a journal any process holds open stays (`probeJournal`, `internal/journal/retain.go:69-96`); the index rows are read before journals move and rewritten after under the index lock, so a failed rename keeps its row, and the rewrite drops rows naming no journal under `runs/` (`pruneLocked`, `internal/journal/retain.go:98-177`); an index line is capped at 4 MiB (`indexLineMax`, `internal/journal/retain.go:210-216`), and a prune failure is a warning that leaves the tree growing |
 | `runs --limit N` index listing | `runs` only (`rejectStrayFlags`, `cmd/gauntlet/flags.go:1493-1525`); `journal.Recent` (`internal/journal/index.go:531-588`), `readIndex` (`internal/journal/index.go:590-604`), `indexLookup` (`internal/journal/index.go:745-761`) | operator-set on local state and unbounded, so no allocation is sized by it: the index is walked newest line first and only as far back as the page needs, duplicate rows a torn append left are passed over, and `runs --limit 100000000` costs what the tree holds. `writeIndex` (`internal/journal/index.go:922-945`) keeps one row per run id on rewrite, last row winning, empty ids dropped |
-| `<binary>.previous`, the copy an update leaves behind | `keepPrevious`, `internal/selfupdate/selfupdate.go:408-445`, called from `applyTo` (`internal/selfupdate/selfupdate.go:305-399`) before the install rename; `make install` writes the same name and digest (`Makefile:1477`) | operator's install directory, which the update already has to write to install at all, so the boundary is unchanged. The copy is written to a temp file in that directory at the replaced binary's own mode, synced, renamed onto the destination, and the directory entry synced; every failure aborts the update rather than installing with no way back. A rename replaces a symlink rather than following it, so a planted `<binary>.previous` controls only what a later manual rollback installs. The [rollback recipe](CLI.md#updating) preserves the current binary first, then moves this copy into place only after verifying it against `<binary>.previous.sha256` (`VerifyPrevious`, `internal/selfupdate/selfupdate.go:451-465`); the digest sits beside the copy, so a writer of the install directory can replace both together, and a rollback still restores the version before the last update |
+| `<binary>.previous`, the copy an update leaves behind | `keepPrevious`, `internal/selfupdate/selfupdate.go:408-445`, called from `applyTo` (`internal/selfupdate/selfupdate.go:305-399`) before the install rename; `make install` writes the same name and digest (`Makefile:1477`) | operator's install directory, which the update already has to write to install at all, so the boundary is unchanged. The copy is written to a temp file in that directory at the replaced binary's own mode, synced, renamed onto the destination, and the directory entry synced; every failure aborts the update rather than installing with no way back. A rename replaces a symlink rather than following it, so a planted `<binary>.previous` controls only what a later manual rollback installs. The [rollback recipe](CLI.md#updating) preserves the current binary first, then moves this copy into place only after verifying it against `<binary>.previous.sha256`; the digest sits beside the copy, so a writer of the install directory can replace both together, and a rollback still restores the version before the last update |
 | `gauntlet runs --json` | `--json` and `--output`, global on every command, with `auto` staying text including when piped (`wantsJSON`, `cmd/gauntlet/clispec.go:118`); `writeRunsJSON`, `cmd/gauntlet/runs.go:300-385`, encoding `Summary` rows (`Summary`, `internal/journal/journal.go:252-310`) plus the state root, the journals directory, and the pruned list | operator-set, on local state the same user wrote. The rows carry directory names from the reviewed tree and the run's own argv, so this is B1 and B6 text going to a program rather than a person. The encoder leaves HTML escaping on for this document, so `<`, `>`, `&`, and every control byte below 0x20 are written as `\uXXXX` and no escape sequence crosses as raw text; no `Display` runs over a field here, so the encoder is the only thing between a repository's directory name and a terminal, and a consumer that decodes a field and prints it raw is exposed. The human table prints each directory's base name through `Sanitize` (`newRunsColumns`, `cmd/gauntlet/runs.go:582`). Free text is shortened to `~` before it reaches disk (`journaledArgs`, `cmd/gauntlet/main.go:1494-1504`; `journaledEvent`, `main.go:1457-1485`; `RedactHome`, `internal/normalize/display.go:351-401`, only at a whole path component), and paths, agent labels, and argv again here (`redactSummaryPaths`, `cmd/gauntlet/runs.go:387-417`), so neither names the OS account; the live terminal and the `--log` file still do. A read failure is an error and an empty listing is `[]`, never `null`, so a failed read cannot pass for "nothing is recoverable". `history` also counts the agent definitions and the dashboard presets in the tree this document reports on, not in this process's registry (`DefinitionsOnDisk`, `internal/agent/custom.go:878-900`; `presetsOnDisk`, `cmd/gauntlet/dashboard_preset.go:59-74`): an archive that lost either restores as a tree that runs and lists its history, with nothing else saying they are gone. A definitions file or presets directory that cannot be read is an error, not a zero, because a corrupt copy and a tree that had none need opposite responses |
 | `doctor` state-root probe | `stateRootProblem` (`cmd/gauntlet/doctor.go:406-440`) | diagnostic only, but it writes: a temp file named `.gauntlet-doctor-*` in the state root, closed and removed before the check reports (leftovers of a killed probe are swept), and an unwritable or undeletable root fails the command. It asks the question a run asks: every journal, quarantine shard, and checkpoint is made through `MkdirAllPrivateDurable`, which will not create through a component that is not a real directory, so the probe walks the chain to `runs/` and `pruned/` without creating any of it (`uncreatableChain`, `cmd/gauntlet/doctor.go:442-462`; `CheckChain`, `internal/gauntlethome/gauntlethome.go:91-109`). A `runs/` or `pruned/` that is a symlink, or a root reached through one (`/var` on macOS, a home directory that is a link), is the verdict instead of a tree that quietly keeps no history; a root that does not exist yet is judged by the chain above it and not created. A run whose journal cannot be opened says it leaves no history and points at this command (`cmd/gauntlet/main.go:778`) |
 | `.git/info/exclude` append | `ExcludeOwnArtifacts` (`internal/gitx/worktree.go:88-187`) | the reviewed tree picks the git directory, so `MkdirAll` and an open would follow a planted `.git` symlink or gitfile out of the repository; the parent directory is re-checked with `os.Lstat` (`realDir`, `internal/gitx/worktree.go:248-255`) and read and append carry `O_NOFOLLOW`. The file is scanned through an 8 KiB buffer (`excludedIn`, `internal/gitx/worktree.go:219-246`), so an oversized one costs no memory and a rule past any size is still seen. Every failure comes back, the write, sync, and close included, and the run logs it: a truncated line would not match the next run's check and would be appended again on every run. The check and the append are one read-modify-write on a file every checkout of the repository shares, so both run under an exclusive `flock` on a sibling file (`lockExclude`, `internal/gitx/worktree.go:189-206`): two `--dirs` checkouts of one repository, or a second process on the same clone, would otherwise both find the entries missing and write them twice. The lock file is opened `O_NOFOLLOW` and refused unless regular, so a planted path cannot make a run block on a FIFO |
 | Environment: `PATH` | `AbsPATH` (`internal/runx/runx.go:757-789`), `LookPath` (`internal/runx/runx.go:867-872`), `EnvIn` (`internal/runx/runx.go:817-834`) | cwd-relative and relative entries dropped in one place for every program this process resolves (agents, git, `gh`, indexer, browser opener, usage probe) and for the environment each child inherits, so no two resolvers can disagree. An empty `PATH` falls back to `$HOME/.local/bin` and the fixed system prefixes (`defaultPath`, `internal/runx/runx.go:724-742`): absolute directories only, nothing the reviewed tree can name |
 | Environment: `HOME` (through `os.UserHomeDir`), `XDG_STATE_HOME`, `GAUNTLET_HOME`, `GH_TOKEN`/`GITHUB_TOKEN`, `TERM`/`NO_COLOR`/`CLICOLOR_FORCE`/`FORCE_COLOR`, `GAUNTLET_STATE`, `GAUNTLET_NO_ANIMATION`, `NO_MOTION`, `REDUCED_MOTION`, `GIT_SSH_COMMAND` | `Dir`, `internal/gauntlethome/gauntlethome.go:27-72`; `githubToken`, `selfupdate.go:104-113`; `ColorEnabled`, `internal/report/color.go:74-102`; `LoadState`, `reload.go:178-231`; `motionOff`, `internal/ui/view.go:727-739`; `gitEnv`, `internal/gitx/exec.go:220-231` | operator-controlled, same-user trust. The list is closed by a test: every name non-test source reads through `os.Getenv`/`os.LookupEnv` is in the help table or recorded as internal with a reason (`cmd/gauntlet/env_surface_test.go:31-34,36-60`), so no knob ships undocumented. **State root:** `HOME` and an absolute `XDG_STATE_HOME` give the default root only (a relative `XDG_STATE_HOME` is ignored, so it cannot place the tree beside the working directory). `GAUNTLET_HOME` has `~/` and variables expanded and is made absolute when read, so it cannot depend on the current directory; a value that gives no usable root is a usage error naming what it resolved to, and so is one left a tilde (`~`, `~user`), which would otherwise name a directory inside the reviewed tree (`checkStateHome`, `cmd/gauntlet/flags.go:1347-1385`, asking `Dir` rather than repeating its rule). A home that cannot be read degrades to a local `.gauntlet`, which the journal accepts and custom agent loading (`CustomFilePath`, `custom.go:865-876`) and the reload handoff (`saveHandoff`, `cmd/gauntlet/reload.go:24-41`) refuse, since that path is inside the reviewed tree. **Handoff:** `GAUNTLET_STATE` is read only where the process set it (`stateEnv`, `reload.go:23-24`) and replaced on re-exec, not inherited (`Reexec`, `reload.go:253-277`). The file it names must have a `.json` extension and an absolute, clean path, is opened by `safefile.OpenRead` (`Open`, `internal/safefile/safefile_unix.go:13-42`: `O_NOFOLLOW` in the open itself, non-regular files refused), and is read to 16 MiB (`maxHandoffBytes`, `reload.go:173-176`); one whose file is gone under the pre-XDG root is read under the current root, never outside it (`Relocated`, `internal/gauntlethome/gauntlethome.go:520-537`). `SaveState` refuses a run ID holding a path separator or traversal and syncs before its atomic rename (`SaveState`, `reload.go:122-171`). **Display:** the motion and force-color names share one list of values that mean off, trimmed and case-folded (`internal/envx/envx.go`); `TERM` is compared with `dumb` the same way and `NO_COLOR` is trimmed before its empty check. **Git:** `GIT_SSH_COMMAND` overrides a repository's own SSH command, and an empty one becomes `ssh`. `--update-repo` is `owner/repo` only (`ParseRepo`, `selfupdate.go:77-97`) |
-| Environment: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and the other names git reads a repository from | `DropGitRepoEnv`, `internal/runx/runx.go:807-815`; list `gitRepoEnv`, `internal/runx/runx.go:797-805` | dropped from every child: git calls (`gitEnv`, `internal/gitx/exec.go:220-231`) and every agent, probe, and helper (`EnvIn`, `internal/runx/runx.go:817-834`). A run started from a git hook or `git rebase --exec` inherits them, and with them a review in its own worktree would read and commit to the repository that started the run |
+| Environment: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and the other names git reads a repository from | `DropGitRepoEnv`, `internal/runx/runx.go:807-815`; list `gitRepoEnv`, `internal/runx/runx.go:797-805` | dropped from every child: git calls (`gitEnv`, `internal/gitx/exec.go:220-231`) and every agent, probe, and `gh` (`EnvIn`, `internal/runx/runx.go:817-834`), but not from the `--semcode` indexer (`runIndexer`, `cmd/gauntlet/semcode.go:144-177`). A run started from a git hook or `git rebase --exec` inherits them, and with them a review in its own worktree would read and commit to the repository that started the run |
 | Agent stdout/stderr | `runProcOnce`, `internal/runner/exec.go:312-774`; line scan `scanLines`, `internal/runner/exec.go:813-870` | Every line is stripped of escape sequences (an unterminated OSC payload to end of line), controls, bidi, and separators before a terminal sees it (`Display`, `internal/normalize/display.go:155-168`), cut at 2000 code points (`streamLineCols`, `internal/runner/exec.go:62-66`), and limited to 200 lines/s per stream (`outputRateLimit`, `attempt.go:26-36`); `--raw` keeps the strip and the cut. A raw line over 4 MiB is emitted in chunks at UTF-8 rune starts (`maxLineBytes`, `internal/runner/exec.go:42-51`), so an endless line cannot stop the drain; a line held for fragments is bounded by the same 4 MiB. Known credential forms are redacted before a line is published (`outputSink`, `attempt.go:878-902`). The dashboard cuts styled text at a cell without leaving a style open (`clipNarrow`, `internal/ui/clip.go:105-115`). Usage and output callbacks are serialized across the two streams and stop before the result is assembled. The process group is killed when the output has not closed `drainGrace` after exit (`drainGrace`, `internal/runner/exec.go:34-40`), and on every return. A pipe that breaks part way is reported, not read as a finished answer: the first read error per launch is kept beside the exit code |
 | Stream-JSON events from agents | `Parse`, `internal/streamjson/streamjson.go:509-560`; keys `classifyKeyBytes`, `internal/streamjson/streamjson.go:174-309`; fragments `Decoder`, `internal/streamjson/streamjson.go:1458-1473` | nesting capped at 8 (`maxDepth`, `internal/streamjson/streamjson.go:354-356`); role, type, and `kind` compared case-insensitively. Objects marked role `tool`/`user`, type `user`/`tool_use`/`tool_result`/`tool.updated`/`session.updated`, or a `kind` starting `tool_` give neither text nor usage (`isStatusRecord`, `internal/streamjson/streamjson.go:1375-1384`): tool input and output carry file contents under an ordinary text key, and the per-step summary repeats delivered text, so reading them would show file contents as the model's words and every answer twice. A `kind` naming reasoning goes to the reasoning lane. `*_delta` fragments are joined into whole lines, text and reasoning apart, before the feed and the report parsers see them, and an unfinished last line is kept. Classification is not origin authentication; a line that is not a JSON event is plain text |
 | Token counters parsed from output and transcripts | `ParseUsage`, `internal/agent/usage.go:72-89`; transcripts through the linked reader, off with `-tags notoktop` (`cmd/gauntlet/transcript_off.go`) | integers only, each bounded at 2^40 (`maxPlausible`, `internal/agent/usage.go:116-122`); transcripts are other files under `$HOME`. **Databases:** crush's is inside the reviewed tree and is read with no flag when the build links the driver (`-tags sqlite`). OpenCode's holds every project on the machine, so it is read only with `--opencode-db`: without it the store stays closed and OpenCode reports no tokens, and a build without the driver refuses the flag (`enableOpenCodeDB`, `cmd/gauntlet/transcript_toktop.go:15-22`; `configureAgents`, `cmd/gauntlet/flags.go:670-741`). The linked reader honors `OPENCODE_DB` and `XDG_DATA_HOME` for OpenCode 1 and 2 schemas; `OPENCODE_DB` is outside the documented environment table because only that reader consults it, after the flag. A database outside the granted sandbox subtrees needs `--sandbox-write` for its parent so the agent can create it (see B2). **Roots** come from the operator's own `agents.json` and are expanded like every other operator path, an unset or empty variable being an error, because the reader would look for a literal `$AGENT_HOME/sessions` and report zero (`registerTranscript`, `cmd/gauntlet/transcript_toktop.go:24-43`; `ResolvedRoots`, `custom.go:306-326`). A root that does not resolve is refused with the definition, before a run |
@@ -533,7 +531,7 @@ Untrusted inputs with their validation point:
 | Custom ACP command | `withACP`, `internal/runner/acp.go:30-175`; `Custom.ACP`, validated by `validateFixedArgs`, `internal/agent/custom.go:270-277` | a literal argv from the operator's definition: no empty argument, no placeholder, no shell, the same sandbox and process-group controls. A different `--bin` executable keeps the ordinary command |
 | Interactive launcher / picker keyboard input | `key`, `internal/ui/pick.go:351-476`; `filterKey`, `internal/ui/pick.go:499-542`; `treeState`, `cmd/gauntlet/pick.go:168-188` | keys move a cursor that every filter change clamps back into the list (`clampReviewCursor`, `internal/ui/pick.go:550-562`). Enter launches only when `blocked` gives no reason (`blocked`, `internal/ui/pick_view.go:221-230`); otherwise the status line names the press and its fix, so a dead Enter is announced. The launch gate's branch, merge targets, and dirty state keep a git that cannot answer apart from a tree git does not manage: a detached HEAD is a state, any other failure is an error, and only `ErrNotRepository` (`internal/gitx/gitx.go:48-53`, applied by `classifyNotRepo`, `gitx.go:59-83`) gives an empty preflight. Otherwise a failing git would read as a clean checkout with nothing to merge into |
 | Planted symlinks/FIFOs in the tree | prompt discovery `walkProject`, `prompt/discover.go:272-346`; prompt read `readNoFollow`, `prompt.go:364-390`; lock `Acquire`, `runner/lock.go:74-133`; untracked counting `countLines`, `internal/gitx/stats.go:277-312`; handoff `LoadState`, `reload.go:178-231`; crash checkpoint `readCheckpoint`, `cmd/gauntlet/checkpoint.go:120-154` | `O_NOFOLLOW` and `O_NONBLOCK` in the open itself, then a regular-file check on the descriptor, not on a path looked up earlier (`Open`, `internal/safefile/safefile_unix.go:13-42`); reads capped. A handoff path must also be absolute, clean, and end in `.json`, and a checkpoint must record the run its name says |
-| Developer build surface: `make repro` archives the working tree | `Makefile:1826-1871`; member list and archive `Makefile:1836`; the tests holding the recipe to git's ignore rules `TestMakefileReproArchiveMirrorsGitignore`, `cmd/gauntlet/makefile_test.go:2040` | not a shipped path, but the archive is the whole checkout. It is written under `$(HOME)/.cache/gauntlet`, removed on exit by a trap, and refused with `HOME` unset rather than written to `/.cache`. Members are tracked files and untracked ones git does not ignore, so build output, caches, `.env`, `.gauntlet/`, and `.gauntlet.lock` stay out and a new `.gitignore` entry counts at once. An untracked credentials file a developer has not ignored is copied there, neither reviewed nor redacted, for the length of the build |
+| Developer build surface: `make repro` archives the working tree | `Makefile:1826-1871`; member list and archive `Makefile:1834`; the tests holding the recipe to git's ignore rules `TestMakefileReproArchiveMirrorsGitignore`, `cmd/gauntlet/makefile_test.go:2040` | not a shipped path, but the archive is the whole checkout. It is written under `$(HOME)/.cache/gauntlet`, removed on exit by a trap, and refused with `HOME` unset rather than written to `/.cache`. Members are tracked files and untracked ones git does not ignore, so build output, caches, `.env`, `.gauntlet/`, and `.gauntlet.lock` stay out and a new `.gitignore` entry counts at once. An untracked credentials file a developer has not ignored is copied there, neither reviewed nor redacted, for the length of the build |
 | Release build surface: `cmd/sbom` writes the shipped dependency inventory | `run`, `cmd/sbom/main.go:68-140`; inventory `Merge`, `internal/sbom/sbom.go:137-168`; licenses `ResolveLicenses`, `internal/sbom/license.go:84-114`; run by the artifacts target (`Makefile:1734-1757`) and uploaded as `dist/sbom.json` (`.github/workflows/release.yml:336,359`) | a release-time tool no reviewed repository reaches; standard library only, so describing the dependency surface does not widen it. **Inputs:** built binaries from argv through `buildinfo.ReadFile`, which follows a symlink and has no size cap; `go list` output capped at 8 MiB (`goListMaxBytes`, `internal/sbom/license.go:73-77`) and each license file at 1 MiB (`licenseFileMax`, `internal/sbom/license.go:79-82`), the child in its own process group with a deadline (`moduleDirs`, `internal/sbom/license.go:137-181`). Its environment replaces every ambient module setting: no proxy, because the build filled and verified the cache, the public checksum database, no private-module exemption, workspace, appended flag, or `go env` file (`goListEnv`, `internal/sbom/license.go:40-71`). **Refused before anything is written:** two versions of one module, binaries of two programs, an inventory with no module, and a module without a recognized license or a `go.sum` hash, which is every module reached through a directory `replace` (`checkInventory`, `cmd/sbom/main.go:172-218`). **Limits:** the inventory is a claim the compiler stamped into a file; it proves neither that the binary is the one `checksums.txt` covers nor what the build produced, so it is no control for R2. **Output:** a temporary file renamed over the destination, mode 0644, file and directory synced, so a symlink there is replaced, not followed (`WriteStreamAtomic`, `internal/gauntlethome/gauntlethome.go:284-322`) |
 | Release build surface: make dist platform check | the per-architecture comparison `Makefile:1567`, inside the verification block `Makefile:1559-1623`, with the toolchain settings pinned at `Makefile:131-149` | a check on this repository's own artifacts. Every asset's recorded `GOOS`, `GOARCH`, architecture level, build mode, tags, `CGO_ENABLED`, `-trimpath`, and experiment set must equal what the build was told, so a `PLATFORMS` typo or a `go env -w GOAMD64=v3` left on a machine fails the build instead of shipping a binary its name misdescribes. Hardening is read from the asset's own headers, because a recorded `-buildmode` does not prove it: a Linux asset needs a non-executable `GNU_STACK` and no `PT_INTERP`, a Darwin asset `MH_PIE`. It compares bytes with a name computed from the same build, so it is no integrity control: `update` installs what the release page serves, which is R2 |
 | Developer build surface: `make check` runs a fetched analyzer | `STATICCHECK_VERSION`, `Makefile:264`; the invocation `Makefile:1055`; the three tag-set arms `Makefile:1181-1183` | executes a third-party analyzer on the contributor's machine and on every CI push, and publishes nothing. It is not in `go.mod`, so its hashes come from the proxy's checksum database, not this tree's `go.sum`; the version is pinned and nothing comes from `PATH`. An ambient setting cannot move the fetch or the compile it analyzes: the `go env` file is closed and the proxy, checksum database, and private-module lists are pinned (`Makefile:112-128`, and again on the analyzer's and the scanner's own command lines, `Makefile:1055`, `Makefile:1425`); cache program, work directory, C compilers, and cgo flags are emptied (`Makefile:194-211`); the uv and npm indexes are pinned, with `UV_INDEX_STRATEGY` forced to `first-index` because uv rejects an empty one (`Makefile:302-326`); and `SHELLCHECK_OPTS` is emptied so an exported `--exclude` cannot silence the shell gate (`Makefile:349-350`). CI pins the same index and tool variables for the script-lint job (`.github/workflows/ci.yml:239-274`) |
@@ -911,397 +909,277 @@ is a warning: the run's own report is already written.
 
 | Threat class | Control | Where |
 |---|---|---|
-| Repo config executing code during git calls | forced-empty safe config, `protocol.ext.allow=never`, `attr.tree` empty, local drivers blanked in both repository scopes (local and worktree), the signing program blanked and the signing toggles forced off, pack programs (`remote.*.uploadpack`/`receivepack`) pinned by the verb's own `--upload-pack`/`--receive-pack` flag where a `-c` blank would lose, and the blanking rebuilt when any config file it was derived from changes (local, plus the system and global files the operator's credential helpers were read from), absolute-only git PATH, `GIT_SSH_COMMAND=ssh` (defaulting on empty/whitespace env, `internal/gitx/exec.go:230-230`); propagated to worktrees and sub-repos via `subRepo`; branch and revision commands separate options with `--` and `--end-of-options`; a merge target is refused before `worktree add`, which takes no `--`, can read a leading dash as an option | `internal/gitx/exec.go:24-44,67-76,75-75,82-84,84-84,84-84,46-50,84-84,84-84`, `worktree.go:36-59,240,298,434,653,674,970`, `branch.go:150-177,500-531` |
-| A reviewed repository reaching a shell through its own signing config | `gpg.*.program` is blanked with the filter, merge, and diff drivers, and `commit.gpgsign`, `tag.gpgsign`, and `push.gpgsign` are forced false, so the one exec a reviewed config can trigger with no attribute file involved has nothing to trigger it and nothing to run. The blanking is local to the reviewed config, so an operator signing their own commits through a global `gpg.program` still does | `isSignProgram`, `internal/gitx/exec.go:84-84`, `isSignToggle`, `internal/gitx/exec.go:87-89`, in `disableLocalDrivers`, `internal/gitx/exec.go:46-50` |
-| A reviewed repository reaching a shell through its own pack config | `remote.<name>.uploadpack`/`receivepack` are blanked as the marker and pinned by the verb's flag (`--upload-pack=git-upload-pack` on fetch/ls-remote/pull, `--receive-pack=git-receive-pack` on push), because git reads the first value for these keys and a `-c` blank would lose to the repository's own statement; the pin is added only when the repository set the key, so an operator's own system or global pack program is untouched. Worktree-scoped config (`.git/config.worktree`) is blanked with local-scope config, where local alone left a worktree credential helper or filter live | `packFlags`/`hasPackKey`/`isPackProgramKey`, `internal/gitx/exec.go:82-82`; `isPackProgram`, `internal/gitx/exec.go:84-84`; `localScopeListing`, `internal/gitx/exec.go:84-84` |
-| Two agents in one reviewed tree, on whichever platform the run happens to be on | the process keeps a registry of the lock files it holds, keyed by the real path, and `Acquire` consults it before the `flock`: a `flock` belongs to the open file description on Linux and to the process on macOS, where a second acquisition converts the lock rather than failing, so without the registry the same double-lock refused to start on one claimed platform and carried on with two sets of agents in one tree on the other | `heldLocks`, `internal/runner/lock.go:43-54`, consulted at `lock.go:106-113`, released at `lock.go:210` |
-| A prune moving a live run's journal while this process is still appending to it | `journalIdle` asks the in-process writer registry before it asks the kernel, so the check cannot disagree with the writer on either platform, where the shared `flock` a writer holds is per process on macOS and would report the stream idle | `journalIdle`, `internal/journal/retain.go:88`, against `holdsStream`, `internal/journal/index.go:154-158` |
-| A journal or index path a reviewed repository committed as a symlink | the two appends that reach an already-existing file open `O_NOFOLLOW` and `O_CLOEXEC`, which is the pair with no `O_EXCL` to prove the create; a `GAUNTLET_HOME` resolving beside the working directory, the degradation path for an unreadable home, is the case where the state tree sits inside the reviewed tree | `openNoFollow`, `internal/journal/journal.go:668`, at `journal.go:539` and `internal/journal/index.go:314` |
-| Writing outside the repository through a planted `.git` | `.git/info/exclude` append re-checks the parent directory on the path it is about to write, with `os.Lstat` requiring a real directory, because the reviewed tree picks `gitDir` and both `MkdirAll` and `OpenFile` follow a link at any component | `internal/gitx/worktree.go:86-187` |
-| Runaway git grandchildren (hooks, merge drivers) holding pipes | process-group SIGKILL on deadline, bounded WaitDelay | `internal/gitx/exec.go:87-116` |
-| Planted executables shadowing agents/git/`gh` | cwd-relative PATH entries stripped and child environments isolated with absolute-only PATH via `runx.AbsPATHEnv` for agent, git, git-child, `gh`, and usage probe resolution; executable lookup consolidated via `runx.LookPath` which resolves relative paths with path separators to absolute paths; an empty `PATH` falls back to the fixed system prefixes for all of them alike, never to a directory the tree names | `agent.go:202-211`, `internal/gitx/gitx.go:36-42`, `internal/gitx/exec.go:230-230`, `internal/ghx/ghx.go:117-118,248-266`, `usagelimit.go:90-115`, `internal/runner/exec.go:169`, `runx.go:189-253,253-253` |
-| Symlink/FIFO race into permission-bypassed runs | `O_NOFOLLOW` opens, regular-file stats, size caps; stat errors propagated on open regular files; prompt discovery inspects candidates with `os.Lstat` requiring regular files; suggester peeks via `os.OpenRoot`; reload handoff and crash checkpoint opened through `safefile.OpenRead`, so `O_NOFOLLOW` is on the open rather than on an earlier `Lstat` the reviewed tree can race; the tree lock is created 0600 and `Fchmod`ed to 0600 on the descriptor, so a note naming the run, review, and agent CLI is not left group- or world-readable in a directory the reviewed tree picks; a note read is trimmed of a partial UTF-8 rune before it reaches a terminal | `prompt.go:201-233`, `discover.go:220-242,280,320`, `internal/gitx/stats.go:100-157`, `runner/lock.go:53-89,123-159`, `evidence/suggest.go:1798-1805,2119-2156`, `reload.go:196-217`, `checkpoint.go:96-128`, `internal/safefile/safefile_unix.go:27-35` |
-| Prompt injection blending into containment rules | begin/end markers, both markers escaped in the body and the `--append` instruction escaped on its own after the body, report-section stripping fails open; the escape is bounded at 8 passes (`markerEscapePasses`) so a body that kept re-forming a marker is delivered rewritten rather than never delivered. The seam that bound was written for does not survive the rewrite order: the closing marker is replaced before the opening one, so dashes the two markers share are consumed by the first replacement rather than re-forming a marker | `escapeMarkers`, `internal/prompt/compose.go:42-71,237-237`; report stripping `compose.go:82-88` |
-| An agent writing outside its worktree on a host that cannot confine it | default kernel filesystem write confinement on every launch, Landlock on Linux and Seatbelt on macOS, inherited by children; a setup failure stops the launch rather than falling back to an unrestricted one (`sandboxCommand`), the re-exec that applies it accepts only a child of this binary (`sandboxLaunchExpected`, `sandboxParentIsSelf`), and the host's answer is reported before the run by a capability probe rather than by the launch that failed. Reads and network stay outside this control, `--no-sandbox` opts out of it entirely, and every `--sandbox-write` grant adds a whole subtree to the writable set, checked at parse as an existing directory, relative grants resolved per worktree at launch (`resolveSandboxWrites`) | `internal/runner/sandbox.go:40-47,99-176`, `internal/runner/sandbox_parent_linux.go:12-28`, `internal/runner/sandbox_parent_darwin.go:17`, `internal/runner/sandbox_linux.go`, `internal/runner/sandbox_darwin.go`, `cmd/gauntlet/flags.go:1522-1557`, `cmd/gauntlet/doctor.go:174-181` |
-| Operator scope text becoming prompt instructions | `--paths` entries are refused at the flag where the operator can see which one it was, unless each is non-empty, relative and inside the reviewed directory, at most 200 runes, and free of backticks, controls, `Cf`/`Zl`/`Zp`, and whitespace other than a plain space; the block names at most 20 entries, re-renders each so a surviving entry equals its own rendering, and counts what it dropped, because a scope that reads shorter than the flag is a wider one | `internal/prompt/compose.go:97-192`, `cmd/gauntlet/flags.go:610,810-827` |
-| A usage limit probe that trips after a lane has already taken a review | the lane re-reads the finish flag the probe set and stops without starting that review; every other lane reads the same flag before it takes one, and the run drops what was never started, so the remaining `--jobs` reviews do not start against a window the run decided was spent | `internal/runner/rolling.go:206-231,56-65` |
-| A hostile untracked file name reaching the run journal | every git path a run note prints goes through `safePaths` before the humanize list renders it, the same filter the dirty-tree note and a stack's path list use; the lane's untracked note was the one that did not | `internal/runner/sanitize.go:21-27`, `internal/runner/loop.go:49,53` |
-| Injection via suggest catalog | description *and* name sanitize, fence-neutralizing (`catalogSafe` rewrites a case-insensitive `</catalog>` close and a `RELEVANT:` prime in both), 200-rune cap, NFC normalization before truncation, strict suggestion grammar checked against known set (separators are every Unicode space, not only ASCII `\s`: `suggestSpaceClass`, `compose.go:89`, `suggestLineRe`, `compose.go:434-439`; U+200B stays out, so a zero-width-joined name still fails), reasons capped to the same budget; agent weights are integers 0–3 parsed before reason sanitization, and duplicate names cannot add passes; the unknown half of a triage answer is capped at 20 names of 200 runes with the remainder counted and reported as truncated, so a confused or hostile agent cannot leave a megabyte of retained strings or a line of log with no end | `compose.go:420-484` (`catalogSafe`, `compose.go:449-461`; `SuggestPrompt`, `compose.go:463-484`) |
-| Injection via `Signals:` into the file-signal suggester | known kinds, charset, 12×40-rune caps, NFC-folded on both sides so an NFD-spelled value meets its file; `mark:` values search file heads, not executed; a head that could not be read whole is left unscanned, because a partial prefix either declares a mark the file does not carry or hides one past the truncation, and a wrong signal steers which reviews auto-run | `prompt.go:210-233,250-300`, `evidence/suggest.go:1447-1470,2232-2241` |
-| Terminal-driven or spoofed output, including prompt preview, journal replay, reporter, and dashboard | `Display`/`Sanitize` strip escapes (including an unterminated OSC to end of line, `ansiRe`, `internal/normalize/normalize.go:65`), controls, bidi, and separators, and repair bytes that are not valid UTF-8 so one file name renders the same whatever sits beside it; width cap; rate limit; duplicate collapse; grapheme-preserving truncation, which repairs invalid UTF-8 before it cuts so a width cut cannot return half a decoded replacement character; ANSI CSI sequences terminated on standard final characters in token width calculation; usage and sink callbacks serialized | `internal/normalize/display.go:19-85`, `modes.go:67-68`, `runs.go:547,562`, `internal/report/report.go:109-110`, `internal/ui/ui.go:898-926`, `internal/ui/clip.go:75-117`, `internal/runner/exec.go:89,433,477-478,547,567-570,610-620`, `runner.go:26` |
-| Hostile file names reaching messages or logs | C-quote decoding then sanitization of every git path before a terminal write; CRLF stripped | `internal/gitx/status.go:67-100,181,216-226`, `internal/runner/sanitize.go:21-27`, `lock.go:22-28`, `conflict.go:246-335` |
-| Hostile file names forging conflict-prompt instructions | drop unsanitary paths (control/Cf, `RESOLVE:`, fence-closer); 1024-rune path cap; 50-file cap (over-cap skips the launch); list fenced in `<files>`; markers still block the merge | `compose.go:386-432`, `conflict.go:246-335` |
-| A conflict marker left outside the conflicted file set reaching the merge | the marker scan covers the commit's whole scope, the conflicted paths plus every tracked and untracked path `CommitAll` would stage, and a file the scan cannot read counts as unresolved rather than clean; an unreadable status falls back to the narrower conflicted list | `commitScope`, `internal/runner/conflict.go:88,219-243`, `Worktree.CommitScope`, `internal/gitx/worktree.go:771-784` |
-| Shell injection in conflict resolution hints | branch names and commit messages quoted with POSIX escaping via `runx.ShQuote` in `conflictHint` | `internal/runner/conflict.go:319-322`, `internal/runx/runx.go:253-253` |
-| Model output written as a commit subject | ASCII controls, Unicode Cf (bidi), Zl/Zp stripped; grapheme cluster preserved; NFC normalization before truncation; 100-rune cap where the line is parsed and 72 where it is committed, so a long line is clipped before it reaches history, a PR title, and a merge message; a subject carrying an attribution credit line is dropped for the generated one; one line. Every cleaned line first passes `runx.RedactSecrets`, then home shortening and address redaction (`cleanReportedLine`, `internal/agent/notes.go:138-177`), so an address or home path an agent echoed leaves neither the commit subject nor the PR title/body it becomes. The reason on a `RESULT: skipped` line, which reaches the journal and the feed, is cleaned the same way and capped at 300 runes (`ParseSkip`, `internal/agent/notes.go:110-136`) | `internal/agent/notes.go:46-177`, `internal/runner/subject.go:33-82,299-319` |
-| A commit subject read back out of history reaching a PR title | one choke point, `clipSubject`, sanitizes and clips whatever a subject's source was: generated from the changed files, parsed out of agent output, or read back with `CommitSubject` during a stack recovery, where an agent that committed on its own, a resolved conflict, or the operator wrote it. The layer's PR title comes from that read, so a title crafted in a branch left behind by a killed run is sanitized on the way to GitHub, and a source added later inherits the guarantee rather than needing its own call | `internal/runner/subject.go:299-319`, `internal/runner/stack.go:455-464` |
-| A generated branch name cut inside a multi-byte character | the abbreviated commit id a branch or probe name carries is clipped by runes at a grapheme boundary, not by bytes, so a base ref a hostile repository reported cannot land a half-encoded character in a branch name, a probe ref, or an error message. Both cuts repair bytes that are not valid UTF-8 first, so the clip cannot itself cut a decoded U+FFFD in half: a cut is on a rune boundary by construction, and the boundary of a repaired byte is the one before the replacement character, which is the half of a character every width measurement downstream would then have to guess at | `normalize.Clip` at `internal/runner/stack.go:138,82-202,529`, `shortTipLen`/`shortDisambiguatorLen` at `internal/runner/stack.go:208`, `normalize.Repair` called by `Truncate` and `Clip` at `internal/normalize/display.go:134,343` |
-| A commit subject an agent supplies crediting itself or a model CLI | a narrow regex over the parsed subject (`attributionRe`, `internal/runner/subject.go:50-69`) drops a trailer or phrase that credits a tool, replacing it with the generated subject; the word alone is not a match, so a change that genuinely concerns one of those tools still describes itself; the trailer sweep on the finished message (`StripAITrailers`, `internal/gitx/trailers.go:127-161`) does not reach the subject, which is why the check is here | `internal/runner/subject.go:33-69` |
-| Output-volume DoS from a chatty agent | 4 MiB line cap emitted in chunks with UTF-8 rune boundary preservation, trailing CR stripped, feed error trigram prefilter, bounded tail buffers (1 MiB suggest tail) | `internal/runner/exec.go:60-77,440-751,844-922,1012-1026`, `internal/normalize/normalize.go:308-347` |
-| Oversized prompt files | 1 MiB read cap; argv-length pre-check with named failure | `prompt.go:32-36`, `agent.go:451-459` |
-| Agent cancellation filed as a failure | a review cancelled while it is running records `interrupted` rather than the failure it was in the middle of, so a cancellation cannot be filed as a failed review with its tokens charged to the run's ceiling | `interruptedOnCancel`, `internal/runner/attempt.go:596-604` |
-| Runaway/hung agents | per-review timeout, process group SIGTERM then SIGKILL, deferred SIGKILL on normal exit to clean up orphaned grandchildren, drain timeout process group SIGKILL escalation to unblock stuck readers, stdin null device except ACP (a pipe carrying only the runner's protocol messages), own session (no controlling terminal, so Ctrl-C cannot be disabled from inside an agent), drain grace for stuck grandchildren, ACP exit grace (1s) then SIGKILL for servers that ignore closed stdin; launch timers are stoppable (`TimerFn`, `internal/runner/event.go:207-211`) and every timer a finished launch armed is stopped before it returns (`procOpts.after`, `internal/runner/exec.go:296-310`), so a long `--max-loops 0` run accumulates no live runtime timer per review | `internal/runner/exec.go:35-57,315-339,368-374,440-751,967-988`, `TimerFn`, `internal/runner/event.go:207-211` |
-| Commit step running away | separate 5-minute cap, same process discipline, journaled outcome; runner-side publication is workflow separation, not removal of agent credentials | `internal/runner/commit.go:24,146-369` |
-| Conflict step running away | separate 10-minute cap, same process discipline; unresolved markers keep the branch | `conflict.go:27,38-91` |
-| Indexer binary shadowed by a planted `./semcode-index` | resolved with `agent.Resolve` (`pathNoCWD`), argv-only, absolute-only PATH in the child, 30-minute per-directory cap, deferred process-group SIGKILL | `cmd/gauntlet/semcode.go:52-117`, `internal/agent/agent.go:207-257`, `internal/runx/runx.go:48-81,87-121` |
-| File names from a hostile tree reaching the terminal through the indexer | one `normalize.DisplayWriter` per stream, each complete line through `Display`, partial line held to a 1 MiB cap and flushed after the child is reaped; no child stream is written straight to the terminal any more | `cmd/gauntlet/semcode.go:38-44`, `internal/normalize/display.go:184-299` |
-| A secret reaching a pasted `doctor` transcript | the environment report prints a name the table marks secret as `(set)`, never as a value, and reads only documented names; every environment name in the source is pinned to the table or to a stated reason it is internal | `cmd/gauntlet/doctor.go:290-301`, `cmd/gauntlet/help.go:193-224`, `cmd/gauntlet/env_surface_test.go:31-34,36-60` |
-| Unbounded or unauthorized downloads | 256 MiB asset, 4 MiB metadata, 1 MiB checksum caps; HTTPS and authorized GitHub release host check (`validateAssetURL`); unified `getAsset` check; HTTP redirects re-verify host allowlist and stop after 10 redirects; `download` rejects a response over its limit; error messages decoded up to 4 KiB on failure via `responseError`; digest-shaped entries only; constant-time checksum comparison; binary flushed with `Sync()`; verify-before-rename, atomic replace | `selfupdate.go:109,153-157,159,178,182,185,281,326,329,426-443,469-510,579-595,606-606,614-614` |
-| An update that installs bytes and leaves no way back | the replaced binary is copied first, through a temp file in the same directory, `Sync`ed, chmod'ed to its own mode, renamed onto `<binary>.previous`, and the directory entry made durable, and any failure in that sequence refuses the update instead of installing without a rollback path. It is recovery with a same-directory check: the rollback preserves the current binary, then moves this copy into place only after verifying it against the digest sidecar (`VerifyPrevious`), which a writer of that directory can replace together with the copy | `keepPrevious`, `internal/selfupdate/selfupdate.go:408-445`, `VerifyPrevious`, `selfupdate.go:451-465`, [docs/CLI.md](CLI.md#updating) |
-| A line count a hostile tree chose in its own shortstat | `parseCount` accepts digits only, and refuses anything over `maxPlausibleCount` (2^40) or `MaxInt`, so a 20-digit figure cannot arrive as the clamped `Atoi` result and go negative once the untracked counts are added to it. The journal's totals read the same bound through `plausibleCount`/`addCount`, which hold a running total at the bound rather than letting it wrap; on a 64-bit target the cap returned is the bound itself, not `MaxInt` (`internal/journal/index.go:528-528`) | `internal/gitx/stats.go:40-52`; `internal/journal/index.go:528-528` |
-| Markdown a reviewed repository or an agent wrote reaching a pull-request body | control characters stripped, flattened to one line, NFC-normalized, length-bounded, and inline delimiters escaped (`\`, `[`, `]`, `<`, `>`, `*`), so a link, an autolink, a raw tag, or an emphasis span in a note or a project `Summary:` line renders as the text it is. Every prose position, the title, the overview, and the declared scope alike, also has its backticks replaced, for the opposite reason: in prose one opens a code span that swallows what follows, and each of those positions is untrusted text that went out with the span still open | `mdText`/`escapeInline`/`mdCode`, `internal/runner/prbody.go:202-210` |
-| A review that reports a note per file building a pull-request overview out of bounds | the notes are joined only while the render's own 400-rune bound is unspent, counting the separators against it, so the string is bounded by what the render would keep anyway rather than by how much the agent reported | `internal/runner/stack.go:561-561` |
-| Partial binary observed by reload | two immediate identical stat readings reject visible changes, but do not prove completeness or authenticity; safe replacement depends on atomic writers and disk flushes | `internal/selfupdate/reload.go:87-134`; updater rename and sync at `internal/selfupdate/selfupdate.go:335-365` |
-| Concurrent agents corrupting one tree | flock per directory with inode preservation across releases; partial-write and EINTR retry handling on note I/O; parallelism only across directories or with worktree isolation + serialized merges; worktree paths confined to `.gauntlet/worktrees`, worktree mutex synchronization, orphaned directory cleanup on add and remove; a conflict is resolved in a scratch checkout or keeps its branch | `runner/lock.go:53-175`, `worktree.go:180-206,237-240,389-448,505-539`, [DESIGN.md](DESIGN.md#concurrency-model) |
-| Option injection and revision collisions in git commands | branch and revision arguments separated with `--` and `--end-of-options` across rev-parse, log, diff, merge, squash, rebase, delete, rename, trailer stripping, and reset; `worktree add` takes no `--`, so a merge target is shape-validated with `ValidateBranchName` before it is passed, and `ValidateBranchName` itself refuses a leading dash before `check-ref-format` parses it as an option (`internal/gitx/branch.go:819-822`); the push/fetch branch entries (`PushBranch`, `remoteBranchTip`, `FetchRemoteBranchTip`, `fetchBranch`) validate the same way before joining the name into a refspec, and the explicit-ref entries refuse a side carrying `:` (the refspec separator, which would name a second ref), a leading `-` or `+`, whitespace or control characters, or an empty side (`pushRefspecSideUsable`, `internal/gitx/branch.go:538-551`, applied in `CanPushBranch`, `branch.go:557-568`, and in `PushRef`, `branch.go:1089-1113`, which also requires a `refs/` target that passes `check-ref-format`); a GitHub remote whose host or repository name begins with a dash is refused at parse, before the selector reaches `gh repo view`'s positional | `internal/gitx/status.go:19,38`, `internal/gitx/trailers.go:82`, `internal/gitx/branch.go:111,157,201,264,366,379,453,485,503-527,532-555,1088-1125`, `internal/gitx/worktree.go:247,322,458,579,612,677,714,791,1039`, `internal/gitx/snapshot.go:40`, `internal/ghx/ghx.go:46-105` |
-| Accidental launch of unconstrained run from empty filter | `blocked` returns the reason before the flag is set, and Enter consults it first, so a filter matching zero reviews cannot compose a run of all of them; the same notice is rendered in the pane | `blocked`, `internal/ui/pick_view.go:221-230`, rendered at `pick_view.go:356-367,379-381,625-627,747-749`, checked at `internal/ui/pick.go:454-458`, announced on the status line via `enterBlocked` (`internal/ui/pick.go:455-456,506`; `internal/ui/pick_view.go:356-367`) |
-| Reviewed tree defining its own agents | `CustomFilePath` empty without state root; argv is exec, not shell; argv, model, effort, stream, continue reject blank elements; NFC normalization of keys and names; case-insensitive duplicate field detection, single `{prompt}` placeholder requirement, `{prompt}` forbidden in model/effort/stream/continue, `{model}` and `{effort}` restricted to appropriate fields, tilde and environment variable expansion in executable `cmd[0]`, UTF-8 BOM stripped, non-empty model and usage roots, usage.suffix cannot be whitespace only, a name or note holding control or formatting characters refused, and a command-line `--agent-cmd` overriding whatever the file defined under that name | `custom.go:101-277,407-427,528-798`, `agent.go:296-335`, `cmd/gauntlet/flags.go:483-539` |
-| Directory traversal or poisoned journal run IDs | run ID length bounded (<= 128), charset-restricted (`[a-zA-Z0-9_.-]`), ".." rejected; date sharding derived from run ID timestamp; journal writes flushed via `Sync()` | `internal/journal/journal.go:128`, `internal/journal/index.go:202,264,552`, `internal/journal/history.go:135-161,160` |
-| History prune reaching outside the state tree | the walk yields only real shard directories and only `<id>.jsonl` names that pass `ValidRunID`; the index is rewritten after journals move, under the index lock, with a 4 MiB line cap, and rows naming no journal are dropped in the same rewrite, which also enforces one row per run id (last winning, empty ids dropped) so duplicates cannot accumulate across rewrites; `keep <= 0` deletes nothing | `internal/journal/retain.go:32-67,81-177`, `internal/journal/index.go:385-390`, `writeIndex`, `internal/journal/index.go:922-945` |
-| Embedded basic-auth credentials in remote URLs | userinfo stripped from git stderr strings before errors are returned, printed, or journaled | `runx.RedactUserinfo`, `internal/gitx/exec.go:87-116` |
-| A credential a child process printed reaching an error, a report, or the journal | every piece of child output that becomes an error string passes through `FirstLine`, which strips userinfo and then `RedactSecrets`: a value assigned to a name that says it is a credential, the value after a flag from an enumerated list of names that carry one, the value of an `Authorization` header, and a token carrying a published fixed prefix. The result is idempotent, and a value under eight characters is left alone as a flag or a placeholder. The redaction is bounded by what its value class matches: it stops at the first space, and each rule recognizes only the shape it names. Because a control byte can join two halves of one credential into a value no single rule matches, the journal path strips controls and re-runs `RedactSecrets` on the joined text (`redactControlText`, `cmd/gauntlet/main.go:1487-1492`), the control journal copy strips controls the same way (`controlText`, `internal/runner/control_persist.go:38-56`), and reported lines are cleaned before they persist (`cleanReportedLine`, `internal/agent/notes.go:138-177`) | `RedactSecrets`, `internal/runx/runx.go:324-351`; `mayCarrySecret` prefilter, `internal/runx/runx.go:165`; `secretFlagRe`, `runx.go:161-165`; `secretAuthRe`, `runx.go:169-175`; `FirstLine`, `runx.go:692-698`; reached from `internal/runner/exec.go:893`, `internal/gitx/branch.go:346,353`, `internal/ghx/ghx.go:193,221,244`, `internal/runner/usagelimit.go:107,133,133`, `internal/agent/dsh.go:170`, `internal/sbom/license.go:153` |
-| A machine below the git floor, discovered only by a failing command | `doctor` reads `git --version` through the same `PATH` memo a run's first git call uses, bounded to 256 bytes and run with an absolute-only `PATH`, and compares it to a floor of 2.24, the release that introduced `--end-of-options` and `git switch`. An unreadable or unparseable version is reported as unknown, not as a pass | `Version`, `internal/gitx/version.go:41-73`; `BelowFloor`, `version.go:75-83`; `cmd/gauntlet/doctor.go:171-180` |
-| An archive of the run history that is short, read as a whole one | journal writes go out whole-line, and `Inspect` counts the journals that end without the newline every event ends with, through the symlink-refusing reader, on `doctor` and on `runs --json`. It is a report rather than a control: the half-line such a file ends on is not JSON, so every reader drops it and the count is where an operator learns the run replays shorter than it ran | `lineBuffer`, `internal/journal/journal.go:594-611`; `Status.Truncated`, `internal/journal/status.go:38-45`; `Inspect`, `internal/journal/status.go:48-86` (`truncated`, `internal/journal/status.go:88-121`); `cmd/gauntlet/doctor.go:258`, `cmd/gauntlet/runs.go:46,54` |
-| A failed backup run destroying the archive it was replacing | the recipe builds into a temporary named after the archive and the job's own process id beside the destination, verifies it with `tar -tzf`, syncs its bytes, and only then renames it into place and syncs the directory holding the rename, so the destination holds the previous archive or the new one and never half of one, and a job that fails exits non-zero with the previous copy untouched. `tar -czf "$archive"` alone truncates the destination before the first byte of the new archive lands, which loses the only good copy to a full disk or a `kill`, and one temporary would also let two overlapping jobs rename a file the other is still appending to. The rename is a directory entry, so the job then records the directory that holds the archive and exits non-zero when that record fails: without it a power cut loses the copy the job just checked, with the previous archive already replaced. Syncing only the entry records a name pointing at blocks a power cut may never have flushed, so the bytes are synced before the rename too. A recorded index row is the only copy of `args`, `exit_code`, and `elapsed_s`, so `index.jsonl` is backed up beside the journals; a restore from journals alone loses the command line and exit code of every run. The same protection now covers the repository bundle: `git bundle create "$bundle"` alone renames atomically over its destination, but a job killed mid-create leaves git's `<bundle>.lock` behind, and every later job then fails with "lock file may be stale" until it is removed by hand, so the bundle is built into a per-job temporary beside the destination, verified with `git bundle verify`, renamed into place, and the holding directory recorded. The record probes
-`sync FILE`, then `sync -f`, then a bare `sync`: the operand forms are GNU
-extensions the BSD sync on macOS rejects, so calling them directly failed
-the job there after the rename. The checks are the failing, unrecorded, and overlapping jobs the suite runs against those recipes | [docs/RUNS.md](RUNS.md#backup-and-restore); `TestBackupRecipeKeepsTheLastGoodArchive`, `cmd/gauntlet/backuprecipe_test.go:217-323`; `TestBackupRecipeRefusesAnUnrecordedArchive`, `cmd/gauntlet/backuprecipe_test.go:325-380`; `TestBundleRecipeGivesOverlappingJobsTheirOwnTemporary`, `cmd/gauntlet/backuprecipe_test.go:449-508`; `TestBundleRecipeKeepsTheLastGoodBundle`, `cmd/gauntlet/bundlerecipe_test.go:366-447`; `TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches`, `cmd/gauntlet/bundlerecipe_test.go:58-169`; `summarizeFile`, `internal/journal/index.go` |
-| A restored unlanded review no run can find | a review left on an unmerged lane branch is a commit in the reviewed repository and no copy of the state tree holds it, so the bundle is the only backup of it. `git clone <bundle>` alone materializes every fetched ref under `refs/remotes/origin/`, while `LaneBranches` reads local `refs/heads/gauntlet/`, so the documented restore now fetches the `gauntlet/` and `review/` namespaces back onto local branches and the suite runs the block against a repository holding an unlanded review, failing unless the restored repository holds it on a local branch at the commit it was taken from. The same clone drops a parked `--jobs-target` landing: while the target branch stays checked out, landed commits sit only on `refs/gauntlet/jobs-target/<branch>`, so the restore fetches that namespace back onto itself and the suite checks its tip and content too | [docs/RUNS.md](RUNS.md#backup-and-restore); `TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches`, `cmd/gauntlet/bundlerecipe_test.go:58-169`; `LaneBranches`, `internal/gitx/branch.go:138-176`; `JobsTargetRef`, `internal/gitx/branch.go:901-906` |
-| An orphaned telemetry review pinning the in-flight gauge forever | a review start whose end never arrives (a panic past `publishReviewEnd`, a cancelled launch) left its registry entry and gauge count for the life of the process, one per orphan; `Consume` now drops the loop's open entries at `EvLoopEnd` and clears the registry at `EvRunEnd`, settling `inFlight` either way (`Consume`, `internal/telemetry/telemetry.go:612-668`, the `EvLoopEnd`/`EvRunEnd` cases at `telemetry.go:643-672`), pinned by `TestOrphanOpenSweptAtLoopEnd`/`TestOrphanOpenSweptAtRunEnd` (`internal/telemetry/orphan_open_test.go:34-52`) | `Consume`, `internal/telemetry/telemetry.go:612-668` |
-| A token figure an agent printed beside its own usage counters | the result is billed from the machine-readable usage envelope whenever the agent reports one, and falls back to the larger of the live and tail scrapings only when it reports none, so a model that prints a figure beside a reported counter cannot inflate what `--token-budget` is charged | `internal/runner/exec.go:505-516,766-780`; `maxUsage`, `exec.go:784-793` |
-| Known-vulnerable dependencies shipping to users | govulncheck weekly, and in CI on every change to the manifests, the Go source whose calls decide what is reachable, the Makefile pinning the scanner, or the workflow itself | `.github/workflows/vulnscan.yml` |
-| Local state and secrets in the `make repro` archive | the members come from `git ls-files --cached --others --exclude-standard`, so every `.gitignore` entry is out of it, `.env` is one of them, and tests read `.gitignore` and fail on an entry whose rule no longer bites, so the list cannot drift by forgetting a new build output; the archive lives under `$(HOME)/.cache/gauntlet/repro` and is removed by an exit trap, and the target now also runs the release inventory generator and a checksum tool inside each copy, so the `go list` and module-cache grant reads the sbom row describes have a second invocation site on a developer's machine | `Makefile:1826-1871`, `cmd/gauntlet/makefile_test.go:1973`, `.gitignore:11` |
-| Silent loss of audit trail | journal as event-bus subscriber, run id + published seed for reproduction; journal failure degrades loudly, not silently | [DESIGN.md](DESIGN.md#run-journal), `journal/` |
-| A wedged peer parking the journal index lock forever | the cross-process index lock is a bounded poll, `LOCK_EX` with `LOCK_NB` retried to a 30s deadline, and the failure names the lock file, so `gauntlet runs`, `gauntlet history`, and the exit-time prune report a held lock instead of waiting on a peer that will never release it. The holder walks the whole journal tree on a rebuild or a prune, so on a long history or a network home the wait is not instant and the bound is not a formality | `lockIndex`, `internal/journal/index.go:52-100`, used at `index.go:89` |
-| A duplicated `.git/info/exclude` entry from two writers | the read-modify-write is held under one exclusive `flock` on a sibling lock file, so the second writer reads the first's lines and appends nothing; `--dirs` over two checkouts of one repository and a second gauntlet process both reach the same file | `lockExclude`, `internal/gitx/worktree.go:189-206`; `TestExcludeOwnArtifactsWritesOnceUnderConcurrentWriters`, `internal/gitx/gitx_test.go` |
-| Silent loss of a `.git/info/exclude` entry | the append returns its failures, both the write and the close, and the run logs them; a short write counts as a failure, since the next run's substring check would not match a truncated line and would append the same entry again on every run. The exclusion is still best effort in the sense that nothing downstream depends on it, and the run continues | `internal/gitx/worktree.go:86-187`, `internal/runner/runner.go:321-326` |
-| A discarded stack layer leaving a branch nothing names | `DiscardCurrent` reports a branch git refuses to delete instead of dropping the error; the name is cleared either way, so a leftover branch on the remote used to survive a pass in which no later cleanup looks for it | `internal/gitx/worktree.go:388-415` |
-| A release inventory that describes a different build than the one shipped | `Merge` refuses a module path recorded at two versions across a release's binaries, and the command refuses a binary whose main module path is not the first one's, so a release assembled from two trees fails instead of shipping a merged or arbitrarily chosen version | `internal/sbom/sbom.go:127-152`, `cmd/sbom/main.go:62-131` |
-| A dashboard run stranding a forwarder on the bus | a run that returns without ever entering the dashboard's `Run` releases the forwarder, which otherwise parks on the program's unbuffered message channel holding the bus subscription and every event it still carries; `Release` is idempotent and kills the program before joining | `Dashboard.Release`, `internal/ui/ui.go:613-625`, deferred at `cmd/gauntlet/main.go:1041` |
-| The operator's account name or address reaching text kept on disk or exported | the journal copy shortens home to `~` and redacts addresses before writing, in every free-text field a hostile tree can reach — event text, control target/value, the scalar and list agent labels, URL, branch and base — and in the index's argv and summary agents, secrets first so a URL password is not read as an address (`journaledEvent`, `cmd/gauntlet/main.go:1457-1485`; `journaledArgs`, `main.go:1494-1504`; `redactJournalText`, `main.go:1521-1527`). Only there: the live terminal and the `--log` file keep the full path, so nothing a reader of the run needs is lost and what a backup or a `runs --json` consumer carries names no account. An occurrence is rewritten only at a whole path component, so one user's home does not shorten another's. The same shortening `agentLabel`/`reviewName` apply at telemetry export (`internal/telemetry/telemetry.go:604-621`) and `cleanReportedLine` applies to a persisted subject or PR line (`internal/agent/notes.go:155-177`) | `journaledEvent`, `cmd/gauntlet/main.go:1457-1485`, `journaledArgs`, `main.go:1494-1504`, `RedactHome`, `internal/normalize/display.go:351-401`, `RedactEmails`, `internal/normalize/normalize.go:97-103` |
-| An unbounded read of a file the reviewed tree chooses | `.git/info/exclude` is read only to check for two short entries and is capped at 1 MiB rather than taken whole; the module-cache grant the release inventory reads is capped at 1 MiB, the `go list` listing at 8 MiB, and that child's pipe wait at 10s with the process group killed with it | `maxExcludeBytes`, `internal/gitx/worktree.go:791`, read at `worktree.go:106-187`; `internal/sbom/license.go:72-82,153-196` |
-| One checkout's directory reported gone while it is still on disk | `Remove` clears the handle's directory only after the removal returned, so a failed removal leaves the caller the only record of where the checkout is; the git handle is built with the checkout rather than on first use, removing the check-then-act a second lane would take reaching the same directory | `internal/gitx/worktree.go:590-628`, `newWorktree`, `internal/gitx/worktree.go:47-57` |
-| A cut-short agent transcript filed as a finished review, a commit, a merge, or a schedule | the read error is separated from `io.EOF` and carried on the result beside the exit code, so the exit status still says how the agent ended while every caller that parses an answer answers for the truncation: a review is a failure that retries, the commit step refuses, the conflict step keeps the branch, and the suggester hands the turn to the next agent. The arms sit below cancel and timeout, which break the same pipes deliberately | `scanLines`, `internal/runner/exec.go:813-870`; `recordStreamErr`, `internal/runner/exec.go:408`; `StreamErr`, `internal/runner/exec.go:135-140`; `internal/runner/attempt.go:518-538`, `internal/runner/commit.go:99-103`, `internal/runner/conflict.go:338-343`, `internal/runner/suggest.go:118-119` |
-| A commit decided on an unread answer about what is staged | both readers of the index go through one function, so `CommitAll` and `Merge` cannot disagree about a `diff --cached --quiet` exit, and an exit other than staged or clean is an error rather than an answer | `nothingStaged`, `internal/gitx/status.go:189-204`; `internal/gitx/worktree.go:433`, `internal/gitx/branch.go:171` |
-| A local process or rebinding page using the `gauntlet web` listener | loopback-only concrete-IP bind, per-process random token (cookie or bearer, constant-time compare), Host fence before auth, shell assets and unknown `/api/` paths fenced behind the token (`handleWebRoot`, `web.go:619-670`; `handleWebNotFound`, `web.go:610-617`, wrapped in `api()` at `web.go:326`), JSON content type (a declared non-UTF-8 charset refused 415) plus same-authority Origin on state-changing methods and a labelled cross-site fetch refused, strict 4 MiB-bounded body decode, argv-only launch through the real parser, with `webComboBlocked` (`cmd/gauntlet/web_argv.go:362-486`) refusing at preview the same negative/out-of-range counts, usage, bin/agent-cmd, sandbox-write, log, exclude, paths, and append values the parser refuses, `--jobs` clamped server-side to the parser ceiling `maxJobs` before the CPU clamp (`buildWebArgv`, `cmd/gauntlet/web_argv.go:125-237`; `maxJobs`, `cmd/gauntlet/flags.go:390-397`), single-flight in-process run forced to `--hot-reload=false` (`buildWebArgv`, `cmd/gauntlet/web_argv.go:122-130,193-197`) with `Idempotency-Key` replay of a retried launch or live-control POST, CSP and `nosniff` on the shell, `textContent`-only rendering of run events in the browser, and one access line per completed request on server output (method, matched route pattern, status, milliseconds; never the raw path or query, so `?token=` is not logged, `logWebRequest`, `web.go:422-447`) | `cmd/gauntlet/web.go:302-340,302-340,394-447,473-487,507-604,685-740`, `cmd/gauntlet/web_api.go:32-65,67-100,102-124,144-159,161-279,294-354,573-712`, `cmd/gauntlet/web_argv.go:122-130,193-197`, `cmd/gauntlet/web_run.go:87-247,284-392,367-623` |
+| Repository configuration executing code during a git call | an overlay that outranks it, built from the repository's own scopes, applied to every git call and to every worktree, and rebuilt when a file it was read from changes; a configuration that cannot be read or overridden refuses the call. Fixed settings are emptied, in-tree attributes select nothing, and every program the repository names is disarmed by key. Details in the `.git/config` row under Entry points | `Repo.overlay`, `internal/gitx/config.go:213-225`; `safeConfig`, `config.go:24-44`; `inert`, `config.go:97-109`; `overlay.stale`, `config.go:157-164`; `runEnv`, `internal/gitx/exec.go:78-85` |
+| A reviewed repository reaching a shell through its own signing config | `gpg.*.program` is emptied and every signing toggle forced false, so nothing asks for a signature and there is nothing to run. An operator's global `gpg.program` is untouched | `inertValues`, `internal/gitx/config.go:57-88` |
+| A reviewed repository reaching a shell through its own pack config | the command's own `--upload-pack` or `--receive-pack` is pinned, because git reads the first value of `remote.<name>.uploadpack`/`receivepack` and an override would lose. Only when the repository or a submodule set the key, so an operator's own pack program is untouched | `overlay.verbFlags`, `internal/gitx/config.go:177-211` |
+| A submodule's configuration executing code | each checked-out or absorbed submodule's configuration is read like the repository's; its filters are disarmed by name, any other program there keeps git out of submodules, and checkout, switch, reset, and fetch never recurse | `overlay.read`, `internal/gitx/config.go:329-425`; `safeConfig`, `config.go:24-44` |
+| A `core.worktree` pointing git at another checkout | every git call is refused unless the named directory's `.git` leads back | `holds`, `internal/gitx/config.go:299-317` |
+| An inherited `GIT_DIR` or peer pointing a review at the repository that started the run | the names git reads a repository from are dropped from the environment of git, agents, and probes | `DropGitRepoEnv`, `internal/runx/runx.go:807-815`; `EnvIn`, `runx.go:817-834`; `gitEnv`, `internal/gitx/exec.go:220-231` |
+| An operator's credential helper readable in the process table | the overlay, the helper included, travels in `GIT_CONFIG_COUNT` and its pairs, never in argv | `configEnv`, `internal/gitx/config.go:587-600` |
+| Two agents in one reviewed tree, on either platform | an exclusive `flock` per directory, behind a registry of the locks this process holds, keyed by real path: a second `flock` from one process conflicts on Linux and silently converts on macOS | `Acquire`, `internal/runner/lock.go:74-133`; `heldLocks`, `lock.go:43-54`; `Lock.Release`, `lock.go:217-238` |
+| A prune moving a journal a run is still appending to | the prune asks the in-process writer registry before the kernel, for the same `flock` difference, and holds the exclusive lock it won until the move is done | `probeJournal`, `internal/journal/retain.go:69-96`; `holdsStream`, `internal/journal/index.go:154-158` |
+| A journal or index path a reviewed repository committed as a symlink | an existing file is opened without following links and must be regular. The state tree can sit inside the reviewed tree: without a usable home it degrades to `.gauntlet` beside the working directory | `openOrCreateAppend`, `internal/journal/journal.go:669-685`; `Open`, `internal/safefile/safefile_unix.go:13-42` |
+| Writing outside the repository through a planted `.git` | before `.git/info/exclude` is written its parent must be a real directory by `Lstat`, and the file itself is opened without following links | `ExcludeOwnArtifacts`, `internal/gitx/worktree.go:88-187`; `realDir`, `worktree.go:248-255` |
+| Git grandchildren (hooks, merge drivers) holding pipes | the process group is killed with SIGKILL on the deadline, and the wait for the pipes is bounded | `execGitEnv`, `internal/gitx/exec.go:134-194` |
+| Planted executables shadowing agents, git, `gh`, or the usage probe | one lookup for all of them: only absolute `PATH` entries, with fixed system prefixes when none remain, never a directory the tree names. Children get the same filtered `PATH` | `LookPath`, `internal/runx/runx.go:867-872`; `AbsPATH`, `runx.go:757-789`; `EnvIn`, `runx.go:817-834`; `Tool`, `runx.go:907-916`; `Resolve`, `internal/agent/agent.go:268-278` |
+| Symlink or FIFO planted where a run reads or writes | one opener refuses a link in the last component, does not block on a FIFO, and checks for a regular file on the descriptor: prompts, line counts, the reload handoff, and crash checkpoints use it or the same flags. Prompt candidates are filtered with `Lstat` first, and the suggester opens through an `os.Root`. The tree lock is held to mode 0600 on the descriptor, since its note names the run, review, and agent | `Open`, `internal/safefile/safefile_unix.go:13-42`; `readNoFollow`, `internal/prompt/prompt.go:364-390`; `isRegularFile`, `internal/prompt/discover.go:264-270`; `Repo.countLines`, `internal/gitx/stats.go:277-312`; `openPeek`, `internal/evidence/suggest.go:2340-2380`; `LoadState`, `internal/selfupdate/reload.go:178-231`; `readCheckpoint`, `cmd/gauntlet/checkpoint.go:120-154`; `Acquire`, `internal/runner/lock.go:74-133` |
+| Prompt injection blending into the containment rules | the body sits between begin and end markers, and both markers are escaped in it and in the `--append` text. The escape stops after 8 passes, so a body that kept forming a marker is delivered rewritten, not never. A report section that would strip to the end of the file is kept | `escapeMarkers`, `internal/prompt/compose.go:55-69`; `markerEscapePasses`, `compose.go:71-73`; `Compose`, `compose.go:331-371`; `stripReportSections`, `compose.go:90-122` |
+| An agent writing outside its worktree | kernel write confinement on every launch, inherited by children: Landlock on Linux, Seatbelt on macOS. A setup failure stops the launch. The Linux re-exec accepts only a child of this binary, with absolute paths, and `doctor` reports what the host can do before a run. Not covered: reads, the network, `--no-sandbox`, and the subtree each `--sandbox-write` adds. An absolute grant must exist at parse; a relative one is resolved against each worktree at launch | `sandboxCommand`, `internal/runner/sandbox.go:157-176`; `sandboxRoots`, `sandbox.go:178-261`; `runSandboxExec`, `sandbox.go:123-142`; `sandboxParentIsSelf`, `internal/runner/sandbox_parent_linux.go:12-28`; `SandboxSupport`, `internal/runner/sandbox.go:144-155`; `internal/runner/sandbox_linux.go`, `internal/runner/sandbox_darwin.go`; `validateSandboxWrite`, `cmd/gauntlet/flags.go:1543-1581` |
+| Operator scope text becoming prompt instructions | a `--paths` entry is refused at the flag unless it is relative, inside the reviewed directory, at most 200 code points, and free of backticks, controls, format characters, and whitespace other than a space. The prompt names at most 20 and counts what it left out, because a list that reads shorter than the flag is a wider scope | `PathEntrySafe`, `internal/prompt/compose.go:177-192`; `PathsNamed`, `compose.go:238-252`; `pathsNote`, `compose.go:254-294` |
+| A usage-limit probe that trips while other lanes are still taking reviews | the probe runs before a lane takes a review, and every lane reads the finish flag it sets before it takes one and again before it starts; what never started is counted, not run | `checkUsageLimit`, `internal/runner/usagelimit.go:43-92`; `Runner.runLane`, `internal/runner/rolling.go:420-458`; `nextFor`, `rolling.go:61-168` |
+| A hostile file name reaching a message, a log, or the journal | git paths are listed with `-z`, so nothing is quoted, and sanitized before display | `statusPorcelain`, `internal/gitx/status.go:58-100`; `safePaths`, `internal/runner/sanitize.go:15-27`; `readNote`, `internal/runner/lock.go:177-195` |
+| Injection through the suggest catalog | names and descriptions are sanitized, cut at 200 code points, and stripped of a `</catalog>` close and a `RELEVANT:` label. An answer line must name a known review in the stem character set; weights are 0 to 3, read before the reason is sanitized; a repeated name adds nothing; at most 20 unknown names are kept and the rest counted | `catalogSafe`, `internal/prompt/compose.go:449-461`; `SuggestPrompt`, `compose.go:463-484`; `cutSuggestion`, `compose.go:512-532`; `ParseSuggestions`, `compose.go:538-600` |
+| Injection through `Signals:` into the file-signal suggester | known kinds, a restricted character set, at most 12 tokens of 40 code points, folded and NFC-composed on both sides. A `mark:` value is searched for in file heads, never executed. A head whose read failed is skipped: a wrong signal steers which reviews run | `signalsFromBody`, `internal/prompt/prompt.go:265-300`; `peek`, `internal/evidence/suggest.go:1851-1987` |
+| Terminal escapes or spoofed layout in anything displayed | escape sequences, controls, bidi and format characters, and separators are removed, invalid UTF-8 is repaired, and cuts land on whole grapheme clusters; the runner also limits the line rate and width and collapses duplicates | `Sanitize`, `internal/normalize/display.go:19-34`; `Display`, `display.go:155-168`; `Clip`, `display.go:573-593`; `outputRateLimit`, `internal/runner/attempt.go:26-36`; `streamLineCols`, `internal/runner/exec.go:62-66` |
+| Hostile file names forging conflict-prompt instructions | a path holding controls, format characters, `RESOLVE:`, or the fence closer, or longer than 1024 code points, is dropped; the list is fenced in `<files>`; more than 50 files skips the launch; markers left behind still block the merge | `conflictPathOK`, `internal/prompt/compose.go:434-439`; `ConflictPrompt`, `compose.go:403-414`; `Runner.runConflictAgent`, `internal/runner/conflict.go:253-335` |
+| A conflict marker outside the conflicted files reaching the merge | the scan covers everything the commit would stage; a file or a status it cannot read refuses the resolution | `resolveAndVerifyConflict`, `internal/runner/conflict.go:190-220`; `commitScope`, `conflict.go:222-251`; `Worktree.CommitScope`, `internal/gitx/worktree.go:771-784` |
+| Shell injection through the printed conflict command | branch and message are quoted for a POSIX shell | `conflictHint`, `internal/runner/conflict.go:345-348`; `ShQuote`, `internal/runx/runx.go:929-934` |
+| Model output becoming a commit subject, a PR title, or a stored note | secrets, home paths, and addresses are redacted as each line is parsed, controls and format characters stripped, and the line cut to 100 code points, 300 for a skip reason. Every subject, whatever its source (the agent, the changed files, or history read back during stack recovery), then passes one function that repeats this and cuts to 72, so a source added later inherits it | `cleanReportedLine`, `internal/agent/notes.go:138-177`; `ParseSubject`, `notes.go:91-101`; `ParseSkip`, `notes.go:110-136`; `clipSubject`, `internal/runner/subject.go:360-380` |
+| A generated branch name cut inside a multi-byte character | the text is cut on grapheme boundaries after invalid bytes are repaired | `Clip`, `internal/normalize/display.go:573-593`; `shortTipLen`, `internal/runner/stack.go:207` |
+| A commit subject crediting a tool or a model | a narrow pattern drops the subject for a generated one; naming a tool is not a match, so a change about one still describes itself. The trailer sweep on the finished message does not reach the subject | `attributionRe`, `internal/runner/subject.go:50-69`; `commitSubject`, `subject.go:33-48`; `StripAITrailers`, `internal/gitx/trailers.go:127-161` |
+| Output-volume denial of service from an agent | lines are emitted in chunks of at most 4 MiB, 200 a second per stream, and only a bounded tail is kept for parsing | `scanLines`, `internal/runner/exec.go:813-870`; `maxLineBytes`, `exec.go:42-51`; `outputRateLimit`, `internal/runner/attempt.go:26-36` |
+| Oversized prompt files | the read is capped at 1 MiB, and a prompt over 120 KiB as one argument is refused by name before launch | `maxBytes`, `internal/prompt/prompt.go:30-34`; `maxPromptArg`, `internal/agent/agent.go:566-572` |
+| A cancelled review filed as a failure | it records `interrupted` | `interruptedOnCancel`, `internal/runner/attempt.go:596-604` |
+| Runaway or hung agents | a timeout per review; the process group gets SIGTERM, then SIGKILL, also after a normal exit; pipes still held after the drain grace are closed. Each agent has its own session without a terminal and a null stdin, except ACP, which gets a protocol pipe and one second to exit once it closes. Every timer a launch arms is stopped before it returns | `runProcOnce`, `internal/runner/exec.go:312-774`; `terminate`, `exec.go:978-996`; `drainGrace`, `exec.go:34-40`; `acpExitGrace`, `exec.go:31-32`; `procOpts.after`, `exec.go:296-310` |
+| Commit step running away | the same process handling under its own 5-minute cap, with a journaled outcome. The CLI publishes, but that does not take the agent's credentials away | `commitTimeout`, `internal/runner/commit.go:23-25`; `runCommitStep`, `commit.go:250-369` |
+| Conflict step running away | the same under a 10-minute cap; unresolved markers keep the branch | `conflictTimeout`, `internal/runner/conflict.go:24-27`; `resolveConflict`, `conflict.go:29-106` |
+| Indexer shadowed by a planted `./semcode-index`, or its output reaching the terminal | resolved like an agent, exec'd without a shell, 30 minutes per directory, its process group killed afterwards; each stream passes a display filter that works on whole lines | `buildSemcodeIndex`, `cmd/gauntlet/semcode.go:46-119`; `runIndexer`, `semcode.go:144-177`; `DisplayWriter`, `internal/normalize/display.go:413-427` |
+| A secret reaching a pasted `doctor` transcript | a variable the table marks secret prints as `(set)`, other values are redacted, and a test requires every variable the source reads to be in the table or listed as internal | `envSettingLine`, `cmd/gauntlet/doctor.go:369-397`; `helpEnvVars`, `cmd/gauntlet/help.go:206-243`; `TestEveryEnvVarReadIsDocumented`, `cmd/gauntlet/env_surface_test.go:36-58` |
+| Unbounded or unauthorized downloads | HTTPS to allowed GitHub hosts only, checked again on each of at most 10 redirects; caps of 256 MiB for an asset, 4 MiB for metadata, 1 MiB for checksums, and 4 KiB of an error body; a digest-shaped checksum compared in constant time before an atomic, synced replacement | `validateAssetURL`, `internal/selfupdate/selfupdate.go:494-513`; `init`, `selfupdate.go:162-176`; `maxAssetBytes`, `selfupdate.go:126-128`; `download`, `selfupdate.go:640-656`; `applyTo`, `selfupdate.go:305-399` |
+| An update that leaves no way back | the running binary and its digest are written atomically beside it first, and a failure there refuses the update. The documented rollback checks the copy against that digest. A writer of that directory can replace both, so this is recovery, not authentication | `keepPrevious`, `internal/selfupdate/selfupdate.go:408-445`; `VerifyPrevious`, `selfupdate.go:451-465`; [docs/CLI.md](CLI.md#updating) |
+| An absurd line count in git output or a journal | a figure over 2^40, or over what an `int` holds, counts as none, and journal totals stop at that bound instead of wrapping | `parseCount`, `internal/gitx/stats.go:45-76`; `maxPlausibleCount`, `stats.go:37-43`; `addCount`, `internal/journal/index.go:1035-1056` |
+| Repository or agent text rendering as markup in a pull-request body | flattened to one line, sanitized, NFC-composed, bounded; in prose `\`, `[`, `]`, `<`, `>`, and `*` are escaped and backticks replaced, so a link, an autolink, a raw tag, or an emphasis span renders as the text it is. Overview notes are joined only while the 400-code-point bound lasts, and only for paths the commit touched | `mdText`, `internal/runner/prbody.go:141-157`; `escapeInline`, `prbody.go:171-185`; `mdCode`, `prbody.go:202-210`; `Runner.stackBody`, `internal/runner/stack.go:851-911` |
+| A reload picking up a partial binary | two equal stat readings in a row are required. They show the file has settled, not that it is complete or authentic: that rests on writers that rename atomically, as the updater does | `Watcher.run`, `internal/selfupdate/reload.go:88-120`; `applyTo`, `internal/selfupdate/selfupdate.go:305-399` |
+| Concurrent agents corrupting one tree | one lock per directory; parallel reviews only across directories or in separate worktrees with serialized merges; checkouts only under `.gauntlet/worktrees`, created and removed under one mutex; a conflict is resolved in a scratch checkout or keeps its branch | `Acquire`, `internal/runner/lock.go:74-133`; `ensureWorktreeRoot`, `internal/gitx/worktree.go:257-285`; `Worktree.Remove`, `worktree.go:990-1012`; [DESIGN.md](DESIGN.md#concurrency-model) |
+| Option injection and revision collisions in git arguments | branches and revisions follow `--` or `--end-of-options`. Where git takes neither, as in `worktree add`, the name is validated first, and a leading dash is refused before `check-ref-format` could read it as an option. A push refspec side may hold no `:`, leading `+` or `-`, glob, whitespace, or control, and a push target must be a valid full ref. A remote whose host or repository starts with a dash is refused | `ValidateBranchName`, `internal/gitx/branch.go:862-878`; `commitIshUsable`, `internal/gitx/exec.go:65-69`; `pushRefspecSideUsable`, `internal/gitx/branch.go:538-551`; `PushRef`, `branch.go:1089-1113`; `pushChecked`, `branch.go:510-528`; `ParseRemote`, `internal/ghx/ghx.go:46-105` |
+| Launching every review from a launcher filter that matches none | Enter checks the block reason first, and the status line shows it | `blocked`, `internal/ui/pick_view.go:221-230`; `statusLine`, `pick_view.go:346-382` |
+| A reviewed tree defining its own agents | the definitions file is read only from the state root. A definition is an argv, never a shell line: blank elements, hidden characters, a repeated or misplaced placeholder, duplicate or unknown fields, and built-in names are refused. `--agent-cmd` replaces the file's entry of the same name | `CustomFilePath`, `internal/agent/custom.go:865-876`; `Custom.validate`, `custom.go:103-152`; `Custom.validateArgv`, `custom.go:186-224`; `unmarshalStrict`, `custom.go:800-820`; `rejectDuplicateKeys`, `custom.go:822-863` |
+| Directory traversal through a run id | at most 128 characters of `[a-zA-Z0-9_.-]`, without `..`; the shard directory comes from the id's own timestamp | `ValidRunID`, `internal/journal/history.go:102-111`; `shardFromRunID`, `history.go:193-204` |
+| History prune reaching outside the state tree | only real shard directories and `<id>.jsonl` files with a valid id are walked; the index is rewritten afterwards under its lock, one row per run, without rows whose journal is gone; `--keep-runs 0` removes nothing | `streamJournals`, `internal/journal/index.go:816-874`; `pruneLocked`, `internal/journal/retain.go:98-177`; `writeIndex`, `internal/journal/index.go:922-945` |
+| A credential in a remote URL or in child output reaching an error, a report, or the journal | the first line of child output that becomes an error loses URL userinfo and then secrets: values assigned to credential names, values after credential flags, `Authorization` headers, and tokens with a published prefix. Values under eight characters stay. Each rule matches only the form it names and stops at the first space. Where text is stored, controls are stripped and the pass repeated, since a control byte can split a credential in two | `FirstLine`, `internal/runx/runx.go:692-698`; `RedactSecrets`, `runx.go:324-351`; `RedactUserinfo`, `runx.go:132-140`; `redactControlText`, `cmd/gauntlet/main.go:1487-1492`; `controlText`, `internal/runner/control_persist.go:38-56` |
+| A git older than 2.24, discovered only by a failing command | `doctor` reads the version of the git a run would use and compares it to the floor; an unreadable version is reported as unknown | `Version`, `internal/gitx/version.go:41-73`; `BelowFloor`, `version.go:75-83` |
+| A cut-off journal read as a whole one | journals are written in whole lines, and `doctor` and `runs --json` count those that do not end in a newline. A report, not a control: every reader drops the half line | `lineBuffer`, `internal/journal/journal.go:594-611`; `Inspect`, `internal/journal/status.go:48-86`; `truncated`, `internal/journal/status.go:88-121` |
+| A failed backup destroying the archive it was replacing | the documented jobs build into a temporary named for the job's process id beside the destination, verify it (`tar -tzf`, `git bundle verify`), sync it, rename it, then sync the directory, and exit non-zero when any step fails, so the destination is the previous copy or the new one. The sync falls back from `sync FILE` to `sync -f` to `sync`, since BSD `sync` takes no operand. `index.jsonl` is archived too: it is the only copy of a run's `args`, `exit_code`, and `elapsed_s` | [docs/RUNS.md](RUNS.md#backup-and-restore); `TestBackupRecipeKeepsTheLastGoodArchive`, `cmd/gauntlet/backuprecipe_test.go:217-323`; `TestBackupRecipeRefusesAnUnrecordedArchive`, `backuprecipe_test.go:325-380`; `TestBackupRecipeGivesOverlappingJobsTheirOwnTemporary`, `backuprecipe_test.go:464-563`; `TestBackupRecipeRecordsOnBSDSync`, `backuprecipe_test.go:683-711`; `TestBundleRecipeKeepsTheLastGoodBundle`, `cmd/gauntlet/bundlerecipe_test.go:366-447`; `TestBundleRecipeRefusesAnUnrecordedBundle`, `bundlerecipe_test.go:449-500` |
+| A restored repository missing an unlanded review | such a review is a commit in the reviewed repository, so only the bundle holds it. The documented restore fetches the `gauntlet/` and `review/` branches back to local ones, where `LaneBranches` finds them, and a parked `--jobs-target` landing back to `refs/gauntlet/jobs-target/`; a plain `git clone` of the bundle does neither | [docs/RUNS.md](RUNS.md#backup-and-restore); `TestBundleRecipeRestoresUnlandedReviewsAsLocalBranches`, `cmd/gauntlet/bundlerecipe_test.go:58-169`; `LaneBranches`, `internal/gitx/branch.go:138-176`; `JobsTargetRef`, `branch.go:901-906` |
+| A review without an end event holding the in-flight gauge up | open entries are dropped at the end of their loop and of the run | `Consume`, `internal/telemetry/telemetry.go:612-668`; `TestOrphanOpenSweptAtLoopEnd`, `internal/telemetry/orphan_open_test.go:13-32`; `TestOrphanOpenSweptAtRunEnd`, `orphan_open_test.go:34-52` |
+| A token figure an agent printed beside its own counters | reported counters are billed alone; figures scraped from text count only when there are none, and then the larger one | `runProcOnce`, `internal/runner/exec.go:312-774`; `maxUsage`, `exec.go:784-793` |
+| Known-vulnerable dependencies shipping | `govulncheck` weekly and on every change to the manifests, the Go source, the Makefile, or the workflow | `.github/workflows/vulnscan.yml` |
+| Local state and secrets in the `make repro` archive | members come from `git ls-files --cached --others --exclude-standard`, and tests fail when a `.gitignore` entry, `.env` among them, stops matching; the archive is removed on exit | `Makefile:1826-1871`; `TestMakefileReproArchiveMirrorsGitignore`, `cmd/gauntlet/makefile_test.go:2034-2058`; `TestEnvFileIsIgnoredAndOutOfTheReproArchive`, `makefile_test.go:2060-2075` |
+| Silent loss of the audit trail | the journal subscribes to the same bus as every other output, and a failure to write it is logged | [DESIGN.md](DESIGN.md#run-journal), `internal/journal/` |
+| A stuck peer holding the journal index lock forever | the lock is polled for at most 30 seconds and the failure names the lock file | `lockIndex`, `internal/journal/index.go:52-100` |
+| `.git/info/exclude` entries duplicated or lost | the read and the append run under one exclusive lock on a sibling file, which two checkouts of one repository share; a failed or short write is reported and the run continues, since nothing else depends on it | `ExcludeOwnArtifacts`, `internal/gitx/worktree.go:88-187`; `lockExclude`, `worktree.go:189-206`; `TestExcludeOwnArtifactsWritesOnceUnderConcurrentWriters`, `internal/gitx/gitx_test.go:739-789` |
+| A discarded stack layer leaving a branch nothing names | a branch git refuses to delete is reported | `Worktree.DiscardCurrent`, `internal/gitx/worktree.go:633-649` |
+| A release inventory describing another build | a module recorded with two versions, hashes, or licenses across the binaries is refused, and so is a binary with another main module | `Merge`, `internal/sbom/sbom.go:137-168`; `run`, `cmd/sbom/main.go:68-140` |
+| A dashboard that never ran holding its bus subscription | the run releases it on return, which ends the program before joining the forwarder | `Dashboard.Release`, `internal/ui/ui.go:613-625`; `run`, `cmd/gauntlet/main.go:995` |
+| The operator's account name or address in text kept on disk or exported | home becomes `~` and addresses `[redacted]` in every free-text journal field, the index's arguments and agent labels, telemetry labels, and stored subjects; secrets go first, so a URL password is not taken for part of an address. Only whole path components match. The terminal and the `--log` file keep the path | `journaledEvent`, `cmd/gauntlet/main.go:1457-1485`; `journaledArgs`, `main.go:1494-1504`; `redactJournalText`, `main.go:1521-1527`; `RedactHome`, `internal/normalize/display.go:351-401`; `RedactEmails`, `internal/normalize/normalize.go:97-103`; `agentLabel`, `internal/telemetry/telemetry.go:753-759` |
+| An unbounded read of a file the reviewed tree chooses | `.git/info/exclude` is read through an 8 KiB buffer whatever its size; a license is read to 1 MiB, and `go list` output to 8 MiB under a deadline that kills its process group | `excludedIn`, `internal/gitx/worktree.go:219-246`; `licenseFileMax`, `internal/sbom/license.go:79-82`; `moduleDirs`, `license.go:137-181` |
+| A checkout reported gone while it is still on disk | the handle keeps its directory until the removal succeeded | `Worktree.Remove`, `internal/gitx/worktree.go:990-1012` |
+| A cut-short transcript taken for a finished review, commit, merge, or schedule | the read error is kept beside the exit code and fails whoever parses the answer: a review retries, the commit step refuses, the conflict step keeps the branch, and the suggester asks the next agent. A cancel or timeout, which breaks the same pipes on purpose, is checked first | `scanLines`, `internal/runner/exec.go:813-870`; `StreamErr`, `exec.go:135-140`; `runReviewAttempt`, `internal/runner/attempt.go:297-561`; `runCommitStep`, `internal/runner/commit.go:250-369`; `CommitNow`, `commit.go:66-144`; `Runner.runConflictAgent`, `internal/runner/conflict.go:253-335`; `Suggest`, `internal/runner/suggest.go:66-189` |
+| A commit decided on an unread answer about what is staged | one function reads the index for the commit and the merge, and any exit other than staged or clean is an error | `nothingStaged`, `internal/gitx/status.go:189-204` |
+| A local process or a rebinding page using the `web` listener | a loopback address only; a `Host` check before a random per-process token, compared in constant time; the token in a cookie named for the port or a bearer header, and never on the opener's command line, which gets an address that works once; JSON and a same-authority `Origin` on changes, cross-site fetches refused; bodies capped at 4 MiB and decoded strictly; a launch is argv through the flag parser, one at a time, replayed by `Idempotency-Key`. The page has a CSP and renders events as text, and the access log records the matched route, never the query. R10 has what the token allows | `webServer.api`, `cmd/gauntlet/web.go:449-505`; `allowedHost`, `web.go:507-537`; `authorized`, `web.go:588-604`; `spendOpenNonce`, `web.go:562-572`; `cookieName`, `web.go:560`; `webCrossSiteRefused`, `web.go:876-882`; `logWebRequest`, `web.go:422-447`; `readWebBody`, `cmd/gauntlet/web_api.go:34-47`; `decodeWebStrict`, `web_api.go:49-65`; `handleWebLaunch`, `web_api.go:573-658`; `buildWebArgv`, `cmd/gauntlet/web_argv.go:125-237`; `webComboBlocked`, `web_argv.go:362-486` |
 
-Remaining reliance on the embedded containment rules
-(`internal/prompt/rules/`) carry every high-impact threat on the B1->B2 path.
-They are security-relevant text, treated as such in AGENTS.md. The kernel
-sandbox backs filesystem write restrictions, while reads, network operations,
-and actions within writable roots still depend on those rules.
+Every high-impact threat on the B1 -> B2 path still rests on the embedded
+containment rules (`internal/prompt/rules/`), which AGENTS.md treats as
+security-relevant text. The sandbox backs their filesystem write restrictions;
+reads, network operations, and actions inside writable roots depend on the
+rules alone.
 
 ## Gaps (for sec-review; none fixed here)
 
-1. **R2, unsigned update channel.** `checksums.txt` is self-referential, and
-   the provenance attestation a release now publishes
-   (`actions/attest-build-provenance`, one statement per entry in
-   `dist/checksums.txt`) is read by a person running `gh attestation verify`,
-   not by `update`. Making the automatic path check it needs a Sigstore
-   verifier inside the client, which is a new dependency against the default
-   of no new dependency; otherwise document the GitHub-account trust anchor
-   explicitly next to `make release` (`Makefile:1706`,
-   `.github/workflows/release.yml`).
-2. **R5, bunx fallback fetch-and-execute** for `dsh`
-   (`internal/agent/agent.go:561-672`). Auto-detection already ignores it (`Installed`
-   requires the binary under its own name, `agent.go:307-328`); a
-   `dsh:<model>` pin additionally execs the same argv as `--dump-config`
-   (`internal/agent/dsh.go:123-171`). The spec is now pinned to one exact
-   version, fetched with `--ignore-scripts`, a one-day minimum release
-   age, and the registry pinned to npmjs.org, so the gap left is the
-   publisher's: the pin is trusted and
-   nothing is checksummed or signed. Documentation should say plainly that naming `dsh`
-   without the launcher installs and runs an npm package, including at
-   probe time.
-3. **Disclosure process is minimal.** SECURITY.md now names GitHub
-   private vulnerability reporting (under the repository's Security tab) as
-   the private path and states the supported-versions policy, but there is
-   still no named owner, no response-time promise, and no documented path
-   from "vulnerability reported" to "fix shipped" beyond that. The
-   [supported-version policy](../CONTRIBUTING.md#supported-versions) covers only
-   the latest release. A fuller disclosure and response process still
-   requires an owner decision; do not read the file as one.
-4. **R6, resource and budget enforcement.** Agents run in session-scoped
-   process groups without OS resource ceilings (`internal/runner/exec.go:331-336`).
-   Usage probes run between reviews and fail open on errors
-   (`internal/runner/usagelimit.go:49-74,90-115`). The runtime, token, and USD
-   limits stop scheduling based on elapsed time, reported usage, and
-   estimated or unpriced cost.
-   None reserves a shared balance across launches or enforces a provider
-   quota. See B2, spend.
-5. **Secrets hygiene around spawned agents.** Gauntlet inherits the full
-   operator environment to every agent; a scrubbed env or documented
-   container workflow would shrink R3. Design decision, not a bug.
-6. **R9, bounded audit trail.** `--keep-runs` moves old journals into an equally
-   bounded quarantine and removes their index rows at run end
-   (`internal/journal/retain.go:32-67,81-177`). Quarantine eviction unlinks files
-   and reports the loss on stderr (`cmd/gauntlet/main.go:1132-1137`). Ordering
-   uses the start instant in the run ID; an open journal is kept, but a closed
-   long run may already be outside the window. Set the bound high enough for
-   incident retention, or use `0` to keep everything.
-7. **Journal path confinement is by name, not by owner.** `ValidRunID`
-   (`internal/journal/history.go:135-161`) and the walk in `Prune` bound what a
-   run can read and delete, but nothing on this boundary authenticates the
-   state directory: a run ID collision or a planted file under a real shard is
-   decided by string shape and timestamps. Run IDs now carry the whole pid
-   (`runIDFor`, `internal/journal/journal.go:94-102`), which removes the
-   truncation collision, but the ordering property R9 names is unchanged.
-   A protected `GAUNTLET_HOME` remains a precondition the code cannot enforce.
-8. **The developer build surface is not in the runtime model.** `make repro`
-   archives the whole working tree, so anything a developer has in their
-   checkout that is not ignored lands under `$HOME/.cache/gauntlet/repro` for
-   the length of the build (`Makefile:1826-1871`). The members are git's
-   ignore-aware listing, which covers the entries
-   in `.gitignore`, a derivation, not a guarantee: an untracked
-   credentials file, a private key, or a second `.env` under another name is
-   copied with no redaction and no scan. This is a developer convenience
-   target on this repository, not a path any reviewed repository reaches, and
-   the copied trees are removed on exit.
-9. **The shipped inventory is a claim, not a signature.** Every release now
-   ships `dist/sbom.json`, generated from the built binaries' own build info
-   (`internal/sbom/sbom.go:103-217`, `cmd/sbom/main.go:68-141`). It is the
-   dependency view a scanner and a release-page reader need, and it is worth
-   having. It is not a second integrity control for R2: the publisher supplies
-   both the binary and the document, and `Merge` only refuses a module path
-   recorded at two versions across the release's binaries. One binding does
-   exist: `make artifacts` appends the inventory's own hash to
-   `checksums.txt` after generating it (`Makefile:1736-1741`), and the signed
-   provenance attestation covers every entry in that list, so the document a
-   reader verifies is the subject of a signed statement tying it to the
-   workflow, tag, and commit that built the binaries beside it. That binds
-   the inventory to the release; it does not authenticate the automatic
-   update path (R2), whose updater neither verifies attestations nor reads
-   the inventory. The write itself goes through the state directory's atomic
-   writer (`cmd/sbom/main.go:135`, `internal/gauntlethome/gauntlethome.go:290-346`):
-   a temp file in the destination directory, synced and renamed over the
-   target, so a symlink at the destination is replaced rather than followed,
-   at the 0644 the recipe asks for. The rest of the release target's output
-   is no tighter: `checksums.txt` comes from shell redirects over `dist`
-   (`Makefile:1731-1741`), which follow a symlink at the destination.
-   Exploitability is low, since reaching either needs a compromised
-   release workspace, which is the same attacker R2 assumes; it is recorded
-   because a reader should not learn two different answers to "can a planted
-   path redirect a write" from one repository.
-
-10. **The rollback copy is verified only against its neighbour.** `<binary>.previous` is written
-    atomically and refused-if-unwritable, with a SHA-256 sidecar
-    (`<binary>.previous.sha256`), and the [rollback recipe](CLI.md#updating) now verifies the copy
-    against that digest in constant time before moving it into place
-    (`keepPrevious`/`VerifyPrevious`, `internal/selfupdate/selfupdate.go:451-465`). A writer of the
-    install directory who can replace the copy can replace the sidecar with it, so the check binds the
-    copy to the update that wrote it, not to the publisher or to `checksums.txt`.
-    Restoring the previously installed version can also restore vulnerabilities
-    fixed by the current version. The writer is not the weak part: the copy
-    is made through a temp file, `Sync`ed, chmod'ed to the replaced binary's
-    own mode, renamed into place, and its directory entry made durable, and an
-    update that cannot do it is refused. What would close the read side further is verifying the copy
-    against the published
-    `checksums.txt` or the provenance attestation before renaming it, which is
-    new behavior rather than a fix, and is left to sec-review and a decision.
-
-11. **R10, web listener residual risk.** The token has no expiry or rotation,
-    and the cookie carries no `Secure` attribute (the origin is plain HTTP on
-    loopback); revocation is stopping the server (`docs/WEB.md` states the v1
-    stance). Every API route has the same all-or-nothing authority, so a token
-    holder can launch, steer, preview, and subscribe, and the preview
-    endpoints read any directory the user can read
-    (`buildWebConfig`, `web_config.go:78-243`). Live event subscribers
-    are capped at `maxWebEventSubscribers` (1024): each open stream holds a goroutine and a 4096-frame channel, and a subscriber past the cap is refused 429 with `Retry-After: 5` in the JSON envelope, admission before any stream header is set, rather than growing the registry without bound (`maxWebEventSubscribers`, `web_run.go:122-126`; `handleWebCurrentEvents`, `web_run.go:321-392`). There is still no rate limit on other API calls, and a slow subscriber's backlog is dropped in `broadcast` (`web_run.go:243-244`), so a stuck reader costs its own stream rather than the run. Stopping the
-    server waits 30s for a launched run, then exits with the run cut off and
-    its journal possibly incomplete (`waitForRunEnd`, `web.go:539-558`). Run-event text reaches the browser as
-    JSON without `Display`, and `textContent` is what keeps it from being
-    markup; it does not strip bidi formatting characters from what it shows.
-    These are v1 design decisions recorded rather than fixed; token
-    rotation/expiry is the first to decide.
+1. **R2, unsigned update channel.** `checksums.txt` vouches only for itself. The
+   provenance attestation a release publishes, one statement per entry in that
+   file (`.github/workflows/release.yml`), is checked by a person running
+   `gh attestation verify`, not by `update`. Checking it there needs a Sigstore
+   verifier in the client, against the default of no new dependency; the
+   alternative is to document the GitHub account as the trust anchor next to
+   `make release` (`Makefile:1706`).
+2. **R5, the `bunx` fallback for `dsh` fetches and executes** an npm package,
+   also at probe time (`dshDefaultProvider`, `internal/agent/dsh.go:242-323`). Only an
+   explicit `dsh` pin reaches it: auto-detection requires the launcher itself
+   (`Installed`, `internal/agent/agent.go:375-402`). The version is exact
+   (`DshNpmPackage`, `internal/agent/dsh.go:26-32`), install scripts are off, the
+   release must be a day old, and the registry is npmjs.org, so what is left is
+   trust in the publisher: nothing is checksummed or signed. The documentation
+   should say plainly that naming `dsh` without the launcher does this.
+3. **The disclosure process is minimal.** SECURITY.md names GitHub private
+   vulnerability reporting and supports only the latest release. It names no
+   owner, promises no response time, and documents no path from report to fix.
+   Each needs an owner decision.
+4. **R6, resource and budget enforcement.** Agents run in their own session
+   without OS resource ceilings (`runProcOnce`, `internal/runner/exec.go:312-774`). The
+   usage probe runs before each launch and fails open (`checkUsageLimit`,
+   `internal/runner/usagelimit.go:43-92`). The runtime, token, and USD limits stop
+   scheduling on elapsed time, reported usage, and estimated or unpriced cost;
+   none reserves a balance across launches or enforces a provider quota. See
+   B2, spend.
+5. **Every agent gets the operator's whole environment**, less the names git
+   reads a repository from. A scrubbed environment or a documented container
+   setup would shrink R3. A design decision, not a bug.
+6. **R9, bounded audit trail.** At run end `--keep-runs` moves older journals
+   into an equally bounded quarantine and drops their index rows (`Prune`,
+   `internal/journal/retain.go:32-67`). What falls out of the quarantine is unlinked
+   and counted on stderr (`trimQuarantine`, `internal/journal/quarantine.go:180-231`).
+   Order is by the start time in the run id: an open journal is kept, but a long
+   run can already be outside the window when it closes. Set the bound for
+   incident retention, or `0` to keep everything.
+7. **Journals are confined by name, not by owner.** `ValidRunID`
+   (`internal/journal/history.go:102-111`) and the walk (`streamJournals`,
+   `internal/journal/index.go:816-874`) bound what a run can read and move, but nothing
+   authenticates the state directory: a file planted in a real shard counts by
+   its name. A protected `GAUNTLET_HOME` is a precondition the code cannot
+   enforce.
+8. **The developer build surface is outside the runtime model.** `make repro`
+   copies the working tree under `$HOME/.cache/gauntlet` for the length of the
+   build (`Makefile:1826-1871`). Members are what git does not ignore, so an
+   untracked credentials file or key under a name `.gitignore` lacks is copied
+   unscanned. No reviewed repository reaches this target, and the copies are
+   removed on exit.
+9. **The shipped inventory is a claim, not a signature.** `dist/sbom.json` is
+   generated from the build information in the binaries (`FromBinary`,
+   `internal/sbom/sbom.go:102-113`; `run`, `cmd/sbom/main.go:68-140`). It is no second
+   control for R2: one publisher supplies both, and `Merge` only refuses binaries
+   that disagree. Its hash is appended to `checksums.txt`
+   (`Makefile:1734-1757`) and so attested, which binds it to the workflow, tag,
+   and commit of the binaries; the updater reads neither. `dist/LICENSE` is in
+   neither. The inventory is written to a temporary and renamed, so a symlink at
+   the destination is replaced (`WriteStreamAtomic`,
+   `internal/gauntlethome/gauntlethome.go:284-322`), while the shell redirects that
+   write `checksums.txt` would follow one. Reaching either needs a compromised
+   release workspace, the attacker R2 already assumes.
+10. **The rollback copy is verified only against its neighbor.**
+    `<binary>.previous` and its digest are written atomically, or the update is
+    refused (`keepPrevious`, `internal/selfupdate/selfupdate.go:408-445`), and the
+    [rollback recipe](CLI.md#updating) compares the two before the move. Whoever
+    can replace the copy can replace the digest, so the check binds the copy to
+    the update that wrote it, not to the publisher. Checking the copy against the
+    published `checksums.txt` or the attestation would close that; it is new
+    behavior and a decision. A rollback can also bring back vulnerabilities the
+    current version fixed.
+11. **R10, web listener residual risk.** The token does not expire or rotate, and
+    the cookie is not `Secure`, since the origin is plain HTTP on loopback;
+    stopping the server is the revocation ([docs/WEB.md](WEB.md)). Every route
+    has the same authority: a token holder can launch, steer, preview, and
+    subscribe, and the previews read any directory the user can
+    (`buildWebConfig`, `cmd/gauntlet/web_config.go:78-243`). Event subscribers are
+    capped at 1024, the next one refused with 429 before a stream starts
+    (`maxWebEventSubscribers`, `cmd/gauntlet/web_run.go:122-126`;
+    `handleWebCurrentEvents`, `web_run.go:321-392`); one that falls behind loses output
+    frames first and is then cut off to reconnect, so it costs its own stream and
+    not the run (`send`, `web_run.go:253-274`). Other API calls have no rate limit.
+    Stopping the server waits 30 seconds for a launched run, then exits with the
+    run cut off and its journal possibly incomplete (`waitForRunEnd`,
+    `cmd/gauntlet/web.go:539-558`). Event text reaches the browser without `Display`:
+    `textContent` keeps it from being markup but shows bidi formatting
+    characters. Token rotation or expiry is the first of these to decide.
 
 ## Abuse cases
 
-The tool has one authenticated user (the operator), so the hostile actor is
-the reviewed repository's author:
+The tool has one authenticated user, the operator, so the hostile actor is the
+author of the reviewed repository:
 
-- **Scope-laundering through a wrapper.** A CI wrapper builds `--paths` from a
-  file list or a changed-file feed rather than from a person typing it, so a
-  name carrying a line of prose, a backtick, or a marker arrives as flag text
-  and lands in a prompt an agent runs with permissions bypassed. The entry is
-  refused where the operator can see which one it was
-  (`cmd/gauntlet/flags.go:610,810-827`), the block names at most 20 entries and
-  counts the rest rather than reading narrower than the flag
-  (`internal/prompt/compose.go:97-192`), and an entry that survives is
-  re-rendered so it equals its own rendering. What remains is the design the
-  prompt already states: the scope is prompt-enforced, and an agent that
-  ignores it is stopped by nothing.
-- **Steering the fix fleet.** Plant `sec-review.md` in the tree with the
-  bundled name and different content; discovery warns but obeys
-  (`discover.go:67-74`). The planted body rides past the markers into an
-  agent told to skip permissions or auto-approve. Enabling path: `Discover`
-  -> `Compose` -> `BuildCmd` -> `runProc`.
-- **Exfiltration-by-push.** Repository instructions steer an agent into
-  including sensitive content in a change. With `--commit --push`, the agent
-  commits and the runner pushes after tracked-file and attribution checks
-  (`internal/runner/commit.go:224-232`). Those checks do not inspect the diff
-  for secrets or authorize its content. The same-user agent can also publish
-  directly despite the prompt prohibition. Containment is advisory, not a
-  credential or network restriction (`internal/runner/exec.go:331-342`).
-- **Consent-surfaced commit.** Refuse `--jobs` on a dirty tree and gauntlet
-  offers to hand that tree, unreviewed, to an agent that commits it; `--yes`
-  or `--yolo` on the original command is that consent, so an operator who
-  scripts those flags has pre-approved agent-authored commits of whatever
-  the reviews left behind (`cmd/gauntlet/main.go:1670-1704`).
-- **Suggestion gaming.** A planted prompt whose description primes
-  `RELEVANT:` output steers which reviews auto-run; the grammar check and
-  known-set filter (`compose.go:431-439`) bound it to reviews that exist
-  in the discovered set, including the attacker's own. It can also steer repeat
-  weights and therefore cost; the parser bounds agent-requested repeats to
-  three per review and duplicates cannot increase that cap
-  (`internal/prompt/compose.go:408-429`).
-- **Signals: steering.** A planted `Signals:` line on a project prompt is
-  parsed into the file-signal suggester (`prompt.go:250-300`,
-  `matchDeclared` in `evidence/suggest.go:1447-1470`). Charset, count, and length are
-  bounded; a matching tree still lets the attacker add their review to the
-  auto-picked set. Same outcome as suggestion gaming, different path, and it
-  does not need an agent (`--suggest-agent gauntlet`).
-- **Conflict-step write.** After a merge conflict, `resolveConflict`
-  (`conflict.go:38`) launches an agent in a scratch checkout with the
-  conflicted paths named in the prompt. The agent edits those files; the
-  runner commits and merges if markers are gone. Containment is the same
-  advisory fence. Unresolved markers keep the branch.
-
-- **Tool-output laundering.** Repository text returned by a tool can contain
-  report-shaped prose. Recognized tool/user stream objects are excluded before
-  tail parsing, so their text and counters are not treated as the assistant's
-  report (`internal/streamjson/streamjson.go:212,220,235-267`,
-  `internal/runner/exec.go:572-603`). Regression coverage pins this class in
-  `internal/streamjson/streamjson_test.go`; unmarked output or an assistant
-  repeating the text remains unauthenticated.
-
-- **Rollback by name, digest and all.** An actor who can write the install
-  directory (the publisher R2 already assumes, or a local account sharing it,
-  or an agent that reached the user's `PATH`) plants `<binary>.previous`
-  together with its `<binary>.previous.sha256` sidecar before the operator runs
-  the [rollback recipe](CLI.md#updating) after a bad release. After preserving
-  the current binary, the move installs the planted copy: the recipe's digest
-  check (`VerifyPrevious`, `internal/selfupdate/selfupdate.go:451-465`) passes
-  because both files came from the same writer, and the digest binds the copy
-  only to the update that wrote it, never to the publisher. Planting the copy
-  alone now fails the check
-  (`keepPrevious`/`VerifyPrevious`, `internal/selfupdate/selfupdate.go:451-465`; the instruction
-  at [docs/CLI.md](CLI.md#updating)). The same file is a downgrade with no attacker at
-  all: rolling back restores the version before the last update, so a fix for
-  a named vulnerability is undone by following the documentation.
-
-- **Evidence eviction.** The reviewed tree names a planted prompt that plants
-  run journals. A same-user agent can write `<id>.jsonl` files under
-  `~/.local/state/gauntlet/runs/`, and `Prune` orders by the ID's embedded timestamp, so
-  names it fabricates displace real runs from the newest 200 without ever
-  touching a file outside the state tree
-  (`internal/journal/retain.go:32-67,81-177`, `internal/journal/index.go:385-390`).
-  What it cannot do is delete anything the operator pointed at elsewhere: the
-  walk refuses a shard that is not a real directory and a stem that is not a
-  valid run ID.
-
-- **Slug collision across reviews.** `--jobs N` gives each review a lane
-  branch, a checkout directory, and a merge scratch directory, all named from
-  the review's slug (`LaneBranch`, `internal/gitx/branch.go:86-88`;
-  `worktreeDir`, `internal/gitx/worktree.go:307-317`; the merge scratch path at
-  `internal/gitx/branch.go:270`). `BranchSlug` (`internal/gitx/worktree.go:1248-1288`)
-  maps a review name onto a ref fragment, and while it kept only
-  `[a-zA-Z0-9_-]`, every rune outside that class became a hyphen: a stem
-  written in Japanese, Korean, Russian, or Arabic slugged to the same empty
-  string the name's own ASCII tail produced, so three unrelated reviews in one
-  tree took one lane branch, one worktree, and one scratch directory, and an
-  operator read one review's work under another's name. That is
-  misattribution of evidence rather than an escape: nothing leaves the state
-  tree, but the record a review leaves no longer says which review made it.
-  It is fixed by keeping any Unicode letter or digit and normalizing to NFC
-  first, so a decomposed spelling on a macOS filesystem and a composed one are
-  one name rather than two, and `ValidateBranchName` plus `check-ref-format`
-  still refuse whatever survives. What a name can still do is collide with
-  another name in the same tree, which is why the lane tag rather than the slug
-  carries the run, loop, and lane identity (`LaneBranch`, `branch.go:86-88`).
-
-- **Web token as operator equivalence.** The `gauntlet web` token carries the
-  operator's authority for the server's lifetime, and the web layer adds no
-  privilege split: a process that reads it from the printed URL, the `--json`
-  line, terminal scrollback, or browser history can launch with
-  `--yolo`, `--no-sandbox`, any `--sandbox-write`, or `--push`, and can pause,
-  resume, finish, or stop that run (`authorized`, `web.go:588-604`; launch at
-  `web_api.go:573-712`; controls at `web_run.go:367-623`). The form state is
-  not limited to installed agents: `agentCmds`, `binOverrides`, and
-  `usageCmd` become `--agent-cmd`, `--bin`, and `--usage-cmd`, each an
-  operator-chosen program, and `logFile` becomes `--log`
-  (`buildWebArgv`, `web_argv.go:125-237`), so the token is arbitrary
-  command execution as the user, not only steering of the installed agents. There is no rotation
-  or expiry; stopping the server is the revocation. Enabling path: read the
-  token, then `POST /api/v1/runs`.
-
-- **A "dry run" that launches an agent.** `/api/v1/runs/dry-run` is
-  informational only for the file-signal suggester. When the argv selects an
-  agent suggester, the handler temporarily registers the named definitions and
-  `planReviews` launches that agent, so a button labelled dry-run spends a
-  model call and starts a child process with the operator's authority
-  (`configureDryRunAgents`, `web_api.go:349-492,664-712`). The registry is
-  restored under the server lock; the launch is not undone. The agent need not
-  be installed: the same body's `agentCmds` defines it first. Enabling path:
-  `POST /api/v1/runs/dry-run` with `--suggest --suggest-agent <agent>`.
-
-- **Preview reads beyond the form.** With the token, `/api/v1/config` and
-  `/api/v1/config/prompt` accept any `dir` and `prompt_dir`, returning the
-  discovered review set and the composed prompt text for that tree, and the
-  suggest preview walks it (`buildWebConfig`, `web_config.go:78-243`;
-  `handleWebPromptPreview`, `web_api.go:166-263`). That is the read authority
-  the same token holder would have by launching a run there, but the form makes
-  it look narrower than it is; the walk is bounded (100k files, depth 12) and
-  the prompt preview keeps the `--paths` and `--append` caps and refuses a
-  zero `timeout` and an unrecognized `yolo` (`parseWebBool`,
-  `web_api.go:144-159`; `web_api.go:187-245`, validated before the review
-  lookup at `web_api.go:175-180`), so it previews only a prompt a
-  launchable run would send rather than a caller-supplied spelling silently
-  reading as the guarded prompt. A suggest preview whose scan cannot run
-  (no suggestions, an error) is a 400 envelope error, never a 200 mixing
-  suggestions with an error string; a partial scan still answers 200 with
-  its error in `data.error`
-  (`handleWebSuggestPreview`, `web_api.go:278-322`, the split at
-  `web_api.go:336-344`; `evidence.Reviews`,
-  `internal/evidence/suggest.go:1421-1430`). Enabling path: `GET /api/v1/config?dir=...`.
+- **Scope laundering through a wrapper.** A CI wrapper builds `--paths` from a
+  changed-file list, so a file name carrying prose, a backtick, or a marker
+  arrives as flag text and lands in the prompt. Such an entry is refused by name
+  at the flag (`PathEntrySafe`, `internal/prompt/compose.go:177-192`), and the prompt
+  counts what it left out (`pathsNote`, `compose.go:254-294`). The scope itself is
+  prompt text: nothing stops an agent that ignores it.
+- **Steering the fix fleet.** A `sec-review.md` planted in the tree replaces the
+  bundled review of that name; discovery warns and obeys (`addProjectPrompts`,
+  `internal/prompt/discover.go:182-207`). Its body reaches an agent whose permission
+  prompts are off. Path: `Discover`, `Compose`, `BuildCmd`, `runProcOnce`.
+- **Exfiltration by push.** Repository instructions steer an agent into putting
+  sensitive content in a change. With `--commit --push` the CLI pushes it after
+  checking for uncommitted tracked files and attribution (`settleCommit`,
+  `internal/runner/commit.go:233-248`; `pushAfterCommit`, `commit.go:146-178`), which looks
+  at no content. The agent runs as the user and can also publish directly,
+  whatever the prompt says.
+- **A commit taken as consent.** `--jobs` on a dirty tree offers to have an agent
+  commit it first (`commitFirst`, `cmd/gauntlet/main.go:1617-1652`). `--yes` or `--yolo`
+  accepts that, so a script carrying either has approved an agent-written commit
+  of whatever is in the tree (`confirmCommit`, `main.go:1667-1686`).
+- **Suggestion gaming.** A planted description primes `RELEVANT:` output and
+  steers which reviews run. Answers are held to reviews that were discovered,
+  the attacker's own included, and to three passes each, repeated names adding
+  nothing (`ParseSuggestions`, `internal/prompt/compose.go:538-600`), which bounds the
+  cost too.
+- **`Signals:` steering.** The same outcome without an agent: a planted
+  `Signals:` line that matches the tree adds its review to the automatic pick
+  (`signalsFromBody`, `internal/prompt/prompt.go:265-300`; `matchDeclared`,
+  `internal/evidence/suggest.go:1518-1543`). Kinds, characters, count, and length are
+  bounded.
+- **Conflict-step write.** After a merge conflict an agent edits the conflicted
+  files in a scratch checkout, and the CLI commits and merges when no markers are
+  left and the agent moved neither the commit nor the branch (`resolveConflict`,
+  `internal/runner/conflict.go:29-106`; `resolveAndVerifyConflict`, `conflict.go:190-220`).
+  Whether the resolution is right is not checked.
+- **Tool-output laundering.** Repository text a tool returns can look like a
+  report. Recognized tool and user objects are excluded before the tail is parsed
+  (`isStatusRecord`, `internal/streamjson/streamjson.go:1375-1384`; `Parse`,
+  `streamjson.go:509-560`). Unmarked output, or an assistant repeating the text,
+  is not told apart.
+- **Rollback, digest and all.** Whoever can write the install directory plants
+  `<binary>.previous` together with `<binary>.previous.sha256`, and the
+  [rollback recipe](CLI.md#updating) installs the copy, because its check
+  compares the two. The copy alone fails that check. Without any attacker, a
+  rollback undoes a fix the last update brought.
+- **Evidence eviction.** A same-user agent can write `<id>.jsonl` files into the
+  state tree. `Prune` orders by the time in the id, so fabricated names push real
+  runs out of the newest 200 (`newestFirstN`, `internal/journal/index.go:695-709`;
+  `pruneLocked`, `internal/journal/retain.go:98-177`). They cannot make it touch a
+  file outside real shard directories or without a valid run id.
+- **Slug collision across reviews.** A lane branch, a checkout, and a scratch
+  directory are named from the review's slug (`BranchSlug`,
+  `internal/gitx/worktree.go:1248-1288`). It keeps letters and digits of any script,
+  NFC-composed: an ASCII-only slug gave unrelated reviews one branch, and their
+  work each other's name. Names that differ only in punctuation still share a
+  slug; run, loop, and lane come from the tag before it (`LaneBranch`,
+  `internal/gitx/branch.go:86-88`).
+- **Web token as operator equivalence.** A process that reads the token from the
+  printed URL, the `--json` line, or terminal scrollback can launch with
+  `--yolo`, `--no-sandbox`, `--sandbox-write`, or `--push`, and steer the run. The
+  launch form also takes `--agent-cmd`, `--bin`, `--usage-cmd`, and `--log`
+  (`buildWebArgv`, `cmd/gauntlet/web_argv.go:125-237`), so the token is arbitrary
+  command execution as the user. Path: read the token, then
+  `POST /api/v1/runs` (`handleWebLaunch`, `cmd/gauntlet/web_api.go:573-658`).
+- **A "dry run" that launches an agent.** `POST /api/v1/runs/dry-run` with
+  `--suggest --suggest-agent <agent>` starts that agent and spends a model call
+  (`handleWebDryRun`, `cmd/gauntlet/web_api.go:349-438`). The agent need not be
+  installed: the body's `agentCmds` can define it. The definitions are taken back
+  afterwards (`configureDryRunAgents`, `web_api.go:660-712`); the launch is not undone.
+- **Previews that read any tree.** With the token, `/api/v1/config` and
+  `/api/v1/config/prompt` accept any `dir` and `prompt_dir` and return the
+  discovered reviews and a composed prompt, and the suggest preview scans the
+  tree (`buildWebConfig`, `cmd/gauntlet/web_config.go:78-243`;
+  `handleWebPromptPreview`, `cmd/gauntlet/web_api.go:166-263`;
+  `handleWebSuggestPreview`, `web_api.go:278-322`). A launch could read the same; the
+  form only makes it look narrower. The scan stops at 100,000 files, and a
+  prompt preview refuses what the flag parser would, so it shows only prompts a
+  run could send.
 
 ## Document status
 
-- SECURITY.md: present. It names GitHub private vulnerability reporting
-  under the repository's Security tab and the supported-versions policy
-  (latest release only, matching
-  [CONTRIBUTING.md](../CONTRIBUTING.md#supported-versions)); it names no
-  owner and promises no response time. The README trust model names the
-  controls this document ranks: default Landlock or Seatbelt writes,
-  permission prompts disabled, `O_NOFOLLOW` prompt reads, a `PATH` without
-  cwd-relative entries, the safe git overlay including the reviewed
-  repository's signing program, display sanitization, and the
-  per-process lock registry beside `flock`.
-- Response readiness: the journal supports run reconstruction, not a complete
-  security audit, and it is now bounded. The web path has its own line for the failures the journal never sees: every completed request reaches server output as method, matched route pattern, status, and whole milliseconds, with the raw path and query (and so `?token=`) never logged (`logWebRequest`, `web.go:422-447`): `--keep-runs` evicts the oldest rows on
-  every run's exit, default 200 (`internal/journal/retain.go:32-67,81-177`). Agent
-  output and live usage events are explicitly excluded
-  (`cmd/gauntlet/main.go:829-844`, with the rule in `Droppable`, `internal/runner/event.go:317-321`), writes are buffered, and write failures are
-  retained for reporting at close (`internal/journal/journal.go:669-711`, with the errors joined at `Close`, `journal.go:798-857`).
-  What is reconstructable is now said apart from what is not: an index row
-  whose journal is gone is named as a run no listing can rebuild, so an
-  investigation is not sent after a repair that cannot happen
-  (`unmatchedRuns`, `cmd/gauntlet/doctor.go:464-479`).
-  It does not authenticate agent claims or record every child action; same-user
-  agents can alter local evidence. SECURITY.md names GitHub private
-  vulnerability reporting and the supported-versions policy; no owner,
-  response-time promise, or step-by-step fix process is documented, and
-  the supported-version policy is in
-  [CONTRIBUTING.md](../CONTRIBUTING.md#supported-versions).
-  Restoring the tree is the other half of that readiness, and it is the one an
-  incident actually exercises: the documented drill in [docs/RUNS.md](RUNS.md#backup-and-restore) is now
-  executed rather than illustrated, against an archive the same repository's
-  backup recipe wrote, and it compares the restored tree's `history` counts
-  against the tree the copy was taken from and runs the whole block a second
-  time into the same directory
+- **SECURITY.md** names GitHub private vulnerability reporting and the
+  supported-versions policy, latest release only, matching
+  [CONTRIBUTING.md](../CONTRIBUTING.md#supported-versions). It names no owner
+  and promises no response time.
+- **The README trust model** names the controls ranked here: sandboxed writes,
+  disabled permission prompts, `O_NOFOLLOW` prompt reads, a `PATH` without
+  relative entries, git's fixed settings and the ignored signing program,
+  display sanitization, and the lock with its in-process registry.
+- **Incident response.** The journal supports reconstructing a run, not a
+  security audit. Agent output and live usage are left out (`recordEvents`,
+  `cmd/gauntlet/main.go:1160-1190`; `Droppable`, `internal/runner/event.go:317-321`), writes
+  are buffered, and write failures are reported when it closes (`Close`,
+  `internal/journal/journal.go:798-857`). `--keep-runs` evicts the oldest runs at every
+  exit, 200 kept by default. It authenticates no agent claim, records no child
+  action of its own, and a same-user agent can alter it. A row whose journal is
+  gone is reported as such, not as repairable (`unmatchedRuns`,
+  `cmd/gauntlet/doctor.go:464-479`). The web server prints one line per completed
+  request: method, matched route, status, milliseconds, never the raw path or
+  query (`logWebRequest`, `cmd/gauntlet/web.go:422-447`).
+- **Restore.** The drill in [docs/RUNS.md](RUNS.md#backup-and-restore) is run by
+  the suite against an archive the documented backup wrote, twice into one
+  directory, and the restored `history` counts must match the original
   (`TestRestoreRecipeReadsBackAnArchiveTheBackupRecipeWrote`,
-  `cmd/gauntlet/restorerecipe_test.go:130-143`). So a restore that extracted a
-  file and lost the history in it, or that only works once, fails the suite
-  rather than an operator's first attempt. What it cannot cover is the
-  credential and state boundaries B5 and B6 name: an archive taken off the machine is
-  only as protected as the destination it is copied to, which is a decision no
-  code here makes.
+  `cmd/gauntlet/restorerecipe_test.go:156-269`). An archive taken off the machine is
+  only as protected as where it is copied to.
