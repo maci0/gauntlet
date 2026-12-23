@@ -96,23 +96,11 @@ func (r *Repo) execGit(ctx context.Context, stdin io.Reader, timeout time.Durati
 // restamps each one. A plain ff-only merge mints nothing, but pinning its
 // dates changes no output, so the verbs are named rather than the outcomes.
 func commitCreatingVerb(args []string) bool {
-	if len(args) == 0 {
-		return false
+	// The overlay puts -c pairs before the verb.
+	for len(args) > 1 && args[0] == "-c" {
+		args = args[2:]
 	}
-	// args carry the -c overlay before the verb; find it the way argv laid
-	// out: -c pairs first, then the verb. Safe config is all -c pairs.
-	i := 0
-	for i+1 < len(args) && args[i] == "-c" {
-		i += 2
-	}
-	if i >= len(args) {
-		return false
-	}
-	switch args[i] {
-	case "commit", "merge", "pull", "rebase", "cherry-pick":
-		return true
-	}
-	return false
+	return len(args) > 0 && slices.Contains([]string{"commit", "merge", "pull", "rebase", "cherry-pick"}, args[0])
 }
 
 // commitDateEnv pins GIT_AUTHOR_DATE and GIT_COMMITTER_DATE to the repo
