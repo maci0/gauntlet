@@ -17,79 +17,56 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 	for _, r := range scheduled {
 		weight[r]++
 	}
-	w := ErrWriter{Out: out}
-	w.Printf("Available reviews (%d):\n", set.Len())
+	// One write for the whole listing, not one a line.
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "Available reviews (%d):\n", set.Len())
 	// The marks below are only as readable as their legend: spell them out
 	// once, right where they first appear. WrapIndent indents only its
 	// continuation lines, so the first line carries its own.
-	w.Println(pal.Dim(strings.Repeat(" ", 4) + WrapIndent(
+	fmt.Fprintln(&buf, pal.Dim(strings.Repeat(" ", 4)+WrapIndent(
 		"✓ scheduled   ○ available, not selected   xN selected with repeated weight   "+
 			"[project] discovered in the reviewed tree", width, 4)))
+	// "x10" is three columns where every other mark is at most two, and
+	// PadCells never cuts, so the widest mark sizes the column.
 	markCol := 2
-	room := -1
-	// One copy for both passes: Names() copies the slice, so calling it
-	// twice per listing copied the list twice to read the same names.
-	// Each name's width is measured here, beside the maximum, rather than
-	// again inside PadCells when its row is padded: one Cells call per
-	// name, not two.
-	reviewNames := set.Names()
-	nameCells, nameCol := measureCol(reviewNames)
-	for _, n := range reviewNames {
-		// "x10" is three columns where every other mark is two, and PadCells
-		// only pads, so a mark wider than its column would push the rest of
-		// that row out of line with the rows around it. The mark's width
-		// follows its weight alone ("✓"/"○" are one column, "xN" is one plus
-		// its digits), so it is counted from the weight instead of built
-		// and measured: the same column, with no Sprintf per review.
-		if w := weight[n]; w > 1 {
-			markCol = max(markCol, reviewMarkCells(w))
-		}
+	for _, n := range weight {
+		markCol = max(markCol, Cells(ReviewMark(n)))
 	}
-	nameCol++
-	// Both origin paddings are row-invariant: built once, not per review.
+	reviewNames := set.Names()
+	nameCol := ReviewNameColumn(reviewNames)
 	const originPlain = "           "
 	const originProject = "[project]  "
-	for i, name := range reviewNames {
+	// Every row's prefix fills the same columns, so one room serves them all.
+	// Compared before subtracting: a width near MinInt would wrap positive.
+	room := 20
+	if used := 2 + markCol + 1 + nameCol + len(originPlain); width > used+room {
+		room = width - used
+	}
+	for _, name := range reviewNames {
 		rev, _ := set.Get(name)
-		mark := ReviewMark(weight[name])
 		origin := originPlain
 		if rev.IsProject() {
 			origin = originProject
 		}
-		prefix := "  " + PadCells(mark, markCol) + " " + padCellsWidth(name, nameCol, nameCells[i]) + origin
 		desc := rev.Summary()
 		if desc == "" {
 			desc = "(no description)"
 		}
-		// room is the same for every row: each padded field fills its
-		// column (markCol and nameCol are the maxima over the lists;
-		// "[project]" is nine cells in its ten), so the prefix measures
-		// the same width whichever review or origin a row carries.
-		// Measured once, from the first row, rather than per row.
-		if room < 0 {
-			// Subtraction only once width clears the prefix plus the
-			// floor: a width near MinInt would wrap width-Cells(prefix)
-			// positive and hand TrimCells a near-MaxInt room.
-			room = 20
-			if w := Cells(prefix); width > w+20 {
-				room = width - w
-			}
-		}
-		w.Println(prefix + pal.Dim(TrimCells(desc, room)))
+		fmt.Fprintln(&buf, "  "+PadCells(ReviewMark(weight[name]), markCol)+" "+PadCells(name, nameCol)+
+			origin+pal.Dim(TrimCells(desc, room)))
 	}
 
-	w.Println()
+	buf.WriteByte('\n')
 	names := prompt.SetNames()
-	w.Printf("Sets usable with --reviews/--exclude (%d):\n", len(names))
-	setCells, setCol := measureCol(names)
-	setCol++
-	for i, name := range names {
+	fmt.Fprintf(&buf, "Sets usable with --reviews/--exclude (%d):\n", len(names))
+	setCol := ReviewNameColumn(names)
+	for _, name := range names {
 		if desc, dynamic := prompt.DynamicSets[name]; dynamic {
 			count := set.Len()
 			if name == "project" {
 				count = len(set.ProjectNames())
 			}
-			w.Printf("  %s %s (%d)\n", padCellsWidth(name, setCol, setCells[i]), desc, count)
+			fmt.Fprintf(&buf, "  %s %s (%d)\n", PadCells(name, setCol), desc, count)
 			continue
 		}
 		var present []string
@@ -102,42 +79,10 @@ func ListReviews(out io.Writer, pal Palette, set prompt.Set, scheduled []string,
 		if body == "" {
 			body = "(no members in this prompt dir)"
 		}
-		w.Printf("  %s %s\n", padCellsWidth(name, setCol, setCells[i]), WrapIndent(body, width, setCol+3))
+		fmt.Fprintf(&buf, "  %s %s\n", PadCells(name, setCol), WrapIndent(body, width, setCol+3))
 	}
-	return w.FirstErr()
-}
-
-func measureCol(names []string) ([]int, int) {
-	cells := make([]int, len(names))
-	col := 0
-	for i, n := range names {
-		cells[i] = Cells(n)
-		col = max(col, cells[i])
-	}
-	return cells, col
-}
-
-// padCellsWidth is PadCells with the cell's Cells(s) already taken: the
-// caller measured s for the column maximum, so padding reads that width
-// instead of measuring s a second time. The comparison, the repeat, and
-// the return are PadCells verbatim.
-func padCellsWidth(s string, w, cells int) string {
-	if w > cells {
-		return s + strings.Repeat(" ", w-cells)
-	}
-	return s
-}
-
-// reviewMarkCells is Cells(ReviewMark(weight)) for a weight above one:
-// "x" plus the decimal digits, each one column of printable ASCII. The
-// caller keeps the one- and zero-weight marks at the listing's floor of
-// two, where their single-column width never decides the maximum.
-func reviewMarkCells(weight int) int {
-	cells := 2 // "x" and the first digit
-	for n := weight / 10; n > 0; n /= 10 {
-		cells++
-	}
-	return cells
+	_, err := io.WriteString(out, buf.String())
+	return err
 }
 
 // ReviewMark is the leading glyph for a review in the listing: how often it
