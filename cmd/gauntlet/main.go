@@ -575,6 +575,15 @@ func run(argv []string) (code int) {
 		locked = true
 		return -1
 	}
+	// A run refused after this leaves the lock file, which is not the project's.
+	// One that starts excludes it from git status in runner.New.
+	defer func() {
+		for _, d := range runs {
+			if d.lock != nil && d.r == nil {
+				_ = gitx.Open(d.dir).ExcludeOwnArtifacts(ctx)
+			}
+		}
+	}()
 
 	// Stacked mode fronts every check before any agent, the suggestion agent
 	// included: the dirty-checkout consent, remote and gh validation, the

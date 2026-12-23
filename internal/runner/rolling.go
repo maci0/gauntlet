@@ -359,11 +359,12 @@ func (r *Runner) settle(q laneItem, res Result) {
 
 // endLoops closes every loop whose reviews all have results, oldest first.
 // Each lane runs its share of a loop before its share of the next, so loops
-// finish in order, and endMu keeps two lanes from closing loops at once.
+// finish in order, and endMu keeps two lanes from closing loops at once. A
+// canceled run closes none, as in place: its last loop was cut off.
 func (r *Runner) endLoops(ctx context.Context) {
 	r.endMu.Lock()
 	defer r.endMu.Unlock()
-	for {
+	for ctx.Err() == nil {
 		loopNo := nextLoopNo(r.Loops())
 		r.pendingMu.Lock()
 		ol := r.roll.open[loopNo]
@@ -533,9 +534,7 @@ func (r *Runner) runLanes(ctx context.Context, jobs int) bool {
 	}
 	r.coordinateLanes(ctx)
 
-	if ctx.Err() == nil {
-		r.endLoops(ctx)
-	}
+	r.endLoops(ctx)
 	canceled := ctx.Err() != nil
 	ending := canceled || r.stopForBudget() || r.finish.Load()
 	r.pendingMu.Lock()

@@ -1008,6 +1008,11 @@ func TestUnattendedStackRefusalIsConfirmationRequired(t *testing.T) {
 	if !strings.Contains(stdout, "UNCOMMITTED FILES") || !strings.Contains(errOut, errStackConfirm.Error()) {
 		t.Fatalf("the refusal prose is missing\nstdout:\n%s\nstderr:\n%s", stdout, errOut)
 	}
+	status := exec.Command("git", "status", "--porcelain")
+	status.Dir = dir
+	if got, err := status.Output(); err != nil || string(got) != "?? notes.txt\n" {
+		t.Errorf("git status after the refusal: %q, %v, want the user's file alone", got, err)
+	}
 }
 
 // --jobs > 1 on a dirty tracked tree asks before it commits. With no terminal
