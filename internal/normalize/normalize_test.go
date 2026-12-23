@@ -163,7 +163,7 @@ func TestRateLimitWindowStartsAtFirstLine(t *testing.T) {
 			now = start.Add(time.Second)
 			out = append(out, n.Push("next window")...)
 			out = append(out, n.Flush()...)
-			want := "first|next window|… 1 lines suppressed (rate limit)"
+			want := "first|next window|… 1 line suppressed (rate limit)"
 			if got := strings.Join(texts(out), "|"); got != want {
 				t.Fatalf("got %q, want %q", got, want)
 			}
