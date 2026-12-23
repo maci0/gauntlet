@@ -5,6 +5,7 @@ package runner
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -35,7 +36,9 @@ func TestSandboxRootsNameTheExpandedWrite(t *testing.T) {
 
 // Lanes derive their roots at the same time, and each may append to its own.
 func TestSandboxRootsOfConcurrentLanesAreEqualAndUnshared(t *testing.T) {
-	o := procOpts{Dir: testRepo(t), Tool: "sandbox-test-tool"}
+	repo, linked := testRepo(t), filepath.Join(t.TempDir(), "linked")
+	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+	o := procOpts{Dir: linked, Tool: "sandbox-test-tool"}
 	results, errs := make([][]string, 8), make([]error, 8)
 	var wg sync.WaitGroup
 	for i := range results {
@@ -54,6 +57,41 @@ func TestSandboxRootsOfConcurrentLanesAreEqualAndUnshared(t *testing.T) {
 			t.Fatalf("lane %d roots %q, want %q", i, got, want)
 		}
 		got[0] = "changed by its lane"
+	}
+}
+
+// A plain checkout holds its own metadata, so its launch asks git nothing and
+// needs none installed. A linked one names metadata elsewhere.
+func TestSandboxRootsAskGitOnlyAboutLinkedCheckouts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repo, linked := testRepo(t), filepath.Join(t.TempDir(), "linked")
+	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+	moved := testRepo(t)
+	if err := os.WriteFile(filepath.Join(moved, ".git", "commondir"),
+		[]byte(filepath.Join(repo, ".git")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{linked, moved} {
+		roots, err := sandboxRoots(procOpts{Dir: dir, Tool: "sandbox-test-tool"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(roots, metadata) {
+			t.Errorf("roots %q of %s do not grant %q", roots, dir, metadata)
+		}
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	roots, err := sandboxRoots(procOpts{Dir: repo, Tool: "sandbox-test-tool"})
+	if err != nil {
+		t.Fatalf("a plain checkout asked git: %v", err)
+	}
+	if real, _ := filepath.EvalSymlinks(repo); !slices.Contains(roots, real) {
+		t.Errorf("roots %q do not grant the checkout %q", roots, real)
 	}
 }
 

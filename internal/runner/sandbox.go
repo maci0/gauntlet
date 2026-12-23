@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,8 +46,8 @@ func sandboxLaunchArgv(roots []string, path string, agentArgs []string) ([]strin
 // either, so only a live scheduler's child proceeds.
 func sandboxLaunchExpected() bool { return sandboxParentIsSelf() }
 
-// commonDirs memoizes the git common directory of each checkout: it does not
-// move during a run, and finding it forks git on every launch.
+// commonDirs memoizes the git common directory of each linked checkout: it does
+// not move during a run, and finding it forks git.
 var commonDirs struct {
 	sync.Mutex
 	m map[string]string
@@ -186,7 +187,7 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	// A linked checkout's objects and refs live outside its writable worktree.
 	// Only conventional .git metadata is granted automatically, never an
 	// arbitrary directory named by a repository-controlled gitdir file.
-	if _, err := os.Lstat(filepath.Join(cwd, ".git")); err == nil {
+	if linkedCheckout(cwd) {
 		common, err := commonDirFor(cwd)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox git metadata: %w", err)
@@ -257,6 +258,17 @@ func sandboxRoots(o procOpts) ([]string, error) {
 	}
 	slices.Sort(roots)
 	return slices.Compact(roots), nil
+}
+
+// linkedCheckout reports whether git may keep the metadata of the checkout at
+// cwd outside it. A plain .git directory is covered by the grant for cwd.
+func linkedCheckout(cwd string) bool {
+	info, err := os.Lstat(filepath.Join(cwd, ".git"))
+	if err != nil {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(cwd, ".git", "commondir"))
+	return !info.IsDir() || !errors.Is(err, fs.ErrNotExist)
 }
 
 func resolveWritableDir(root string) (string, error) {
