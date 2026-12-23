@@ -555,8 +555,9 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 // nothing, which is what the line claims. A lane or stack checkout starts
 // clean at its base, so any status entry or commit is the review's own; a
 // checkout that cannot be read counts as a change, because a lane discards the
-// tree of a review that is not ok. In place the tree may already be dirty, so the measured lines
-// decide, and a run that measured none takes the agent's word.
+// tree of a review that is not ok. In place the tree may already be dirty, so
+// the measured lines decide, and a run that measured none takes the agent's
+// word.
 func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Result) bool {
 	if wt == nil {
 		// Each side tested on its own: Ins and Del arrive saturated at
@@ -566,8 +567,7 @@ func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Resul
 		return !res.HaveLines || (res.Ins == 0 && res.Del == 0)
 	}
 	ctx = context.WithoutCancel(ctx)
-	tip, err := r.repo.SubRepo(wt.Dir).Tip(ctx, "HEAD")
-	if err != nil || tip != wt.Base() {
+	if moved, err := r.movedHEAD(ctx, wt); err != nil || moved {
 		return false
 	}
 	scope, err := wt.CommitScope(ctx)

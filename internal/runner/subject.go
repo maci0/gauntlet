@@ -98,24 +98,36 @@ func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result
 	return subject, changed, err
 }
 
-// uncommit turns commits the agent made in wt back into staged edits on wt's
-// base. An agent is told to run no git command; the work of one that commits
-// anyway would read as no change and be dropped, or publish the agent's own
-// commit messages.
-func (r *Runner) uncommit(ctx context.Context, wt *gitx.Worktree) error {
-	sub, branch, base := r.repo.SubRepo(wt.Dir), wt.Branch, wt.Base()
+// movedHEAD reports whether the agent in wt committed or left wt's branch, both
+// of which it is told not to do.
+func (r *Runner) movedHEAD(ctx context.Context, wt *gitx.Worktree) (bool, error) {
+	sub := r.repo.SubRepo(wt.Dir)
 	tip, err := sub.Tip(ctx, "HEAD")
+	if err != nil || tip != wt.Base() {
+		return true, err
+	}
+	branch, err := sub.CurrentBranch(ctx)
+	return branch != wt.Branch, err
+}
+
+// uncommit turns commits the agent made in wt back into staged edits on wt's
+// base and branch. Left as they are, they would read as no change and be
+// dropped, or publish the agent's own commit messages.
+func (r *Runner) uncommit(ctx context.Context, wt *gitx.Worktree) error {
+	moved, err := r.movedHEAD(ctx, wt)
 	if err != nil {
 		return fmt.Errorf("cannot read the worktree's HEAD: %w", err)
 	}
-	if tip == base {
+	if !moved {
 		return nil
 	}
 	// The rest of the edits join the agent's commits, so one commit names all of it.
 	if _, err := wt.CommitAll(ctx, "chore: update files"); err != nil {
 		return err
 	}
-	if tip, err = sub.Tip(ctx, "HEAD"); err != nil {
+	branch, base := wt.Branch, wt.Base()
+	tip, err := r.repo.SubRepo(wt.Dir).Tip(ctx, "HEAD")
+	if err != nil {
 		return fmt.Errorf("cannot read the worktree's HEAD: %w", err)
 	}
 	// Advance and StartBranch bring the checkout back to its own branch, which

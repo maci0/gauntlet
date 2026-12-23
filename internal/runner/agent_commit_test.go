@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// agentCommits are the ways an agent told to run no git command commits
+// agentCommits are the ways an agent told to run no git command moves HEAD
 // anyway. Each leaves a.txt and b.txt as the review's work.
 var agentCommits = map[string]string{
 	"all of its work": `
@@ -27,6 +27,14 @@ git switch -qc agent-branch
 echo a > a.txt; echo b > b.txt
 git add -A
 git commit -qm "agent words" -m "Co-Authored-By: Cursor <cursoragent@cursor.com>"
+echo 'RESULT: changed=2'`,
+	"uncommitted on a branch of its own": `
+git switch -qc agent-branch
+echo a > a.txt; echo b > b.txt
+echo 'RESULT: changed=2'`,
+	"uncommitted on a detached HEAD": `
+echo a > a.txt; echo b > b.txt
+git switch -q --detach
 echo 'RESULT: changed=2'`,
 }
 
@@ -108,19 +116,25 @@ func TestStackedPRsPublishWorkTheAgentCommitted(t *testing.T) {
 	}
 }
 
-// A resolver that commits leaves nothing to scan or commit, the state of a
-// resolution that kept only the target's side. Reading it as that one deleted
-// the review's branch with its work unmerged.
-func TestParallelModeKeepsABranchWhoseResolverCommitted(t *testing.T) {
-	repo := testRepo(t)
-	set, _ := promptSet(t, "a-review", "b-review")
-	bin := fakeAgent(t, t.TempDir(), "claude", `
+// A resolver that commits, or leaves its work on another branch, leaves
+// nothing on the branch to merge, the state of a resolution that kept only the
+// target's side. Reading it as that one deleted the review's branch with its
+// work unmerged.
+func TestParallelModeKeepsABranchWhoseResolverMovedHEAD(t *testing.T) {
+	for name, move := range map[string]string{
+		"commit": `git commit -qm "agent words"`,
+		"switch": "git switch -qc agent-branch",
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := testRepo(t)
+			set, _ := promptSet(t, "a-review", "b-review")
+			bin := fakeAgent(t, t.TempDir(), "claude", `
 case "$*" in
 *"Conflicted files:"*)
 	grep -v -e '^<<<<<<<' -e '^=======$' -e '^>>>>>>>' main.go > merged.tmp
 	mv merged.tmp main.go
 	git add -A
-	git commit -qm "agent words" ;;
+	`+move+` ;;
 *a-review*)
 	printf 'package main\n\nfunc main() { a() }\n' > main.go
 	echo "RESULT: changed=1" ;;
@@ -128,16 +142,18 @@ case "$*" in
 	printf 'package main\n\nfunc main() { b() }\n' > main.go
 	echo "RESULT: changed=1" ;;
 esac`)
-	cfg := baseConfig(t, repo, set, []string{"a-review", "b-review"}, bin)
-	cfg.Jobs = 2
-	cfg.ResolveConflicts = true
+			cfg := baseConfig(t, repo, set, []string{"a-review", "b-review"}, bin)
+			cfg.Jobs = 2
+			cfg.ResolveConflicts = true
 
-	r := runQuiet(t, cfg)
+			r := runQuiet(t, cfg)
 
-	if c := r.Stats().Counts(); c.Conflict != 1 || c.OK != 1 {
-		t.Fatalf("counts = %+v, want one merge and one conflict", c)
-	}
-	if out := gitOut(t, repo, "branch", "--list", "gauntlet/*"); out == "" {
-		t.Fatal("the conflicting branch was deleted, losing that review's work")
+			if c := r.Stats().Counts(); c.Conflict != 1 || c.OK != 1 {
+				t.Fatalf("counts = %+v, want one merge and one conflict", c)
+			}
+			if out := gitOut(t, repo, "branch", "--list", "gauntlet/*"); out == "" {
+				t.Fatal("the conflicting branch was deleted, losing that review's work")
+			}
+		})
 	}
 }
