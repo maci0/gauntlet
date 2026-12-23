@@ -29,9 +29,8 @@ const versionMaxBytes = 256
 // The version line is memoized per resolved binary: a version string does
 // not change while one binary stays on PATH, and doctor's text and JSON
 // reports each fork `git --version` to learn it. Keying the memo on the
-// binary keeps it right when PATH changes. An empty answer is not memoized: git present but unreadable
-// now may read next call, and caching its failure would pin that first miss
-// for the run.
+// binary keeps it right when PATH changes. An empty answer is not memoized: a
+// git that cannot be read now may be readable at the next call.
 var (
 	versionMu   sync.Mutex
 	versionFor  string
