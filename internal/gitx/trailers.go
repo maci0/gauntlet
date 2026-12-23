@@ -26,7 +26,7 @@ var aiTrailerRe = sync.OnceValue(func() *regexp.Regexp {
 	)
 	return regexp.MustCompile(`(?i)^\s*(?:` +
 		`(?:co-authored|assisted)-by\s*:[^<]*<(?:` + address + `)>` +
-		`|assisted-by\s*:\s*[^\s:@<>]+:[^@<>]+` + // AGENT:MODEL, as the Linux kernel asks for
+		`|assisted-by\s*:\s*[^\s:@<>]+:[^\s/@<>][^@<>]*` + // AGENT:MODEL, as the Linux kernel asks for
 		`|(?:generated-by|made-with|claude-session|amp-thread-id)\s*:.*` +
 		`|(?:(?:co-authored|assisted)-by\s*:|[^\pL\pN]*(?:generated|made)\s+(?:with|by)\s)\s*\[?(?:` + product + `)\]?(?:\s*\([^()]*\))*\.?` +
 		`|🤖\W*generated\s+(?:with|by)\s.*` +

@@ -270,6 +270,8 @@ func TestStripAITrailersKeepsPeopleAndProse(t *testing.T) {
 		"Co-authored-by: Jane <jane@example.com>, Claude <noreply@anthropic.com>",
 		"Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
 		"Assisted-by: Jane Doe <jane@example.com>",
+		"Assisted-by: Jane: she found the race",
+		"Assisted-by: https://example.com/jane",
 		"Reviewed-by: Claude <claude@example.com>",
 		"Mail from cursoragent@cursor.com is no longer taken for a person's.",
 		"The fixtures were generated with Claude Code and fail on arm64.",
