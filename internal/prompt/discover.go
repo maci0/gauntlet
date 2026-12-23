@@ -84,25 +84,19 @@ func skipDir(name string) bool {
 // run behind it would quietly skip the reviews the walk never found. A single
 // unreadable directory inside the tree is not that: the walk skips it and
 // carries on, because nothing is discoverable in a corner it cannot read.
-//
-// The tree is read through one git handle. The listing and the ignore check
-// are two questions about one repository, and a handle per question pays the
-// per-repo safe-config overlay -- three git children -- twice.
 func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string, error) {
 	byName, warnings, err := seedSet(promptDir)
 	if err != nil {
 		return Set{}, warnings, err
 	}
 
-	repo := gitx.Open(projectRoot)
-	candidates, err := walkProject(ctx, repo, projectRoot, promptDir)
+	candidates, err := walkProject(ctx, gitx.Open(projectRoot), projectRoot, promptDir)
 	if err != nil {
 		// A walk that stopped early found some of the project's prompts, and
 		// the set built from them would read as the whole set. Say so instead.
 		return Set{}, warnings, fmt.Errorf("cannot walk %s for project prompts: %w", projectRoot, err)
 	}
-	ignored := repo.CheckIgnore(ctx, candidates)
-	warnings = append(warnings, addProjectPrompts(byName, candidates, ignored)...)
+	warnings = append(warnings, addProjectPrompts(byName, candidates)...)
 
 	return buildSet(byName), warnings, nil
 }
@@ -210,13 +204,10 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 // addProjectPrompts folds the tree's own prompts into byName, in the order
 // candidates came back, and reports what it did. A stem already claimed by an
 // earlier candidate is left alone, so the first copy in the walk wins.
-func addProjectPrompts(byName map[string]Review, candidates []string, ignored map[string]bool) []string {
+func addProjectPrompts(byName map[string]Review, candidates []string) []string {
 	var warnings []string
 	seen := map[string]string{} // name -> winning path
 	for _, path := range candidates {
-		if ignored[path] {
-			continue
-		}
 		stem, warn, ok := validatePromptPath(path, "project prompt", func(s string) (string, bool) {
 			p, dup := seen[s]
 			return p, dup
@@ -307,12 +298,9 @@ func isRegularFile(path string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-// walkProject lists *-review.md files in the tree, skipping hidden and
-// generated directories and anything inside promptDir.
-//
-// The walk takes the caller's git handle rather than opening one: discovery
-// asks the same repository a second question (CheckIgnore), and the handle is
-// where the safe-config overlay lives, so a second handle rebuilds it.
+// walkProject lists the *-review.md files in the tree that git does not
+// ignore, skipping hidden and generated directories and anything inside
+// promptDir.
 //
 // A git repository is asked for the files by name: walking every directory
 // just to find a handful of prompts is the startup cost that misses the
@@ -385,6 +373,11 @@ func walkProject(ctx context.Context, repo *gitx.Repo, root, promptDir string) (
 	if walkErr != nil {
 		return nil, walkErr
 	}
+	// The git listing leaves ignored files out by itself. Asking about its
+	// paths again took time quadratic in their number, since check-ignore
+	// compares each path with every index entry.
+	ignored := repo.CheckIgnore(ctx, found)
+	found = slices.DeleteFunc(found, func(path string) bool { return ignored[path] })
 	// Collation, not bytes: this order decides which copy of a duplicated
 	// project prompt wins in addProjectPrompts, and the discovery comment
 	// there promises "the first found in the walk (depth first, directories

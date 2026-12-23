@@ -12,13 +12,13 @@ import (
 	"testing"
 )
 
-// Discovery asks git about one repository twice: once for the prompts it
-// tracks and once for which of them are ignored. Both questions go through one
-// handle, so the per-repo safe-config overlay -- rev-parse
-// --absolute-git-dir, hash-object -t tree, and config --list --show-scope
-// --show-origin -- is built once. A handle per question pays those
-// three children twice, on the startup path the sub-100ms first-output budget
-// is measured on.
+// Discovery asks git about one repository once. The listing already leaves
+// ignored files out, so no check-ignore follows it: that one compares every
+// path with every index entry, and took seconds in a tree of ten thousand
+// prompts. The per-repo safe-config overlay (rev-parse --absolute-git-dir,
+// hash-object -t tree, and config --list --show-scope --show-origin) is built
+// once. Every further child is paid on the startup path the sub-100ms
+// first-output budget is measured on.
 func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 	dir := gitRepo(t)
 	write(t, filepath.Join(dir, "kept-review.md"), "Your goal is to stay.\n")
@@ -53,10 +53,46 @@ func TestDiscoverBuildsOneSafeConfigOverlayPerTree(t *testing.T) {
 		t.Fatalf("discovery ran no git at all: %v", err)
 	}
 	log := string(body)
-	for _, call := range []string{"hash-object -t tree", "config --list --show-scope --show-origin", "ls-files", "check-ignore"} {
-		if n := strings.Count(log, call); n != 1 {
-			t.Fatalf("%q ran %d times, want once:\n%s", call, n, log)
+	for call, want := range map[string]int{
+		"hash-object -t tree": 1, "config --list --show-scope --show-origin": 1, "ls-files": 1, "check-ignore": 0,
+	} {
+		if n := strings.Count(log, call); n != want {
+			t.Fatalf("%q ran %d times, want %d:\n%s", call, n, want, log)
 		}
+	}
+}
+
+// The walk that stands in for a listing git could not give knows nothing about
+// ignored files, so there git is still asked.
+func TestDiscoverWalkDropsIgnoredPrompts(t *testing.T) {
+	dir := gitRepo(t)
+	write(t, filepath.Join(dir, ".gitignore"), "scratch/\n")
+	write(t, filepath.Join(dir, "kept-review.md"), "Your goal is to stay.\n")
+	if err := os.Mkdir(filepath.Join(dir, "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "scratch", "ignored-review.md"), "Your goal is to be ignored.\n")
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("git is required for this test: %v", err)
+	}
+	wrap := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *ls-files*) exit 1 ;; esac\nexec %q \"$@\"\n", realGit)
+	if err := os.WriteFile(filepath.Join(wrap, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrap+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	set, _, err := Discover(t.Context(), "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := set.Get("kept-review"); !ok {
+		t.Error("the walk missed the project prompt")
+	}
+	if _, ok := set.Get("ignored-review"); ok {
+		t.Error("the walk kept a prompt git ignores")
 	}
 }
 

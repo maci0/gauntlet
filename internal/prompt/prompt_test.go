@@ -2018,7 +2018,7 @@ func TestDiscoveryDropsNamesThatAreNotText(t *testing.T) {
 
 	project := map[string]Review{}
 	warnings = addProjectPrompts(project, []string{
-		filepath.Join(dir, bad), filepath.Join(dir, "kept-review.md")}, nil)
+		filepath.Join(dir, bad), filepath.Join(dir, "kept-review.md")})
 	if len(project) != 1 {
 		t.Errorf("project prompts = %v, want only kept-review", project)
 	}
@@ -2085,7 +2085,7 @@ func TestDiscoveryDropsNamesWithInvisibleMarks(t *testing.T) {
 		paths = append(paths, filepath.Join(dir, name))
 	}
 	paths = append(paths, filepath.Join(dir, "spoof-review.md"))
-	warnings = addProjectPrompts(project, paths, nil)
+	warnings = addProjectPrompts(project, paths)
 	if len(project) != 1 {
 		t.Errorf("project prompts = %v, want only spoof-review", project)
 	}
