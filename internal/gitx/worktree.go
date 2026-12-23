@@ -80,11 +80,7 @@ const worktreeRoot = ".gauntlet/worktrees"
 
 // conflictMarker opens a conflict region. git writes seven characters and then
 // the branch name, so the marker alone is what a search looks for.
-const conflictMarker = "<<<<<<<"
-
-// conflictMarkerBytes is conflictMarker as bytes, built once so the marker
-// scan does not allocate it per file. bytes.Contains does not retain it.
-var conflictMarkerBytes = []byte(conflictMarker)
+var conflictMarker = []byte("<<<<<<<")
 
 // ExcludeOwnArtifacts adds what a run writes into the reviewed tree, the
 // per-review checkouts and the run lock, to .git/info/exclude, so neither ever
@@ -827,98 +823,45 @@ func (w *Worktree) CommitScope(ctx context.Context) ([]string, error) {
 	return slices.Concat(ch.Tracked, ch.Untracked), nil
 }
 
-// maxScanBytes bounds one file the marker scan reads whole. Everything larger
-// is not source the resolver edited, and reading a hostile checkout's largest
-// file into memory to search it for seven characters is a bad trade. Such a
-// file counts as unresolved: an unread answer is not a clean one.
+// maxScanBytes bounds one file the marker scan reads. Anything larger is not
+// source the resolver edited, and is refused: an unread answer is not a clean
+// one.
 const maxScanBytes = 8 << 20
 
-// scanFileForMarker streams one file through the marker scan, refusing
-// anything past maxScanBytes by size rather than by reading it first. The
-// previous whole-file read allocated up to 8 MiB per path to search for
-// seven bytes, and held it until the search finished; streaming keeps one
-// reused buffer per Unresolved call in front of every file, and a marker
-// early in a large clean file ends the read early.
+// scanFileForMarker streams one file through buf, looking for a marker, and
+// refuses one past maxScanBytes, whether it was so to begin with or grew.
 //
-// The paths come from `git diff --name-only --diff-filter=U`, so a
-// conflicted name is one the reviewed repository picked, and the agent that
-// was asked to resolve it can leave anything at that name. safefile.OpenRead,
-// not os.Open: a symlink planted there, or tracked in the checkout, would
-// otherwise be read out of the tree, up to the scan limit.
-func scanFileForMarker(name string, buf []byte) (found bool, err error) {
+// The reviewed repository picked the name, and the agent that was asked to
+// resolve the file can leave anything there. safefile.OpenRead, not os.Open:
+// a symlink would be read out of the tree.
+func scanFileForMarker(name string, buf []byte) (bool, error) {
 	f, fi, err := safefile.OpenRead(name)
 	if err != nil {
 		return false, err
 	}
-	// The close is part of the scan. A marker sits at the end of a file the
-	// kernel never delivered, and a close that reports that is the only signal
-	// of it: dropping the error reads the short bytes as the whole file, which
-	// is "no markers", and Unresolved then authorizes the commit.
-	defer func() {
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-	}()
+	defer f.Close()
 	if fi.Size() > maxScanBytes {
 		return false, fmt.Errorf("file is %d bytes, over the %d-byte scan limit", fi.Size(), maxScanBytes)
 	}
-	// Chunked reads with a look-behind tail: a marker straddling two
-	// chunks is found in the overlap, and the total counts toward the
-	// same limit. One byte past it, a file that grows between the stat
-	// above and this read is refused by what was read, not cut at the
-	// limit and scanned as if it ended there. A marker past the cut
-	// would otherwise read as resolved and authorize the commit.
-	//
-	// chunkSize stays a multiple of the marker length plus the short
-	// reads a regular file returns: bytes.Contains over tail+chunk
-	// finds a straddler wherever the boundary falls, so chunkSize only
-	// needs to exceed the marker for the tail logic to be complete.
-	const chunkSize = 32 << 10
-	var total int64
-	// overlap holds the last len(marker)-1 bytes of the input seen so
-	// far; prepending it to each chunk puts a straddling marker back
-	// together for one Contains over the joined window. It is rebuilt
-	// in place at the front of buf on every read, so the scan allocates
-	// nothing per file past the one buffer Unresolved passes down.
-	overlap := buf[:len(conflictMarkerBytes)-1]
-	// The buffer is reused across files: clear the overlap so a
-	// previous file's tail cannot complete a false marker against this
-	// file's head. Zeros never match the marker, so the first chunk's
-	// window search is the chunk's own search.
-	clear(overlap)
-	window := overlap
-	chunk := buf[len(overlap):][:min(chunkSize, len(buf)-len(overlap))]
+	// The head of buf holds the end of the read before, too short for a marker
+	// but maybe the start of one.
+	kept, total := 0, 0
 	for {
-		n, rerr := f.Read(chunk)
-		if n > 0 {
-			// chunk aliases buf[len(overlap):], so chunk[:n] already
-			// sits directly after window in the same array: the joined
-			// window is buf[:len(window)+n] with no copy. On the first
-			// read window is the cleared overlap (zeros, no marker),
-			// so the same search covers it without a special case.
-			joined := buf[:len(window)+n]
-			if bytes.Contains(joined, conflictMarkerBytes) {
-				return true, nil
-			}
-			total += int64(n)
-			if total > maxScanBytes {
-				return false, fmt.Errorf("file is over the %d-byte scan limit", maxScanBytes)
-			}
-			// Carry the joined tail (at most len(marker)-1 bytes) to
-			// the front for the next chunk. copy handles the overlap:
-			// source and destination share buf, source ahead of it.
-			copy(overlap, joined[len(joined)-(len(conflictMarkerBytes)-1):])
-			window = overlap
+		n, err := f.Read(buf[kept:])
+		seen := buf[:kept+n]
+		if bytes.Contains(seen, conflictMarker) {
+			return true, nil
 		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return false, nil
-			}
-			return false, rerr
+		if total += n; total > maxScanBytes {
+			return false, fmt.Errorf("file is over the %d-byte scan limit", maxScanBytes)
 		}
-		if n == 0 {
-			return false, io.ErrUnexpectedEOF
+		if errors.Is(err, io.EOF) {
+			return false, nil
 		}
+		if err != nil {
+			return false, err
+		}
+		kept = copy(buf, seen[max(0, len(seen)-len(conflictMarker)+1):])
 	}
 }
 
@@ -937,9 +880,7 @@ func (w *Worktree) Unresolved(ctx context.Context, paths []string) ([]string, er
 	if w == nil || w.Dir == "" {
 		return nil, errors.New("nil worktree")
 	}
-	// One reused buffer for the whole scan: 32 KiB plus the overlap,
-	// not one whole-file allocation per path. See scanFileForMarker.
-	buf := make([]byte, (32<<10)+len(conflictMarkerBytes))
+	buf := make([]byte, 32<<10)
 	var left []string
 	for _, p := range paths {
 		if err := ctx.Err(); err != nil {
