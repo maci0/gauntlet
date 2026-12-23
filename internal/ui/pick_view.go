@@ -569,8 +569,7 @@ const panelBorderColumns = 4
 // "/ fi" names a key that does not exist. It is the small-terminal fallback's
 // version of joinSegs, which does the same over the styled legend.
 func fitSegments(segs []string, gap string, w int) string {
-	s, _ := fitJoined(segs, gap, "…", w)
-	return s
+	return fitJoined(segs, gap, "…", w)
 }
 
 // renderNarrow is the fallback for a terminal too small for the panels: the
@@ -670,7 +669,7 @@ func (p *picker) renderNarrow() string {
 }
 
 func (p *picker) renderHelp() string {
-	return renderHelpPageMotion(p.helpLines(), p.helpScroll, p.w, p.h, false)
+	return renderHelpPage(p.helpLines(), p.helpScroll, p.w, p.h, false)
 }
 
 // qLeave is how leaving is spelled: one press arms, a second throws the run

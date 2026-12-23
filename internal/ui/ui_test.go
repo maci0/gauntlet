@@ -646,7 +646,8 @@ func TestFooterAvgRateUsesTimedTokensOnly(t *testing.T) {
 	if m.timedTokens != 100 {
 		t.Fatalf("timedTokens = %d, want 100", m.timedTokens)
 	}
-	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	m.w = 200
+	footer := stripANSI(m.renderFooter())
 	if !strings.Contains(footer, "~5.0 tok/s avg") {
 		t.Fatalf("footer avg rate = %q, want timed share only (~5.0 tok/s avg)", footer)
 	}
@@ -2030,7 +2031,8 @@ func TestMetersCarryTheirFigureInText(t *testing.T) {
 	// the bar instead of printing that sentinel as a percent.
 	m.cfg.Budget = time.Nanosecond
 	m.now = m.cfg.Started.Add(time.Duration(math.MaxInt64 / 2))
-	if footer := stripANSI(strings.Join(m.footerReadings(), "|")); !strings.Contains(footer, "budget 100000000000000000% over") {
+	m.w = 200
+	if footer := stripANSI(m.renderFooter()); !strings.Contains(footer, "budget 100000000000000000% over") {
 		t.Errorf("a run past int range does not saturate its figure:\n%s", footer)
 	}
 }
@@ -2324,25 +2326,40 @@ func TestFooterKeepsReadingsAtCommonWidths(t *testing.T) {
 	}
 }
 
-// A line too narrow even for the first reading says so. Silence there is
-// indistinguishable from a run that has changed nothing yet, and so is a line
-// that ends where the budget meter would have been.
+// A line too narrow for a reading says so. Silence there is indistinguishable
+// from a run that has changed nothing yet, and so is a line that ends where the
+// budget meter would have been. The mark is left out only where it has no room
+// of its own.
 func TestFooterMarksReadingsThatCannotFit(t *testing.T) {
-	segs := []string{styleValue.Render("1,234 tok"), styleDim.Render(" budget")}
-	if got := fitRight(segs, 3); !strings.Contains(stripANSI(got), "…") {
-		t.Fatalf("narrow footer readings %q, want a marked absence", stripANSI(got))
+	m := newModel(demoConfig())
+	m.haveLines = true
+	m.ins, m.del = 1234567, 234567
+	m.tokens, m.thinking = 98765432, 43210987
+	m.cfg.Budget = 4 * time.Hour
+	m.now = m.cfg.Started.Add(time.Hour)
+	var whole, marked int
+	for w := minDashboardW; w <= 240; w++ {
+		m.w = w
+		footer := stripANSI(m.renderFooter())
+		cut := strings.Contains(footer, "…")
+		switch complete := strings.Contains(footer, "+1234567/-234567 lines") && strings.Contains(footer, "budget 25%"); {
+		case complete && cut:
+			t.Fatalf("at %d columns readings that fit are marked as cut:\n%s", w, footer)
+		case complete:
+			whole++
+		case cut:
+			marked++
+		case strings.Contains(footer, strings.Repeat(" ", 5)):
+			t.Fatalf("at %d columns a dropped reading is not marked:\n%s", w, footer)
+		}
 	}
-	if got := fitRight(segs, 0); got != "" {
-		t.Fatalf("a footer with no room drew %q", got)
+	if whole == 0 || marked == 0 {
+		t.Fatalf("%d footers held every reading and %d marked a cut, want both", whole, marked)
 	}
-	if got := fitRight(nil, 40); got != "" {
-		t.Fatalf("a run with nothing measured drew %q", got)
-	}
-	if got := fitRight(segs, 13); !strings.Contains(stripANSI(got), "…") {
-		t.Fatalf("a dropped reading drew %q, want a marked absence", stripANSI(got))
-	}
-	if got := stripANSI(fitRight(segs, 40)); strings.Contains(got, "…") || !strings.Contains(got, "budget") {
-		t.Fatalf("readings that fit were marked as cut: %q", got)
+	m = newModel(demoConfig())
+	m.w = 200
+	if footer := stripANSI(m.renderFooter()); strings.Contains(footer, "…") {
+		t.Fatalf("a run with nothing measured marks a cut:\n%s", footer)
 	}
 }
 
@@ -3617,14 +3634,14 @@ func TestHelpOverlaySaysWhichPageItIs(t *testing.T) {
 		lines[i] = fmt.Sprintf("line %d", i)
 	}
 	const w, h = 100, 10 // a viewport of nine rows under the legend
-	first := stripANSI(lastLine(renderHelpPage(lines, 0, w, h)))
+	first := stripANSI(lastLine(renderHelpPage(lines, 0, w, h, true)))
 	if !strings.Contains(first, "page 1/5") {
 		t.Fatalf("the first page does not say where it is: %q", first)
 	}
 	// A pane too narrow for the whole row keeps the keys and drops the
 	// position: the keys are how the reader reaches the next page, and the
 	// position is only how they know they have arrived.
-	narrow := stripANSI(lastLine(renderHelpPage(lines, 0, 40, h)))
+	narrow := stripANSI(lastLine(renderHelpPage(lines, 0, 40, h, true)))
 	if strings.Contains(narrow, "page") {
 		t.Fatalf("the page position crowded out a key name: %q", narrow)
 	}
@@ -3635,14 +3652,14 @@ func TestHelpOverlaySaysWhichPageItIs(t *testing.T) {
 	if end == 0 {
 		t.Fatal("G did not scroll the overlay")
 	}
-	last := stripANSI(lastLine(renderHelpPage(lines, end, w, h)))
+	last := stripANSI(lastLine(renderHelpPage(lines, end, w, h, true)))
 	if strings.Contains(last, "page 1/") {
 		t.Fatalf("the bottom of the overlay still reads as the first page: %q", last)
 	}
 	if !strings.Contains(last, "/5") {
 		t.Fatalf("the last page does not name the count of pages: %q", last)
 	}
-	if short := stripANSI(lastLine(renderHelpPage(lines[:4], 0, w, h))); strings.Contains(short, "page") {
+	if short := stripANSI(lastLine(renderHelpPage(lines[:4], 0, w, h, true))); strings.Contains(short, "page") {
 		t.Fatalf("a help page that fits whole still claims a position: %q", short)
 	}
 }
@@ -3652,7 +3669,7 @@ func TestHelpOverlaySaysWhichPageItIs(t *testing.T) {
 // What it lost is marked, so a row that kept two of four reads as two.
 func TestHelpLegendDropsWholeSegmentsNotHalfNames(t *testing.T) {
 	for _, w := range []int{20, 30, 45, 60, 80, 200} {
-		legend := stripANSI(helpLegend(w, ""))
+		legend := stripANSI(helpLegend(w, "", true))
 		if got := lipgloss.Width(legend); w >= len("q/esc close") && got > w {
 			t.Errorf("at %d columns the legend is %d wide: %q", w, got, legend)
 		}
@@ -3674,7 +3691,7 @@ func TestHelpLegendDropsWholeSegmentsNotHalfNames(t *testing.T) {
 				t.Errorf("at %d columns the legend carries a cut segment %q: %q", w, seg, legend)
 			}
 		}
-		if len(segs)-dropped != len(helpLegendKeys) && dropped != 1 &&
+		if len(segs)-dropped != len(helpLegendKeys)+1 && dropped != 1 &&
 			lipgloss.Width(strings.Join(segs[:len(segs)-dropped], "  "))+3 <= w {
 			t.Errorf("at %d columns keys were dropped and there was room to say so: %q", w, legend)
 		}
@@ -3948,7 +3965,8 @@ func TestBudgetPercentHandlesNaNFraction(t *testing.T) {
 	m.cfg.Budget = time.Hour
 	m.cfg.Started = time.Time{}
 	m.now = time.Time{}
-	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	m.w = 200
+	footer := stripANSI(m.renderFooter())
 	if strings.Contains(footer, "9223372036854775808") {
 		t.Fatalf("NaN budget fraction printed MinInt magnitude: %q", footer)
 	}

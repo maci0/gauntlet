@@ -86,15 +86,6 @@ var (
 	// it is the only label in the review tally without a status token of its
 	// own: none of the four status styles means "a branch needs a hand".
 	styleConflict = lipgloss.NewStyle().Foreground(cPeach)
-
-	// panelStyle is the frame panel used to draw and no longer does: it is the
-	// library's own border, padding included, and it is kept as the oracle
-	// the panel tests (TestPanelEqualsLipglossFrame and kin) measure the
-	// hand-drawn frame against. Nothing renders with it.
-	panelStyle = lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(cBorder).
-			Padding(0, 1)
 )
 
 // agentHues is the fixed rotation for per-agent color. One concept, one hue:
@@ -456,66 +447,6 @@ func writeWrappedBytes(b *strings.Builder, f plainFormat, s []byte) {
 	}
 }
 
-// renderPlainBold is renderPlain for a bold style created per call from fg:
-// the dashboard's activity marker builds one every frame, and building a
-// Style re-resolves the color against the profile each time. The plainFormat
-// cache is keyed by (fg, profile, dark, bold=true) directly, so no Style is
-// built on a hit; a miss derives the format from a Style built once there and
-// caches it. Dropped by SetMonochrome with the other per-profile tables.
-func plainFormatBoldFor(key colorKey) plainFormat {
-	return plainFormats.get(key, func() plainFormat {
-		return plainOf(lipgloss.NewStyle().Bold(true).Foreground(key.c))
-	})
-}
-
-// writePlainBoldBytes writes renderPlainBold(fg, string(s)) directly into b
-// without allocating an intermediate string when s carries no control whitespace.
-func writePlainBoldBytes(b *strings.Builder, key profileKey, fg lipgloss.TerminalColor, s []byte) {
-	f := plainFormatBoldFor(colorKey{c: fg, prof: key.prof, dark: key.dark, bold: true})
-	if f.ok && !bytesHasControlWS(s) {
-		writeWrappedBytes(b, f, s)
-		return
-	}
-	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(fg).Render(string(s)))
-}
-
-// renderPlain renders s in st's format when st is a plain style: text with
-// a tab, newline, or carriage return goes through Render, which rewrites
-// those (tab expansion, per-line wrapping) in ways concatenation must not
-// paper over. A plain style under Ascii has empty open and reset, so the
-// fast path is the identity Render itself returns.
-func renderPlain(st lipgloss.Style, s string) string {
-	// Only styles this package built from a color (and bold, for the
-	// activity marker) reach here; palette styles render through
-	// renderPalette, whose format is keyed by the style itself. The key
-	// carries the bold and italic bits plainOf allows, so a bold style
-	// never takes a plain foreground's format.
-	pk := currentProfileKey()
-	key := colorKey{c: st.GetForeground(), prof: pk.prof, dark: pk.dark, bold: st.GetBold(), ital: st.GetItalic()}
-	f := plainFormats.get(key, func() plainFormat { return plainOf(st) })
-	if f.ok && !hasTabOrNewline(s) {
-		return f.open + s + f.reset
-	}
-	return st.Render(s)
-}
-
-// plainFormats caches one plainFormat per color, keyed by color profile
-// and background with it: those two are what a format's escapes are
-// resolved against (an adaptive color picks its light or dark tone by
-// background), so a cache keyed on the color alone would serve TrueColor
-// escapes under Ascii, or a dark tone on a light terminal, after a change
-// the cache was not told about. Published as immutable snapshots so readers
-// are lock-free; SetMonochrome drops the table with the other per-profile ones.
-var plainFormats snapshotCache[colorKey, plainFormat]
-
-type colorKey struct {
-	c    lipgloss.TerminalColor
-	prof termenv.Profile
-	dark bool
-	bold bool
-	ital bool
-}
-
 // paletteFormats is the plainFormat of each fixed style above, resolved
 // against the profile and background in force. Resolved lazily per pair
 // rather than at init: the profile is only settled when the renderer is,
@@ -686,6 +617,19 @@ type styledKey struct {
 }
 
 var styledStyles snapshotCache[styledKey, styledEntry]
+
+// boldStyles is styledStyles for the activity marker, the one bold run whose
+// color follows its reading.
+var boldStyles snapshotCache[styledKey, styledEntry]
+
+// writeBold writes s, which carries no control whitespace, bold in fg.
+func writeBold(b *strings.Builder, key profileKey, fg lipgloss.TerminalColor, s []byte) {
+	e := boldStyles.get(styledKey{c: fg, key: key}, func() styledEntry {
+		st := lipgloss.NewStyle().Bold(true).Foreground(fg)
+		return styledEntry{st: st, format: plainOf(st)}
+	})
+	writeStyledEntryBytesPlain(b, &e, s)
+}
 
 // hueStyleTable holds every agent hue and heat-ramp styledEntry pre-resolved
 // for one (profile, dark) pair so hot-path dashboard rendering indexes a
@@ -953,7 +897,7 @@ func panel(title, content string, innerW, innerH int) string {
 	// it is: a panel's title is the text and nothing else, and the two
 	// pickers' panes read it as such. The dashboard, where a short title has to
 	// come out the width of the rows under it, fills it out on the way past.
-	return panelTitleRow(title, innerW) +
+	return clipEllipsis(renderPalette(paletteTitle, title), innerW+panelBorderColumns) +
 		"\n" + f.topStart + edge + f.topEnd + "\n" +
 		strings.Join(rows, "\n") + "\n" +
 		f.bottomStart + edge + f.bottomEnd
@@ -961,7 +905,7 @@ func panel(title, content string, innerW, innerH int) string {
 
 // writeClippedFrameRow writes a single styled row framed by f and padded or
 // clipped to innerW cells, followed by '\n'. Tabs and trailing CRs are
-// normalized as padBlock does.
+// normalized as paddedLines does.
 func writeClippedFrameRow(out *strings.Builder, f *frameParts, ln string, innerW int) {
 	if innerW <= 0 {
 		writeFrameRow(out, f, "", 0)
@@ -986,28 +930,16 @@ func writeClippedFrameRow(out *strings.Builder, f *frameParts, ln string, innerW
 	out.WriteByte('\n')
 }
 
-// panelTitleRow is panel's title row, built straight from the title.
-func panelTitleRow(title string, innerW int) string {
-	return clipEllipsis(renderPalette(paletteTitle, title), innerW+panelBorderColumns)
-}
-
 // tabCells is how wide a tab is once a row is drawn. lipgloss expands tabs to
 // four spaces before a style measures anything, and a row carrying one that
 // reached the border intact would be a cell short of the frame it sits in.
 const tabCells = 4
 
-// padBlock forces content to exactly innerW columns and innerH rows. The
+// paddedLines forces content to exactly innerW columns and innerH rows. The
 // first two rewrites are the ones lipgloss applies to a style it renders, and
 // they have to stay ahead of the measurement: a \r\n left in a row ends it a
 // cell early, and a tab is one byte that would be counted as one cell where
 // the renderer draws four.
-func padBlock(content string, innerW, innerH int) string {
-	return strings.Join(paddedLines(content, innerW, innerH), "\n")
-}
-
-// paddedLines is padBlock's rows before the join, split the same way: by
-// hand rather than by strings.Split on the joined copy, so a panel pays the
-// split-and-join round trip once instead of twice.
 func paddedLines(content string, innerW, innerH int) []string {
 	// Both rewrites copy the whole block even when nothing matches, and a
 	// panel's content carries neither a tab nor a CRLF on the frame path

@@ -15,7 +15,7 @@ import (
 // and none of which are named reads as a page whose keys are broken.
 func TestHelpLegendNamesItsKeysOnANarrowRow(t *testing.T) {
 	for _, w := range []int{14, 16, 20, 30} {
-		legend := stripANSI(helpLegend(w, ""))
+		legend := stripANSI(helpLegend(w, "", true))
 		if got := lipgloss.Width(legend); got > w {
 			t.Fatalf("at %d columns the key row is %d wide: %q", w, got, legend)
 		}
@@ -29,13 +29,13 @@ func TestHelpLegendNamesItsKeysOnANarrowRow(t *testing.T) {
 	// A row with room for exactly one segment keeps it whole and marks the
 	// rest; one too narrow for any of them lays the keys out as a single
 	// string. Either way the row names keys that work.
-	if one := stripANSI(helpLegend(11, "")); one != "q/esc close" {
+	if one := stripANSI(helpLegend(11, "", true)); one != "q/esc close" {
 		t.Fatalf("a row with room for one key names %q", one)
 	}
 	// Wide enough for the segments, the row stays segmented, and the keys are
 	// the same ones either way.
 	for _, key := range []string{"j/k scroll", "pgup/pgdn", "space/b", "g/G"} {
-		if !strings.Contains(stripANSI(helpLegend(80, "")), key) {
+		if !strings.Contains(stripANSI(helpLegend(80, "", true)), key) {
 			t.Errorf("the key row does not name %s", key)
 		}
 	}
@@ -43,11 +43,11 @@ func TestHelpLegendNamesItsKeysOnANarrowRow(t *testing.T) {
 	// while motion runs, motion once the session override holds the screen.
 	defer func() { motionStillOverride.Store(false) }()
 	motionStillOverride.Store(false)
-	if got := stripANSI(helpLegend(80, "")); !strings.Contains(got, "m still") {
+	if got := stripANSI(helpLegend(80, "", true)); !strings.Contains(got, "m still") {
 		t.Errorf("a moving screen's key row does not name the still hold: %q", got)
 	}
 	motionStillOverride.Store(true)
-	if got := stripANSI(helpLegend(80, "")); !strings.Contains(got, "m motion") || strings.Contains(got, "m still") {
+	if got := stripANSI(helpLegend(80, "", true)); !strings.Contains(got, "m motion") || strings.Contains(got, "m still") {
 		t.Errorf("a still screen's key row still promises the still hold a press cannot take: %q", got)
 	}
 }

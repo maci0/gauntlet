@@ -45,7 +45,7 @@ func SetMonochrome() {
 	frameGlyphs.reset()
 	styledStyles.reset()
 	wordmarkGlyphs.reset()
-	plainFormats.reset()
+	boldStyles.reset()
 	paletteFormats.reset(func() { paletteLast.Store(nil) })
 	hueStyleTables.reset(func() { hueStyleLast.Store(nil) })
 	helpRowsMu.Lock()

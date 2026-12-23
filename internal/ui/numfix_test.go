@@ -16,9 +16,10 @@ import (
 // such a build beside a full bar. The figure itself is unchanged.
 func TestBudgetPercentSaturatesInInt64(t *testing.T) {
 	m := newModel(demoConfig())
+	m.w = 200
 	m.cfg.Budget = time.Nanosecond
 	m.now = m.cfg.Started.Add(time.Duration(math.MaxInt64 / 2))
-	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	footer := stripANSI(m.renderFooter())
 	if !strings.Contains(footer, "budget 100000000000000000% over") {
 		t.Errorf("saturated budget figure = %q, want 100000000000000000%% over", footer)
 	}

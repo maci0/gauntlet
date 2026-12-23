@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/lipgloss"
@@ -42,8 +43,9 @@ func TestRenderPaletteMatchesLipgloss(t *testing.T) {
 					}
 				}
 			}
-			bold := lipgloss.NewStyle().Bold(true).Foreground(cGreen)
-			if got, want := renderPlain(bold, "x"), bold.Render("x"); got != want {
+			var bold strings.Builder
+			writeBold(&bold, currentProfileKey(), cGreen, []byte("x"))
+			if got, want := bold.String(), lipgloss.NewStyle().Bold(true).Foreground(cGreen).Render("x"); got != want {
 				t.Errorf("prof=%v dark=%v bold: fast=%q lipgloss=%q", prof, dark, got, want)
 			}
 		}

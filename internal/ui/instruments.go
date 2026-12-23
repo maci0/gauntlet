@@ -36,39 +36,6 @@ var brailleSuffix = func() (t [5]int) {
 	return t
 }()
 
-// chart renders a series as a braille dot matrix. Every cell is a 2x4 dot
-// grid, and every pattern it draws sets both columns (brailleSuffix), so
-// the extra resolution is vertical: a w by h chart draws w columns by h*4
-// dot rows. Values fill upward from the baseline and hug the right edge
-// like a scope trace, so the newest value is the rightmost column.
-//
-// An empty series still draws its grid: absence of signal is information.
-func chart(vals []float64, w, h int) string {
-	if w <= 0 || h <= 0 {
-		return ""
-	}
-	if h == 1 {
-		var row strings.Builder
-		writeChart1(&row, vals, w)
-		return row.String()
-	}
-	glyphs := chartGlyphTable()
-	cellBytes := max(len(glyphs[0][1]), 1)
-	var b strings.Builder
-	b.Grow(h*(w*cellBytes+1) - 1)
-	var dotsBuf [256]int
-	var stepsBuf [256]uint8
-	dots, steps := prepareChartCols(vals, w, h, dotsBuf[:], stepsBuf[:])
-	dotH := h * 4
-	for cy := range h {
-		if cy > 0 {
-			b.WriteByte('\n')
-		}
-		writeChartRow(&b, glyphs, dots, steps, w, dotH-(cy+1)*4, cy == h-1)
-	}
-	return b.String()
-}
-
 func prepareChartCols(vals []float64, w, h int, dotsBuf []int, stepsBuf []uint8) ([]int, []uint8) {
 	vs := vals
 	if len(vs) > w {
@@ -241,15 +208,9 @@ func writeChartPanelRows(out *strings.Builder, f *frameParts, vals []float64, in
 	return limit
 }
 
-// writeChart1 writes a single-row sparkline directly into b without allocating
-// an intermediate string.
-func writeChart1(b *strings.Builder, vals []float64, w int) {
-	writeChart1Limit(b, vals, w, w)
-}
-
 // writeChart1Limit writes up to min(w, maxCols) columns of a w-column
-// single-row sparkline directly into b, keeping the same window and peak
-// scaling as writeChart1(b, vals, w).
+// single-row sparkline directly into b, keeping the window and peak scaling of
+// the full w columns.
 func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
 	limit := min(w, maxCols)
 	if limit <= 0 {
@@ -349,75 +310,6 @@ func writeChart1Limit(b *strings.Builder, vals []float64, w, maxCols int) {
 	if pos > 0 {
 		b.Write(buf[:pos])
 	}
-}
-
-// cleanSample folds one series value to its drawn form: non-finite and
-// negative samples carry as zero (see tailCols); anything else is itself.
-func cleanSample(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-		return 0
-	}
-	return v
-}
-
-// tailCols returns exactly w columns carrying the last w values, zero padded on
-// the left, plus their peak (floored at 1 so an all-zero series still renders).
-// A non-finite sample is carried as zero: it raises no peak, and left in the
-// column it scaled to a full-height bar through clamp01 (+Inf/peak is +Inf,
-// which clamps to full), putting an unmeasurable spike at the live edge where
-// the eye reads it as the run's peak. A negative sample is carried as zero
-// for the same reason at the other end: a rate cannot be negative, and a
-// column below the baseline would draw as an empty the chart's own baseline
-// already states.
-//
-// tailCols is the materialized form tests pin (window, peak, cleaning);
-// chart reads the same window allocation-free through tailWindow: a lane
-// draws a sparkline per frame, and a fresh w-float slice plus its zeroing
-// per lane per frame is an allocation the ring's own storage covers.
-// One pass finds the peak over the window; colAt maps a column index back
-// into vals, zero padding left and cleaning per sample.
-func tailCols(vals []float64, w int) ([]float64, float64) {
-	colAt, peak := tailWindow(vals, w)
-	if w <= 0 {
-		return nil, 1
-	}
-	cols := make([]float64, w)
-	for cx := range w {
-		cols[cx] = colAt(cx)
-	}
-	return cols, peak
-}
-
-// tailWindow is tailCols without the slice: the last w values of vals as a
-// column accessor (left zero-padded, samples cleaned) plus their peak,
-// floored at 1 so an all-zero series still renders.
-func tailWindow(vals []float64, w int) (colAt func(int) float64, peak float64) {
-	if w <= 0 {
-		return func(int) float64 { return 0 }, 1
-	}
-	vs := vals
-	if len(vs) > w {
-		vs = vs[len(vs)-w:]
-	}
-	peak = 0.0
-	for _, v := range vs {
-		// v > peak is false for NaN; +Inf must raise no peak either, so
-		// the specials fold out here as cleanSample folds them from a
-		// column.
-		if v > peak && !math.IsInf(v, 0) {
-			peak = v
-		}
-	}
-	if peak <= 0 {
-		peak = 1
-	}
-	off := w - len(vs)
-	return func(cx int) float64 {
-		if cx < off {
-			return 0
-		}
-		return cleanSample(vs[cx-off])
-	}, peak
 }
 
 // meter renders a quantized segment bar with its unlit remainder visible. The
@@ -537,8 +429,11 @@ func statusGlyphPalette(s runner.Status) (string, paletteStyle) {
 	}
 }
 
-// appendRate appends fmtRate(v) to dst using strconv.AppendFloat so callers
-// formatting into a stack buffer avoid fmt.Sprintf allocations.
+// appendRate appends a tokens-per-second figure compactly. The whole-number
+// range ends at 999.5, not 1000, so a figure that rounds to 1000 there prints
+// as "1.0k" instead of a unitless "1000" beside the "1.5k" figures past it. A
+// positive figure under 0.05 prints "<0.1" rather than "0.0", which reads as a
+// measured zero.
 func appendRate(dst []byte, v float64) []byte {
 	switch {
 	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
@@ -563,24 +458,6 @@ func appendRate(dst []byte, v float64) []byte {
 	default:
 		return strconv.AppendFloat(dst, v, 'f', 1, 64)
 	}
-}
-
-// fmtRate formats a tokens-per-second figure compactly. The .0f branch is
-// bounded below 999.5 -- not 1000 -- so a figure that rounds to 1000 there
-// prints as "1.0k" instead of a unitless "1000" beside the "1.5k" figures
-// past the threshold; and a positive figure under 0.05 prints "<0.1"
-// rather than "0.0", which reads as a measured zero. The activity marker
-// reads itself the same way: zero is a measurement, and a rate too small
-// to print at one decimal is not one.
-func fmtRate(v float64) string {
-	switch {
-	case math.IsNaN(v) || math.IsInf(v, 0) || v <= 0:
-		return "n/a"
-	case v < 0.05:
-		return "<0.1"
-	}
-	var buf [32]byte
-	return string(appendRate(buf[:0], v))
 }
 
 func clamp01(v float64) float64 {

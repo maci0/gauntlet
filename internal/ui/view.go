@@ -10,6 +10,7 @@ package ui
 import (
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,7 +85,7 @@ func (m *model) View() string {
 	// four times a frame for the same bytes.
 	f := frameTable()
 	edge := frameEdge(f, max(inner+2, 1))
-	titlePF := pal[paletteTitle]
+	title := pal[paletteTitle]
 	writeEdge := func(start, end string) {
 		if rowsWritten < content {
 			out.WriteString(start)
@@ -94,18 +95,12 @@ func (m *model) View() string {
 			rowsWritten++
 		}
 	}
-	writePanel := func(writeBody func(*strings.Builder) int, fallback func() string, writeRows func(int) int) {
+	writePanel := func(writeTitle func(*strings.Builder) int, writeRows func(int) int) {
 		if rowsWritten < content {
-			if titlePF.ok {
-				out.WriteString(titlePF.open)
-				tw := writeBody(&out)
-				out.WriteString(titlePF.reset)
-				writeSpaces(&out, m.w-tw)
-			} else {
-				titleRow := panelTitleRow(fallback(), inner)
-				out.WriteString(titleRow)
-				writeSpaces(&out, m.w-cellWidth(titleRow))
-			}
+			out.WriteString(title.open)
+			titleW := writeTitle(&out)
+			out.WriteString(title.reset)
+			writeSpaces(&out, m.w-titleW)
 			out.WriteByte('\n')
 			rowsWritten++
 		}
@@ -119,25 +114,21 @@ func (m *model) View() string {
 	// Activity panel: streamed straight into out with no intermediate row slice.
 	writePanel(
 		func(b *strings.Builder) int { return m.writeActivityTitle(b, key, &pal) },
-		m.activityTitle,
 		func(rem int) int { return writeChartPanelRows(&out, f, m.activity, inner, actH, rem) },
 	)
 	// Agents (lanes) panel.
 	writePanel(
 		func(b *strings.Builder) int { return m.writeLanesTitle(b, &pal, inner) },
-		func() string { return m.lanesTitle(inner) },
 		func(rem int) int { return m.writeLanesPanelRows(&out, f, hues, &pal, inner, laneH, rem) },
 	)
 	// Reviews grid panel.
 	writePanel(
 		func(b *strings.Builder) int { return m.writeGridTitle(b, &pal, inner) },
-		func() string { return m.gridTitle(inner) },
 		func(rem int) int { return m.writeGridPanelRows(&out, f, hues, &pal, inner, gridH, rem) },
 	)
 	// Feed panel.
 	writePanel(
 		func(b *strings.Builder) int { return m.writeFeedTitle(b, &pal, inner) },
-		func() string { return m.feedTitle(inner) },
 		func(rem int) int { return m.writeFeedPanelRows(&out, f, hues, &pal, inner, feedH, rem) },
 	)
 
@@ -253,14 +244,6 @@ func (m *model) reviewCellWidth() int {
 		longest += len(itoa(most)) + 2 // " ×" then the digits
 	}
 	return min(longest+4, 26)
-}
-
-func (m *model) renderHeader() string {
-	pal := paletteTableFor(currentProfileKey())
-	var out strings.Builder
-	out.Grow(max(m.w+128, 192))
-	m.writeHeader(&out, &pal)
-	return out.String()
 }
 
 func (m *model) writeHeader(out *strings.Builder, pal *[paletteStyleCount]plainFormat) {
@@ -445,15 +428,6 @@ func logKind(text string) normalize.Kind {
 	return normalize.Plain
 }
 
-func (m *model) activityTitle() string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	var b strings.Builder
-	b.Grow(96)
-	m.writeActivityTitle(&b, key, &pal)
-	return b.String()
-}
-
 func (m *model) writeActivityTitle(b *strings.Builder, key profileKey, pal *[paletteStyleCount]plainFormat) int {
 	// The current-value marker at the live edge is the eye anchor. A rate of
 	// zero is a measurement; no samples yet is not, and the two must not look
@@ -493,32 +467,18 @@ func (m *model) writeActivityTitle(b *strings.Builder, key profileKey, pal *[pal
 	b.WriteString("ACTIVITY ")
 	writePaletteWith(b, pal, paletteDim, "agent lines/s")
 	b.WriteString("  ")
-	writePlainBoldBytes(b, key, fg, marker)
+	writeBold(b, key, fg, marker)
 	// "ACTIVITY " (9) + "agent lines/s" (13) + "  " (2) + "◆ " (2 cells) + ASCII value
 	return 9 + 13 + 2 + 2 + (len(marker) - valStart)
 }
 
-// lanesTitle names the limit the lane meters are drawn against.
+// writeLanesTitle names the limit the lane meters are drawn against.
 //
 // A meter's unlit remainder says a lane has most of its budget left, and the
 // elapsed column beside it says how long it has been running, but the limit
-// itself is stated nowhere else: the same timeout is what produces the timeout
-// glyph in the grid and the timeout count in the tally, so a review that looks
-// a third full is a reading only the reader can place against a number they
-// cannot see (SC 1.1.1). A run with no timeout draws no meter, so it gets no
-// segment either, and a panel that names a limit nothing is measured against
-// is a claim the screen cannot back.
-func (m *model) lanesTitle(w int) string {
-	if m.cfg.Timeout <= 0 {
-		return "AGENTS"
-	}
-	pal := paletteTableFor(currentProfileKey())
-	var b strings.Builder
-	b.Grow(64)
-	m.writeLanesTitle(&b, &pal, w)
-	return b.String()
-}
-
+// itself is stated nowhere else: a review that looks a third full is a reading
+// only the reader can place against a number they cannot see (SC 1.1.1). A run
+// with no timeout draws no meter, so it gets no segment either.
 func (m *model) writeLanesTitle(b *strings.Builder, pal *[paletteStyleCount]plainFormat, w int) int {
 	b.WriteString("AGENTS")
 	if m.cfg.Timeout <= 0 {
@@ -763,32 +723,6 @@ func (m *model) writeLanesPanelRows(out *strings.Builder, f *frameParts, hues *h
 	return limit
 }
 
-// renderLanes draws one row per agent: what it is doing, how long it has been
-// doing it, and its recent output rate.
-func (m *model) renderLanes(w, h int) string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	var out strings.Builder
-	m.writeLanesPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
-	return out.String()
-}
-
-// laneStats is one lane's counters, most important first: what finished, what
-// broke, what it cost, then the measured rate, then the reasoning share. A
-// segment that does not fit is left out whole, and dropped says so, because a
-// count cut to a few digits is a false reading rather than a missing one.
-func laneStats(m *model, l *laneState, hue lipgloss.AdaptiveColor, w int, still bool) (string, int, bool) {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	var b strings.Builder
-	b.Grow(160)
-	var doneBuf [24]byte
-	st := lipgloss.NewStyle().Foreground(hue)
-	hueEntry := styledEntry{st: st, format: plainOf(st)}
-	outW, dropped := writeLaneStats(&b, m, l, &hueEntry, &pal, w, still, strconv.AppendInt(doneBuf[:0], int64(l.done), 10))
-	return b.String(), outW, dropped
-}
-
 func writeLaneStats(b *strings.Builder, m *model, l *laneState, hueEntry *styledEntry, pal *[paletteStyleCount]plainFormat, w int, still bool, doneBytes []byte) (int, bool) {
 	failStyle := paletteDim
 	if l.failed > 0 {
@@ -988,18 +922,10 @@ func toggleMotionStill() bool {
 	return true
 }
 
-// thinkGlyph animates only while reasoning is actively growing: a still glyph
-// means the agent thought earlier, a turning one means it is thinking now.
-// Under any of the variables motionOff reads, the turning glyph holds one
-// frame instead, so the state it carries survives the freeze.
-func thinkGlyph(now, last time.Time) string {
-	return thinkGlyphStill(now, last, motionStillNow())
-}
-
-// thinkGlyphStill is thinkGlyph with the frame-constant still answer as a
-// parameter, so a frame drawing one glyph per lane reads the environment
-// (three LookupEnv calls) once, not once per lane. The answer is m.now's
-// frame's, which renderLanes holds verbatim.
+// thinkGlyphStill animates only while reasoning is actively growing: a still
+// glyph means the agent thought earlier, a turning one means it is thinking
+// now. still (see motionStillNow) holds the turning glyph on one frame, so the
+// state it carries survives the freeze.
 func thinkGlyphStill(now, last time.Time, still bool) string {
 	if last.IsZero() || now.IsZero() || now.Before(last) || now.Sub(last) > thinkingStill {
 		return "◌"
@@ -1044,14 +970,6 @@ func (m *model) otherCount() int {
 		}
 	}
 	return n
-}
-
-func (m *model) gridTitle(w int) string {
-	pal := paletteTableFor(currentProfileKey())
-	var b strings.Builder
-	b.Grow(192)
-	m.writeGridTitle(&b, &pal, w)
-	return b.String()
 }
 
 func (m *model) writeGridTitle(b *strings.Builder, pal *[paletteStyleCount]plainFormat, w int) int {
@@ -1099,35 +1017,27 @@ func (m *model) writeGridTitle(b *strings.Builder, pal *[paletteStyleCount]plain
 	return dw
 }
 
-func fitJoined(segs []string, gap, ellipsis string, w int) (string, int) {
-	outW := cellWidth(segs[0])
-	if len(segs) == 1 {
-		return segs[0], outW
-	}
+// fitJoined joins the segments that fit w, the first always, dropping whole
+// ones from the right and marking what went where the mark itself fits.
+func fitJoined(segs []string, gap, ellipsis string, w int) string {
 	var b strings.Builder
 	b.Grow(len(segs[0]) * len(segs))
 	b.WriteString(segs[0])
-	gapW := cellWidth(gap)
-	dropped := false
+	outW, gapW := cellWidth(segs[0]), cellWidth(gap)
 	for _, s := range segs[1:] {
 		sw := cellWidth(s)
 		if outW+gapW+sw > w {
-			dropped = true
+			if outW+gapW+cellWidth(ellipsis) <= w {
+				b.WriteString(gap)
+				b.WriteString(ellipsis)
+			}
 			break
 		}
 		b.WriteString(gap)
 		b.WriteString(s)
 		outW += gapW + sw
 	}
-	if dropped {
-		ew := cellWidth(ellipsis)
-		if outW+gapW+ew <= w {
-			b.WriteString(gap)
-			b.WriteString(ellipsis)
-			outW += gapW + ew
-		}
-	}
-	return b.String(), outW
+	return b.String()
 }
 
 // fitTitle lays a panel title's segments on one row, dropping whole ones from
@@ -1136,8 +1046,7 @@ func fitJoined(segs []string, gap, ellipsis string, w int) (string, int) {
 // the ones carrying the most state, so the least important segment goes before
 // any word is broken. The first segment always stays: it is the panel's name.
 func fitTitle(segs []string, w int) string {
-	s, _ := fitJoined(segs, "  ", renderPalette(paletteFaint, "…"), w)
-	return s
+	return fitJoined(segs, "  ", renderPalette(paletteFaint, "…"), w)
 }
 
 func (m *model) writeGridCell(out *strings.Builder, name string, cellW int, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat, countBuf []byte) int {
@@ -1300,16 +1209,6 @@ func (m *model) writeGridPanelRows(out *strings.Builder, f *frameParts, hues *hu
 	return limit
 }
 
-// renderGrid draws every scheduled review as one cell: glyph plus short name,
-// colored by status, so the whole set is legible at a glance.
-func (m *model) renderGrid(w, h int) string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	var out strings.Builder
-	m.writeGridPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
-	return out.String()
-}
-
 // visibleFeed is the feed as the current filter leaves it. The filter never
 // drops a line from the model: widening it brings the history back. The view
 // is rebuilt when the feed or the filter changes, not each frame: at ten
@@ -1387,18 +1286,10 @@ func (m *model) feedLaneLabel() string {
 	return label
 }
 
-// feedTitle keeps the reader oriented while scrolled back or narrowed:
+// writeFeedTitle keeps the reader oriented while scrolled back or narrowed:
 // nothing else on screen distinguishes reading history from pausing at the
 // live edge, or a quiet feed from a filtered one. w is the row the title has to
 // fit in, so a narrow pane drops a whole reading rather than cutting one.
-func (m *model) feedTitle(w int) string {
-	pal := paletteTableFor(currentProfileKey())
-	var b strings.Builder
-	b.Grow(128)
-	m.writeFeedTitle(&b, &pal, w)
-	return b.String()
-}
-
 func (m *model) writeFeedTitle(b *strings.Builder, pal *[paletteStyleCount]plainFormat, w int) int {
 	b.WriteString("FEED")
 	dw := len("FEED")
@@ -1656,14 +1547,6 @@ func (m *model) writeFeedPanelRows(out *strings.Builder, f *frameParts, hues *hu
 	return limit
 }
 
-func (m *model) renderFeed(w, h int) string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	var out strings.Builder
-	m.writeFeedPanelRows(&out, nil, hueTableFor(key), &pal, w, h, h)
-	return out.String()
-}
-
 func kindPalette(k normalize.Kind) paletteStyle {
 	switch k {
 	case normalize.DiffAdd:
@@ -1710,33 +1593,6 @@ func writeKindRepeatClippedWith(b *strings.Builder, pal *[paletteStyleCount]plai
 	b.WriteString(paletteStyleOf(p).Render(s))
 }
 
-// renderFooter lays the key legend against the run's readings.
-//
-// The legend is placed first and holds its ground: the keys that keep a reader
-// oriented (quit, help, pause) outlast the ones only the data hungry need, and
-// they are the only place on the screen that names the keys at all. The
-// readings take what is left, a whole segment at a time, and a line that could
-// not hold even the first says so rather than going blank: a tally that
-// disappears reads as a zero. The full pause semantics live in help; here one
-// word.
-func (m *model) renderFooter() string {
-	key := currentProfileKey()
-	pal := paletteTableFor(key)
-	if m.w < 12 {
-		legend, legendW := m.footerLegend(m.w)
-		room := m.w - legendW
-		if legendW > 0 {
-			room -= 2
-		}
-		readings, readingsW := fitRightW(m.footerReadings(), room)
-		return spreadW(legend, legendW, readings, readingsW, m.w)
-	}
-	var out strings.Builder
-	out.Grow(max(m.w+128, 192))
-	m.writeFooter(&out, hueTableFor(key), &pal)
-	return out.String()
-}
-
 type footerSegKind uint8
 
 const (
@@ -1748,11 +1604,18 @@ const (
 	footerSegBudget
 )
 
+// writeFooter lays the key legend against the run's readings, most important
+// first: the diff, the tokens, the reasoning share, the rate, then how far
+// through the budget the run is.
+//
+// The legend is placed first and holds its ground: the keys that keep a reader
+// oriented (quit, help, pause) outlast the ones only the data hungry need, and
+// they are the only place on the screen that names the keys at all. The
+// readings take what is left, a whole segment at a time, and a line that could
+// not hold even the first says so rather than going blank: a tally that
+// disappears reads as a zero. The full pause semantics live in help; here one
+// word.
 func (m *model) writeFooter(out *strings.Builder, hues *hueStyleTable, pal *[paletteStyleCount]plainFormat) {
-	if m.w < 12 {
-		out.WriteString(m.renderFooter())
-		return
-	}
 	legendW := m.writeFooterLegend(out, pal, m.w)
 	room := m.w - legendW
 	if legendW > 0 {
@@ -1807,6 +1670,8 @@ func (m *model) writeFooter(out *strings.Builder, hues *hueStyleTable, pal *[pal
 			widths[nSegs] = len(rateBytes) + len(" tok/s live")
 			nSegs++
 		case m.agentTime >= time.Second && m.timedTokens > 0:
+			// The timed share alone: tokens from ends with no usable elapsed
+			// have no seconds here, and would inflate the average.
 			rb := append(rateBuf[:0], '~')
 			rb = appendRate(rb, float64(m.timedTokens)/m.agentTime.Seconds())
 			rb = append(rb, " tok/s avg"...)
@@ -1901,20 +1766,9 @@ func (m *model) writeFooter(out *strings.Builder, hues *hueStyleTable, pal *[pal
 	}
 }
 
-// footerLegend is the key legend as whole segments fitted to avail columns. The
-// first segment always survives: without it a reader has no way to leave.
-//
-// The running width is carried rather than re-measured, the way renderMinimal
-// fits its own hint: lipgloss.Width walks the text grapheme by grapheme, and
-// measuring the accumulated legend on every step re-walked it once per key.
-func (m *model) footerLegend(avail int) (string, int) {
-	pal := paletteTableFor(currentProfileKey())
-	var b strings.Builder
-	b.Grow(max(min(avail*3, 384), 64))
-	w := m.writeFooterLegend(&b, &pal, avail)
-	return b.String(), w
-}
-
+// writeFooterLegend is the key legend as whole segments fitted to avail
+// columns. The first segment always survives: without it a reader has no way
+// to leave.
 func (m *model) writeFooterLegend(b *strings.Builder, pal *[paletteStyleCount]plainFormat, avail int) int {
 	var keyBuf [12]keyHint
 	w := 0
@@ -1934,93 +1788,17 @@ func (m *model) writeFooterLegend(b *strings.Builder, pal *[paletteStyleCount]pl
 	return w
 }
 
-// fitRight lays the reading segments into room, dropping whole ones from the
-// right end. Whatever did not fit is marked, so a figure that fell off the
-// line is visibly absent rather than reading as a run that measured nothing.
-func fitRight(segs []string, room int) string {
-	s, _ := fitRightW(segs, room)
-	return s
-}
-
-// fitRightW is fitRight beside its laid width (the "…" marker's cell
-// included), so renderFooter's spread spends no second walk on the same
-// number.
-func fitRightW(segs []string, room int) (string, int) {
-	if len(segs) == 0 || room <= 0 {
-		return "", 0
-	}
-	if cellWidth(segs[0]) > room {
-		s := renderPalette(paletteFaint, "…")
-		return s, cellWidth(s)
-	}
-	return fitJoined(segs, "  ", renderPalette(paletteFaint, "…"), room)
-}
-
+// budgetReading is the share of the budget gone and the percent printed beside
+// its bar, since a bar alone is a reading only some can take (SC 1.1.1). The
+// percent rounds to nearest, as the bar does, and saturates in int64: a float
+// past the integer range, and a NaN (a zero budget clock), would otherwise
+// print MinInt64 as a percent.
 func budgetReading(elapsed, budget time.Duration) (frac float64, pct int64, over bool) {
 	frac = elapsed.Seconds() / budget.Seconds()
 	if frac >= 1 {
 		return frac, int64(min(frac, 1e15)*100 + 0.5), true
 	}
 	return frac, int64(clamp01(frac)*100 + 0.5), false
-}
-
-// footerReadings is the run's own tally, most important first: the diff, the
-// tokens, the reasoning share, the rate, then how far through the budget the
-// run is.
-func (m *model) footerReadings() []string {
-	var segs []string
-	if m.haveLines {
-		segs = append(segs, renderPalette(paletteDim, "+"+itoa(m.ins)+"/-"+itoa(m.del)+" lines"))
-	}
-	if m.tokens > 0 || m.liveRate > 0 {
-		segs = append(segs, renderPalette(paletteValue, humanize.Count(m.tokens))+renderPalette(paletteDim, " tok"))
-		if m.thinking > 0 && m.tokens > 0 {
-			pct := humanize.Share(m.thinking, m.tokens)
-			segs = append(segs, renderPalette(paletteThink, "◌ "+itoa(pct)+"% think"))
-		}
-		switch {
-		case m.liveRate > 0:
-			// Measured from what the agents report as they stream.
-			segs = append(segs, renderPalette(paletteValue, fmtRate(m.liveRate))+renderPalette(paletteDim, " tok/s live"))
-		case m.agentTime >= time.Second && m.timedTokens > 0:
-			// The numerator is the timed share alone, as in runner's
-			// rates: tokens from ends with no usable elapsed never
-			// contributed to these seconds, so counting them would
-			// inflate the average with work no time was measured for.
-			segs = append(segs, renderPalette(paletteDim, "~"+fmtRate(float64(m.timedTokens)/m.agentTime.Seconds())+" tok/s avg"))
-		}
-	}
-	if m.cfg.Budget > 0 {
-		// The bar says how much of the budget is gone, the figure says how
-		// much, in the unit a reader plans against. A bar is a shape and a
-		// hue, which is a reading only some of them can take (SC 1.1.1), and
-		// past the ceiling the bar has nothing left to say: the run says so
-		// in words instead. The figure is clamped with the bar, so a clock
-		// that stepped back does not print a negative the bar does not show.
-		// The figure saturates with the bar: a float past int range converts
-		// to MinInt64 in Go, not to a ceiling, so an over-budget figure
-		// computed from a tiny budget and a long elapsed span would print
-		// that sentinel as a percent.
-		// clamp01, not min/max: max(NaN, 0) is NaN, and int(NaN*100) is
-		// MinInt, so a NaN fraction (a zero Started against a zero now is
-		// 0/0 in seconds) would print that sentinel beside a meter that
-		// correctly read empty. clamp01 maps NaN to 0 with the bar.
-		// Round to nearest (+0.5 before the truncating cast), as meter does
-		// and as fmtRate does for the figures beside it: truncating reads
-		// 99.97% as "99%" beside a full bar and 159.98% as "159% over".
-		// The figure is held in int64, not int: int(min(frac, 1e15)*100+0.5)
-		// is 1e17, past the int32 range a 32-bit build would convert to its
-		// MinInt sentinel, so the over-budget figure is formatted from the
-		// int64 saturation the comment above promises on every word size.
-		frac, pctNum, over := budgetReading(m.now.Sub(m.cfg.Started), m.cfg.Budget)
-		pctText := strconv.FormatInt(pctNum, 10)
-		pct := renderPalette(paletteValue, pctText+"%")
-		if over {
-			pct = renderPalette(paletteWarn, pctText+"% over")
-		}
-		segs = append(segs, meter(frac, 10, heatColor(frac))+renderPalette(paletteDim, " budget ")+pct)
-	}
-	return segs
 }
 
 // renderMinimal is the small-terminal fallback. It keeps what answers "is it
@@ -2173,7 +1951,7 @@ func (m *model) minimalHeader(stateTxt string, stateStyle paletteStyle) string {
 }
 
 func (m *model) renderHelp() string {
-	return renderHelpPage(m.helpLines(), m.helpScroll, m.w, m.h)
+	return renderHelpPage(m.helpLines(), m.helpScroll, m.w, m.h, true)
 }
 
 func (m *model) helpLines() []string {
@@ -2472,24 +2250,8 @@ func helpRows(lines []string, w int) []string {
 // helpLegendKeys are the segments of the overlay's own key row, in the order
 // they survive a narrowing pane. g and G are named beside home/end because
 // scrollHelp binds them here too: while the overlay is up they move it, the
-// way they move the feed below it. m is named last: it is the one overlay
-// key that acts on the dashboard behind it, and a row too narrow for it
-// drops it whole rather than leaving the segments above cut. The last segment
-// names what the press does in the current state, the way footerKeys names it
-// on the dashboard: m still while motion runs, m motion once the screen is
-// held still and a press turns it back on.
-var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G", "m still"}
-
-// helpMotionSegStill names the motion segment from both
-// frame/episode-constant answers as parameters, so a caller that already
-// resolved them (the legend builders below) pays no second env read for
-// the same answer.
-func helpMotionSegStill(held, off bool) string {
-	if held && !off {
-		return "m motion"
-	}
-	return "m still"
-}
+// way they move the feed below it.
+var helpLegendKeys = []string{"q/esc close", "j/k scroll", "pgup/pgdn, space/b", "home/end, g/G"}
 
 // helpLegend is the overlay's own key row, as whole segments a narrow pane
 // drops from the right. The first survives always: a reader with no way to
@@ -2504,24 +2266,23 @@ func helpMotionSegStill(held, off bool) string {
 // not fit is a key that was never claimed, not half of one that was, and
 // fitSegments marks what it dropped.
 //
+// motion adds the m key, the one overlay key that acts on the dashboard behind
+// it, naming what a press does now as footerKeys does. The launcher has no
+// moving glyph and its m press changes nothing, so it passes false.
+//
 // pos is where the reader is in the help, empty when the whole page fits and
 // there is nothing to be lost by. It is a segment like the key names and sits
 // after them, so a pane too narrow for the whole row is the pane that drops
 // it first: a key the reader has to press outranks knowing which page they
 // are on.
-func helpLegend(w int, pos string) string {
-	return helpLegendMotion(w, pos, true)
-}
-
-// helpLegendMotion is helpLegend for an overlay whose screen may not carry
-// the motion key. The dashboard's does, and names it; the launcher's has no
-// moving glyph and its m press changes nothing, so naming m there advertises
-// a key that reads as broken (WCAG 3.3.2).
-func helpLegendMotion(w int, pos string, motion bool) string {
-	segs := append([]string{}, helpLegendKeys[:len(helpLegendKeys)-1]...)
-	if motion {
-		// Held and off are read once here (motionOff is three env reads).
-		segs = append(segs, helpMotionSegStill(motionStillOverride.Load(), motionOff()))
+func helpLegend(w int, pos string, motion bool) string {
+	segs := slices.Clone(helpLegendKeys)
+	switch {
+	case !motion:
+	case motionStillOverride.Load() && !motionOff():
+		segs = append(segs, "m motion")
+	default:
+		segs = append(segs, "m still")
 	}
 	if pos != "" {
 		segs = append(segs, renderPalette(paletteFaint, pos))
@@ -2549,13 +2310,7 @@ func helpPosition(start, rows, viewport int) string {
 // closing and scrolling stay named whatever the pane shows, so a reader on
 // page one always knows how to reach the rest (WCAG 2.1.1: help content the
 // pane cuts must stay reachable by keyboard).
-func renderHelpPage(lines []string, scroll, w, h int) string {
-	return renderHelpPageMotion(lines, scroll, w, h, true)
-}
-
-// renderHelpPageMotion is renderHelpPage for an overlay whose screen may not
-// carry the motion key, so its legend promises only the keys it binds.
-func renderHelpPageMotion(lines []string, scroll, w, h int, motion bool) string {
+func renderHelpPage(lines []string, scroll, w, h int, motion bool) string {
 	if w <= 0 || h <= 0 {
 		return ""
 	}
@@ -2569,7 +2324,7 @@ func renderHelpPageMotion(lines []string, scroll, w, h int, motion bool) string 
 	for len(out) < viewport {
 		out = append(out, "")
 	}
-	out = append(out, helpLegendMotion(w, helpPosition(start, len(rows), viewport), motion))
+	out = append(out, helpLegend(w, helpPosition(start, len(rows), viewport), motion))
 	return clipBlock(out, w, h)
 }
 
