@@ -11,7 +11,7 @@ import (
 // PauseGate holds the scheduler between reviews: while paused, Wait
 // blocks (until resumed or the run context ends) and no new review
 // starts; reviews already in flight finish. It is the web UI's
-// pause/resume control — distinct from graceful finish (drain and end)
+// pause/resume control, distinct from graceful finish (drain and end)
 // and from hard stop (cancel). A nil gate means no pausing and is the CLI
 // default.
 type PauseGate struct {

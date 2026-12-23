@@ -190,9 +190,9 @@ Supply-chain posture, and what any new dependency inherits as obligations:
   module reached through a local-path or directory `replace`, so that is
   the case the check refuses.
 - Every release also publishes a build-provenance attestation per entry in
-  `checksums.txt` — the binaries and `sbom.json`, whose hash `make artifacts`
+  `checksums.txt`: the binaries and `sbom.json`, whose hash `make artifacts`
   appends after generating it (`actions/attest-build-provenance`, pinned by
-  commit SHA) — so a consumer can check with `gh attestation verify`
+  commit SHA). A consumer can check with `gh attestation verify`
   which workflow and commit built what they downloaded, inventory included.
   `gauntlet update` does not read it, which is R2 in `docs/THREAT_MODEL.md`.
 - `go mod tidy -diff` runs as part of `make check`: a module left behind by
@@ -606,8 +606,8 @@ without a tool from this repository. The binaries themselves are
 bit-reproducible: `-trimpath`
 strips build paths, `-buildvcs=false` keeps git metadata (revision, commit
 time, dirty flag) out, and nothing embeds a timestamp, so the same source
-built from a clone, a source tarball, or a dirty tree — in a different
-directory, under a different locale and timezone — yields identical bytes.
+built from a clone, a source tarball, or a dirty tree (in a different
+directory, under a different locale and timezone) yields identical bytes.
 Builds pass `-mod=readonly`, so a missing or extra module fails the command
 instead of rewriting go.mod or go.sum, make exports `GOWORK=off`, so an
 ambient go.work above the checkout cannot add its modules or replace
@@ -635,8 +635,8 @@ random base with full RELRO; its default link already records PIE), while
 Linux links `-buildmode=exe`, fully static. A Linux PIE names a glibc
 loader (`/lib64/ld-linux-x86-64.so.2`, `/lib/ld-linux-aarch64.so.1`) in
 `PT_INTERP` and will not exec on musl (Alpine) systems, whose loader
-differs — the kernel reports the missing interpreter as "No such file or
-directory" — though it calls no library through it; the static link runs
+differs (the kernel reports the missing interpreter as "No such file or
+directory"), though it calls no library through it; the static link runs
 on glibc and musl alike, at the price of ASLR and full RELRO. The
 non-executable stack (`GNU_STACK` RW) holds either way. `make dist` reads
 the recorded mode back out of every asset, per GOOS. Recipes that format

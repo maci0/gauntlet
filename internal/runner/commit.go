@@ -180,7 +180,7 @@ func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream
 
 // remoteHoldsHEAD reports whether the branch's remote tip is already HEAD, which
 // is the state a push whose response was lost leaves behind. Any failure to
-// ask — no upstream, no current branch, the remote unreachable — is reported
+// ask (no upstream, no current branch, the remote unreachable) is reported
 // as not landed, so the caller falls through to the recovery it would have
 // run anyway rather than treating an unanswerable question as success.
 func remoteHoldsHEAD(ctx context.Context, r *gitx.Repo) (bool, error) {

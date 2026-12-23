@@ -99,7 +99,7 @@ var sandboxStateDirs = map[string][]string{
 // The argv marker alone authenticates nothing: it is a public string, and
 // any process that can exec this binary can supply it with attacker-chosen
 // roots and target. Only a child whose kernel-reported parent executable is
-// this same binary — the scheduler launching it — is treated as a sandbox
+// this same binary (the scheduler launching it) is treated as a sandbox
 // launch; every other invocation carrying the marker refuses to exec and
 // exits 125 without running the named program. The target must be absolute
 // with absolute roots, so a truncated or hand-built argv cannot widen the

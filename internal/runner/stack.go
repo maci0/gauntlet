@@ -234,8 +234,8 @@ func (r *Runner) runLoopStack(ctx context.Context, loopNo int) bool {
 	published := max(r.StackPublished(), 0) // a handoff's count is untrusted
 	// pushed is a layer this pass put on the remote. dropWorktree is set
 	// only when the pass finishes with every such layer's pull request
-	// confirmed. Anything else — nothing pushed, a commit that never left,
-	// a pull request the lookup cannot see — keeps the checkout, and a
+	// confirmed. Anything else (nothing pushed, a commit that never left,
+	// a pull request the lookup cannot see) keeps the checkout, and a
 	// later pass of this run reuses it instead of deleting it. Deleting it
 	// is how a run that published nothing throws away the only directory
 	// the operator can still open.

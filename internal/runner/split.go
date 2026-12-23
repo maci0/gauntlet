@@ -25,7 +25,7 @@ const splitEntriesMax = 20
 // splitMaxFiles is the most paths one split cut lists, the same cap the
 // suggester applies (evidence's scanMaxFiles). A million-file tree's whole
 // listing buys a split no better shard than the first hundred thousand paths
-// do — shards name at most splitEntriesMax entries each — while keeping every
+// do (shards name at most splitEntriesMax entries each) while keeping every
 // path alive as a substring of one giant string it does not need.
 const splitMaxFiles = 100_000
 

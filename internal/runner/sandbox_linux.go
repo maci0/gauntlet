@@ -17,7 +17,7 @@ import (
 // landlockABICache caches the kernel's Landlock ABI: it cannot change while
 // this process lives, and confinedCommand probes it before every agent
 // launch (the re-exec'd child probes again inside enforceSandbox). Only a
-// success is cached — a failure is retried, so a transient refusal is not
+// success is cached: a failure is retried, so a transient refusal is not
 // latched for the run's lifetime.
 var landlockABICache struct {
 	sync.Mutex

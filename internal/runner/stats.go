@@ -192,8 +192,8 @@ func satAdd[T ~int | ~int64](a, b, limit T) T {
 
 // addElapsed saturates total+d at maxDuration. d is assumed positive; a
 // non-positive d leaves total unchanged. A negative total is no duration
-// either — it reads as zero and takes d, as report's
-// addSaturatingDuration reads the same pair — rather than staying
+// either: it reads as zero and takes d, as report's
+// addSaturatingDuration reads the same pair, rather than staying
 // negative on the first timed result folded into a hand-seeded Stats.
 func addElapsed(total, d time.Duration) time.Duration {
 	return satAdd(total, d, maxDuration)
@@ -203,7 +203,7 @@ func addElapsed(total, d time.Duration) time.Duration {
 // the sum at MaxInt rather than wrapping negative. For counters (commit
 // runs, dropped rows) whose plausible magnitude is a count of events, not
 // the 1<<40 token bound addBounded enforces. A negative accumulator is no
-// count either — Counts has exported buckets a caller can seed negative —
+// count either (Counts has exported buckets a caller can seed negative),
 // so it reads as zero and takes the addend: the reading report's
 // addSaturating gives the same pair, and Counts.Total already ignores a
 // negative bucket rather than subtracting it.
