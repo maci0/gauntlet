@@ -314,8 +314,7 @@ func realDir(path string) bool {
 // ensureWorktreeRoot proves the scratch directory is the repository's own
 // before anything is created or force-removed under it. A hostile tree can
 // plant `.gauntlet` (or `worktrees` below it) as a symlink pointing anywhere;
-// following it would hand `git worktree add` and `worktree remove --force` a
-// path outside the repository. Each existing component must therefore be a
+// following it would create and remove checkouts outside the repository. Each existing component must therefore be a
 // real directory, and the resolved root must stay inside the resolved repo.
 // Callers hold wtMu, like every other worktree-bookkeeping step.
 func (r *Repo) ensureWorktreeRoot() error {
@@ -475,12 +474,9 @@ func (r *Repo) addDetachedWorktree(ctx context.Context, name, base string) (*Wor
 	return r.addWorktreeCheckout(ctx, r.worktreeDir(name), "", base)
 }
 
-// removeWorktreeDir removes a worktree checkout and its bookkeeping. It is
-// idempotent: an already-removed checkout, a missing directory, or an orphaned
-// checkout directory whose git metadata has already been pruned all converge
-// to a clean state.
-// Callers hold wtMu.
-func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
+// removeWorktreeDir removes a checkout and git's record of it, whichever of the
+// two is still there. Callers hold wtMu.
+func (r *Repo) removeWorktreeDir(dir string) error {
 	if dir == "" {
 		return nil
 	}
@@ -488,25 +484,44 @@ func (r *Repo) removeWorktreeDir(ctx context.Context, dir string) error {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("refusing to remove worktree path outside %s: %s", worktreeRoot, dir)
 	}
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && !r.registered(dir) {
+	if err := removeTree(dir); err != nil {
+		return fmt.Errorf("remove worktree dir: %w", err)
+	}
+	return r.forgetGone()
+}
+
+// forgetGone drops git's record of each checkout under the worktree root whose
+// directory is gone, with the lock a cancelled "git worktree add" leaves on it.
+// Records of the user's worktrees stay: one can be on a disk that is not
+// mounted. "git worktree remove" and "prune" will not do: they delete what is
+// behind a link among the records, and an agent that may write .git and its
+// checkout alone can plant one. Callers hold wtMu.
+func (r *Repo) forgetGone() error {
+	at, err := r.place()
+	if err != nil {
+		return err
+	}
+	records := filepath.Join(RealPath(at.commonDir), "worktrees")
+	entries, err := os.ReadDir(records)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	// The directory goes whenever git's remove did not take it away. Only a
-	// stat that says it is gone is proof of that: a stat that fails for any
-	// other reason says nothing about the checkout, and reading it as gone
-	// leaves a full copy of the repository on disk with nothing left naming
-	// it. RemoveAll on an absent path is a no-op, so the stat only has to
-	// rule that case out. The second --force is for the lock that a cancelled
-	// "git worktree add" leaves.
-	_, removeErr := r.run(ctx, gitNormal, "worktree", "remove", "--force", "--force", dir)
-	_, statErr := os.Stat(dir)
-	if removeErr != nil || !errors.Is(statErr, fs.ErrNotExist) {
-		if err := removeTree(dir); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove worktree dir: %w", err)
+	root := filepath.Join(RealPath(r.Dir), filepath.FromSlash(worktreeRoot))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
 		}
-		_, _ = r.run(ctx, gitNormal, "worktree", "prune")
+		record := filepath.Join(records, e.Name())
+		dotGit, _ := readRef(filepath.Join(record, "gitdir"))
+		if !filepath.IsAbs(dotGit) { // worktree.useRelativePaths
+			dotGit = filepath.Join(record, dotGit)
+		}
+		if dir := filepath.Dir(dotGit); filepath.Dir(dir) == root && gone(dir) {
+			err = errors.Join(err, removeTree(record))
+		}
 	}
-	return nil
+	_ = syscall.Rmdir(records) // refused while a record is left, and for a link
+	return err
 }
 
 // removeTree is os.RemoveAll for what an agent wrote.
@@ -540,19 +555,6 @@ func openDirs(dir string) {
 	})
 }
 
-// registered reports whether git can have a worktree at dir on record. It files
-// one under the last part of the path, with a number behind that when taken.
-func (r *Repo) registered(dir string) bool {
-	at, err := r.place()
-	if err != nil {
-		return true
-	}
-	entries, err := os.ReadDir(filepath.Join(at.commonDir, "worktrees"))
-	return err != nil && !errors.Is(err, fs.ErrNotExist) || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
-		return strings.HasPrefix(e.Name(), filepath.Base(dir))
-	})
-}
-
 // abortWorktreeAdd drops a half-created checkout and, when named, its branch.
 // A cancel or kill can land after git has registered the worktree and created
 // the branch; both have to go. The caller still holds wtMu, and the context
@@ -563,13 +565,12 @@ func (r *Repo) registered(dir string) bool {
 // branch that cannot be deleted stays in its ref list: the caller reports the
 // add that failed, so it is the only place left to say what was left behind.
 func (r *Repo) abortWorktreeAdd(ctx context.Context, dir, branch string) error {
-	cleanCtx := context.WithoutCancel(ctx)
 	var errs []error
-	if err := r.removeWorktreeDir(cleanCtx, dir); err != nil {
+	if err := r.removeWorktreeDir(dir); err != nil {
 		errs = append(errs, fmt.Errorf("cannot remove the partial checkout %s: %w", dir, err))
 	}
 	if branch != "" {
-		if err := r.deleteBranch(cleanCtx, branch); err != nil {
+		if err := r.deleteBranch(context.WithoutCancel(ctx), branch); err != nil {
 			errs = append(errs, fmt.Errorf("the failed checkout left a branch: %w", err))
 		}
 	}
@@ -587,8 +588,8 @@ const ownerOnly = 0o700
 
 // prepareWorktreeDir clears a leftover checkout at dir and creates its parent.
 // Callers hold wtMu.
-func (r *Repo) prepareWorktreeDir(ctx context.Context, dir string) error {
-	if err := r.removeWorktreeDir(ctx, dir); err != nil {
+func (r *Repo) prepareWorktreeDir(dir string) error {
+	if err := r.removeWorktreeDir(dir); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), ownerOnly); err != nil {
@@ -677,7 +678,7 @@ func (r *Repo) addWorktreeCheckout(ctx context.Context, dir, branch, base string
 	if !commitIshUsable(base) {
 		return nil, errOptionRefused(base)
 	}
-	if err := r.prepareWorktreeDir(ctx, dir); err != nil {
+	if err := r.prepareWorktreeDir(dir); err != nil {
 		return nil, err
 	}
 	args := []string{"worktree", "add", "--quiet"}
@@ -1179,7 +1180,7 @@ func (w *Worktree) Advance(ctx context.Context, newBase string) error {
 // Remove deletes the checkout. The branch is left alone: Merge decides
 // whether it is still needed. It is idempotent: a second call on an
 // already-removed checkout is a safe no-op.
-func (w *Worktree) Remove(ctx context.Context) error {
+func (w *Worktree) Remove(context.Context) error {
 	if w == nil || w.repo == nil {
 		return nil
 	}
@@ -1192,7 +1193,7 @@ func (w *Worktree) Remove(ctx context.Context) error {
 	// Cleared only once the directory is gone: on a failure the handle is
 	// the caller's only record of where the checkout is, and a retry that
 	// found Dir empty would report success over a directory still on disk.
-	if err := w.repo.removeWorktreeDir(ctx, dir); err != nil {
+	if err := w.repo.removeWorktreeDir(dir); err != nil {
 		return err
 	}
 	w.Dir = ""
@@ -1206,9 +1207,8 @@ func (w *Worktree) Remove(ctx context.Context) error {
 //
 // It takes wtMu like every other worktree-bookkeeping command: deleting a
 // branch walks the registered worktrees (a branch checked out anywhere has to
-// survive), and reading that metadata while AddWorktree or PruneWorktrees is
-// halfway through its own update fails the way the wtMu comment on Repo
-// describes. The failure would be swallowed here, leaving the branch stranded.
+// survive), and reading that metadata while a checkout is being added or removed
+// fails the way the wtMu comment on Repo describes. The failure would be swallowed here, leaving the branch stranded.
 //
 // A branch that outlives its review is a leftover the operator has to find and
 // delete by hand, so the error is returned rather than dropped: the wrapped
@@ -1274,7 +1274,9 @@ func (r *Repo) DeleteMergedBranchesMatching(ctx context.Context, pattern string)
 		return 0, nil
 	}
 	// A registration whose directory is gone still holds its branch.
-	pruneErr := r.PruneWorktrees(ctx)
+	r.wtMu.Lock()
+	pruneErr := r.forgetGone()
+	r.wtMu.Unlock()
 	names, err := r.listBranchesMatching(ctx, pattern)
 	if err != nil {
 		return 0, errors.Join(pruneErr, fmt.Errorf("list branches matching %s: %w", pattern, err))
@@ -1313,30 +1315,10 @@ func (r *Repo) listBranchesMatching(ctx context.Context, pattern string) ([]stri
 	return slices.Collect(outLines(out)), nil
 }
 
-// PruneWorktrees clears bookkeeping for checkouts that no longer exist, which
-// is what a killed run leaves behind. Its failure is returned rather than
-// dropped: a sweep that prunes first so a branch is not rejected as
-// "checked out" in a vanished worktree must say when that prune failed,
-// because the branches it then cannot delete are stranded by it, not by
-// themselves.
-func (r *Repo) PruneWorktrees(ctx context.Context) error {
-	if r == nil || !Available() {
-		return nil
-	}
-	r.wtMu.Lock()
-	defer r.wtMu.Unlock()
-	if _, err := r.run(ctx, gitNormal, "worktree", "prune"); err != nil {
-		return fmt.Errorf("prune worktrees: %w", err)
-	}
-	return nil
-}
-
 // SweepWorktreeRoot removes the checkout directories an interrupted run left
-// under the worktree root. PruneWorktrees only drops git's bookkeeping for
-// checkouts whose directory is already gone, and CleanWorktreeRoot's os.Remove
-// refuses a non-empty root, so a single SIGKILL, OOM, or power cut would
-// otherwise pin every checkout that run left, each a full copy of the tree,
-// for every run after it.
+// under the worktree root. CleanWorktreeRoot's os.Remove refuses a non-empty
+// root, so a single SIGKILL, OOM, or power cut would otherwise pin every
+// checkout that run left, each a full copy of the tree, for every run after it.
 //
 // The root is this package's own scratch, and the caller must hold the run lock
 // on this directory: a second run in the same clone takes that lock before it
@@ -1351,7 +1333,7 @@ func (r *Repo) PruneWorktrees(ctx context.Context) error {
 // only place left to say so is the run that swept. Every failure is collected
 // rather than the first, because one unreadable root is the common case and it
 // would otherwise hide the entries behind it.
-func (r *Repo) SweepWorktreeRoot(ctx context.Context) error {
+func (r *Repo) SweepWorktreeRoot(context.Context) error {
 	if r == nil || !Available() {
 		return nil
 	}
@@ -1381,7 +1363,7 @@ func (r *Repo) SweepWorktreeRoot(ctx context.Context) error {
 		if !e.IsDir() {
 			continue
 		}
-		if err := r.removeWorktreeDir(ctx, filepath.Join(root, e.Name())); err != nil {
+		if err := r.removeWorktreeDir(filepath.Join(root, e.Name())); err != nil {
 			errs = append(errs, err)
 		}
 	}

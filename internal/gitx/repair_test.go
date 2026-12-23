@@ -116,6 +116,83 @@ func TestRepairLeavesALinkedRepositoryAlone(t *testing.T) {
 	}
 }
 
+// Git deletes what is behind a link among its records of worktrees, in a prune
+// and in the gc a commit starts. An agent that may write only its checkout and
+// .git would have it empty any directory of the user's.
+func TestNoGitCallDeletesBehindALink(t *testing.T) {
+	ctx := t.Context()
+	r := newRepo(t)
+	gitIn(t, r.Dir, "config", "gc.auto", "1")
+	gitIn(t, r.Dir, "config", "gc.autoDetach", "false")
+	outside := t.TempDir()
+	put(t, "mine\n", outside, "file")
+	w, err := r.AddWorktree(ctx, "lane-0", "run-l1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(r.Dir, ".git", "worktrees", "planted")); err != nil {
+		t.Fatal(err)
+	}
+	left := func(after string) {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(outside, "file")); err != nil {
+			t.Fatalf("%s: %v", after, err)
+		}
+	}
+	// Git takes two objects with ids in 17 for more than one in all.
+	put(t, "263\n", w.Dir, "a")
+	put(t, "410\n", w.Dir, "b")
+	if _, err := w.CommitAll(ctx, "fix: edit"); err != nil {
+		t.Fatal(err)
+	}
+	left("the commit")
+	if mr := r.Merge(ctx, w.Branch, "fix: edit"); !mr.Merged {
+		t.Fatal(mr.Detail)
+	}
+	left("the landing")
+	if err := os.RemoveAll(w.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Remove(ctx); err != nil {
+		t.Error(err)
+	}
+	left("the removal")
+	if err := r.forgetGone(); err != nil {
+		t.Error(err)
+	}
+	left("the prune")
+}
+
+// A worktree of the user's can be on a disk that is not mounted. Only what this
+// package cut is forgotten with its directory.
+func TestPruneKeepsTheUsersWorktrees(t *testing.T) {
+	ctx := t.Context()
+	r := newRepo(t)
+	theirs := filepath.Join(t.TempDir(), "theirs")
+	gitIn(t, r.Dir, "worktree", "add", "-q", "-b", "theirs", theirs)
+	w, err := r.AddWorktree(ctx, "lane-0", "run-l1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{theirs, w.Dir} {
+		if err := os.Rename(dir, dir+"-away"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.forgetGone(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(theirs+"-away", theirs); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, theirs, "status", "--porcelain", "--branch"); got != "## theirs" {
+		t.Errorf("the user's worktree is %q", got)
+	}
+	if err := r.DeleteBranch(ctx, w.Branch); err != nil {
+		t.Errorf("a checkout that is gone holds its branch: %v", err)
+	}
+}
+
 func TestOpenDirsFollowsNoLink(t *testing.T) {
 	outside := t.TempDir()
 	if err := os.Chmod(outside, 0o755); err != nil {
