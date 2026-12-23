@@ -1359,8 +1359,9 @@ func resolveRunAgents(opts *options) (agents []agent.Spec, autoDetected bool, er
 		return opts.agents, false, ""
 	}
 	if agents = agent.Installed(); len(agents) == 0 {
+		detected := slices.DeleteFunc(agent.AllNames(), agent.IsOptIn)
 		return nil, true, fmt.Sprintf("No auto-detectable agents found in PATH. Install one of: %s, "+
-			"or name an agent explicitly with --agents.", strings.Join(agent.Valid, ", "))
+			"or name an agent explicitly with --agents.", strings.Join(detected, ", "))
 	}
 	return agents, true, ""
 }
