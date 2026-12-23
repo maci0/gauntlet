@@ -200,6 +200,33 @@ func TestStripAITrailersSkipsUnmovedHEAD(t *testing.T) {
 	}
 }
 
+// Every agent's own credit goes, and every person's stays, whatever address
+// they commit from.
+func TestStripAITrailersKnowsAnAgentFromAPerson(t *testing.T) {
+	const subject = "fix: guard the nil map write\n"
+	for _, line := range []string{
+		"Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>",
+		"Co-authored-by: Codex <noreply@openai.com>",
+		"Co-authored-by: Cursor <cursoragent@cursor.com>",
+		"🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+		"Made-with: Cursor",
+	} {
+		if got := stripAITrailers(subject + "\n" + line + "\n"); got != subject {
+			t.Errorf("%q survived: %q", line, got)
+		}
+	}
+	for _, line := range []string{
+		"Co-authored-by: Claude Monet <claude@example.com>",
+		"Co-authored-by: Ada <12+ada@users.noreply.github.com>",
+		"Signed-off-by: Ada <noreply@example.com>",
+		"The page is generated with a template.",
+	} {
+		if msg := subject + "\n" + line + "\n"; stripAITrailers(msg) != msg {
+			t.Errorf("%q was taken for an agent's credit", line)
+		}
+	}
+}
+
 // FuzzStripAITrailers tests that stripping AI attribution lines from commit
 // messages is deterministic, idempotent, never panics on arbitrary input,
 // never turns a non-empty message empty, and never leaves an AI trailer or

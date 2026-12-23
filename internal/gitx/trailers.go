@@ -11,22 +11,21 @@ import (
 	"strings"
 )
 
-// aiTrailer reports whether one commit message line is AI attribution.
-// Cursor injects these at git commit despite the commit prompt ban:
-// "Co-Authored-By: Cursor <cursoragent@cursor.com>", "Generated-by: Cursor",
-// "Made-with: Cursor". The Co-Authored-By key alone does not count: the
-// value must name Cursor, so a human co-author survives. Generated-by
-// and Made-with count by key alone.
+// aiTrailer reports whether one commit message line is AI attribution, which
+// agents add at git commit despite the commit prompt's ban. A Co-Authored-By
+// line counts only when it names Cursor or has the noreply address Claude Code
+// and Codex sign with, so a person's stays. Generated-by and Made-with count by
+// key alone.
 func aiTrailer(line string) bool {
 	line = strings.ToLower(line)
 	key, value, ok := strings.Cut(line, ":")
 	switch strings.TrimSpace(key) {
 	case "co-authored-by":
-		return strings.Contains(value, "cursor")
+		return strings.Contains(value, "cursor") || strings.Contains(value, "<noreply@")
 	case "generated-by", "made-with":
 		return ok
 	}
-	return strings.Contains(line, "cursoragent")
+	return strings.Contains(line, "cursoragent") || strings.Contains(line, "🤖 generated with")
 }
 
 // stripAITrailers drops AI attribution lines, preserving everything else
