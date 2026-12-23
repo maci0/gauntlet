@@ -42,11 +42,9 @@ type flaggedError struct {
 
 func (e flaggedError) Unwrap() error { return e.error }
 
-// exitRecord is what the process-exit envelope is built from. run resets it
-// on entry so one test's failure cannot leak into the next call. exitMu
-// guards it: the checkpoint writer and the deferred envelope read it while
-// a run's goroutines may still call failExit or noteExit, and resetExit on
-// entry would otherwise race their writes.
+// exitRecord is what the process-exit envelope is built from. run resets it,
+// so one call's failure cannot leak into the next. exitMu guards it against
+// a run's goroutines, which may still note a failure.
 type exitRecord struct {
 	json bool
 	kind string
@@ -91,12 +89,11 @@ func notedExit() string {
 	return exitState.msg
 }
 
-// failExit prints msg to stderr and records it as the JSON error of kind.
-// Text mode still ends in the prose; JSON appends the same sentence as the
-// last line of stderr instead of a generic "command failed" that names a
-// different failure than the line above it. msg can quote git, a reviewed tree,
-// or a remote answer, so the terminal gets it sanitized. A kind already noted,
-// which may carry a hint, keeps the envelope.
+// failExit prints msg to stderr and records it as the JSON error of kind, so
+// the envelope, the last line of stderr, names the same failure. A kind
+// already noted, which may carry a hint, keeps the envelope. msg can quote
+// git, a reviewed tree, or a remote answer, so it is sanitized for the
+// terminal.
 func failExit(kind, msg string) int {
 	fmt.Fprintln(os.Stderr, normalize.Document(msg))
 	exitMu.Lock()
@@ -133,12 +130,10 @@ func replaceExit(kind string) {
 
 func (o *options) wantsJSON() bool { return o != nil && o.output == "json" }
 
-// jsonRequested reports whether argv asked for JSON even when parsing did
-// not finish. The envelope is owed whenever that request is visible. One
-// dash and two are the same flag, the last --json and the last --output
-// win, and a token that belongs to another flag is that flag's value.
-// --output json still asks for JSON when a later --json=false only clears
-// the alias, which is how the parsed flags resolve.
+// jsonRequested reports whether argv asked for JSON, for the envelope of a
+// parse that failed. It resolves as the flags do: the last --json and the
+// last --output win, a flag's value is no flag, and --json=false leaves an
+// --output json standing.
 func jsonRequested(argv []string) bool {
 	fs := schemaFlagSet()
 	var jsonOn bool
@@ -198,11 +193,8 @@ var defaultExitMessages = map[string]string{
 }
 
 // writeExitEnvelope appends the structured error as the last line of stderr
-// when the caller asked for JSON (exitState.json) and the process is failing.
-// run defers it, so it fires after the ndjson flush defer above it: a flush
-// failure printed in that defer ("cannot write JSON output") therefore lands
-// before the envelope, which stays last. Text mode keeps the prose already
-// written. Exit 0 writes nothing.
+// when the caller asked for JSON and the process is failing. run defers it
+// before the NDJSON flush, so a flush failure is printed ahead of it.
 func writeExitEnvelope(code int) {
 	exitMu.Lock()
 	snap := exitState
@@ -234,10 +226,8 @@ type ndjsonText struct {
 	scanned int
 }
 
-// ndjsonPendingMax bounds a partial line with no newline yet. Without it a
-// producer streaming one endless line (no '\n') grows buf without bound
-// before emit ever runs; past the cap the oldest chunk is emitted as a line,
-// matching normalize.DisplayWriter and runner.scanLines.
+// ndjsonPendingMax bounds a line that never ends. Past it the oldest chunk
+// goes out as a line, as in normalize.DisplayWriter and runner.scanLines.
 const ndjsonPendingMax = 1 << 20
 
 func (n *ndjsonText) Write(p []byte) (int, error) {
@@ -710,11 +700,8 @@ func escapeUnprintable(doc []byte) []byte {
 }
 
 func writeVersionJSON(out io.Writer) int {
-	// BuildMode rides beside the version so a figure taken from this binary
-	// (or recorded next to it) carries the mode that produced it; a
-	// race-detector build and a release build share a version string.
-	// Omitempty drops it only when no build info was recorded, never for a
-	// plain build, which records "plain".
+	// A race-detector build and a release share a version string, so the
+	// mode goes with it. Omitted only when no build info was recorded.
 	if err := writeIndentedJSON(out, struct {
 		Name      string `json:"name"`
 		Version   string `json:"version"`
