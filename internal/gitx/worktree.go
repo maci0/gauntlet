@@ -334,7 +334,7 @@ func (r *Repo) ensureWorktreeRoot() error {
 		if err != nil {
 			return err
 		}
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		if !fi.IsDir() { // a link is none to Lstat
 			return fmt.Errorf("%s is not a real directory inside the repository; "+
 				"refusing to write gauntlet worktrees through it", dir)
 		}
@@ -807,8 +807,10 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	}
 	sub := w.subRepo()
 	addErr := sub.stageAll(ctx)
-	if addErr != nil && !exitsWith(sub.stageAll(ctx, "--ignore-errors"), 1) {
-		return false, addErr
+	if addErr != nil {
+		if addErr = sub.stageAll(ctx, "--ignore-errors"); addErr != nil && !exitsWith(addErr, 1) {
+			return false, addErr
+		}
 	}
 	// The commit has one parent, whatever merge the agent left open.
 	if err := os.Remove(filepath.Join(w.gitDir, "MERGE_HEAD")); err != nil && !os.IsNotExist(err) {
@@ -1157,13 +1159,13 @@ func (w *Worktree) ResetToBase(ctx context.Context) error {
 }
 
 // cleanAt puts the checkout on branch at commit, detached there for "", without
-// uncommitted changes or untracked files. One that an agent deleted is cut
-// again. Callers hold wtMu.
+// uncommitted changes or untracked files. One that an agent deleted, or whose
+// git directory it did, is cut again. Callers hold wtMu.
 func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	w.dirty = true
 	err := w.subRepo().cleanHere(ctx, branch, commit)
 	if err != nil {
-		if _, statErr := os.Lstat(w.Dir); !os.IsNotExist(statErr) {
+		if !gone(w.Dir) && !gone(filepath.Join(w.gitDir, "HEAD")) {
 			openDirs(w.Dir)
 		} else if cutErr := w.cutAgain(ctx, commit); cutErr != nil {
 			return errors.Join(err, cutErr)
@@ -1172,6 +1174,11 @@ func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	}
 	w.dirty = err != nil
 	return err
+}
+
+func gone(path string) bool {
+	_, err := os.Lstat(path)
+	return os.IsNotExist(err)
 }
 
 func (w *Worktree) cutAgain(ctx context.Context, commit string) error {
@@ -1529,24 +1536,13 @@ func BranchSlug(s string) string {
 // passes insert the loop number (review/<loop>-<NN>-<review>) so they cannot
 // be mistaken for an earlier pass's layer.
 func StackLoopPrefix(loop, index int, review string) string {
-	// The pass and schedule position are zero-based counters this run
-	// increments; index+1 is the 1-based form in the name. A counter at
-	// math.MaxInt wraps that addition to a negative, and %02d pads a
-	// negative with its sign ("review/-5-…") rather than with a zero, so
-	// clamp both to the non-negative range the names are built for. Loop
-	// values below 2 already take the one-pass form, which is also where a
-	// wrapped negative pass from a resumed run lands.
-	loopNo := max(loop, 0)
-	pos := index
-	if pos < 0 {
-		pos = 0
-	} else if pos == math.MaxInt {
-		pos = math.MaxInt - 1
+	// A counter outside the range the names are built for would put a sign in
+	// one ("review/-5-...").
+	pos := min(max(index, 0), math.MaxInt-1) + 1
+	if loop < 2 {
+		return fmt.Sprintf("review/%02d-%s", pos, BranchSlug(review))
 	}
-	if loopNo < 2 {
-		return fmt.Sprintf("review/%02d-%s", pos+1, BranchSlug(review))
-	}
-	return fmt.Sprintf("review/%02d-%02d-%s", loopNo, pos+1, BranchSlug(review))
+	return fmt.Sprintf("review/%02d-%02d-%s", loop, pos, BranchSlug(review))
 }
 
 // StackLoopProvisionalBranch names a layer before its commit exists, when
@@ -1555,21 +1551,10 @@ func StackLoopPrefix(loop, index int, review string) string {
 // from colliding on one name; the -wip- marker is what publication or a
 // recovery pass renames away once the commit's subject is known.
 func StackLoopProvisionalBranch(baseTip string, loop, index int, review string) string {
-	// baseTip is a full hash; only this much of it goes into a ref name, where
-	// the rest would be noise nobody reads.
-	const tipFragment = 6
+	// The first six characters of a commit id. Cutting anything else there can
+	// split a letter, and git takes no invalid UTF-8 in a ref.
 	tip := BranchSlug(baseTip)
-	if len(tip) > tipFragment {
-		// Cut on a rune boundary: BranchSlug keeps non-ASCII letters, so a
-		// byte cut at 6 can split one ("a漢字…" would end mid-rune) and
-		// hand git an invalid UTF-8 ref fragment. A full hash is ASCII and
-		// unaffected; this only shortens a non-ASCII tip by one rune.
-		cut := tipFragment
-		for cut > 0 && !utf8.RuneStart(tip[cut]) {
-			cut--
-		}
-		tip = tip[:cut]
-	}
+	tip = strings.ToValidUTF8(tip[:min(6, len(tip))], "")
 	return StackLoopPrefix(loop, index, review) + "-wip-" + tip
 }
 

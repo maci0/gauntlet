@@ -124,6 +124,7 @@ func TestAdvanceLeavesNothingOfADiscardedReview(t *testing.T) {
 		"files its own rules hid":     "echo '*.o' > .gitignore; echo x > left.o; mkdir -p d; echo '*.o' > d/.gitignore; echo x > d/left.o",
 		"rules within an ignored one": "echo d > .gitignore; mkdir d; echo '*.o' > d/.gitignore; echo x > d/left.o",
 		"the checkout deleted":        `d=$PWD; cd /; rm -rf "$d"`,
+		"its git directory deleted":   `echo x > left; rm -rf "$(git rev-parse --git-dir)"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRepo(t)
@@ -177,6 +178,20 @@ func TestCommitAllCommitsWhatGitCanAdd(t *testing.T) {
 	}
 	if got := gitOut(t, r.Dir, "show", "--format=", "--name-only", w.Branch); got != "a.txt\nz.txt" {
 		t.Errorf("the commit holds %q, want a.txt and z.txt", got)
+	}
+}
+
+// The second try, for what git can add, may find nothing in its way any more.
+func TestCommitAllAfterAnAddThatFailedOnce(t *testing.T) {
+	r := newRepo(t)
+	w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "a\n", w.Dir, "a.txt")
+	fakeGit(t, `case " $* " in *" --ignore-errors "*) ;; *" add "*) echo "fatal: busy" >&2; exit 128 ;; esac`)
+	if changed, err := w.CommitAll(t.Context(), "fix: edit"); err != nil || !changed {
+		t.Errorf("CommitAll = %v, %v", changed, err)
 	}
 }
 
