@@ -127,7 +127,7 @@ func (r *Runner) agentControl(c ControlCommand) error {
 		err = r.addPoolAgent(p, c.Value)
 	default:
 		a := p.agents[c.Target]
-		if a == nil || a.mode == "removed" {
+		if a == nil || a.mode == poolModeRemoved {
 			return fmt.Errorf("unknown agent row %q", c.Target)
 		}
 		err = a.control(c, r.now())
@@ -245,7 +245,7 @@ func (a *poolAgent) control(c ControlCommand, now time.Time) error {
 			}
 			until = now.Add(d)
 		}
-		a.mode, a.pauseUntil = "paused", until
+		a.mode, a.pauseUntil = poolPaused, until
 	case "agent-resume":
 		a.mode, a.pauseUntil, a.cooldown, a.streak = "", time.Time{}, time.Time{}, 0
 	case "agent-retry":
@@ -298,7 +298,7 @@ func (a *poolAgent) state(now time.Time) (state string, until time.Time) {
 	switch a.mode {
 	case poolModeRemoved, poolModeDisabled, poolModeDraining:
 		return a.mode, time.Time{} // a mode is its state string
-	case "paused":
+	case poolPaused:
 		if a.pauseUntil.IsZero() || now.Before(a.pauseUntil) {
 			return poolPaused, a.pauseUntil
 		}
@@ -327,7 +327,7 @@ func (r *Runner) agentRows() []ControlRow {
 	for _, id := range p.order {
 		a := p.agents[id]
 		state, until := a.state(now)
-		if state == "removed" && a.busy == 0 {
+		if state == poolModeRemoved && a.busy == 0 {
 			continue
 		}
 		usage := "n/a"
@@ -424,7 +424,7 @@ func (r *Runner) acquireAgent(ctx context.Context, route string, exclude map[str
 			return agentLease{}, errPoolStopped
 		}
 		if reason != "" {
-			r.logReview(0, 0, route, "Waiting for an agent for %q: %s", route, reason)
+			r.logReview(0, noLane, route, "Waiting for an agent for %q: %s", route, reason)
 		}
 		waited = true
 		clearWait := r.controlActivity.waitForAgent(route)
