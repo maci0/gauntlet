@@ -129,6 +129,53 @@ func TestMergeGivenUpLeavesTheCheckoutAsItWas(t *testing.T) {
 	})
 }
 
+// Git writes the index before it moves the branch or notes the squash, and can
+// still fail then. The review is staged by that time.
+func TestMergeGivenUpAfterTheIndexLeavesNothingStaged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		moved bool
+		block string // what git fails over
+		land  func(r *Repo) error
+	}{
+		"fast-forward": {false, "SQUASH_MSG/x", landReview},
+		"merge":        {true, "SQUASH_MSG/x", landReview},
+		"upstream": {false, "refs/heads/main.lock", func(r *Repo) error {
+			return r.FastForward(context.Background(), "review")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := brokenLanding(t, tc.moved)
+			if err := os.Chmod(filepath.Join(r.Dir, "shut"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			put(t, "mine\n", r.Dir, "mine.txt")
+			put(t, "edited\n", r.Dir, "other.txt")
+			if name == "upstream" {
+				gitIn(t, r.Dir, "add", "mine.txt")
+			}
+			before, status := entries(t, r.Dir), gitOut(t, r.Dir, "status", "--porcelain")
+			put(t, "", r.Dir, ".git", tc.block)
+
+			if err := tc.land(r); err == nil || strings.Contains(err.Error(), "left") {
+				t.Errorf("landing = %v, want a failure with nothing left", err)
+			}
+			if got := entries(t, r.Dir); !slices.Equal(got, before) {
+				t.Errorf("the checkout holds\n%q\nwant\n%q", got, before)
+			}
+			if got := gitOut(t, r.Dir, "status", "--porcelain"); got != status {
+				t.Errorf("status is %q, was %q", got, status)
+			}
+		})
+	}
+}
+
+func landReview(r *Repo) error {
+	if mr := r.Merge(context.Background(), "review", "land"); !mr.Merged {
+		return errors.New(mr.Detail)
+	}
+	return nil
+}
+
 // What was in the way of a merge git refused is the user's, however much it
 // looks like the review's.
 func TestRefusedMergeTakesNothingBack(t *testing.T) {

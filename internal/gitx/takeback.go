@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,10 +22,10 @@ import (
 // writes. The kernel stamps files from a clock that lags by up to a tick.
 func mergeStart() time.Time { return time.Now().Add(-10 * time.Millisecond) }
 
-// takeBack undoes what a merge of ref wrote into the checkout before git failed
-// over a file: a full disk, or a directory it may not write to. Git leaves that
-// part there and the index as it was, so the next commit would take it for the
-// user's.
+// takeBack undoes what a merge of ref wrote before git failed over a file: a
+// full disk, a lock, or a directory it may not write to. Git leaves that part in
+// the checkout, and in the index when it got that far, so the next commit would
+// take it for the user's.
 //
 // A merge git refused wrote nothing, and what is in its way is the user's. So a
 // file is taken back only when it is no older than start and holds what git was
@@ -35,9 +36,18 @@ func (r *Repo) takeBack(ctx context.Context, ref string, start time.Time) error 
 	if err != nil {
 		return err
 	}
-	changes, err := r.mergeChanges(ctx, ref)
+	tree, changes, err := r.mergeChanges(ctx, ref)
 	if err != nil {
 		return fmt.Errorf("part of it may be left in the checkout: %w", err)
+	}
+	if staged, err := r.stagedAll(ctx, tree, changes); err != nil {
+		return fmt.Errorf("part of it may be left in the checkout: %w", err)
+	} else if staged {
+		// The files are all written too. What else the user staged stays.
+		if _, err := r.run(ctx, gitSlow, "read-tree", "-m", "-u", tree, "HEAD"); err != nil {
+			return fmt.Errorf("it is left in the checkout, staged: %w", err)
+		}
+		return nil
 	}
 	root, err := os.OpenRoot(at.top)
 	if err != nil {
@@ -99,34 +109,33 @@ type mergeChange struct {
 	submodule bool
 }
 
-// mergeChanges is what a merge of ref changes in HEAD's tree. Git before 2.38
-// can tell only for a fast-forward.
-func (r *Repo) mergeChanges(ctx context.Context, ref string) ([]mergeChange, error) {
-	tree := ref
+// mergeChanges is the tree a merge of ref makes and what that changes in HEAD's.
+// Git before 2.38 can tell only for a fast-forward.
+func (r *Repo) mergeChanges(ctx context.Context, ref string) (tree string, changes []mergeChange, err error) {
+	tree = ref
 	if _, err := r.run(ctx, gitQuick, "merge-base", "--is-ancestor", "--", "HEAD", ref); exitsWith(err, 1) {
 		out, err := r.run(ctx, gitSlow, "merge-tree", "--write-tree", "--no-messages", "HEAD", ref)
 		if exitsWith(err, 129) {
-			return nil, errors.New("git before 2.38 cannot tell")
+			return "", nil, errors.New("git before 2.38 cannot tell")
 		}
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		tree = strings.TrimSpace(string(out))
 	} else if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	out, err := r.run(ctx, gitNormal, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev",
 		"--end-of-options", "HEAD", tree, "--")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	// ":<old mode> <new mode> <old id> <new id> <status>", then the path.
 	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	var changes []mergeChange
 	for i := 0; i+1 < len(fields); i += 2 {
 		meta := strings.Fields(fields[i])
 		if len(meta) != 5 {
-			return nil, fmt.Errorf("unexpected git diff-tree output %q", fields[i])
+			return "", nil, fmt.Errorf("unexpected git diff-tree output %q", fields[i])
 		}
 		c := mergeChange{path: fields[i+1], old: meta[2], blob: meta[3], added: meta[4] == "A",
 			submodule: meta[0] == ":160000" || meta[1] == "160000"}
@@ -138,7 +147,21 @@ func (r *Repo) mergeChanges(ctx context.Context, ref string) ([]mergeChange, err
 		}
 		changes = append(changes, c)
 	}
-	return changes, nil
+	return tree, changes, nil
+}
+
+// stagedAll reports whether the index holds every one of the changes that lead to
+// tree. Git replaces the index as a whole, once all files are written.
+func (r *Repo) stagedAll(ctx context.Context, tree string, changes []mergeChange) (bool, error) {
+	out, err := r.run(ctx, gitNormal, "diff-index", "--cached", "--name-only", "-z", "--no-renames",
+		"--ignore-submodules=none", "--end-of-options", tree, "--")
+	if err != nil {
+		return false, err
+	}
+	differs := splitNUL(out)
+	return len(changes) > 0 && !slices.ContainsFunc(changes, func(c mergeChange) bool {
+		return slices.Contains(differs, c.path)
+	}), nil
 }
 
 // changedSince reports whether an entry of dir, or of the nearest directory
