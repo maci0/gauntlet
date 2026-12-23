@@ -1921,6 +1921,13 @@ func TestCustomAgentDropsArgumentsWithNothingToPutInThem(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Two arguments are the one spelling --agent-cmd has for most CLIs, and an
+	// option without its value would take the next argument.
+	if err := Register("pairs", Custom{
+		Argv: []string{"pairs", "--yes", "--model", "{model}", "--at=low", "{effort}", "-p", "{prompt}", "-e", "{effort}"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// The two spellings agree with each other, pinned or not.
 	for _, c := range []struct {
@@ -1933,6 +1940,9 @@ func TestCustomAgentDropsArgumentsWithNothingToPutInThem(t *testing.T) {
 		{Spec{Tool: "inargv", Model: "m1", Effort: "high"},
 			"inargv --model=m1 --effort=high -p PROMPT"},
 		{Spec{Tool: "inargv", Effort: "high"}, "inargv --effort=high -p PROMPT"},
+		{Spec{Tool: "pairs"}, "pairs --yes --at=low -p PROMPT"},
+		{Spec{Tool: "pairs", Model: "m1"}, "pairs --yes --model m1 --at=low -p PROMPT"},
+		{Spec{Tool: "pairs", Effort: "high"}, "pairs --yes --at=low high -p PROMPT -e high"},
 	} {
 		argv, err := BuildCmd(c.spec, "PROMPT", BuildOpts{})
 		if err != nil {
