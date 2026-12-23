@@ -5,10 +5,12 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -478,11 +480,12 @@ func TestUnresolvedFailsOnAnUnreadablePath(t *testing.T) {
 	}
 }
 
-// A file the kernel read and then failed to close is not a file the scan
-// finished. The body it did return can be the prefix of a file whose marker
-// sits past the bytes that arrived, so the close error has to fail the scan
-// the way an unreadable path does, or the resolution is committed.
-func TestUnresolvedFailsWhenTheScanCannotClose(t *testing.T) {
+// A file the scan could not open for want of descriptors may still hold a
+// conflict marker, so it has to fail the scan the way an unreadable path does,
+// or the resolution is committed. The soft limit is lowered first: the default
+// one equals the hard limit under the Go runtime, and a test binary that opens
+// that many files can take every descriptor the system has.
+func TestUnresolvedFailsWithoutDescriptors(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
 	base, err := r.Tip(ctx, "HEAD")
@@ -499,28 +502,37 @@ func TestUnresolvedFailsWhenTheScanCannotClose(t *testing.T) {
 	if err := os.WriteFile(path, []byte("resolved\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Exhausting the descriptor table makes the close the one syscall that
-	// fails: the open and the read both succeed, which is the shape a scan
-	// that drops its close error would call clean.
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	low := limit
+	low.Cur = min(limit.Cur, 256)
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
+		t.Fatal(err)
+	}
 	var held []*os.File
 	defer func() {
 		for _, f := range held {
 			f.Close()
 		}
+		if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+			t.Error(err)
+		}
 	}()
 	for {
 		f, err := os.Open(path)
-		if err != nil {
+		if errors.Is(err, syscall.EMFILE) {
 			break
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		held = append(held, f)
 	}
-	if len(held) == 0 {
-		t.Fatal("the descriptor table never filled")
-	}
 	left, err := wt.Unresolved(ctx, []string{"notes.md"})
-	if err == nil {
-		t.Fatal("Unresolved reported the file resolved though its close failed")
+	if !errors.Is(err, syscall.EMFILE) {
+		t.Fatalf("Unresolved = %v, want the open that failed", err)
 	}
 	if len(left) != 0 {
 		t.Fatalf("Unresolved = %q along with the error; want nothing claimed either way", left)
