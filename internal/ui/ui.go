@@ -1108,16 +1108,12 @@ func (m *model) apply(ev runner.Event) {
 		if agent := m.runningOn(ev.Review); agent != "" {
 			r.status, r.agentLbl = statusRunning, agent
 		}
-	case runner.EvMerge, runner.EvPullRequest:
-		if ev.Kind == runner.EvMerge && ev.Status == runner.StatusConflict {
-			entry := ev.Review + " (" + ev.Branch + ")"
-			if !slices.Contains(m.conflicts, entry) {
+	case runner.EvMerge:
+		if ev.Status == runner.StatusConflict {
+			if entry := ev.Review + " (" + ev.Branch + ")"; !slices.Contains(m.conflicts, entry) {
 				m.conflicts = append(m.conflicts, entry)
 				if len(m.conflicts) > maxConflicts {
-					drop := len(m.conflicts) - maxConflicts
-					copy(m.conflicts, m.conflicts[drop:])
-					clear(m.conflicts[maxConflicts:])
-					m.conflicts = m.conflicts[:maxConflicts]
+					m.conflicts = slices.Delete(m.conflicts, 0, 1)
 					m.conflictsDropped++
 				}
 			}

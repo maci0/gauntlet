@@ -357,8 +357,6 @@ func (m *model) stateLabel() (string, paletteStyle) {
 func logKind(text string) normalize.Kind {
 	switch {
 	case strings.HasPrefix(text, "MERGE CONFLICT"),
-		strings.HasPrefix(text, "MERGE FAILED"),
-		strings.HasPrefix(text, "FAILED"),
 		strings.HasPrefix(text, "TIMEOUT"),
 		strings.HasPrefix(text, "OVER BUDGET"),
 		strings.HasPrefix(text, "LOST OUTPUT"),
@@ -381,12 +379,10 @@ func logKind(text string) normalize.Kind {
 		// past the … limit". Each names a reason the run ends early,
 		// which is what a narrowed feed exists to keep.
 		strings.Contains(text, " budget exhausted"),
-		strings.HasPrefix(text, "Usage probe failed"),
 		strings.HasPrefix(text, "Usage at "),
 		// A conflict or upstream merge that could not land is kept
 		// with its branch named, so a human can land it by hand.
-		strings.HasPrefix(text, "Keeping the "),
-		strings.HasSuffix(text, " failed"):
+		strings.HasPrefix(text, "Keeping the "):
 		return normalize.Error
 	}
 	return normalize.Plain
@@ -2060,7 +2056,6 @@ func narrowAt(s string, i int) (int, bool) {
 // widths. The frame measures styled ASCII rows (headers, titles,
 // counters) and chart rows several times per frame; the walk
 // lipgloss.Width pays there is pure overhead.
-
 func cellWidth(s string) int {
 	return cellWidthUpTo(s, math.MaxInt)
 }
