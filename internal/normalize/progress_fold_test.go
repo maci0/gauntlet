@@ -16,14 +16,14 @@ import (
 // equal -- the first byte of "ſearching" is not an s bucket key, and
 // "reaſding"/"proceſsing" fail the byte compare in the interior. Without
 // the deferral classify downgraded those verbs to Plain. Every spelling
-// below is derived from the words progressRe names by substituting the
+// below is derived from the words progressRe names (progressWords, which
+// TestClassifyPrefiltersSweepEveryWord holds to it) by substituting the
 // fold rune at each letter position it folds, kept only where
 // progressRe actually matches, so a word added to the alternation
 // without the prefilter covering its folded spellings fails here.
 func TestProgressPrefilterDeferToFoldedVerbs(t *testing.T) {
-	words := []string{"reading", "searching", "scanning", "thinking", "indexing", "analyzing", "analysing", "processing", "loading", "writing", "compiling", "running", "checking", "fetching", "downloading", "uploading", "applying", "saving", "generating", "querying", "watching", "waiting"}
 	checked := 0
-	for _, w := range words {
+	for _, w := range progressWords {
 		runes := []rune(w)
 		for i, r := range runes {
 			var alt rune

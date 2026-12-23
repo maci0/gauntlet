@@ -1212,12 +1212,13 @@ func TestRedactEmails(t *testing.T) {
 // way in the other direction: an added word must classify, a removed
 // one must stop the loop from expecting it.
 func TestClassifyPrefiltersSweepEveryWord(t *testing.T) {
-	// Pinned against progressRe's alternation. A word added to the regex
-	// without its prefilter entry fails the equality below the same way
-	// a dropped entry does.
+	// A word added to the regex without its prefilter entry never fires.
 	wantProgress := []string{"reading", "searching", "scanning", "thinking", "indexing", "analyzing", "analysing", "processing", "loading", "writing", "compiling", "running", "checking", "fetching", "downloading", "uploading", "applying", "saving", "generating", "querying", "watching", "waiting"}
 	if !slices.Equal(progressWords, wantProgress) {
-		t.Fatalf("progressWords = %v, want the progressRe alternation %v", progressWords, wantProgress)
+		t.Fatalf("progressWords = %v, want %v", progressWords, wantProgress)
+	}
+	if words := "(" + strings.Join(wantProgress, "|") + ")"; !strings.Contains(progressRe().String(), words) {
+		t.Fatalf("progressRe %s does not name exactly %s", progressRe(), words)
 	}
 	wantTool := []string{"bash", "read", "edit", "write", "grep", "glob", "list", "search", "patch", "apply_patch", "str_replace", "multiedit", "todowrite", "todoread", "webfetch", "websearch", "task", "shell", "exec"}
 	if !slices.Equal(toolWords, wantTool) {

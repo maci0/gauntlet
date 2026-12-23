@@ -269,11 +269,14 @@ func TestPostRefusesRedirectAndKeepsHeaders(t *testing.T) {
 		http.Redirect(w, r, evil.URL+"/v1/metrics", http.StatusTemporaryRedirect)
 	}))
 	defer first.Close()
-	tel := &Telemetry{
-		headers: map[string]string{"Authorization": "Bearer s3cret"},
-		client:  &http.Client{Timeout: 5 * time.Second, CheckRedirect: refuseRedirect},
+	clearEnv(t)
+	t.Setenv(envEndpoint, first.URL)
+	t.Setenv(envHeaders, "Authorization=Bearer%20s3cret")
+	tel, err := FromEnv("1.2.3")
+	if err != nil {
+		t.Fatal(err)
 	}
-	err := tel.post(t.Context(), first.URL+"/v1/metrics", map[string]any{"k": "v"})
+	err = tel.post(t.Context(), tel.metricsURL, map[string]any{"k": "v"})
 	if err == nil || !strings.Contains(err.Error(), "redirect") {
 		t.Fatalf("post err = %v, want a refused redirect", err)
 	}
@@ -285,7 +288,7 @@ func TestPostRefusesRedirectAndKeepsHeaders(t *testing.T) {
 // loopbackAuthority is the DNS-rebinding fence in front of /metrics:
 // accepting too much lets a rebound page scrape run metadata, refusing
 // too much breaks a legitimate same-machine scraper configured with a
-// different loopback spelling than the bind. The handler test above pins
+// different loopback spelling than the bind. The handler test below pins
 // only the two end points (evil.example refused, 127.0.0.1 accepted); a
 // regression that compared host strings literally would pass both while
 // refusing LOCALHOST, 127.0.0.2 and [::1], and one that dropped the port

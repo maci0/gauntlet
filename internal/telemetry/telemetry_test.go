@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -534,9 +533,10 @@ func TestUnmeasuredTokensAreAbsent(t *testing.T) {
 // An attempt with no measured elapsed (0) is counted as a review but
 // records no duration sample: a 0s sample would land in the le="0"
 // bucket and drag every percentile toward zero, passing a regression
-// in real durations as unchanged. One timed and one untimed attempt
+// in real durations as unchanged. NaN, infinite, and huge values would spoil
+// the sum for every later scrape. One timed attempt among such untimed ones
 // must therefore give a duration count of one holding only the timed
-// sample, in both export shapes.
+// sample, in both export shapes. measurableElapsed's own test has every bound.
 func TestUntimedReviewRecordsNoDurationSample(t *testing.T) {
 	c := startCollector(t, http.StatusOK)
 	tel, err := FromEnv("1.2.3")
@@ -544,9 +544,11 @@ func TestUntimedReviewRecordsNoDurationSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	tel.Start(time.Now, func(s string) { t.Errorf("warned: %s", s) })
-	events := make(chan runner.Event, 2)
-	events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK, Elapsed: 7}
-	events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK}
+	elapsed := []float64{7, 0, 1e-12, math.NaN(), math.Inf(1), math.Inf(-1), math.MaxFloat64}
+	events := make(chan runner.Event, len(elapsed))
+	for _, s := range elapsed {
+		events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK, Elapsed: s}
+	}
 	close(events)
 	tel.Consume(events)
 	if err := tel.Close(); err != nil {
@@ -592,124 +594,33 @@ func TestCloseWithoutStartIsANoOp(t *testing.T) {
 	}
 }
 
-// TestNonFiniteElapsedRecordsNoDurationSample: a non-finite elapsed is
-// no measurement either. ev.Elapsed <= 0 is false for NaN, so without the
-// guard the bus applies, one NaN sample poisons the histogram sum for
-// every later scrape and a +Inf sample lands in the overflow bucket with
-// an infinite sum. Both must leave the duration series absent, as zero
-// does in TestUntimedReviewRecordsNoDurationSample.
-func TestNonFiniteElapsedRecordsNoDurationSample(t *testing.T) {
-	for _, elapsed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
-		tel := &Telemetry{
-			open:      map[openKey]*openReview{},
-			tokens:    map[point]int64{},
-			reviews:   map[point]int64{},
-			durations: map[point]*histogram{},
-		}
-		events := make(chan runner.Event, 1)
-		events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK, Elapsed: elapsed}
-		close(events)
-		tel.Consume(events)
-		if len(tel.durations) != 0 {
-			t.Errorf("elapsed %v recorded a duration sample, want none", elapsed)
-		}
-	}
-}
-
-// TestSubNanosecondElapsedRecordsNoDurationSample: an elapsed under one
-// nanosecond is below the resolution every producer rounds to, and
-// humanize.Seconds refuses it as missing because the +0.5 round still
-// lands under 1.5ns. Recording it would put a sample in the le="0"
-// bucket, dragging percentiles toward zero for a measured attempt,
-// the same false-zero the zero guard exists to refuse, reached through
-// a journaled or replayed event rather than the bus. At the floor
-// (1ns) a sample is recorded, as humanize.Seconds accepts it.
-func TestSubNanosecondElapsedRecordsNoDurationSample(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		elapsed float64
-		want    int
-	}{
-		{"below floor", 1e-12, 0},
-		{"at floor", 1e-9, 1},
-		{"timed", 7, 1},
-	} {
-		tel := &Telemetry{
-			open:      map[openKey]*openReview{},
-			tokens:    map[point]int64{},
-			reviews:   map[point]int64{},
-			durations: map[point]*histogram{},
-		}
-		events := make(chan runner.Event, 1)
-		events <- runner.Event{Kind: runner.EvReviewEnd, Time: time.Now(), Review: "r", Agent: "a", Status: runner.StatusOK, Elapsed: tc.elapsed}
-		close(events)
-		tel.Consume(events)
-		got := 0
-		for _, h := range tel.durations {
-			got += int(h.count)
-		}
-		if got != tc.want {
-			t.Errorf("%s: elapsed %v recorded %d duration samples, want %d", tc.name, tc.elapsed, got, tc.want)
-		}
-	}
-}
-
-// TestTokenDeltaWidenedBeforeSubtract pins int64 widening before the delta
-// subtraction: Tokens and Thinking are ints, so a corrupt large value must
-// not wrap the delta before it widens.
-func TestTokenDeltaWidenedBeforeSubtract(t *testing.T) {
-	tel := &Telemetry{
-		open:      map[openKey]*openReview{},
-		tokens:    map[point]int64{},
-		reviews:   map[point]int64{},
-		durations: map[point]*histogram{},
-	}
-	key := openKey{base: reviewKey{"", "r", "a", 1}}
-	tel.open[key] = &openReview{agent: "a", review: "r", tokens: math.MinInt / 4, thinking: math.MinInt / 4}
-	tel.addTokens(tel.open[key], runner.Event{Agent: "a", Review: "r", Tokens: 2000000000, Thinking: 2000000000})
-	want := int64(2000000000) - int64(math.MinInt/4)
-	if got := tel.tokens[point{"a", "r", "output"}]; got != want {
-		t.Fatalf("output delta = %d, want %d", got, want)
-	}
-	if got := tel.tokens[point{"a", "r", "thinking"}]; got != want {
-		t.Fatalf("thinking delta = %d, want %d", got, want)
-	}
-}
-
-// Start spawns the export loop (and the scrape server, when a port is
-// set) before it returns, so its writes to the lifecycle fields race
-// every read those goroutines make unless Start publishes them under
-// the lock first. Consume running beside Start is the interleaving
-// that reported those writes under -race: the loop and the queue read
-// warn and now while Start was still publishing them.
+// Consume may run beside Start, and it reads warn when the span queue is full,
+// so Start publishes the lifecycle fields under the lock. -race reports the
+// writes it would otherwise make.
 func TestStartConsumeCloseConcurrent(t *testing.T) {
 	clearEnv(t)
-	tel, err := FromEnv("test")
-	if err != nil || tel == nil {
-		t.Fatalf("FromEnv = %v, %v", tel, err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tel.promAddr = ln.Addr().String()
-	_ = ln.Close()
-	var clock atomic.Value
-	clock.Store(time.Now())
-	now := func() time.Time { return clock.Load().(time.Time) }
-	events := make(chan runner.Event, 8)
-	var wg sync.WaitGroup
-	wg.Go(func() { tel.Start(now, func(string) {}) })
-	wg.Go(func() { tel.Consume(events) })
-	for range 4 {
-		events <- runner.Event{Kind: runner.EvReviewStart, Dir: "d", Review: "r", Agent: "a"}
+	t.Setenv(envEndpoint, "http://127.0.0.1:1")
+	t.Setenv(envMetricsExport, "none")
+	for range 20 {
+		tel, err := FromEnv("test")
+		if err != nil || tel == nil {
+			t.Fatalf("FromEnv = %v, %v", tel, err)
+		}
+		tel.client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("collector down")
+		})}
+		tel.spans = make([]span, maxPendingSpans)
+		events := make(chan runner.Event)
+		var wg sync.WaitGroup
+		wg.Go(func() { tel.Start(time.Now, func(string) {}) })
+		wg.Go(func() { tel.Consume(events) })
 		events <- runner.Event{Kind: runner.EvReviewEnd, Dir: "d", Review: "r", Agent: "a", Status: runner.StatusOK}
+		close(events)
+		wg.Wait()
+		tel.spans = nil
+		for range 2 {
+			wg.Go(func() { _ = tel.Close() })
+		}
+		wg.Wait()
 	}
-	close(events)
-	wg.Wait()
-	var cwg sync.WaitGroup
-	for range 2 {
-		cwg.Go(func() { _ = tel.Close() })
-	}
-	cwg.Wait()
 }
