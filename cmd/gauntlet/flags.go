@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1850,7 +1851,9 @@ func hasOwnHelp(command string) bool {
 // when a flag is unknown, missing its value, or given a value it cannot parse.
 // The bool shape ends "for -json:" (no "flag" word), the value shapes end
 // "for flag -jobs:", and the missing-value shape ends "argument: -jobs".
-var flagSpelling = regexp.MustCompile(`(defined: |argument: |for flag |for )-([A-Za-z0-9][A-Za-z0-9-]*)`)
+var flagSpelling = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(defined: |argument: |for flag |for )-([A-Za-z0-9][A-Za-z0-9-]*)`)
+})
 
 // spellFlag names a flag the way the help screen and every message of this
 // CLI's own do: two dashes for a long form, one for a shorthand.
@@ -1908,7 +1911,7 @@ func enhanceFlagError(err error, o *options, fs *flag.FlagSet, argv []string) er
 	// one keeps the dashes the reader typed: the flag package prints one
 	// dash for both `-qV` and `--limt`, and rewriting either to the other
 	// form invents a spelling the reader never wrote.
-	msg := flagSpelling.ReplaceAllStringFunc(err.Error(), func(m string) string {
+	msg := flagSpelling().ReplaceAllStringFunc(err.Error(), func(m string) string {
 		// The match arrives whole; its two groups are its own split at the
 		// dash, so re-running the search on m only re-parses what
 		// ReplaceAllStringFunc already matched.

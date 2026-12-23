@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
@@ -105,7 +106,10 @@ type dashboardPreset struct {
 	Argv []string `json:"argv"`
 }
 
-var presetName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+// Compiled on first use, like flagSpelling: no other command needs either.
+var presetName = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+})
 
 func (p dashboardPreset) save(name string) error {
 	if err := p.validate(); err != nil {
