@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -37,6 +36,9 @@ const usageProbeTimeout = 10 * time.Second
 // gives up on an unreapable child, the same insurance runProc's drainGrace
 // carries. Shorter than the probe timeout: the kill already went out.
 const usageProbeWait = 5 * time.Second
+
+// usageProbeMaxBytes is plenty for a percentage and a line or two of narration.
+const usageProbeMaxBytes = 4 << 10
 
 // checkUsageLimit asks the configured probe how much of the provider's usage
 // window is gone. At or above the limit it requests a graceful stop:
@@ -112,8 +114,7 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 	cmd.Stdin = nil
 	// Own process group and an explicit group kill, like every other
 	// subprocess here: a probe that forks must not outlive its own timeout.
-	limit := usageProbeLimit()
-	out, errOut := runx.Bound(cmd, int(limit), usageProbeWait)
+	out, errOut := runx.Bound(cmd, usageProbeMaxBytes, usageProbeWait)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	if err := runx.Outcome(ctx, cmd.Run()); err != nil {
 		if detail := strings.TrimSpace(errOut.String()); detail != "" {
@@ -122,34 +123,13 @@ func probeUsage(ctx context.Context, argv []string) (float64, error) {
 		return 0, err
 	}
 	if out.Capped() || errOut.Capped() {
-		return 0, fmt.Errorf("probe printed more than %d bytes", limit)
+		return 0, fmt.Errorf("probe printed more than %d bytes", usageProbeMaxBytes)
 	}
 	return parseUsagePercent(out.String())
 }
 
-// usageProbeMaxBytes is plenty for a percentage and a line or two of
-// narration. Atomic so a test can shrink it while lanes probe
-// concurrently without racing the read in probeUsage; production
-// always sees 4 KiB.
-var usageProbeMaxBytes atomic.Int64
-
 // usageProbeMu serializes probeUsage across lanes; see checkUsageLimit.
 var usageProbeMu sync.Mutex
-
-func usageProbeLimit() int64 {
-	if n := usageProbeMaxBytes.Load(); n > 0 {
-		// probeUsage hands this to runx.Bound as an int, where Writer
-		// reads a non-positive limit as unlimited: a value past MaxInt
-		// would wrap negative on a 32-bit build and drop the cap the
-		// probe exists to keep. Hold it at MaxInt, the largest cap the
-		// int conversion still reads as positive.
-		if n > int64(math.MaxInt) {
-			return math.MaxInt
-		}
-		return n
-	}
-	return 4 << 10
-}
 
 // parseUsagePercent reads the probe's answer. Anything that is not a single
 // number in range is an error rather than a guess: a probe whose output drifts
@@ -161,16 +141,13 @@ func parseUsagePercent(s string) (float64, error) {
 	// A probe built from `jq` or `printf` may end up printing more than one
 	// line; the figure is the last non-empty one, which is what a pipeline
 	// that echoes progress first would produce.
-	if i := strings.LastIndexByte(strings.TrimRight(field, "\n"), '\n'); i >= 0 {
-		field = strings.TrimSpace(field[i+1:])
+	if i := strings.LastIndexByte(field, '\n'); i >= 0 {
+		field = field[i+1:]
 	}
-	// The percent sign is written after a space in half the locales, and
-	// fr_FR writes a narrow no-break space there, which TrimSpace (ASCII
-	// spaces only) does not drop. Arabic locales write it as U+066A
-	// ARABIC PERCENT SIGN instead, so both spellings come off.
-	field = strings.TrimSpace(strings.TrimRightFunc(field, unicode.IsSpace))
-	field = strings.TrimSpace(strings.TrimSuffix(field, "%"))
-	field = strings.TrimSpace(strings.TrimSuffix(field, "٪"))
+	// Arabic locales write the percent sign as U+066A, and many put a space
+	// or a no-break space before it.
+	field = strings.TrimSuffix(strings.TrimSuffix(field, "%"), "٪")
+	field = strings.TrimSpace(field)
 	if field == "" {
 		return 0, errors.New("probe printed no percentage")
 	}

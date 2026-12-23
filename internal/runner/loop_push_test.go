@@ -521,8 +521,8 @@ func TestConcurrentKeyedDrawsMatchSequential(t *testing.T) {
 	}
 }
 
-// TestDrawIndexMatchesReferenceDraw pins drawIndex64 folded fast path
-// (NUL state folded once, try 0 folded inline) to an independent
+// TestDrawIndexMatchesReferenceDraw pins drawIndex64, which folds the key and
+// its NUL once for every try, to an independent
 // reference that streams key, NUL, then try digits through FNV-1a exactly
 // as the spec states it. Concurrent-vs-sequential equality cannot catch a
 // fold that computes a different value on both paths: a seeded replay

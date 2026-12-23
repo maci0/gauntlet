@@ -75,32 +75,22 @@ func mightBeTerminalEnvelope(line string) bool {
 	return hasTypeValue(line[i:], `"result"`) || hasTypeValue(line[i:], `"turn.completed"`)
 }
 
+// hasTypeValue reports whether line holds val, a quoted JSON string, as the
+// value of a "type" key.
 func hasTypeValue(line, val string) bool {
-	off := 0
-	for {
-		idx := strings.Index(line[off:], val)
-		if idx < 0 {
+	const space, key = " \t\r\n", `"type"`
+	for off := 0; ; off += len(val) {
+		i := strings.Index(line[off:], val)
+		if i < 0 {
 			return false
 		}
-		pos := off + idx
-		i := pos - 1
-		for i >= 0 && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
-			i--
-		}
-		if i >= 0 && line[i] == ':' {
-			i--
-			for i >= 0 && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r' || line[i] == '\n') {
-				i--
-			}
-			if i >= 5 && line[i] == '"' && line[i-5] == '"' &&
-				(line[i-4] == 't' || line[i-4] == 'T') &&
-				(line[i-3] == 'y' || line[i-3] == 'Y') &&
-				(line[i-2] == 'p' || line[i-2] == 'P') &&
-				(line[i-1] == 'e' || line[i-1] == 'E') {
+		off += i
+		if head, ok := strings.CutSuffix(strings.TrimRight(line[:off], space), ":"); ok {
+			head = strings.TrimRight(head, space)
+			if n := len(head) - len(key); n >= 0 && strings.EqualFold(head[n:], key) {
 				return true
 			}
 		}
-		off = pos + len(val)
 	}
 }
 

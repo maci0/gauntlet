@@ -91,10 +91,7 @@ func (b prBody) render() string {
 // paths worth printing, and the reverse holds too.
 func (b prBody) changes() string {
 	var lines []string
-	shown := b.Files
-	if len(shown) > prBodyFileMax {
-		shown = shown[:prBodyFileMax]
-	}
+	shown := b.Files[:min(len(b.Files), prBodyFileMax)]
 	for _, path := range shown {
 		lines = append(lines, "- "+mdCode(path, prBodyPathMax))
 	}
