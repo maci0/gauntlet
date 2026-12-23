@@ -402,8 +402,8 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	wt *gitx.Worktree, res *Result, parent, parentTip string, layer int, launchBefore string, probe *stackProbe) (string, string, bool) {
 	review := q.review
 
-	title, changed, err := r.commitReview(context.WithoutCancel(ctx), wt, *res,
-		fmt.Sprintf("%s-%02d", r.laneTag(loopNo), scheduleIndex+1), loopNo, noLane)
+	tag := fmt.Sprintf("%s-%02d", r.laneTag(loopNo), scheduleIndex+1)
+	title, changed, err := r.commitReview(context.WithoutCancel(ctx), wt, *res, tag, loopNo, noLane)
 	if err != nil {
 		res.Branch = wt.Branch
 		r.failStackLayer(ctx, res, loopNo, q, wt.Branch, parent, err)
@@ -422,12 +422,20 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// not a layer that changed nothing: recording it as one is how a pass
 	// reports every review passed and opens no pull request.
 	if err := r.launchCheckoutChanged(ctx, launchBefore); err != nil {
-		r.failStackLayer(ctx, res, loopNo, q, branch, parent, err)
-		if !changed {
-			return "", "", r.discardEmptyStackLayer(ctx, wt, review) == nil
+		if changed {
+			// Out of the names a later run recovers and publishes.
+			kept := gitx.LaneBranch(tag+"-kept", gitx.BranchSlug(review))
+			if nameErr := wt.RenameBranch(context.WithoutCancel(ctx), kept); nameErr != nil {
+				err = errors.Join(err, nameErr)
+			} else {
+				err = fmt.Errorf("%w; its commit in the worktree is not published but kept on branch %s, to land it once checked: %s",
+					err, kept, r.landingHint(kept, title))
+			}
+			res.Branch = wt.Branch
+			r.holdStackCheckout = true
 		}
-		r.holdStackCheckout = true
-		return "", "", true
+		r.failStackLayer(ctx, res, loopNo, q, wt.Branch, parent, err)
+		return "", "", changed || r.discardEmptyStackLayer(ctx, wt, review) == nil
 	}
 	if !changed {
 		// A subject with no diff is an idempotent re-run: the file was

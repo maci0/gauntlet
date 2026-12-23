@@ -496,9 +496,10 @@ The invariants are:
 7. A review that exits cleanly with nothing to commit is a layer that
    changed nothing only when the launch checkout is unchanged and the review
    did not report a file edit. A change to the launch checkout, or a file
-   note the scratch worktree cannot commit, fails that layer. Later reviews
-   in the pass still run, unless discarding the empty branch fails: the pass
-   then stops and the checkout stays. The launch checkout is left as the
+   note the scratch worktree cannot commit, fails that layer. A commit it did
+   make moves to a `gauntlet/` branch, which no later run publishes. Later
+   reviews in the pass still run, unless discarding the empty branch fails: the
+   pass then stops and the checkout stays. The launch checkout is left as the
    review wrote it.
 8. After `gh pr create`, the same head/base lookup that recovers a lost
    create response has to see the pull request. A URL on stdout that the

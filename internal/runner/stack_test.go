@@ -561,16 +561,12 @@ echo 'RESULT: changed=1'`)
 	if err != nil || string(body) != "package leaked\n" {
 		t.Fatalf("launch checkout lost the outside edit: %q, %v", body, err)
 	}
-	branch := gitx.StackLoopFinalBranch(1, 0, "first-review", "fix: add a layer and leak one")
-	// The rename happens only after the outside-write check, so the commit
-	// is still on the provisional name. What matters is that it was not
-	// discarded and not pushed.
-	provisional := gitx.StackLoopProvisionalBranch(gitOut(t, repo, "rev-parse", "main"), 1, 0, "first-review")
-	if files := gitOut(t, repo, "diff", "--name-only", "main.."+provisional); files != "committed.txt" {
-		t.Fatalf("unpushed layer = %q, want committed.txt (renamed branch %s)", files, branch)
+	kept := gitx.LaneBranch("test-l1-01-kept", "first-review")
+	if files := gitOut(t, repo, "diff", "--name-only", "main.."+kept); files != "committed.txt" {
+		t.Fatalf("unpushed layer = %q, want committed.txt", files)
 	}
-	if _, found, err := r.repo.RemoteBranchTip(context.Background(), "origin", provisional); err != nil || found {
-		t.Fatalf("outside write was pushed: found=%v err=%v", found, err)
+	if pushed := gitOut(t, repo, "ls-remote", "--heads", "origin", "review/*", "gauntlet/*"); pushed != "" {
+		t.Fatalf("outside write was pushed: %s", pushed)
 	}
 	state, _ := os.ReadFile(statePath)
 	if strings.TrimSpace(string(state)) != "" {
@@ -578,6 +574,14 @@ echo 'RESULT: changed=1'`)
 	}
 	if list := gitOut(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 2 {
 		t.Fatalf("worktree removed with an unpushed commit:\n%s", list)
+	}
+
+	// The failed layer is not a finished one: the next run reviews again.
+	cfg = stackConfig(t, repo, []string{"first-review"}, "echo again > again.txt\necho 'RESULT: changed=1'")
+	cfg.RunID, cfg.AllowDirtyStack = "next", true
+	runQuiet(t, cfg)
+	if files := gitOut(t, repo, "diff", "--name-only", "main..."+gitOut(t, repo, "for-each-ref", "--format=%(refname)", "refs/heads/review/")); files != "again.txt" {
+		t.Fatalf("the next run published %q, want its own again.txt", files)
 	}
 }
 
