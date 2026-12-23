@@ -264,6 +264,7 @@ func TestFastSuggestDDDNeedsDomainImplementation(t *testing.T) {
 		{"Go ledger without DDD names", "ledger.go", "package ledger\ntype Account struct { Balance int }\nfunc (a *Account) Withdraw(n int) error { if n > a.Balance { return ErrInsufficient } ; a.Balance -= n; return nil }", true},
 		{"functional domain", "checkout.ts", "export const approveOrder = (order: Order) => { if (order.status !== Status.Pending) throw new Error(); return { ...order, status: Status.Approved }; };", true},
 		{"Rust domain behavior", "wallet.rs", "pub fn debit(wallet: Wallet, n: i64) { if wallet.balance < n { panic!(); } }", true},
+		{"Rust behind an odd number of lifetimes", "wallet.rs", "impl<'a> Ledger { }\npub fn debit(wallet: Wallet, n: i64) { if wallet.balance < n { panic!(); } }", true},
 		{"domain validation", "src/domain/email.py", "class Email:\n    def validate(self):\n        if not self.valid: raise InvalidEmail()\n", true},
 		{"unfamiliar domain vocabulary", "domain/lending.py", "class Patron:\n    def borrow(self, book):\n        if self.status == SUSPENDED: raise BorrowingForbidden()\n        self.loans.append(book)\n", true},
 		{"domain aggregate annotation", "lending/Patron.java", "@Aggregate\nclass Patron { }", true},

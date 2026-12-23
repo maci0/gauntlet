@@ -33,13 +33,28 @@ func TestMaskNonCodePinsRegexSemantics(t *testing.T) {
 		{"OrderAggregateRoot", "OrderAggregateRoot"},
 		{"s := \"hi\" // c\nt := 1", "s :=    \nt := 1"},
 	} {
-		if got := string(maskNonCode(nil, []byte(tc.in))); got != tc.want {
+		if got := string(maskNonCode(nil, []byte(tc.in), false)); got != tc.want {
 			t.Errorf("maskNonCode(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 	for _, s := range []string{"", "a", "ABC", "A/B/C.GO", "already/lower.go", "Mix_ED--x"} {
 		if got, want := foldKey(s), strings.ToLower(s); got != want {
 			t.Errorf("foldKey(%q) = %q, want %q", s, got, want)
+		}
+	}
+}
+
+func TestMaskNonCodeKeepsRustLifetimes(t *testing.T) {
+	for in, want := range map[string]string{
+		"impl<'a> Order<'a, 'b> {":                         "impl<'a> Order<'a, 'b> {",
+		"&'static str = \"x\";":                            "&'static str =  ;",
+		"'outer: loop {}":                                  "'outer: loop {}",
+		"let c = 'a'; let q = '\\''; let e = 'é'; order()": "let c =  ; let q =  ; let e =  ; order()",
+		"b'x' '": "b   ",
+		"<'a":    "<'a",
+	} {
+		if got := string(maskNonCode(nil, []byte(in), true)); got != want {
+			t.Errorf("maskNonCode(%q) in Rust = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -211,7 +226,7 @@ func BenchmarkDomainSignals(b *testing.B) {
 				s.mark["ddd_model"] = 0
 				s.mark["ddd_behavior"] = 0
 				b.StartTimer()
-				domainSignals(&s, f, maskNonCode(scratch, head))
+				domainSignals(&s, f, maskNonCode(scratch, head, false))
 				if s.mark["ddd_model"] == 0 || s.mark["ddd_behavior"] == 0 {
 					b.Fatalf("iteration %d set no ddd mark: timed scan never reaches its walk", i)
 				}

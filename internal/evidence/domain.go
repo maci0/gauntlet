@@ -55,8 +55,9 @@ var (
 // from prose, strings or examples. It is a bounded lexical pass, not a parser:
 // /*...*/ (or to EOF), //... and #... to end of line, triple-quoted strings (or
 // to EOF), "..." and '...' with backslash escapes (or to EOF), and `...` to the
-// next backtick (or EOF).
-func maskNonCode(dst, head []byte) []byte {
+// next backtick (or EOF). In Rust a single quote may also open a lifetime or a
+// loop label, which is code.
+func maskNonCode(dst, head []byte, rust bool) []byte {
 	// The mask is never longer than the head: a span collapses to one byte.
 	n := len(head)
 	out := slices.Grow(dst[:0], n)
@@ -108,6 +109,11 @@ func maskNonCode(dst, head []byte) []byte {
 			} else {
 				i = len(head)
 			}
+			continue
+		}
+		if rust && c == '\'' && i+1 < n && isWordStartByte(head[i+1]) && (i+2 == n || head[i+2] != '\'') {
+			out = append(out, c)
+			i++
 			continue
 		}
 		// Double/single quoted: a backslash escapes the next byte.
