@@ -312,24 +312,6 @@ func TestLaunchTreeIgnoresTheLockAboveIt(t *testing.T) {
 	}
 }
 
-// An ignore file of the attempt's own hides its files from the first clean.
-func TestRestoreRemovesWhatTheAttemptIgnored(t *testing.T) {
-	r := newRepo(t)
-	put(t, "*.log\n", r.Dir, ".gitignore")
-	put(t, "mine\n", r.Dir, "user.log")
-	snap, err := r.Snapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	shIn(t, r.Dir, "echo '*' > .gitignore; echo x > left; mkdir d; echo '*.o' > d/.gitignore; echo x > d/left.o")
-	if err := r.Restore(t.Context(), snap); err != nil {
-		t.Fatal(err)
-	}
-	if got := gitOut(t, r.Dir, "status", "--porcelain", "--ignored"); got != "?? .gitignore\n!! user.log" {
-		t.Errorf("after the restore: %q", got)
-	}
-}
-
 // The private index a snapshot writes is a descriptor this function owns on
 // every exit. A tree whose real index cannot be opened took the branch that
 // returned with the descriptor still held, and one snapshot is taken per

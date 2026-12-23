@@ -902,7 +902,7 @@ func TestRemovePrunedMetadataConverges(t *testing.T) {
 	if err := os.Rename(dir, tmpDir); err != nil {
 		t.Fatal(err)
 	}
-	r.PruneWorktrees(ctx)
+	r.forgetGone()
 	if err := os.Rename(tmpDir, dir); err != nil {
 		t.Fatal(err)
 	}

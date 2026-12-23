@@ -43,6 +43,10 @@ var safeConfig = []string{
 	"-c", "log.showSignature=false",
 	"-c", "status.showUntrackedFiles=normal",
 	"-c", "diff.relative=false",
+	// A gc runs on the repository's terms. It can drop objects no ref names yet,
+	// a snapshot's among them, and it prunes worktrees (forgetGone).
+	"-c", "gc.auto=0",
+	"-c", "maintenance.auto=false",
 	// Messages are written and read here as UTF-8. Git labels and converts
 	// them by these two, and the second follows the first when unset.
 	"-c", "i18n.commitEncoding=UTF-8",

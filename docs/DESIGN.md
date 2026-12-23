@@ -390,8 +390,12 @@ Rules the runner enforces:
    lock covers git, not the reporting: the merge step holds its log lines back
    and publishes them once the lock is free, because a log line is a blocking
    publish and a stalled subscriber would otherwise park every lane.
-5. **Cleanup on the way out**: lane worktrees removed, merged review branches
-   deleted, `git worktree prune` run. Unmerged branches survive on purpose.
+5. **Cleanup on the way out**: lane worktrees and git's records of them
+   removed, merged review branches deleted. Unmerged branches survive on
+   purpose. The runner deletes the records itself and turns automatic `gc` off
+   in its own git calls: `git worktree prune`, `git worktree remove`, and the
+   prune in a `gc` delete whatever is behind a link in `.git/worktrees`, where
+   an agent confined to its checkout and `.git` can plant one.
    A run also sweeps the worktree root at startup, while it holds the run
    lock for that directory: the lane checkouts are full copies of the tree,
    and a run killed before this step skipped its own, which

@@ -395,7 +395,7 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 	dir := r.worktreeDir("merge-" + target)
 	// Clearing a checkout a killed run left here; if it fails, the add below
 	// reports it rather than this line.
-	if err := r.prepareWorktreeDir(ctx, dir); err != nil {
+	if err := r.prepareWorktreeDir(dir); err != nil {
 		return MergeResult{Detail: err.Error()}
 	}
 	if _, err := r.run(ctx, gitSlow, "worktree", "add", "--quiet", dir, target); err != nil {
@@ -410,8 +410,7 @@ func (r *Repo) MergeInto(ctx context.Context, target, branch, message string) (m
 	// is the caller's only chance: the merge itself landed, and a bare
 	// "Merged" reads as nothing being left over.
 	defer func() {
-		cleanCtx := context.WithoutCancel(ctx)
-		if err := r.removeWorktreeDir(cleanCtx, dir); err != nil {
+		if err := r.removeWorktreeDir(dir); err != nil {
 			leftover := fmt.Sprintf("cannot remove the merge checkout %s: %v", dir, err)
 			if mr.Merged {
 				mr.Detail = strings.TrimSpace(mr.Detail + " (merged, but " + leftover + ")")

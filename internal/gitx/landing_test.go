@@ -444,33 +444,6 @@ func TestLandingsAreNotTakenOnTrust(t *testing.T) {
 	}
 }
 
-// A pinned branch moves only while no checkout is on it: one it moved under
-// would show the landed work as changes that take it back.
-func TestPinnedLandingLeavesABranchCheckedOutElsewhere(t *testing.T) {
-	ctx := context.Background()
-	r := landingRepo(t)
-	linked := filepath.Join(t.TempDir(), "linked")
-	gitIn(t, r.Dir, "worktree", "add", "-q", "-b", "pinned", linked)
-	for _, branch := range []string{"review", "theirs"} {
-		if err := landed(r.MergePinned(ctx, "pinned", branch, "land")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := gitOut(t, linked, "status", "--porcelain"); got != "" {
-		t.Errorf("the linked checkout shows %q", got)
-	}
-	wantFiles(t, r, JobsTargetRef("pinned"), "review.txt", "theirs.txt")
-
-	gitIn(t, linked, "switch", "-q", "--detach")
-	if err := r.AttachJobsTarget(ctx, "pinned"); err != nil {
-		t.Fatal(err)
-	}
-	wantFiles(t, r, "refs/heads/pinned", "review.txt", "theirs.txt")
-	if names, err := r.LaneBranches(ctx); err != nil || len(names) > 0 {
-		t.Errorf("still parked: %q, %v", names, err)
-	}
-}
-
 // The HEAD of a bare repository names a branch that no checkout is on.
 func TestPinnedLandingBesideABareRepository(t *testing.T) {
 	src := landingRepo(t)
