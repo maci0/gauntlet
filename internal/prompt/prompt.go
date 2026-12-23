@@ -242,13 +242,16 @@ func signalValue(s string) bool {
 func (r Review) Signals() []string { return slices.Clone(r.metadata().signals) }
 
 func signalsFromBody(body string) []string {
+	if !strings.Contains(body, signalPrefix) {
+		return nil // as in every bundled prompt
+	}
 	var out []string
 	for line := range strings.SplitSeq(body, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, signalPrefix) {
+		declared, ok := strings.CutPrefix(strings.TrimSpace(line), signalPrefix)
+		if !ok {
 			continue
 		}
-		for field := range strings.SplitSeq(strings.TrimPrefix(line, signalPrefix), ",") {
+		for field := range strings.SplitSeq(declared, ",") {
 			kind, value, ok := strings.Cut(strings.TrimSpace(field), ":")
 			// Values name files a tree carries, and macOS hands out NFD
 			// spellings while an author types NFC into the Signals: line;

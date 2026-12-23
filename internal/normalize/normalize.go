@@ -244,12 +244,12 @@ func (n *Normalizer) allow() bool {
 // clean strips escapes and control characters and reports whether anything
 // informative is left.
 func clean(raw string) (string, bool) {
-	s := strings.TrimRight(raw, "\r\n")
+	s := strings.TrimRightFunc(raw, func(r rune) bool { return r == '\r' || r == '\n' })
 	if i := firstNonPrintableASCII(s); i < len(s) {
 		// A carriage return rewrites the line in place: only the last segment
 		// is what the terminal would have shown.
-		if last := strings.LastIndexByte(s, '\r') + 1; last > 0 {
-			s, i = s[last:], 0
+		if strings.IndexByte(s[i:], '\r') >= 0 {
+			s, i = s[strings.LastIndexByte(s, '\r')+1:], 0
 		}
 		s = strip(s, i, "    ", true)
 	}
