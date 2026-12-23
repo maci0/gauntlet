@@ -324,9 +324,10 @@ library: no OTel SDK, no new module. The variables are in
 [CLI.md](CLI.md#environment-variables).
 
 - **Prometheus, on by default.** `GET http://127.0.0.1:9464/metrics`, text
-  format 0.0.4, for a local scraper. It listens on loopback only; another run
-  holding the port costs a warning, not the run. `OTEL_METRICS_EXPORTER=none`
-  turns it off.
+  format 0.0.4, for a local scraper; OpenMetrics 1.0.0 when spans are exported
+  and the scraper accepts it, as Prometheus does. It listens on loopback only;
+  another run holding the port costs a warning, not the run.
+  `OTEL_METRICS_EXPORTER=none` turns it off.
 - **OTLP/HTTP JSON, with `OTEL_EXPORTER_OTLP_ENDPOINT` set.** Spans and the
   same metrics are pushed to a collector, for machines a scraper cannot reach;
   the collector can expose them to Prometheus under the names below.
@@ -370,7 +371,8 @@ bearer token from the scraper. A series exists once it has a
 measurement: no tokens series before an agent reports one, no review series
 before a review ends. When spans are exported, token, review, and duration
 series carry exemplars naming the span that produced the sample, so a latency
-or error spike pivots to its trace; a metrics-only run emits none.
+or error spike pivots to its trace; a metrics-only run emits none. The scrape
+carries them in OpenMetrics only: the text format cannot express one.
 
 `gauntlet.tokens` grows with each live `usage` reading, by what the review's
 cumulative count gained, and `review_end` adds any final remainder, so a

@@ -76,7 +76,7 @@ func TestCumulativeBucketSaturates(t *testing.T) {
 		reviews:   map[point]int64{},
 		durations: map[point]*histogram{},
 	}
-	if out := tel.exposition(); strings.Contains(out, " -5\n") {
+	if out := tel.exposition(false); strings.Contains(out, " -5\n") {
 		t.Fatalf("negative token counter exported:\n%s", out)
 	}
 	h := &histogram{count: 2, sum: 1, buckets: make([]int64, len(durationBounds)+1)}
@@ -86,7 +86,7 @@ func TestCumulativeBucketSaturates(t *testing.T) {
 	tel.reviews[point{"a", "r", "ok"}] = 2
 	want := `gauntlet_review_duration_seconds_bucket{gen_ai_agent_name="a",gauntlet_review="r",le="5"} 9223372036854775807`
 	found := false
-	for l := range strings.SplitSeq(tel.exposition(), "\n") {
+	for l := range strings.SplitSeq(tel.exposition(false), "\n") {
 		if l == want {
 			found = true
 		}

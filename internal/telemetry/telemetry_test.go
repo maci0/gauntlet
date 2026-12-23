@@ -516,7 +516,7 @@ func TestUntimedReviewRecordsNoDurationSample(t *testing.T) {
 		t.Errorf("duration = %v, want one 7s sample and no 0s sample", hist)
 	}
 	c.mu.Unlock()
-	expo := tel.exposition()
+	expo := tel.exposition(false)
 	if !strings.Contains(expo, `gauntlet_review_duration_seconds_count{gen_ai_agent_name="a",gauntlet_review="r"} 1`+"\n") {
 		t.Errorf("scrape carries no single-sample duration count:\n%s", expo)
 	}

@@ -81,11 +81,11 @@ func TestPrometheusExemplarsOnlyWithTracing(t *testing.T) {
 		tel.Consume(ch)
 		return tel
 	}
-	body := mk(true).exposition()
+	body := mk(true).exposition(true)
 	if !strings.Contains(body, "# {trace_id=") || !strings.Contains(body, `span_id="bbbbbbbbbbbbbbbb"`) {
 		t.Fatalf("tracing scrape lacks exemplar:\n%s", body)
 	}
-	body = mk(false).exposition()
+	body = mk(false).exposition(false)
 	if strings.Contains(body, "# {trace_id=") {
 		t.Fatalf("metrics-only scrape carries exemplar to a span no backend holds:\n%s", body)
 	}

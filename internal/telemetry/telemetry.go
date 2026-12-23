@@ -865,7 +865,7 @@ func (t *Telemetry) downstream(ev runner.Event) {
 	}
 	p := point{agentLabel(ev.Agent), reviewName(ev.Review), step + ":" + string(ev.Status)}
 	t.mu.Lock()
-	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, at: ev.Time})
+	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: 1, at: ev.Time})
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
 	t.queue(s)
 	t.mu.Unlock()
@@ -1010,7 +1010,7 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
 	// Kept before the measurableElapsed guard: an untimed attempt still
 	// counts in reviews above, and its span is the pivot an operator needs.
-	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time})
+	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: 1, at: ev.Time})
 	// Zero is no measurement (an unlaunched review, a folded summary with
 	// no timed sample): recording it would land a false 0s sample in the
 	// le="0" bucket and drag every percentile this series feeds toward
