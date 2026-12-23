@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/gitx"
@@ -110,45 +111,44 @@ func TestRunProbeWaiterReturnsOnContextCancel(t *testing.T) {
 // caller parks on a call nobody will finish (Background-context callers
 // have no cancellation to escape with). The panic itself still propagates
 // to the leader's caller; the waiter retries as the next leader.
+// In the bubble a waiter left behind fails as a deadlock.
 func TestRunProbePanicReleasesWaiters(t *testing.T) {
-	key := acpProbeKey{binary: "runprobe-panic-test", dir: "panic", path: "panic", argv: "probe"}
-	store := map[acpProbeKey]bool{}
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	var calls atomic.Int32
-	fn := func() (bool, bool) {
-		if calls.Add(1) == 1 {
-			once.Do(func() { close(started) })
-			<-release
-			panic("probe boom")
+	synctest.Test(t, func(t *testing.T) {
+		key := acpProbeKey{binary: "runprobe-panic-test", dir: "panic", path: "panic", argv: "probe"}
+		store := map[acpProbeKey]bool{}
+		release := make(chan struct{})
+		calls := 0
+		fn := func() (bool, bool) {
+			if calls++; calls == 1 {
+				<-release
+				panic("probe boom")
+			}
+			return true, true
 		}
-		return true, true
-	}
-	leaderPanicked := make(chan any, 1)
-	go func() {
-		defer func() { leaderPanicked <- recover() }()
-		_ = runProbe(store, key, fn)
-	}()
-	<-started
-	waiter := make(chan bool, 1)
-	go func() { waiter <- runProbe(store, key, fn) }()
-	close(release)
-	if got := <-leaderPanicked; got == nil {
-		t.Fatal("leader panic was swallowed, want it propagated")
-	}
-	select {
-	case got := <-waiter:
-		if !got {
+		leaderPanicked := make(chan any, 1)
+		go func() {
+			defer func() { leaderPanicked <- recover() }()
+			_ = runProbe(store, key, fn)
+		}()
+		synctest.Wait() // the leader is in its probe
+		waiter := make(chan bool, 1)
+		go func() { waiter <- runProbe(store, key, fn) }()
+		synctest.Wait() // the waiter is parked on the leader's entry
+		if calls != 1 {
+			t.Fatalf("%d probes before the release, want the waiter to wait for the first", calls)
+		}
+		close(release)
+		if got := <-leaderPanicked; got == nil {
+			t.Fatal("leader panic was swallowed, want it propagated")
+		}
+		if got := <-waiter; !got {
 			t.Fatal("waiter after panic = false, want retry answer true")
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("waiter parked forever on the panicked leader's entry")
-	}
-	// The waiter's retry stored its answer: the memo serves now.
-	if got := runProbe(store, key, fn); !got {
-		t.Fatal("memo after waiter retry = false, want true")
-	}
+		// The waiter's retry stored its answer: the memo serves now.
+		if got := runProbe(store, key, fn); !got || calls != 2 {
+			t.Fatalf("memo after waiter retry = %v after %d probes, want true after 2", got, calls)
+		}
+	})
 }
 
 func TestDelta(t *testing.T) {
