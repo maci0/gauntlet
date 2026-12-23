@@ -23,8 +23,9 @@ const autoUpdateEvery = 6 * time.Hour
 // the network never delays the first review.
 const autoUpdateDelay = 30 * time.Second
 
-// autoUpdateLoop replaces the binary in the background. The reload watcher
-// notices the new file and schedules the swap, so nothing here touches the run.
+// autoUpdateLoop replaces the binary in the background. The reload watcher, if
+// it runs, notices the new file and schedules the swap, so nothing here touches
+// the run.
 func autoUpdateLoop(ctx context.Context, opts *options, bus *runner.Bus) {
 	// A first check shortly after start, so a run shorter than the interval
 	// still benefits; then on the interval. Never on the startup path itself.
@@ -56,8 +57,17 @@ func autoUpdateLoop(ctx context.Context, opts *options, bus *runner.Bus) {
 		}
 		applied = rel.TagName
 		bus.Publish(runner.Event{Kind: runner.EvLog,
-			Text: fmt.Sprintf("updated to %s on disk; reloading at the next safe point", rel.TagName)})
+			Text: installedNotice(rel.TagName, opts.hotReload)})
 	}
+}
+
+// installedNotice reports a release installed during a run, and when it takes
+// over: --hot-reload=false leaves the run on the binary it started with.
+func installedNotice(tag string, hotReload bool) string {
+	if hotReload {
+		return "updated to " + tag + " on disk; reloading at the next safe point"
+	}
+	return "updated to " + tag + " on disk; the next run uses it"
 }
 
 // cmdUpdate implements `gauntlet update`.
