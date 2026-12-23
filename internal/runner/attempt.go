@@ -318,9 +318,9 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	}
 
 	// The web pause holds every attempt before it publishes a start. A stop
-	// releases it, and an attempt held past a stop or the end of a run budget
-	// does not launch.
-	if err := r.cfg.Gate.Wait(ctx); err != nil || r.dispatchStopped(ctx) {
+	// releases it, so an attempt behind it does not launch past a stop or the
+	// end of a run budget.
+	if gate := r.cfg.Gate; ctx.Err() != nil || gate != nil && (gate.Wait(ctx) != nil || r.dispatchStopped(ctx)) {
 		return unstarted(review)
 	}
 
