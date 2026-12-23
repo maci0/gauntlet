@@ -108,6 +108,93 @@ func TestResetToBaseRestoresAndConverges(t *testing.T) {
 	assertWorktreeMatchesBase(t, ctx, r, wt, base)
 }
 
+// An agent that switched the checkout to a branch of the user's leaves that
+// branch where it was, however its attempt is undone.
+func TestUndoingAnAttemptKeepsTheBranchItSwitchedTo(t *testing.T) {
+	ctx := context.Background()
+	inWorktree := func(undo func(*Worktree) error, onOwn bool) func(*testing.T, *Repo, func(string)) {
+		return func(t *testing.T, r *Repo, attempt func(dir string)) {
+			base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+			wt, err := r.AddWorktree(ctx, "a-review", "undo", base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = wt.Remove(context.WithoutCancel(ctx)) }()
+			own := wt.Branch
+			attempt(wt.Dir)
+			if err := undo(wt); err != nil {
+				t.Fatal(err)
+			}
+			if got := gitOut(t, wt.Dir, "status", "--porcelain"); got != "" {
+				t.Errorf("the checkout is not clean: %q", got)
+			}
+			if got := gitOut(t, wt.Dir, "rev-parse", "HEAD"); got != base {
+				t.Errorf("HEAD = %s, want the base %s", got, base)
+			}
+			branch, err := (&Repo{Dir: wt.Dir}).CurrentBranch(ctx)
+			if want := map[bool]string{true: own}[onOwn]; err != nil || branch != want {
+				t.Errorf("the checkout is on %q (%v), want %q", branch, err, want)
+			}
+		}
+	}
+	inPlace := func(detached bool) func(*testing.T, *Repo, func(string)) {
+		return func(t *testing.T, r *Repo, attempt func(dir string)) {
+			if detached {
+				gitIn(t, r.Dir, "switch", "-q", "--detach")
+			}
+			where := func() string {
+				branch, err := r.CurrentBranch(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return branch + " " + gitOut(t, r.Dir, "rev-parse", "HEAD")
+			}
+			before := where()
+			snap, err := r.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt(r.Dir)
+			if err := r.Restore(ctx, snap); err != nil {
+				t.Fatal(err)
+			}
+			if got := where(); got != before {
+				t.Errorf("HEAD = %q, want %q", got, before)
+			}
+			if got := gitOut(t, r.Dir, "status", "--porcelain"); got != "" {
+				t.Errorf("the tree is not clean: %q", got)
+			}
+		}
+	}
+	for name, undone := range map[string]func(*testing.T, *Repo, func(string)){
+		"reset to base":       inWorktree(func(w *Worktree) error { return w.ResetToBase(ctx) }, true),
+		"discard":             inWorktree(func(w *Worktree) error { return w.DiscardCurrent(ctx) }, false),
+		"restore in place":    inPlace(false),
+		"restore onto a HEAD": inPlace(true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			start := gitOut(t, r.Dir, "rev-parse", "--abbrev-ref", "HEAD")
+			gitIn(t, r.Dir, "switch", "-qc", "feature")
+			gitIn(t, r.Dir, "commit", "-q", "--allow-empty", "-m", "the user's work")
+			feature := gitOut(t, r.Dir, "rev-parse", "HEAD")
+			gitIn(t, r.Dir, "switch", "-q", start)
+
+			undone(t, r, func(dir string) {
+				gitIn(t, dir, "switch", "-q", "feature")
+				if err := os.WriteFile(filepath.Join(dir, "fix.go"), []byte("package fix\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				gitIn(t, dir, "add", "-A")
+			})
+
+			if got := gitOut(t, r.Dir, "rev-parse", "refs/heads/feature"); got != feature {
+				t.Errorf("the user's branch moved from %s to %s", feature, got)
+			}
+		})
+	}
+}
+
 func TestAdvanceDiscardsFailedEdits(t *testing.T) {
 	for _, staged := range []bool{false, true} {
 		name := "unstaged"
