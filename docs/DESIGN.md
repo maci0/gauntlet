@@ -282,7 +282,9 @@ the unit of safe parallelism is **the directory**, not the agent.
   tree (including the user's uncommitted files) taken as the attempt
   launched, after any wait for an agent or a pause.
   A missing snapshot or failed restoration blocks both retries and agent
-  fallback rather than applying another attempt to unknown state.
+  fallback rather than applying another attempt to unknown state. So does an
+  in-place checkout that is on another branch by then: the user can be at work
+  there.
   The run's budgets, the failed attempt's tokens included, are checked before
   retry or fallback and again after backoff, before restoring the tree for
   another attempt.

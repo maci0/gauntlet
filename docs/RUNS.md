@@ -67,7 +67,9 @@ gauntlet -j 4 -a mixed --once
   and the agent's debris does not. If the snapshot is unavailable (including
   outside a Git repository) or restoration fails, neither same-agent retries
   nor fallback to another agent proceed. A missing snapshot leaves the failed
-  attempt's files untouched.
+  attempt's files untouched. So does a checkout that moved to another branch
+  during the attempt, and the run ends there. A commit made on the run's branch
+  during the attempt is undone too, and the log names it.
 - Lane checkouts are removed at the end of the loop; merged review branches
   are deleted; unmerged ones survive.
 
