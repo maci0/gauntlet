@@ -44,31 +44,24 @@ import (
 
 func main() {
 	version = resolveVersion(version)
-	// Go's runtime exits with SIGPIPE (141) on a broken stdout/stderr pipe
-	// before any handler runs, so `gauntlet --help | head -n1` died 141 while
-	// `schema | head -n1` (one buffered write) and `runs --json | head -n1`
-	// (exit 1) disagreed. Handling it lets every write path report EPIPE the
-	// same way its other write failures already do: exit 1, named on stderr.
-	// Handled and not ignored: an ignored signal stays ignored in every agent
-	// this process starts, and in the shell pipelines the agent runs.
+	// Unhandled, a broken stdout or stderr pipe ends the process with 141.
+	// Handled, every write path reports EPIPE like any failed write: exit 1,
+	// named on stderr. Not ignored, because every agent started from here
+	// would inherit that.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	os.Exit(run(os.Args[1:]))
 }
 
-// version is stamped at build time: go build -ldflags "-X main.version=1.2.3".
-// A build that stamps nothing keeps the source default, and then the version
-// the Go toolchain embedded is read instead, so `go install ...@v1.2.3`
-// reports 1.2.3 rather than dev. Resolution happens in main, not here: -X
-// can only replace variables whose initializer is a constant, and this file
-// must stay one for release stamping to reach every display surface.
+// version is stamped by go build -ldflags "-X main.version=1.2.3". main
+// replaces an unstamped one with the version the toolchain embedded, so
+// `go install ...@v1.2.3` reports 1.2.3: -X only reaches a variable whose
+// initializer is a constant.
 var version = "dev"
 
-// writeRecorder wraps a writer and remembers its first failure, so a
-// stream of unchecked line writes can report a dead destination once, at
-// the end, instead of every caller checking after its own line. Writers
-// reach it under report.Serialized's lock, but the run's tail reads the
-// failure without that lock and signal handlers are not joined before it
-// runs, so Err is guarded by mu and read through firstErr.
+// writeRecorder keeps its writer's first failure, so unchecked line writes
+// can be reported once, at the end. report.Serialized orders the writes; mu
+// guards Err for the run's tail, which reads it while a signal handler may
+// still write.
 type writeRecorder struct {
 	W   io.Writer
 	mu  sync.Mutex
@@ -114,11 +107,9 @@ func buildModeOf() string {
 	return buildMode(buildInfo)
 }
 
-// resolveStamped keeps an explicit -ldflags stamp untouched. A toolchain build
-// without one records "(devel)" for an out-of-module build, possibly nothing,
-// and since go1.27 its own tag plus "+dirty" for a working-tree build; the
-// first two stay dev, everything else names the tag honestly rather than
-// inventing a number an update check could act on.
+// resolveStamped keeps an -ldflags stamp. Without one the toolchain records
+// "(devel)" or nothing, which stay dev, or a tag, with "+dirty" for a
+// working-tree build since go1.27, which is the version.
 func resolveStamped(stamped string, bi *debug.BuildInfo) string {
 	if stamped != "dev" || bi == nil || bi.Main.Version == "" || bi.Main.Version == "(devel)" {
 		return stamped
@@ -334,17 +325,8 @@ func run(argv []string) (code int) {
 		}
 	}
 
-	// Every stream this process prints goes here, and three goroutines write
-	// it in a plain run: the reporter, and the two signal handlers. The
-	// wrapper is applied last, after --log has decided the destination, so a
-	// caller's write is one unit of work across every file it reaches. A lock
-	// per file would not do that: a multi-writer's Write is a loop, and the
-	// second file would then be free to interleave inside the first one's
-	// line.
-	//
-	// JSON on the review path turns each existing line into one record. The
-	// wrapper sits on the console side of the tee, so the log file keeps the
-	// human bytes.
+	// JSON on the review path turns each line into one record, on the
+	// console side of the tee: the log file keeps the human bytes.
 	out := io.Writer(os.Stdout)
 	if opts.wantsJSON() && (opts.command == "" || opts.command == "review") {
 		feed = &ndjsonText{dst: os.Stdout}
@@ -368,50 +350,30 @@ func run(argv []string) (code int) {
 			return failExit("usage", err.Error())
 		}
 		defer func() {
-			// Record the log before closing it: a run's --log file is the
-			// copy kept where the terminal was not, so a power cut between
-			// the last write and the close must not lose the tail the
-			// operator kept the file for. Close alone leaves the bytes in
-			// the page cache, the same window the journal's Flush closes
-			// with a sync. A failed sync is the failure, reported like a
-			// failed close, and the close still runs.
+			// The log is the copy kept where the terminal was not: sync it,
+			// so a power cut after the run keeps the tail. A failed sync is
+			// reported like a failed close.
 			serr := f.Sync()
 			if err := f.Close(); serr == nil {
 				serr = err
-			}
-			// The synced bytes are half of a new file: its name lives in
-			// the directory until that is synced, so a power cut keeps the
-			// contents and loses the file the operator kept them for. The
-			// journal records the same entry on create; the log's close is
-			// the only place left that claimed durability without it.
-			if serr == nil {
-				serr = safefile.SyncDir(filepath.Dir(opts.logFile))
 			}
 			if serr != nil {
 				fmt.Fprintf(os.Stderr, "Warning: closing log file %s: %v\n", opts.logFile, serr)
 			}
 		}()
-		// The lock belongs on the file, not on the console stream: while the
-		// dashboard owns the screen, the run-control messages, the file
-		// reporter, and both signal handlers write here and nowhere else, and
-		// only the console stream goes through stdout's wrapper. The file's own
-		// wrapper also covers the copy the console stream makes of every line,
-		// so the log holds whole lines whichever way they arrived.
-		// out may already be the NDJSON wrapper. The log keeps the
-		// human bytes; the wrapper turns them into records on the console.
-		// The recorder under the file's lock records a dead log the way
-		// the console recorder records a dead stdout: the reporter and
-		// the TUI summary write unchecked, and a full disk must fail the
-		// run's tail rather than truncate the log it kept the file for.
+		// The lock belongs on the file: while the dashboard owns the screen,
+		// the run-control messages, the file reporter, and both signal
+		// handlers write only here, past stdout's wrapper. The recorder
+		// under it keeps a failed write, so a full disk fails the run
+		// instead of truncating its log.
 		logRec = &writeRecorder{W: f}
 		logWriter, out = report.LogWriters(out, logRec)
 		pal.On = false // escape codes would land in the file too
 	}
-	// The review run's reporter and summary write unchecked line by line,
-	// so a dead stdout pipe would truncate the report and still exit on
-	// the reviews alone. The recorder sits under the Serialized lock, so
-	// every writer reaches it one line at a time, and the run's tail
-	// reports its first failure the way the listing commands do.
+	// The reporter and two signal handlers write stdout. One lock above the
+	// tee keeps a line whole in every file it reaches; a lock per file would
+	// let another writer in between. The recorder keeps the first failure of
+	// the unchecked writes for the run's tail.
 	console := &writeRecorder{W: out}
 	stdout := io.Writer(&report.Serialized{W: console})
 
@@ -473,12 +435,9 @@ func run(argv []string) (code int) {
 		if opts.wantsJSON() {
 			return writeVersionJSON(stdout)
 		}
-		// The mode rides beside the version in text too, not only in JSON:
-		// a figure copied from this line (a benchmark transcript, a
-		// `make smoke` log) otherwise reads alike for a plain release build
-		// and a race-detector build, which differ in instrumentation and
-		// in what a timing taken beside them means. No build info recorded
-		// means mode "" and the bare line, as writeVersionJSON's omitempty.
+		// The mode is in the text too, so a benchmark transcript shows which
+		// build it timed. A build that recorded none prints the bare
+		// version.
 		line := "gauntlet " + version
 		if mode := buildModeOf(); mode != "" {
 			line += " (" + mode + ")"
@@ -498,11 +457,10 @@ func run(argv []string) (code int) {
 		return failExit("usage", err.Error())
 	}
 
-	// Continue a run that a hot reload interrupted, so counters and the
-	// journal survive the swap. Loaded before discovery: a resumed stacked
-	// run must pin its predecessor's base commit before anything is read.
-	// A successor whose handoff cannot be read must stop here: starting a
-	// fresh run would re-apply finished reviews under a new id.
+	// Continue a run that a hot reload interrupted. Loaded before discovery:
+	// a resumed stacked run pins its predecessor's base commit before
+	// anything is read. An unreadable handoff stops here, since a fresh run
+	// would re-apply finished reviews under a new id.
 	var prior handoff
 	resumed, err := selfupdate.LoadState(&prior)
 	if err != nil {
@@ -511,12 +469,9 @@ func run(argv []string) (code int) {
 	if prior.Dirs == nil {
 		prior.Dirs = map[string]dirHandoff{}
 	}
-	// A negative Reloads is not a count (LoadState reads unvalidated JSON):
-	// it would read as generation 0 in laneTag, colliding with a fresh run's
-	// branch names, and nextReloads would hand it back to the successor.
-	if prior.Reloads < 0 {
-		prior.Reloads = 0
-	}
+	// The handoff is unvalidated JSON, and a negative count would give lanes
+	// the branch names of a fresh run.
+	prior.Reloads = max(prior.Reloads, 0)
 
 	// Agents: explicit list, or everything installed. --list and --show-prompt
 	// only read prompts, so they must work on a machine that has not installed
@@ -532,11 +487,8 @@ func run(argv []string) (code int) {
 			return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s (named by --suggest-agent)", missing))
 		}
 	}
-	// The indexer --semcode needs is checked here, beside the agent CLIs and
-	// before the locks: a machine without it learns so from the invocation,
-	// rather than from a run that took its locks and then stopped. The check
-	// is the same one buildSemcodeIndex makes, kept beside the flag so the
-	// two cannot disagree about which binary is meant.
+	// buildSemcodeIndex checks the indexer again. Checked here too, a
+	// machine without it is told before the run takes any lock.
 	if opts.semcode && !opts.list && !opts.dryRun && opts.showPrompt == "" && !resumed && agent.Resolve(semcodeIndexer) == "" {
 		return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s "+
 			"(named by --semcode; `gauntlet doctor` reports it)", semcodeIndexer))
@@ -561,12 +513,10 @@ func run(argv []string) (code int) {
 	// measured elapsed so an NTP step during the exec cannot exhaust or
 	// extend --runtime.
 	var origin, startedAt time.Time
-	// One clock read for both the id and the shard: two reads either side of
-	// a UTC midnight would put a fresh run's id date and its directory one
-	// day apart.
+	// One clock read for the id, the shard, and the seed: two reads either
+	// side of a UTC midnight would date the id and its directory a day
+	// apart.
 	now := time.Now()
-	// The same reading everywhere below: the seed this run derives has to be
-	// the one the id was stamped with, not a second read a microsecond later.
 	clock := func() time.Time { return now }
 	if !resumed || runID == "" {
 		runID = journal.NewRunID(now)
@@ -583,18 +533,16 @@ func run(argv []string) (code int) {
 		// run draw from the number the journal already recorded.
 		opts.seed = effectiveSeed(opts.seed, prior.Seed, clock)
 	}
-	// Name the journal run on every span and metric point, before Start
-	// publishes a reader: the id is the pivot from a trace or metric back
-	// to the journal line (gauntlet show <id>).
+	// The id leads from a trace or metric to `gauntlet show`. Named before
+	// Start publishes a reader.
 	if tel != nil {
 		tel.SetRunID(runID)
 	}
 
-	// The run's clock, defined next to the instant it is anchored on so every
-	// reader below shares one handle: the suggest transcript's stamps, the
-	// runner's elapsed times and runtime budget, the sample debounce, the
-	// event stamps, and the dashboard. Advanced by the monotonic reading, so
-	// an NTP step during the run cannot expire or extend a budget.
+	// The run's one clock, read by the suggest transcript, elapsed times,
+	// the runtime budget, the sample debounce, event stamps, and the
+	// dashboard. It advances by the monotonic reading, so an NTP step cannot
+	// expire or extend a budget.
 	runClock := func() time.Time { return startedAt.Add(time.Since(startedAt)) }
 
 	ownArtifacts := map[string]bool{}
@@ -704,12 +652,9 @@ func run(argv []string) (code int) {
 			return failExit("usage", err.Error())
 		}
 	}
-	// One tally for every directory's runner: --token-budget is a ceiling on
-	// what the run spends, and a per-runner total would make it a ceiling per
-	// directory, so N directories would allow N times the budget. A reload's
-	// spending is carried in two parts: the helpers' here, and each
-	// directory's when its results are seeded below. It is declared before
-	// planning so the suggest step's spend joins it.
+	// One tally for every directory: --token-budget is a ceiling for the
+	// whole run, its suggest step included. A reload carries the helpers'
+	// spending here, and each directory's with its results.
 	var runTokens runner.Tokens
 	runTokens.Add(prior.HelperTokens)
 	opts.runTokens = &runTokens
@@ -799,17 +744,12 @@ func run(argv []string) (code int) {
 
 	jrnl, err := journal.Open(runID, now)
 	if err != nil {
-		// The run continues without a journal, so this line is the only
-		// record that the machine is not recording anything: say what is
-		// lost and where the reason is spelled out, rather than leaving a
-		// path error to be read as a one-off.
+		// These lines are the only record that this machine keeps none.
 		fmt.Fprintf(os.Stderr, "Warning: cannot write run journal: %v\n", err)
 		fmt.Fprintln(os.Stderr, "Warning: this run leaves no history; gauntlet doctor reports why the state root cannot hold one")
 	} else if prior.JournalError != "" {
-		// A predecessor process could not record the whole run and its
-		// quiet close said so before the exec; seed this journal with
-		// that loss so this process's Close reports it instead of a
-		// summary that reads as though the journal were complete.
+		// A predecessor could not record the whole run: its loss joins this
+		// process's, so Close reports the journal as short.
 		jrnl.SeedError(errors.New(prior.JournalError), prior.JournalDropped)
 	}
 
@@ -875,14 +815,9 @@ func run(argv []string) (code int) {
 	} else {
 		rep := &report.Reporter{Out: stdout, Pal: pal, MultiDir: len(runs) > 1, Quiet: opts.quiet, Now: bus.Clock()}
 		consumers.Go(func() { rep.Consume(reportEvents) })
-		// No explicit stamp, so each line reads the reporter's own clock at the
-		// moment it is written. `now` is one reading taken before planReviews,
-		// which blocks on a real agent for as long as --suggest-timeout allows,
-		// so passing it here dated every header by the start of the suggest
-		// step: a twelve-minute triage wrote a line stamped twelve minutes
-		// early, and a --log file carried its timestamps out of order. The
-		// next line, the seed, is written from the event stream and is stamped
-		// when it happens.
+		// No explicit stamp: `now` was read before planReviews, which can
+		// wait on an agent for all of --suggest-timeout, and would date
+		// these lines before the ones above them.
 		if resumed {
 			rep.Logf(time.Time{}, "Reloaded into gauntlet %s (run %s, reload #%d, %d loops carried over)",
 				version, runID, prior.Reloads, prior.Loops())
@@ -979,10 +914,8 @@ func run(argv []string) (code int) {
 			bus.Close()
 			consumers.Wait()
 			closeTelemetry()
-			// The run never started, so it gets no index row; the quiet close
-			// still flushes whatever New logged before it failed. A flush
-			// that itself fails loses those events, so name it rather than
-			// leaving the startup failure as the only word.
+			// A run that never started gets no index row. The close still
+			// flushes what New logged, and a failed flush loses it.
 			if jerr := jrnl.CloseQuiet(); jerr != nil {
 				fmt.Fprintf(os.Stderr, "Warning: cannot finish the run journal: %v\n", jerr)
 			}
@@ -1126,23 +1059,16 @@ func run(argv []string) (code int) {
 	// all of it. pendingReload says when it does not.
 	reloadFailed := false
 	if path := pendingReload(reloadPath, rerun.Load(), graceful.asking() || cutShort); path != "" {
-		// The quiet close's failure rides the handoff to the successor:
-		// a successful exec ends this process before any Close could
-		// report what the journal dropped, and a silent short journal
-		// reads as a complete run.
+		// A successful exec ends this process before a Close could report
+		// what the journal dropped, so the failure goes with the handoff.
 		journalErr := jrnl.CloseQuiet()
-		// The run clock, not a second reading of the process's monotonic
-		// source: the handoff's elapsed has to be the same figure the
-		// checkpoint and the summary carry, or a replayed run records three
-		// slightly different elapsed times for one instant.
+		// The run clock, so the handoff, the checkpoint, and the summary
+		// carry one elapsed time for one instant.
 		doReload(path, runID, origin, max(runClock().Sub(startedAt), 0), runs, prior,
 			opts.seed, argv, stdout, journalErr)
-		// The exec failed, or the handoff could not be saved and the
-		// reload was aborted: no successor is coming, so finish the run
-		// here. Returning without the summary would orphan the whole
-		// journal, because the quiet close already skipped this process's
-		// index row and the successor that was to write it will never
-		// exist.
+		// No successor is coming, so the run finishes here: the quiet close
+		// skipped this process's index row, and returning now would leave
+		// the journal without one.
 		reloadFailed = true
 	}
 
@@ -1172,9 +1098,8 @@ func run(argv []string) (code int) {
 		}
 	}
 	if err := console.firstErr(); err != nil && lastFailExit() == "" {
-		// The reporter and the summary above wrote unchecked, so this is
-		// the first signal that stdout died: name it once and fail on it
-		// rather than exiting on the reviews as though the report landed.
+		// The reporter and the summary wrote unchecked. A dead stdout fails
+		// the run, whatever its reviews did.
 		code = failLast(fmt.Sprintf("cannot write the run report: %v", err))
 	}
 	writeSummary(jrnl, argv, origin, runClock(), wall, dirs, agents, runs, code, opts.keepRuns)
@@ -1240,17 +1165,13 @@ func recordEvents(jrnl *journal.Journal, events <-chan runner.Event, syncs <-cha
 	}
 }
 
-// writeCheckpoints rewrites the run's crash checkpoint each time a runner
-// reports progress, until progress closes. A checkpoint that cannot be
-// written costs only the ability to resume after a crash, so the run goes on
-// and says so once.
+// writeCheckpoints rewrites the run's crash checkpoint at each progress
+// report, until progress closes. A failed write costs only the ability to
+// resume after a crash, so the run goes on and says so once.
 //
-// now is the run's clock, the one the dashboard and the reporter read, so
-// the stamp and the elapsed the checkpoint records are the same figures the
-// summary will carry. Reading the wall clock here instead left a second clock
-// inside the run: two runs of one seed under one frozen run clock wrote
-// checkpoints whose `updated` and whose handoff elapsed differed, so
-// `gauntlet resume` after a replay was not the state the replay described.
+// now is the run's clock, so the checkpoint's stamp and elapsed are the
+// summary's: read from the wall clock, two runs of one seed under one frozen
+// clock wrote different checkpoints.
 //
 // syncJournal returns once every event published before the call is on disk.
 func writeCheckpoints(progress <-chan struct{}, syncJournal func(), runs []*dirRun, runID string, origin, startedAt time.Time,
@@ -1271,47 +1192,33 @@ func writeCheckpoints(progress <-chan struct{}, syncJournal func(), runs []*dirR
 			warn(err)
 			continue
 		}
-		// Snapshot first, then sync the journal. Every result the
-		// snapshot cites had its event published before the snapshot
-		// read it (publishReviewEnd precedes recordTaken at the call
-		// sites that matter, and publishPullRequest precedes the stack
-		// record). Syncing first would race a review finishing in between.
+		// Snapshot, then sync: every result in the snapshot had its event
+		// published first (publishReviewEnd precedes recordTaken,
+		// publishPullRequest the stack record). Syncing first would race a
+		// review that finishes in between.
 		at := now()
 		cp := checkpoint{
 			Handoff: buildHandoff(runID, origin, max(at.Sub(startedAt), 0), seed, prior.Reloads, prior.HelperTokens, runs, true),
 			Argv:    argv, Cwd: cwd, PID: pid, Version: version, Updated: at,
 		}
 		syncJournal()
-		// The stamp and the elapsed above share one reading: a stamp and
-		// an elapsed either side of a tick would disagree about when this
-		// progress happened.
 		if serr := saveCheckpoint(cp); serr != nil {
 			warn(serr)
 		}
 	}
 }
 
-// openLogFile opens the run's log for append, refusing anything but a regular
-// file the process then owns. The Lstat repeats what flag parsing already
-// checked, because the path was validated before the run did any work and the
-// file can have changed since; O_NOFOLLOW would refuse the last symlink
-// anyway, but with an errno rather than a sentence that names the file.
+// openLogFile opens the run's log for append, refusing anything but a
+// regular file. Flag parsing checked the same, but the file can have changed
+// since; O_NOFOLLOW alone would refuse a symlink without naming the reason.
 //
-// 0600, like the journal: the file captures agent output, and reviews quote
-// what they find in the target tree, credentials included. The 0600 in the
-// open call applies only at creation, so a pre-existing file that a looser
-// umask or an older run left group- or world-readable gets its permissions
-// tightened here, before this run writes anything.
+// 0600, like the journal: reviews quote what they find, credentials
+// included. The mode applies only at creation, so an existing looser file is
+// tightened before anything is written to it.
 //
-// A file this call creates has its directory entry synced before it returns,
-// the entry journal Open records for a new journal: the deferred close syncs
-// the bytes and then the directory, but a power cut mid-run never reaches
-// that close, and without the entry recorded at create the synced tail lands
-// in a file no name points at. An existing file's entry is already recorded,
-// so only the create pays the sync. O_EXCL is what proves the create rather
-// than a stat guessing at it, the same proof the journal and index appends
-// use; the append open that follows an ErrExist is the pre-existing path
-// above, re-checked under O_NOFOLLOW.
+// A created file has its directory entry synced at once: a power cut mid-run
+// never reaches the deferred close, and synced bytes without a name are
+// lost. O_EXCL proves the create.
 func openLogFile(path string) (*os.File, error) {
 	if fi, err := os.Lstat(path); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
@@ -1407,13 +1314,10 @@ func missingAgentTool(agents []agent.Spec, bin map[string]string) string {
 // it as interactive would park an unattended run on a prompt nobody answers.
 func stdinIsTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
-// wasInterrupted reports whether the run was cut short instead of running to
-// its own end. A cancelled context does not say on its own: the dashboard
-// cancels the run context as it closes, so a run that finished would report an
-// interrupt nobody asked for. Whether the runners had finished by the time the
-// dashboard returned settles it: a q on a finished screen closes a run that
-// completed, a q during a review stops one that did not, and a signal cancels
-// the context either way.
+// wasInterrupted reports whether the run was cut short. A cancelled context
+// does not say on its own, since the dashboard cancels the run as it closes:
+// q on a finished screen closes a run that completed, and q during a review
+// stops one that did not.
 func wasInterrupted(cancelled, dashboardClosing, ranToEnd bool) bool {
 	if dashboardClosing {
 		return cancelled || !ranToEnd
@@ -1437,11 +1341,9 @@ func exitCode(interrupted bool, runs []*dirRun) int {
 	return exitOK
 }
 
-// inFlight is what tells two concurrent instances of the same review apart. A
-// name is not an identity: a review scheduled twice means weight, and under
-// --jobs the two instances run at once in two lanes, each with its own branch.
-// Keyed by the name alone, the first one to end removed the other's entry and
-// the note read "idle" while a review was still running.
+// inFlight tells two instances of one review apart: a review scheduled twice
+// can run in two lanes at once, each with its own branch. Keyed by name
+// alone, the first to end left the note "idle" while the other ran.
 type inFlight struct {
 	loop   int
 	review string
@@ -1507,14 +1409,10 @@ func releaseAll(runs []*dirRun) {
 }
 
 // journaledEvent is an event as it is written to disk. The journal outlives
-// the run and is the file a backup, a sync, or a pasted "gauntlet runs
-// --json" carries away, so the operator's home directory is shortened and
-// email addresses are redacted in the free-text field: git errors and path
-// errors reach Event.Text with the absolute path of the reviewed tree and
-// the operator's address in them, and both name the account. The live
-// terminal still shows the full text; the --log file is a tee of that same
-// stream, so it shows the reporter-sanitized text rather than the journal's
-// shortened copy.
+// the run and leaves the machine in backups, syncs, and pasted output, and
+// git and path errors carry the operator's home directory and address in
+// their text. The terminal shows the full text, and so does the --log file,
+// a tee of it.
 func journaledEvent(ev runner.Event) runner.Event {
 	if ev.Control != nil {
 		change := *ev.Control
@@ -1543,12 +1441,11 @@ func redactControlText(target string) string {
 	return redactJournalEntry(normalize.Display(redactJournalEntry(target)))
 }
 
-// journaledArgs is the command line as the index keeps it and as "gauntlet
-// runs" and "gauntlet resume" show it. All of those outlive the run and are
-// read by other people, and an argument can name a directory under the
-// account's home or carry the key a wrapper agent takes (`--agent-cmd 'x=y
-// --key sk-…'`), so each gets the redaction child output does. The resume
-// checkpoint stores argv verbatim, because resume execs it.
+// journaledArgs is the command line as the index, "gauntlet runs", and
+// "gauntlet resume" show it. Other people read those, and an argument can
+// name the home directory or carry a key (`--agent-cmd 'x=y --key sk-…'`),
+// so each is redacted like child output. The checkpoint keeps argv verbatim,
+// because resume execs it.
 //
 // The result is never nil, so a JSON field holding it is never null.
 func journaledArgs(args []string) []string {
@@ -1607,10 +1504,8 @@ func writeSummary(j *journal.Journal, argv []string, start, end time.Time, elaps
 			continue
 		}
 		c := d.stats.Counts()
-		// Saturating adds, as Counts.Add and Stats.Seed already hold: the
-		// per-directory tallies fold a handoff's seeded figures, so a plain
-		// sum across directories could wrap a saturated bucket negative in
-		// the persisted row and report fewer failures than either held.
+		// Saturating: seeded figures from a handoff could wrap a plain sum
+		// negative in the persisted row.
 		runner.AddSaturating(&s.Loops, d.loops)
 		runner.AddSaturating(&s.Reviews, c.Total())
 		runner.AddSaturating(&s.OK, c.OK)
@@ -1630,16 +1525,12 @@ func writeSummary(j *journal.Journal, argv []string, start, end time.Time, elaps
 	if err := j.Close(s); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: run journal incomplete: %v\n", err)
 	}
-	// The run's own row is the newest one, so pruning here never touches the
-	// run that just finished, and a failure only means the state tree keeps
-	// growing: it is not this run's problem to report as its own.
+	// The run's own row is the newest, so pruning never touches it, and a
+	// failed prune only leaves the state tree growing.
 	//
-	// Evicted runs are the one loss a prune makes permanent. Every other run
-	// it touched was renamed into the quarantine and `gauntlet runs --restore`
-	// can bring it back; the ones the bound pushed out of that quarantine were
-	// unlinked, which happens when --keep-runs is lowered. Silence there would
-	// make history the operator could have restored five minutes ago simply
-	// stop existing, so the count is what the run says it destroyed.
+	// A pruned run moves to the quarantine, where `gauntlet runs --restore`
+	// finds it. What the bound pushes out of the quarantine, as after a
+	// lowered --keep-runs, is gone for good, so that count is reported.
 	res, err := journal.Prune(keepRuns)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: cannot prune old run journals: %v\n", err)
@@ -1666,21 +1557,15 @@ func needPlanning(runs []*dirRun, prior handoff, resumed bool) []*dirRun {
 	return out
 }
 
-// commitFirst offers the one thing that turns a refused --jobs run into a
-// running one: the uncommitted work is the obstacle, and gauntlet already has
-// an agent that writes commit messages. It reports whether the tree is clean
-// afterwards, so the caller can simply try again.
-//
-// It asks first, because committing someone's working tree is not a step to
-// take on a guess. --yes and --yolo are that consent, and a run with no
-// terminal keeps the plain error rather than committing unattended.
+// commitFirst offers to have an agent commit the changes that made a --jobs
+// run refuse to start, and reports whether the caller can try again. It asks
+// first: --yes and --yolo are that consent, and without a terminal the plain
+// error stands.
 func commitFirst(ctx context.Context, dir string, agents []agent.Spec,
 	opts *options, out io.Writer, pal report.Palette, now func() time.Time,
 	after runner.TimerFn, runTokens *runner.Tokens) (committed, refused bool) {
 
-	// The run's own agent, never --suggest-agent: that one was asked which
-	// reviews apply, which says nothing about who should write commits, and a
-	// run with `--agents opencode --suggest-agent claude` means opencode.
+	// Never --suggest-agent, which was chosen to pick reviews.
 	spec := agents[0]
 	fmt.Fprintf(out, "\n%s has uncommitted changes, and --jobs %d needs a clean tree.\n",
 		normalize.Sanitize(dir), opts.jobs)
@@ -1716,11 +1601,8 @@ func assumeFlag(opts *options) string {
 	return ""
 }
 
-// confirmCommit asks whether to hand the tree to an agent. Unattended runs
-// keep the error: this writes a commit, which is not something to do to a
-// tree nobody is watching unless the flags already said to. term.IsTerminal,
-// like confirm's: /dev/null is a character device, and prompting there would
-// only read EOF.
+// confirmCommit asks whether to hand the tree to an agent. Without a
+// terminal, only a flag can consent.
 func confirmCommit(ctx context.Context, out io.Writer, opts *options, spec agent.Spec) bool {
 	if flag := assumeFlag(opts); flag != "" {
 		fmt.Fprintf(out, "Committing with %s first (%s).\n", spec.Label(), flag)

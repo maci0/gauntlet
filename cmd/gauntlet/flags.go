@@ -60,10 +60,9 @@ type options struct {
 	// selection
 	reviews    string
 	reviewsSet bool // an explicit (possibly empty) --reviews was given
-	// suggest runs the triage step. It composes with --reviews rather than
-	// replacing it: what an agent picks and what a person named are one
-	// schedule, and a review named on both sides is scheduled twice, which is
-	// how this tool has always spelled "weight this more".
+	// suggest runs the triage step. Its picks join the reviews named with
+	// --reviews in one schedule, and a review on both sides runs twice, as
+	// any repeated name does.
 	suggest           bool
 	exclude           string
 	suggestAgent      *agent.Spec
@@ -85,10 +84,9 @@ type options struct {
 	// execution
 	dir  string
 	dirs []string
-	// resolvedDirs is dirs (or the single dir) after expansion and
-	// validation, absolute and deduplicated. It is filled while parsing so a
-	// path that is not there is reported like every other bad flag value,
-	// rather than from the run path with no --help pointer beside it.
+	// resolvedDirs is dirs (or the single dir), expanded, validated,
+	// absolute, and deduplicated while parsing, so a missing path is a usage
+	// error.
 	resolvedDirs []string
 	timeout      time.Duration
 	runtime      time.Duration
@@ -163,22 +161,17 @@ type options struct {
 	// global agent registry. The web server validates argv on every form
 	// change; a preview must not redefine the agents a live run resolves.
 	skipAgentConfigure bool
-	// peeledWord is the one bare word show, resume, or schema peeled off
-	// argv (the run id, or the schema path), and peeledExtra any further
-	// bare words after it. finishFlags holds them to the same rules the
-	// non-peeling commands hold their leftovers to: a help topic under
-	// --help, and a stray argument under --version.
+	// peeledWord is the bare word show, resume, or schema took off argv (the
+	// run id or the schema path), and peeledExtra any after it. finishFlags
+	// holds both to the rules for other commands' leftover words.
 	peeledWord  string
 	peeledExtra []string
 }
 
-// printHelpScreen renders the help screen to stdout and, when --log was
-// given, to the log file too: --log promises all output, and the screen is
-// output the one path that skipped it. The path is validated here because
-// finishFlags returns before the validation every other command reaches;
-// an unwritable --log is refused rather than silently dropped, the way
-// --version refuses it. A log that cannot be opened fails the screen the
-// same way a stdout write does, so neither sink reports success alone.
+// printHelpScreen renders the help screen to stdout and, with --log, to the
+// log file too. It validates --log itself, because finishFlags returns
+// before every other command's validation. A log that cannot be opened fails
+// the screen as a failed stdout write does.
 func printHelpScreen(o *options, fs *flag.FlagSet) error {
 	if err := validateLog(o, fs); err != nil {
 		return err
@@ -275,13 +268,9 @@ func (f durationFlag) Set(v string) error {
 	return nil
 }
 
-// intFlag is a decimal integer flag. The flag package's own int value
-// parses with base 0, so a leading zero reads as octal (--jobs 010 is 8,
-// and --jobs 08 is refused outright) and a 0x prefix reads as hex: a
-// different count than typed, with no error to show for it. parseDuration
-// and parseSeed already refuse base 0 for the same reason; this is that
-// refusal for the plain integer flags, which feed counts, budgets, and
-// pagination the rest of the run is judged against.
+// intFlag is a decimal integer flag. The flag package parses with base 0, so
+// --jobs 010 would run as 8, --jobs 08 would be refused, and 0x would read
+// as hex. parseDuration and parseSeed refuse base 0 too.
 type intFlag struct{ dst *int }
 
 func (f intFlag) String() string {
@@ -303,10 +292,9 @@ func (f intFlag) Set(v string) error {
 	return nil
 }
 
-// intVar registers an intFlag under name, writing def through first the
-// way flag.IntVar does: Var never calls Set at registration, so without
-// the write a bare options value reads 0 where the flag's default says
-// otherwise, and DefValue (taken from String below) would spell 0.
+// intVar registers an intFlag, writing def first as flag.IntVar does: Var
+// never calls Set, so the option and its printed default would otherwise be
+// 0.
 func intVar(fs *flag.FlagSet, dst *int, name string, def int, usage string) {
 	*dst = def
 	fs.Var(intFlag{dst: dst}, name, usage)
@@ -322,21 +310,17 @@ func parseDuration(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// parseSeed reads a --seed value as the help states it: decimal, or a 0x hex
-// literal, with the underscores a Go literal allows between digits. Base 0 is
-// not what the flag means, because it reads a leading zero as octal: --seed 010
-// ran as 8, and --seed 08 was refused with a syntax error rather than the
-// message the flag promises. The seed is the run's replay value, so a number
-// that reads as something else is written to the journal and reproduced by
-// every later rerun.
+// parseSeed reads a --seed value: decimal, or a 0x hex literal, with the
+// underscores a Go literal allows between digits. Not base 0, which reads
+// 010 as 8 and refuses 08: the seed is the run's replay value, so a misread
+// one is journaled and repeated by every rerun.
 func parseSeed(v string) (uint64, error) {
 	digits, base := v, 10
 	if len(v) > 2 && (v[:2] == "0x" || v[:2] == "0X") {
 		digits, base = v[2:], 16
 	}
-	// ParseUint takes underscores only with base 0, and a missing one there
-	// would come back as a syntax error; stripping them keeps 1_000 working
-	// and leaves a malformed placement to the same message.
+	// ParseUint takes underscores only with base 0. A misplaced one stays,
+	// and is refused with the flag's own message.
 	if !strings.HasPrefix(digits, "_") && !strings.HasSuffix(digits, "_") &&
 		!strings.Contains(digits, "__") {
 		digits = strings.ReplaceAll(digits, "_", "")
@@ -344,16 +328,11 @@ func parseSeed(v string) (uint64, error) {
 	return strconv.ParseUint(digits, base, 64)
 }
 
-// parseUsageLimit reads a --usage-limit value as a decimal percentage. The
-// flag package's float parser would take a hex float ("0x1p5" as 32) and
-// underscores ("1_0" as 10), neither of which the help documents and both of
-// which read as a different percentage than typed; a value that underflows
-// to 0 ("2e-324") would then trip the pairing check in resolveUsage as
-// "alone" rather than as a limit. ParseFloat on a value with both refused
-// keeps the documented decimal and exponent forms, and resolveUsage then
-// judges presence by whether the flag was set, not by whether the parsed
-// float is 0, so an explicit 0 stays paired and means unlimited at the
-// runner, exactly as the help states.
+// parseUsageLimit reads a --usage-limit value as a decimal percentage, with
+// or without an exponent. ParseFloat alone also takes hex floats ("0x1p5" is
+// 32) and underscores ("1_0" is 10), which the help does not document. An
+// explicit 0, or a value that underflows to it, counts as a limit that was
+// set: see resolveUsage.
 func parseUsageLimit(v string) (float64, error) {
 	if !strings.ContainsAny(v, "_xX") {
 		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
@@ -369,32 +348,26 @@ func parseUsageLimit(v string) (float64, error) {
 // Flag defaults the documentation quotes. They live here so docs/CLI.md, the
 // help table, and the parser cannot drift apart.
 const (
-	// defaultTimeout bounds one review, and the suggest step that precedes
-	// it: long enough for a real review of a large tree, short enough that a
-	// wedged agent does not hold a loop for an hour. Derived from
-	// runner.DefaultReviewTimeout so the flag default and the runner's
-	// zero-Config bound cannot drift apart.
+	// defaultTimeout bounds one review and the suggest step: enough for a
+	// large tree, short enough that a wedged agent does not hold a loop for
+	// an hour. It is the runner's own default, so the two cannot differ.
 	defaultTimeout = runner.DefaultReviewTimeout
 	// defaultRetries reruns a review whose agent failed to launch or exited
 	// nonzero, before falling back to another agent.
 	defaultRetries = 2
 	// defaultRunsLimit is how many past runs `gauntlet runs` prints.
 	defaultRunsLimit = 20
-	// defaultKeepRuns is how many run journals survive in the state root.
-	// Without a bound the state tree keeps one file per run for the life
-	// of the install. Far past what a listing or the review-history weights
-	// ever read, so the bound costs no history anyone looks at.
+	// defaultKeepRuns is how many run journals stay in the state root, which
+	// would otherwise grow by a file per run for good. No listing or
+	// review-history weight reads that far back.
 	defaultKeepRuns = 200
 	// maxUsageLimit is the top of the percentage range --usage-limit accepts;
 	// above 100 the provider's window is already past.
 	maxUsageLimit = 100
-	// maxRetries caps --retries: every retry reruns a whole agent launch on
-	// the same model, so past a handful the count is a spend multiplier.
-	// Timeout retries are barred already, and the agent fallback still
-	// runs after the retries.
-	// Derived from the runner's caps so flag and live-control ceilings
-	// share one literal: restating 5/64 here let the two drift until a
-	// value the parser accepted was refused live (or the reverse).
+	// maxRetries caps --retries: each retry is a whole agent launch on the
+	// same model, so past a handful the count only multiplies spend.
+	// Timeouts are never retried, and the agent fallback runs after the
+	// retries. Both caps are the runner's, which live control applies too.
 	maxRetries, maxJobs = runner.MaxRetriesReruns, runner.MaxLiveJobs
 	// minTerminalWidth is the narrowest terminal the help screen is laid out
 	// for; narrower than that, and the default below, is the assumed width.
@@ -428,10 +401,9 @@ func defaultOptions() *options {
 	}
 }
 
-// parseFlagsMode is parseFlags with the agent-registry side effect under
-// the caller's control: configureAgents false validates everything else (the
-// same errors a launch would refuse on) without loading or redefining
-// any agent definition.
+// parseFlagsMode is parseFlags, except that with configureAgents false it
+// neither loads nor redefines an agent definition. Every other check still
+// runs.
 func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	o := defaultOptions()
 	o.skipAgentConfigure = !configureAgents
@@ -448,11 +420,9 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 		o.command = canonicalCommand(cmd)
 	}
 
-	// help, schema, show, and resume peel their one optional/required bare
-	// word from either side of the flags (`show --no-color RUN` and `show RUN
-	// --no-color` mean the same thing; `help runs --no-color` honors
-	// --no-color). Extra bare words are held aside so finishFlags checks them
-	// before --help or --version wins.
+	// These take their one bare word from either side of the flags: `show
+	// --no-color RUN` is `show RUN --no-color`. finishFlags checks extra
+	// words before --help or --version wins.
 	switch o.command {
 	case "help", "schema", "show", "resume":
 		id, rest, extra := peelShowRun(fs, argv)
@@ -676,12 +646,10 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds []string) error {
 			return err
 		}
 	}
-	// A repeated --agent-cmd with a different definition is a typo, not a
-	// choice: the last one would silently win, which is how --bin came to
-	// refuse its own duplicates. The file loaded above is still overridden on
-	// purpose (the command line wins for its run), so this counts only what
-	// the command line itself said. Checking every entry before registering
-	// any also keeps a bad list from half-defining agents.
+	// One name defined twice on the command line is a typo, as with --bin:
+	// the last would silently win. The file loaded above is still
+	// overridden, on purpose. All entries are checked before any is
+	// registered, so a bad list defines nothing.
 	type namedDef struct {
 		raw  string
 		def  agent.Custom
@@ -697,11 +665,9 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds []string) error {
 		if err != nil {
 			return fmt.Errorf("--agent-cmd %s: %w", c, err)
 		}
-		// The duplicate key is agent.foldName's spelling (NFC, lowercase,
-		// NFC again; ParseAgentCmd already composed the name). Bare
-		// ToLower keyed "T" plus a combining diaeresis apart from the
-		// composed lowercase "ẗ", so one name given twice slipped past
-		// and the last definition silently won.
+		// Keyed as agent.foldName folds (NFC, lowercase, NFC): with ToLower
+		// alone, "T" plus a combining diaeresis and "ẗ" were two names, and
+		// the last definition silently won.
 		key := fuzzy.NFC(strings.ToLower(name))
 		if prev, dup := cmdDefs[key]; dup && prev != c {
 			return fmt.Errorf("--agent-cmd given twice for %s: %s and %s", name, prev, c)
@@ -710,20 +676,14 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds []string) error {
 		defs = append(defs, namedDef{raw: c, def: def, name: name})
 	}
 	for _, d := range defs {
-		// Whatever the file and the shipped definitions already say about this
-		// name, the command line says something else and that is what runs.
-		// Replace is one locked assignment: a concurrent lookup sees the old
-		// definition or the new one, never a gap between unregister and
-		// register. A built-in tool is not a definition and is not in the
-		// registry, so Replace still refuses to rename it.
+		// Replace is one locked assignment, so a concurrent lookup never
+		// finds the name missing. It refuses to rename a built-in tool.
 		if err := agent.ReplaceCustom(d.name, d.def); err != nil {
 			return fmt.Errorf("--agent-cmd %s: %w", d.raw, err)
 		}
 	}
-	// The flag gates the reader, not only its capability check: without it
-	// the store stays closed and opencode reports no tokens, exactly as a
-	// build without the sqlite tag refuses the flag instead of measuring
-	// nothing.
+	// Without the flag the store stays closed and opencode reports no
+	// tokens. A build without the driver refuses the flag.
 	if !enableOpenCodeDB(o.openCodeDB) && o.openCodeDB {
 		return errors.New("--opencode-db needs a build with -tags sqlite")
 	}
@@ -750,21 +710,15 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 		return errors.New("--usage-cmd is blank: it is split on whitespace " +
 			"and executed directly, so it needs a command to run")
 	}
-	// ParseFloat accepts "NaN". Every comparison against it is false, so the
-	// range check cannot see it, and neither can the runner's `pct < limit`: a
-	// NaN limit reads as "at or past" on the first check and ends the run. The
-	// probe already rejects it; the flag has to as well. Checked before the
-	// pairing rule so an out-of-range value is reported on its own.
+	// ParseFloat accepts "NaN", which every comparison passes over: the
+	// runner's `pct < limit` would be false at once and end the run. Checked
+	// before the pairing, so a bad value is reported as one.
 	if math.IsNaN(o.usageLimit) || o.usageLimit < 0 || o.usageLimit > maxUsageLimit {
 		return fmt.Errorf("--usage-limit %g: want a percentage between 0 and %d", o.usageLimit, maxUsageLimit)
 	}
-	// Either flag alone is a misconfiguration worth refusing rather than
-	// silently ignoring: a limit with no probe never trips, and a probe with
-	// no limit spawns a process per review to no effect. Presence is whether
-	// the flag was set, not whether the parsed float is 0: an explicit
-	// --usage-limit 0 is paired and unlimited at the runner, as the help
-	// states, and a value that underflows to 0 in float64 (2e-324) is still
-	// the limit the operator wrote.
+	// A limit with no probe never trips, and a probe with no limit starts a
+	// process per review to no effect. What counts is whether the flag was
+	// set: an explicit 0 is a pair, and unlimited.
 	switch limited := isFlagSet(fs, "usage-limit"); {
 	case limited && o.usageCmd == "":
 		return errors.New("--usage-limit requires --usage-cmd: the two are used together")
@@ -773,15 +727,10 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 	}
 	if o.usageCmd != "" {
 		o.usageArgv = strings.Fields(o.usageCmd)
-		// The probe's first word has to name something runnable, checked here
-		// with the same resolution the probe itself gets at run time
-		// (runx.LookPath over the absolute-only PATH), so this cannot disagree
-		// with it. The runner fails open on a probe that will not run, which is
-		// right for a probe that breaks mid-run and wrong for one that never
-		// could: a typo there left the run enforcing no limit at all, reported
-		// by a single line that scrolls past under the agent output, while the
-		// operator believed the ceiling was in force. --bin refuses an
-		// unresolvable path for the same reason.
+		// Resolved as the probe is at run time. The runner fails open on a
+		// probe that will not run, which is right for one that breaks
+		// mid-run; a typo would leave the run without its ceiling, reported
+		// by one line under the agents' output.
 		if runx.LookPath(o.usageArgv[0]) == "" {
 			return fmt.Errorf("--usage-cmd: not an executable: %s", o.usageArgv[0])
 		}
@@ -817,25 +766,16 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	forcedResolve := o.yolo && !o.resolveConflicts
 	o.resolveConflicts = o.resolveConflicts || o.yolo
 
-	// Help wins over every other flag and validation: an explicitly requested
-	// screen belongs on stdout, where redirection and pipes can capture it.
-	// The `help` word is the same request, and is parsed rather than handled
-	// before flags so `gauntlet --no-color help` still honors --no-color.
+	// Help wins over every other flag and check, and prints on stdout. The
+	// `help` word is the same request, parsed so that `gauntlet --no-color
+	// help` honors the flag.
 	//
-	// A word after it names the topic, whose own short screen is printed
-	// (see helpCommand). An unknown one is refused rather than swallowed: reading
-	// `gauntlet helo runs` as a plain `gauntlet help` exits 0 over a page of
-	// flags and reports success for a request it never answered.
-	//
-	// The leftovers are walked as flags, not read as topic words: the flag
-	// package stops at the first positional, so `--help runs --limit 5` leaves
-	// ["runs" "--limit" "5"] behind it, and a trailing flag must not turn a
-	// request the screen answers into "no help topic".
-	//
-	// show, resume, and schema peel their one word before Parse, so a word
-	// typed before --help (the run id) is not in those leftovers, and an
-	// extra word after it is held aside too. Both were positionals on the
-	// command line, so both get the topic rule the leftovers get.
+	// A word after it is a topic (see helpCommand), and an unknown one is
+	// refused: `gauntlet helo runs` read as plain help would exit 0 over a
+	// page nobody asked for. The leftovers are walked as flags, because the
+	// flag package stops at the first positional: `--help runs --limit 5`
+	// leaves "runs --limit 5". Words that show, resume, and schema took
+	// before Parse are topics too.
 	if raw.help || o.command == "help" {
 		if err := checkHelpTopics(fs); err != nil {
 			return nil, err
@@ -859,12 +799,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		return nil, errHelp
 	}
 
-	// schema takes one optional command path. Every other command takes none:
-	// a leftover word is the subcommand that a non-global flag hid.
-	// show, resume, and schema peel their word and any extra before Parse,
-	// so a leftover the flag package never saw is held aside instead; a
-	// --version deep in the same argv is held to the same rule, which is
-	// why this runs before it wins below.
+	// schema takes one optional command path, and the others no word at all:
+	// a leftover is a subcommand behind a non-global flag. Checked before
+	// --version wins below.
 	if len(o.peeledExtra) > 0 {
 		return nil, misplacedArgument(o, fs, o.peeledExtra[0], "")
 	}
@@ -872,11 +809,8 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		return nil, misplacedArgument(o, fs, fs.Arg(0), precedingBoolFlag(fs, expanded))
 	}
 	if showVersion {
-		// The peeled word was a positional before --version too:
-		// `show RUN --version` carries the same stray argument a
-		// non-peeling command refuses, and `--version RUN` reaches
-		// here with it as the peeled word of show. Only --version
-		// with no peeled word (or the version word itself) prints.
+		// `show RUN --version` and `--version show RUN` carry the stray word
+		// that other commands refuse.
 		if o.peeledWord != "" {
 			return nil, misplacedArgument(o, fs, o.peeledWord, "")
 		}
@@ -886,10 +820,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		return nil, err
 	}
 
-	// Version and schema win over scoping, as help does above: neither reads
-	// the state root. Otherwise a flag that belongs to one subcommand must
-	// not be swallowed silently by another: `gauntlet --limit 5` would
-	// otherwise start an unlimited run while pretending to honor it.
+	// Neither version nor schema reads the state root, so both win over
+	// scoping, as help does. Any other command refuses a flag that belongs
+	// elsewhere: `gauntlet --limit 5` must not start an unlimited run.
 	if o.command != "version" && o.command != "schema" {
 		for _, req := range ownedFlags {
 			if isFlagSet(fs, req.flag) && o.command != req.cmd {
@@ -897,18 +830,13 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 			}
 		}
 		if o.command == "runs" {
-			// A second --restore is a mistake, not a choice: the last one would win
-			// and the id the first named would be restored by nobody. The rule
-			// --bin and --agent-cmd hold themselves to, for the same reason.
+			// As with --bin and --agent-cmd, the last would silently win.
 			if raw.restores > 1 {
 				return nil, errors.New("--restore given more than once: want one run id")
 			}
-			// An empty --restore is a named restore of nothing: cmdRuns dispatches
-			// on restoreRun != "", so --restore= would silently list instead of
-			// restoring, the opposite of what was asked for.
-			// --restore replaces the listing, so a page or a field projection has
-			// nothing to apply to. Leaving them set would validate the names and
-			// then print the restore document as if the projection had happened.
+			// cmdRuns restores when restoreRun is not empty, so an empty one
+			// would list instead. A page or a projection has nothing to
+			// apply to.
 			if isFlagSet(fs, "restore") {
 				o.restoreRun = strings.TrimSpace(o.restoreRun)
 				if o.restoreRun == "" {
@@ -937,9 +865,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	if err := rejectStrayFlags(o, fs, raw.showVersion); err != nil {
 		return nil, err
 	}
-	// Last, so every flag still has its own say: an unknown one has already
-	// been reported by Parse, and one that belongs to another subcommand by
-	// the checks above. What is left is the flagless request itself.
+	// Last, so an unknown or misplaced flag is reported first.
 	if o.command == "show" && o.showRun == "" {
 		return nil, errors.New("show needs a run id (see: gauntlet runs)")
 	}
@@ -950,14 +876,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		return o, nil
 	}
 
-	// The state root, validated by the resolver every later read goes
-	// through rather than by a second copy of the rule here. gauntlethome
-	// already knows what "usable" means (GAUNTLET_HOME expanding to a real or
-	// not-yet-existing directory), so asking it is the only way the refusal
-	// below and the root a run then writes to are the same question. A value
-	// the resolver cannot use is a usage error: it names the directory
-	// refusing it, because a mistyped variable must not read as a working
-	// setup that quietly journals somewhere else.
+	// A mistyped GAUNTLET_HOME must not quietly journal somewhere else.
 	if err := checkStateHome(); err != nil {
 		return nil, err
 	}
@@ -1016,9 +935,8 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		o.suggestAgent = &specs[0]
 	}
 
-	// An omitted --reviews means all. An explicit empty value (--reviews '')
-	// must not silently expand to everything: that is how a script wipes a
-	// repo by accident.
+	// An omitted --reviews means all. An explicit empty one must not: a
+	// script with an unset variable would review everything.
 	o.reviewsSet = isFlagSet(fs, "reviews", "r")
 	if isFlagSet(fs, "exclude", "x") && len(exclude) == 0 {
 		return nil, errors.New("--exclude is empty")
@@ -1026,17 +944,13 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	o.exclude = strings.Join(exclude, ",")
 	o.dirs = dirs
 
-	// An omitted --paths means the whole tree. An explicit empty one would
-	// silently mean the same thing, the opposite of the narrowing whoever
-	// typed it asked for: refuse it, in the spirit of --reviews ''.
+	// Refused for the same reason: empty would mean the whole tree.
 	if isFlagSet(fs, "paths") && len(raw.paths) == 0 {
 		return nil, errors.New("--paths is empty: name at least one file, directory, or glob, or drop the flag")
 	}
-	// Each entry is pasted into the review prompt as an instruction, so one
-	// carrying a line break or a backtick is prompt text, not a path. Refuse it
-	// here, where the operator can see which entry it was, rather than
-	// rewriting it into the prompt behind a scope block that reads narrower
-	// than what was asked for.
+	// Each entry is pasted into the review prompt, so one with a line break
+	// or a backtick is prompt text, not a path. Rewriting it would review a
+	// scope other than the one asked for.
 	for _, p := range raw.paths {
 		if !prompt.PathEntrySafe(p) {
 			return nil, fmt.Errorf("invalid --paths entry %q: name a file, directory, or glob "+
@@ -1046,9 +960,8 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	}
 	o.paths = raw.paths
 
-	// --append is pasted into every review prompt, so an unbounded value is an
-	// unbounded prompt resent once per review. Refuse it here, where the
-	// operator can shorten it, rather than dispatching it.
+	// --append is pasted into every review prompt, so its size is paid once
+	// per review.
 	if isFlagSet(fs, "append") && strings.TrimSpace(o.appendInstruction) == "" {
 		return nil, errors.New("--append is empty")
 	}
@@ -1219,9 +1132,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		}
 	}
 	if o.mergeInto != "" {
-		// Only committed work can be merged, so the flag that produces the
-		// commits is not optional here: without it the merge would report a
-		// success that moved nothing the reviews wrote.
+		// Without commits, a merge would report success over nothing.
 		if !o.commit {
 			return nil, errors.New("--merge-into needs --commit (or --push): only committed work merges")
 		}
@@ -1250,9 +1161,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	if o.webPort < 0 || o.webPort > 65535 {
 		return nil, errors.New("--port must be between 0 and 65535")
 	}
-	// One concrete loopback address, never a wildcard, a name, or a LAN
-	// address: the web server launches runs, and its documented surface is
-	// this machine only. Widening the bind is a reviewed change, not a flag.
+	// Loopback only, never a wildcard, a name, or a LAN address: the web
+	// server launches runs. Widening the bind is a reviewed change, not a
+	// flag.
 	o.webHost = strings.TrimSpace(o.webHost)
 	if ip := net.ParseIP(o.webHost); ip == nil || !ip.IsLoopback() {
 		return nil, errors.New("--host must be one concrete IP address (loopback only: 127.0.0.1 or ::1)")
@@ -1291,10 +1202,8 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		}
 	}
 	if o.tui && (!term.IsTerminal(int(os.Stdout.Fd())) || !stdinIsTerminal()) {
-		// Both, the same gate cmdPick applies. A dashboard reads keys from
-		// stdin, so a redirected one hands it EOF and the run quits on the
-		// first tick: the reviews in flight die with nothing said on the way
-		// out, which is the opposite of what --tui was asked for.
+		// Both, as cmdPick asks. A redirected stdin hands the dashboard EOF,
+		// and the run would quit on its first tick with reviews in flight.
 		return nil, flaggedError{
 			error: errors.New("--tui needs a terminal on stdin and stdout; drop it to get plain log output"),
 			kind:  "tty_required",
@@ -1316,11 +1225,8 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		if err != nil {
 			return nil, fmt.Errorf("--prompt-dir: %w", err)
 		}
-		// A path that is not there is as much a bad flag value as one that is
-		// there and is a file, so the missing half gets the same usage report
-		// as the wrong-type half. Letting discovery find it instead would
-		// report the two mistakes a user can make with one flag differently,
-		// and the missing one without one.
+		// Checked here, a missing path is a usage error like one that is a
+		// file.
 		fi, err := os.Stat(expanded)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
@@ -1332,9 +1238,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		}
 		o.promptDir = expanded
 	}
-	// Same reasoning for --dir and --dirs: a path that is not a directory is
-	// a flag value the parser refuses, so it is reported here rather than
-	// from the run path, which prints the message without the pointer.
+	// A path that is not a directory is a usage error too.
 	resolved, err := resolveDirs(o)
 	if err != nil {
 		return nil, err
@@ -1397,11 +1301,8 @@ func validateLogPath(raw string) (string, error) {
 	} else if fi, err := os.Stat(filepath.Dir(expanded)); errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("--log %s: no such directory: %s", expanded, filepath.Dir(expanded))
 	} else if err != nil || !fi.IsDir() {
-		// The file not existing yet is the normal case and openLogFile creates
-		// it. Its parent existing is not, and the open is the only thing that
-		// says so: without this the one --log value no other rejection covers
-		// failed after the run had started, as a bare syscall message rather
-		// than the usage error every other --log mistake gets.
+		// openLogFile creates the file, but not its directory: unchecked,
+		// that failed after the run had started, as a bare system message.
 		if err != nil {
 			return "", fmt.Errorf("--log %s: %w", expanded, err)
 		}
@@ -1428,10 +1329,9 @@ func (o *options) usesAgents() bool {
 }
 
 // needsAgents reports whether this invocation has to find a launchable agent
-// CLI. --list and --show-prompt only read prompts, so they must work on a
-// machine that has not installed one yet; doctor is how you find that out.
-// --list --suggest uses the built-in file-signal suggester by default and
-// needs a CLI only when an external suggestion agent is explicitly named.
+// CLI. --list and --show-prompt only read prompts, so they work before one
+// is installed. --list --suggest needs one only when --suggest-agent names
+// it.
 func (o *options) needsAgents() bool {
 	if o.showPrompt != "" {
 		return false
@@ -1451,9 +1351,8 @@ var subcommandFlags = map[string][]string{
 	"show":   {},
 	"resume": {},
 	"schema": {},
-	// help is handled in finishFlags before stray-flag checks, so extra
-	// flags are ignored the way they are after --help. The entry exists so
-	// a later check cannot treat `help` as the default run.
+	// finishFlags handles help before the stray-flag check. Listed so that
+	// no later check takes `help` for the default run.
 	"help": {},
 	// The -V flag form keeps its "wins over scoping" reading below; the
 	// subcommand word is held to the same discipline as the rest.
@@ -1479,14 +1378,12 @@ func reviewFlag(name string) bool {
 // output format, and the output tee, which run() wires up before dispatching.
 var globalFlags = []string{"h", "help", "V", "version", "log", "no-color", "o", "output", "json"}
 
-// rejectStrayFlags refuses a flag a named subcommand would parse and then
-// drop: `gauntlet runs --jobs 4` must fail loudly rather than print its
-// table while ignoring the concurrency it was given. The flag is named the
-// way it was spelled, so `-j 4` reads as -j.
+// rejectStrayFlags refuses a flag a subcommand would parse and then drop:
+// `gauntlet runs --jobs 4` must fail rather than print its table. The flag
+// is named as it was spelled.
 //
-// The -V flag form is exempt: it means "print the version and exit" and wins
-// over scoping the way help does, so `gauntlet -V --limit 5` still prints the
-// version. The `version` subcommand word gets no such pass.
+// The -V form is exempt: like help it wins over scoping, so `gauntlet -V
+// --limit 5` prints the version. The `version` word is not.
 func rejectStrayFlags(o *options, fs *flag.FlagSet, showVersion bool) error {
 	if showVersion {
 		return nil
@@ -1513,10 +1410,9 @@ func rejectStrayFlags(o *options, fs *flag.FlagSet, showVersion bool) error {
 		spellFlag(stray), o.command, takes)
 }
 
-// trimFlag trims a string flag's value in place and refuses an explicitly
-// empty one, so `--dir " "` cannot pass as a directory. Every registered name
-// for the flag goes in names, shorthand included, since an explicit value is
-// what makes it a request rather than the default.
+// trimFlag trims a string flag's value in place and refuses one set to
+// nothing, so `--dir " "` is not a directory. names holds every registered
+// name of the flag, its shorthand included.
 func trimFlag(fs *flag.FlagSet, dst *string, names ...string) error {
 	v := strings.TrimSpace(*dst)
 	if v == "" {
@@ -1529,20 +1425,11 @@ func trimFlag(fs *flag.FlagSet, dst *string, names ...string) error {
 	return nil
 }
 
-// validateSandboxWrite validates a --sandbox-write grant and expands it.
-//
-// The runner resolves a relative grant against each reviewed worktree, so only
-// a path that is already absolute once ~ and $VARIABLES expand can be checked
-// here; a relative one is left for the sandbox builder, which knows the
-// worktree. But the help screen and docs/CLI.md both promise the directory
-// exists, and a grant that does not is otherwise discovered once per review,
-// after the lock is taken and the agents have been launched, reported as a
-// failed review (exit 1) rather than as the usage error every other path flag
-// gets. A mistyped grant is a usage error, and the parse is the only place
-// that can still be cheap about it.
-//
-// Expanding here also means the runner, the per-worktree resolution, and the
-// help screen all read the same string.
+// validateSandboxWrite expands a --sandbox-write grant and checks that an
+// absolute one is a directory, as the help promises: a missing one otherwise
+// fails every review, after the lock and the launch, with exit 1. A relative
+// grant is resolved against each worktree, which only the sandbox builder
+// knows.
 func validateSandboxWrite(raw string) (string, error) {
 	if raw == "" {
 		return "", errors.New("--sandbox-write: directory must not be empty")
@@ -1638,10 +1525,9 @@ func terminalWidth() int {
 	return defaultTerminalWidth
 }
 
-// expandAttachedValues rewrites `-j3` into `-j 3`. The flag package takes only
-// `-j 3` and `-j=3`, but every tool that has ever had a `-j` also takes it glued
-// on, so the habit carried in from make or tar reads as an unknown flag here.
-// Anything past `--` or the first positional arrives as it was typed.
+// expandAttachedValues rewrites `-j3`, which make and tar take, into the `-j
+// 3` the flag package reads. Anything past `--` or the first positional
+// stays as typed.
 func expandAttachedValues(fs *flag.FlagSet, argv []string) []string {
 	out := make([]string, 0, len(argv))
 	for i := 0; i < len(argv); i++ {
@@ -1670,10 +1556,9 @@ func isBoolFlag(f *flag.Flag) bool {
 	return ok && b.IsBoolFlag()
 }
 
-// peelSubcommand pulls a subcommand word off argv. It may sit first, or after
-// only global flags, so `gauntlet --no-color doctor` is the same command as
-// `gauntlet doctor --no-color`. A non-global flag stops the scan: then this
-// is the default run, and a later word is an unexpected argument.
+// peelSubcommand takes the subcommand word off argv, first or after global
+// flags only, so `gauntlet --no-color doctor` works. Any other flag before
+// it makes this the default run, and the word an unexpected argument.
 func peelSubcommand(fs *flag.FlagSet, argv []string) (cmd string, rest []string) {
 	argv = expandAttachedValues(fs, argv)
 	i := 0
@@ -1693,16 +1578,12 @@ func peelSubcommand(fs *flag.FlagSet, argv []string) (cmd string, rest []string)
 	return "", argv
 }
 
-// peelShowRun takes the first non-flag word as the run id and leaves every
-// flag, before or after it, for Parse. `gauntlet show --no-color RUN` and
-// `gauntlet show RUN --no-color` then mean the same thing. A `--` ends flag
-// scanning; the word after it is the id, so `show -- RUN` works the way the
-// flag package reads it.
+// peelShowRun takes the first bare word as the run id and leaves every flag,
+// on either side of it, for Parse. After `--` the next word is the id, as
+// the flag package reads it.
 //
-// Any further bare word is held aside in extra, so finishFlags can refuse it
-// before help or --version wins: left in rest it is a positional the flag
-// package stops at, and the checks past the help screen never see the words
-// behind it.
+// Further bare words go to extra: left in rest, the first would end the flag
+// package's scan and hide the rest from finishFlags.
 func peelShowRun(fs *flag.FlagSet, argv []string) (id string, rest, extra []string) {
 	argv = expandAttachedValues(fs, argv)
 	rest = make([]string, 0, len(argv))
@@ -1776,13 +1657,9 @@ func runWordHint(word string) string {
 }
 
 // checkHelpTopics refuses a leftover word after `help` or -h that names no
-// topic, reading the leftovers the way the parser reads argv: a token that is
-// a flag is one, and a flag that wants a value owns the token after it. Every
-// other word is a topic, and a misspelled one is refused.
-//
-// A flag left without its value (`help --log`) never arrives: the flag package
-// reports it from Parse, the way it does for every other command. What reaches
-// here is a flag parsed to its end and the words after it.
+// topic, reading the leftovers as the parser reads argv: a flag that wants a
+// value owns the token after it. A flag without its value (`help --log`) was
+// already refused by Parse.
 func checkHelpTopics(fs *flag.FlagSet) error {
 	args := fs.Args()
 	for i := 0; i < len(args); i++ {
@@ -1865,10 +1742,9 @@ var flagLongForms = func() map[string]string {
 	return longForms
 }()
 
-// spellFlags names a set of flags the same way, each under its own long form
-// where it has one, so a reader is never handed `-C` and left guessing that
-// `--dir` is the other spelling. It is the list the help screen's subcommand
-// section and the stray-flag refusal both print.
+// spellFlags names a set of flags, each under its long form where it has
+// one. The help screen's subcommand section and the stray-flag refusal print
+// it.
 func spellFlags(names []string) string {
 	// A shorthand and the long name it is registered beside are one flag, so
 	// the pair is written as `-C/--dir` and the long name is not repeated.
@@ -1883,25 +1759,14 @@ func spellFlags(names []string) string {
 	return strings.Join(spelled, ", ")
 }
 
-// enhanceFlagError rewrites the flag package's own failure messages. The
-// package names every flag with a single dash, whatever length it is, so
-// `--timeout` comes back as `-timeout`: a spelling no flag on this CLI has,
-// next to messages that write the same flag as `--timeout`. A close miss keeps
-// the package's wording, with the spelling fixed, and gains the suggestion
-// the unknown-command error has.
-//
-// The suggestion comes from the flags the command actually reads. Sending a
-// `gauntlet runs` typo at --jobs, which rejectStrayFlags then refuses, spends
-// two invocations to learn the one thing the first message could have said.
+// enhanceFlagError rewrites the flag package's failure messages, which put
+// one dash before every name (`-timeout`), and adds a suggestion for a near
+// miss. The suggestion comes from the flags this command reads: pointing a
+// `gauntlet runs` typo at --jobs would only lead to the next refusal.
 func enhanceFlagError(err error, o *options, fs *flag.FlagSet, argv []string) error {
-	// A registered name is rewritten to its long spelling. An unregistered
-	// one keeps the dashes the reader typed: the flag package prints one
-	// dash for both `-qV` and `--limt`, and rewriting either to the other
-	// form invents a spelling the reader never wrote.
+	// An unregistered name keeps the dashes it was typed with: the package
+	// prints one for both `-qV` and `--limt`.
 	msg := flagSpelling().ReplaceAllStringFunc(err.Error(), func(m string) string {
-		// The match arrives whole; its two groups are its own split at the
-		// dash, so re-running the search on m only re-parses what
-		// ReplaceAllStringFunc already matched.
 		dash := strings.IndexByte(m, '-')
 		prefix, name := m[:dash], m[dash+1:]
 		if fs.Lookup(name) != nil {
@@ -1999,14 +1864,12 @@ func precedingBoolFlag(fs *flag.FlagSet, expanded []string) string {
 	return ""
 }
 
-// misplacedArgument explains a stray word left where a subcommand should have
-// been read. A subcommand is only one when it is the first word, so a flag
-// that is not global ends the search and `gauntlet --limit 3 runs` arrives
-// here with "runs" as a leftover. Naming the leftover alone points the reader
-// at the wrong end of the line, so the order is what the message says.
+// misplacedArgument explains a stray word. A subcommand is one only as the
+// first word, so `gauntlet --limit 3 runs` arrives here with "runs" left
+// over, and the message says what order works.
 //
-// Any other leftover of a run is most often a list typed with spaces, or a
-// glob the shell expanded, so it gets the hint for the flag it belongs to.
+// Any other leftover is most often a list typed with spaces, or a glob the
+// shell expanded, so it gets the hint for the flag it belongs to.
 func misplacedArgument(o *options, fs *flag.FlagSet, word, prevBool string) error {
 	if (word == "true" || word == "false") && prevBool != "" {
 		return fmt.Errorf("unexpected argument: %q (a switch takes its value after an equals sign: %s=%s)", word, prevBool, word)
@@ -2026,10 +1889,9 @@ func misplacedArgument(o *options, fs *flag.FlagSet, word, prevBool string) erro
 		"it: gauntlet %s ...)", word, word)
 }
 
-// readableFlags lists the flags a "did you mean" may point at: every one for
-// the default run, and for a subcommand the ones it reads itself plus the
-// globals it honors anywhere. It is the same list the screen and
-// rejectStrayFlags name, so a hint never points outside it.
+// readableFlags lists the flags a "did you mean" may point at, the ones
+// rejectStrayFlags accepts: every flag for the default run, and a
+// subcommand's own plus the global ones.
 func readableFlags(o *options, fs *flag.FlagSet) []string {
 	allowed, known := subcommandFlags[o.command]
 	if !known {
