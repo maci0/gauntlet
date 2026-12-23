@@ -1011,13 +1011,8 @@ func (p *picker) agentPanel(w, h int) string {
 		// clause naming the fix is cut mid-word ("gauntlet doc") with nothing
 		// to mark the cut. The full sentence is on the status line, and in
 		// the help and the narrow fallback, all of which have room for it.
-		body := renderPalette(paletteBad, "none installed")
-		if p.focus == paneAgents {
-			body = renderPalette(paletteInfo, "❯ ") + body
-		} else {
-			body = "  " + body
-		}
-		return panel("AGENTS", body, inner, h)
+		return panel("AGENTS", pickLine(p.focus == paneAgents, inner,
+			renderPalette(paletteBad, "none installed"), ""), inner, h)
 	}
 	from, to := p.window(paneAgents, len(p.cfg.Agents), h)
 	lines := make([]string, 0, h)
@@ -1174,32 +1169,24 @@ func checkbox(on bool) string {
 	return renderPalette(paletteDim, "[ ]")
 }
 
-// pickLine lays one row out: left text, right text, and the cursor bar that
-// says which row the keys will act on. The bar is the word "cursor:" plus
-// "❯", not colour alone and not a shape a screen reader must guess at: a
-// reader that cannot rely on hue or on an unlabelled glyph still hears which
-// row the keys act on (SC 1.3.3, 1.4.1). The word costs 9 cells of the row
-// (7 for "cursor:" plus the ❯ and its space), so what fits a 2-cell indent
-// does not fit under it: the label gives way first, keeping the value
-// whole. The panel pads every row to the same width, so a row cut short
-// here shows as trailing space, never as a clipped value.
+// pickLine lays one row out: left text, right text, and the mark on the row the
+// keys will act on. The mark's ❯ takes the two cells every row is indented by, so
+// no column moves with the cursor. Its word is for a reader that cannot rely on
+// hue or on an unlabelled glyph (SC 1.3.3, 1.4.1): it stands before the right
+// text, in the row's empty cells, and where there are none the left text gives
+// way first, keeping the value whole.
 func pickLine(cursor bool, w int, left, right string) string {
+	w = max(w-2, 1)
 	if !cursor {
-		body := spread(left, right, max(w-2, 1))
-		return "  " + body
+		return "  " + spread(left, right, w)
 	}
-	bodyW := max(w-9, 1)
-	lw, rw := cellWidth(left), cellWidth(right)
-	if lw+rw+1 > bodyW && right != "" {
-		if rw <= bodyW && lw > 1 {
-			left = clipEllipsis(left, max(bodyW-rw-1, 1))
-		} else {
-			right = clipEllipsis(right, max(bodyW-lw-1, 1))
-		}
-	} else if lw > bodyW {
-		left = clipEllipsis(left, bodyW)
+	word := renderPalette(paletteInfo, "cursor")
+	if right != "" {
+		word += " " + right
 	}
-	return renderPalette(paletteInfo, "cursor:❯ ") + spread(left, right, bodyW)
+	word = clipEllipsis(word, w-1)
+	left = clipEllipsis(left, w-1-cellWidth(word))
+	return renderPalette(paletteInfo, "❯ ") + spread(left, word, w)
 }
 
 // threeFifths is w*3/5 without the intermediate product: splitting

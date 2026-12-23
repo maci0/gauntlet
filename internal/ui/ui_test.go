@@ -3556,7 +3556,7 @@ func TestPickerCursorWordAndMotionStop(t *testing.T) {
 	p := demoPicker()
 	p.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	got := stripANSI(p.View())
-	if !strings.Contains(got, "cursor:") {
+	if !strings.Contains(got, " cursor ") {
 		t.Fatalf("the launcher cursor bar lost its word:\n%s", got)
 	}
 	// The help names the stop the main screen offers, and says plainly
