@@ -261,25 +261,15 @@ var summarizeTSJSON = []byte(`"ts":"`)
 // reject, which are nearly all of them: output and log lines.
 var evJSON = []byte(`"ev":"`)
 
-// historyGate filters out lines that cannot be one of the events History counts.
+// historyGate filters out lines that cannot be one of the events History
+// counts. The kind right after the anchor decides a line that has one. Any
+// other line (a hand-written journal, an escaped ev) passes when it holds a
+// kind's bytes anywhere: a stray one costs a decode, and no counted line is
+// dropped.
 func historyGate(line []byte) bool {
-	// A line the encoder wrote carries `"ev":"<kind>"` first, so the kind
-	// decides it here. A line without that anchor (a hand-written journal,
-	// an escaped ev) falls back to the whole-line scans, which are the
-	// conservative prefilter this gate promises: a stray occurrence of a
-	// kind's bytes anywhere in the line still passes to the decode, and a
-	// genuine counted line is never dropped.
-	if _, after, ok := bytes.Cut(line, evJSON); ok {
-		rest := after
-		switch {
-		case bytes.HasPrefix(rest, reviewEndJSON[1:]), bytes.HasPrefix(rest, mergeJSON[1:]),
-			bytes.HasPrefix(rest, pullRequestJSON[1:]), bytes.HasPrefix(rest, runStartJSON[1:]):
-			return true
-		}
-		// The anchored kind is a counted kind only under those bytes, so an
-		// anchored miss is a reject: the fallback scans could only add a
-		// stray occurrence in a later field, which the decode then ignores.
-		return false
+	if _, kind, ok := bytes.Cut(line, evJSON); ok {
+		return bytes.HasPrefix(kind, reviewEndJSON[1:]) || bytes.HasPrefix(kind, mergeJSON[1:]) ||
+			bytes.HasPrefix(kind, pullRequestJSON[1:]) || bytes.HasPrefix(kind, runStartJSON[1:])
 	}
 	return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
 		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON)
@@ -319,8 +309,7 @@ func History(dir string) (map[string]ReviewHistory, error) {
 	// The directory is asked about once per journal line, and resolving a
 	// spelling costs a syscall per path component, so both sides are resolved
 	// once here instead of per line.
-	sameReal := realPath(dir)
-	same := &dirMatcher{want: dir, real: sameReal, realNFC: nfcString(sameReal), seen: map[string]seenDir{}}
+	same := &dirMatcher{want: dir, real: realNFC(dir), seen: map[string]bool{}}
 	matched := 0
 	for _, run := range runs {
 		if !slices.ContainsFunc(run.Dirs, same.is) {
@@ -440,19 +429,8 @@ func History(dir string) (map[string]ReviewHistory, error) {
 // journal written on another machine) compares as its own text, so a missing
 // directory never matches a present one.
 type dirMatcher struct {
-	want    string
-	real    string
-	realNFC string
-	// seen memoizes both the resolved path and its NFC form per spelling:
-	// the same few directories repeat on every journal line, so composing
-	// the resolved side per line was the remaining per-line normalization
-	// after EvalSymlinks itself was cached.
-	seen map[string]seenDir
-}
-
-type seenDir struct {
-	resolved string
-	nfc      string
+	want, real string
+	seen       map[string]bool // by the spelling asked about
 }
 
 // is reports whether s names the wanted directory.
@@ -460,43 +438,20 @@ func (m *dirMatcher) is(s string) bool {
 	if s == m.want {
 		return true
 	}
-	entry, ok := m.seen[s]
+	same, ok := m.seen[s]
 	if !ok {
-		resolved := realPath(s)
-		entry = seenDir{resolved: resolved, nfc: nfcString(resolved)}
-		m.seen[s] = entry
+		same = realNFC(s) == m.real
+		m.seen[s] = same
 	}
-	// EvalSymlinks preserves the spelling it was handed, so a directory
-	// journaled under its NFD name (a macOS checkout) and asked about in
-	// NFC (a shell, a config) resolves to two byte-different strings for
-	// one tree, and comparing them raw reads a tree with a full history
-	// as one with none. Compose both sides, the same rule the handoff
-	// key uses. On a normalization-sensitive volume the two spellings
-	// are two directories; composing the unresolved fallback (a tree
-	// since removed) can then match a same-named tree in the other form.
-	// History only weighs suggestions, so that is the acceptable side.
-	// Both NFC forms are computed once (realNFC at construction, the
-	// entry's nfc on first sight of a spelling): neither side changes,
-	// and History asks this per journal line.
-	if entry.nfc == m.realNFC {
-		return true
-	}
-	return entry.resolved == m.real
+	return same
 }
 
-// nfcString is norm.NFC.String with the ASCII identity pinned: an
-// all-ASCII string is already normalized (NFC touches only combining
-// sequences and compatibility characters, none below 0x80), so it
-// returns s itself instead of a second scan inside the normalizer.
-// Non-ASCII keeps norm's verdict; the return value is identical.
-func nfcString(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return norm.NFC.String(s)
-		}
-	}
-	return s
-}
+// realNFC is realPath in one Unicode spelling. EvalSymlinks keeps the one it
+// was handed, so a directory journaled under its NFD name (a macOS checkout)
+// and asked about in NFC (a shell, a config) would read as one with no history.
+// Where a volume tells the two apart, or the tree is gone, this can take one
+// directory for the other, which only weighs a suggestion.
+func realNFC(p string) string { return norm.NFC.String(realPath(p)) }
 
 // realPath is filepath.Abs followed by symlink resolution, falling back to the
 // absolute form when the path does not resolve. It is local because the
