@@ -1061,12 +1061,13 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// inside --reviews, and either way the rest of the list survives it.
 	o.suggest = suggest
 	declined := isFlagSet(fs, "suggest", "s") && !suggest
-	if slices.Contains(reviews, prompt.Suggest) {
+	isSuggest := func(n string) bool { return fuzzy.FoldKey(n) == prompt.Suggest }
+	if slices.ContainsFunc(reviews, isSuggest) {
 		if declined {
 			return nil, errors.New("--reviews suggest conflicts with --suggest=false")
 		}
 		o.suggest = true
-		reviews = slices.DeleteFunc(reviews, func(n string) bool { return n == prompt.Suggest })
+		reviews = slices.DeleteFunc(reviews, isSuggest)
 		o.reviewsSet = len(reviews) > 0
 	}
 	o.reviews = strings.Join(reviews, ",")
@@ -1080,7 +1081,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	if isFlagSet(fs, "suggest-timeout") && !o.suggest {
 		return nil, errors.New("--suggest-timeout requires --suggest")
 	}
-	if slices.Contains(exclude, prompt.Suggest) {
+	if slices.ContainsFunc(exclude, isSuggest) {
 		return nil, fmt.Errorf("%q is not a review name; it cannot be excluded", prompt.Suggest)
 	}
 

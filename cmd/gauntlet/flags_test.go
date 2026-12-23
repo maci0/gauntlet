@@ -301,6 +301,7 @@ func TestSuggestComposesWithNamedReviews(t *testing.T) {
 		{"the flag beside a set", []string{"--suggest", "-r", "quick"}, "quick", true},
 		{"named inside the list", []string{"-r", "suggest,sec"}, "sec", true},
 		{"named alone in the list", []string{"-r", "suggest"}, "", false},
+		{"in the case of any other name", []string{"-r", "Suggest,sec"}, "sec", true},
 		{"repeats survive, they are weight", []string{"-s", "-r", "sec,sec,doc"}, "sec,sec,doc", true},
 	}
 	for _, c := range cases {
@@ -372,6 +373,7 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 			}
 		}},
 		{"exclude suggest", []string{"-x", "suggest"}, "not a review name", nil},
+		{"exclude Suggest", []string{"-x", "Suggest"}, "not a review name", nil},
 		{"once with max-loops", []string{"-1", "-n", "3"}, "conflicts", nil},
 		{"once with zero max-loops", []string{"--once", "--max-loops", "0"}, "conflicts", nil},
 		{"negative loops", []string{"-n", "-2"}, "must be >= 0", nil},
