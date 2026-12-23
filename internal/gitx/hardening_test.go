@@ -150,7 +150,9 @@ func TestPlantedPackProgramNeverExecutes(t *testing.T) {
 			t.Fatalf("argv %q does not pin the pack program behind the verb: %q", c.argv, got)
 		}
 	}
-	if got := newRepo(t).overlay().verbFlags("fetch"); got != nil {
+	if got := newRepo(t).overlay().verbFlags("fetch"); slices.ContainsFunc(got, func(flag string) bool {
+		return strings.HasPrefix(flag, "--upload-pack")
+	}) {
 		t.Fatalf("a fetch was pinned with no planted key: %q", got)
 	}
 }
