@@ -75,7 +75,7 @@ func StateSubdirs() []string {
 
 // NewRunID returns a sortable id for one run: the UTC start instant, so ids
 // order by age, then the pid that minted it. The order is read back with
-// runIDOrder, not with a text compare: the stamp is fixed width and orders
+// runIDKey.compare, not with a text compare: the stamp is fixed width and orders
 // itself, but the pid is hex of a variable width, so two runs minted in the
 // same second do not sort by pid as text.
 //
@@ -293,11 +293,11 @@ type Summary struct {
 	// attribution was possible, is listed as +0/-0, which reads exactly like a
 	// measured run that changed nothing.
 	LinesMeasured bool `json:"lines_measured,omitempty"`
-	Tokens        int  `json:"tokens,omitempty"`
-	// Thinking is the reasoning share of Tokens across the run, when agents
-	// reported a split. Like Tokens it is a sum over review_end lines the
-	// index rebuild folds, so a row rebuilt from the event stream carries it
-	// too rather than zeroing a run whose agents disclosed one.
+	// Tokens is every token the run's agents reported, and Thinking the
+	// reasoning share of it, when agents reported a split. A row rebuilt from
+	// the event stream sums the review_end lines, which leave out commit
+	// steps, conflict resolutions, and retried attempts.
+	Tokens   int `json:"tokens,omitempty"`
 	Thinking int `json:"thinking,omitempty"`
 	// ExitCode is a pointer because 0 is the success code: only Close knows
 	// it, and a row rebuilt from a run that died before Close has none. A
