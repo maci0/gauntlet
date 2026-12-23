@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/gitx"
 )
 
 func TestLiveWorkersResizeWithReviewsInFlight(t *testing.T) {
@@ -444,5 +447,70 @@ func TestResetWorkersClearsPendingTransition(t *testing.T) {
 	}
 	if got := gitOut(t, repo, "worktree", "list"); strings.Contains(got, "\n") {
 		t.Fatalf("canceled transition left worktrees:\n%s", got)
+	}
+}
+
+// A restored worker that cannot get its checkout leaves its reviews to the
+// others. Without any, the run waits for a dashboard to retry one, and ends when
+// there is none.
+func TestRestoredWorkersThatCannotStart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		blocked  []int
+		attended bool
+		ok       int
+	}{
+		{"one", []int{1}, false, 3},
+		{"all", []int{0, 1}, false, 0},
+		{"all, attended", []int{0, 1}, true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testRepo(t)
+			names := []string{"a-review", "b-review", "c-review"}
+			set, _ := promptSet(t, names...)
+			cfg := baseConfig(t, repo, set, names, fakeAgent(t, t.TempDir(), "claude", `echo "RESULT: no-changes"`))
+			cfg.Jobs, cfg.Attended, cfg.RunID, cfg.ResumeQueue = 2, tc.attended, "blocked", names
+			cfg.ResumeControls = ControlHandoff{Workers: workersHandoff{Jobs: 2, Slots: []workerHandoff{{Enabled: true}, {Enabled: true}}}}
+			// A branch with a commit under the worker's name is never replaced.
+			branch := func(lane int) string { return gitx.LaneBranch("blocked-l1", fmt.Sprintf("lane-%d", lane)) }
+			commit := gitOut(t, repo, "commit-tree", "-p", "HEAD", "-m", "kept", "HEAD^{tree}")
+			for _, lane := range tc.blocked {
+				gitOut(t, repo, "branch", branch(lane), commit)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			bus := NewBus()
+			events := bus.Subscribe(256)
+			r, err := New(ctx, cfg, bus)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { defer bus.Close(); r.Run(ctx) }()
+			failed := 0
+			for ev := range events {
+				if ev.Kind != EvLog || !strings.HasPrefix(ev.Text, "Cannot create worker") {
+					continue
+				}
+				if failed++; tc.attended && failed == len(tc.blocked) {
+					gitOut(t, repo, "branch", "-D", branch(0))
+					if err := r.workerControl(ControlCommand{Action: "worker-resume", Target: "1"}); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			if ctx.Err() != nil {
+				t.Fatal("the run did not end")
+			}
+			if failed != len(tc.blocked) {
+				t.Errorf("%d workers failed to start, want %d", failed, len(tc.blocked))
+			}
+			if c := r.Stats().Counts(); c.OK != tc.ok || c.Total() != tc.ok {
+				t.Errorf("counts %+v, want %d passed", c, tc.ok)
+			}
+			if fails := r.Stats().CommitFails(); (fails > 0) != (tc.ok == 0) {
+				t.Errorf("%d failed steps, want one only when nothing ran", fails)
+			}
+		})
 	}
 }

@@ -157,6 +157,8 @@ In Workers, use `+` / `-` to resize, or choose `jobs` and enter a count from
 An in-place run can add workers at the next loop boundary if the checkout
 qualifies for isolated worktrees. `--continue-sessions` limits the run to one
 worker. Stacked PRs keep their original layer order and reject worker controls.
+A worker that cannot be created shows its error and can be resumed; without a
+dashboard, a run left with no worker ends with exit code 1.
 See [Parallel reviews](RUNS.md#parallel-reviews) and
 [Stacked pull requests](RUNS.md#stacked-pull-requests).
 

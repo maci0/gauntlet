@@ -306,6 +306,8 @@ func (r *Runner) coordinateLanes(ctx context.Context) {
 				r.startLane(ctx, next, wt)
 			} else {
 				w.finished, w.err = true, err.Error()
+				p.shared = true // the others take its share of the queue
+				r.wakeLanesLocked()
 				r.pendingMu.Unlock()
 				r.log("Cannot create worker %d: %v", next+1, err)
 			}
@@ -314,6 +316,13 @@ func (r *Runner) coordinateLanes(ctx context.Context) {
 		// A full drain or a setup failure can leave work with no runnable lane.
 		// Wait for a worker to resume or a stop.
 		more := len(r.roll.queue) > 0 || r.canOpenLocked(r.roll.next)
+		if more && failed && !live && !stopping && !r.cfg.Attended {
+			r.pendingMu.Unlock()
+			r.log("Stopping: no worker could be created, and nobody is there to retry one")
+			r.st.addCommitFail()
+			r.RequestFinish()
+			continue
+		}
 		parked := more && (failed || p.jobs == 0)
 		if !live && (stopping || !parked) {
 			p.closed = true

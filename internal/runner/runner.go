@@ -198,6 +198,9 @@ type Config struct {
 	// holds a checkpoint whose cited results are already journaled.
 	OnProgress func()
 
+	// Attended says a dashboard is there to retry a worker that could not be
+	// created. Without one, a run that has no worker left ends.
+	Attended bool
 	// Gate, when set, holds scheduling while paused (the web UI's
 	// pause/resume): in-flight reviews finish, no new review starts until
 	// resumed or the run context ends. Nil means never paused.
