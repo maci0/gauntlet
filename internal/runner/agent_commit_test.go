@@ -66,6 +66,27 @@ func TestLaneLandsWorkTheAgentCommitted(t *testing.T) {
 	}
 }
 
+// The skip line of an agent that committed is false: believing it deleted the
+// branch with the commit.
+func TestLaneLandsCommittedWorkReportedAsSkipped(t *testing.T) {
+	repo := testRepo(t)
+	before := gitOut(t, repo, "rev-parse", "HEAD")
+	set, _ := promptSet(t, "a-review")
+	cfg := baseConfig(t, repo, set, []string{"a-review"}, fakeAgent(t, t.TempDir(), "claude", `
+echo a > a.txt; echo b > b.txt
+git add -A
+git commit -qm "agent words"
+echo 'RESULT: skipped (nothing to do)'`))
+	cfg.Jobs = 2
+
+	r := runQuiet(t, cfg)
+
+	if got := r.Stats().Counts(); got.OK != 1 || got.Skipped != 0 {
+		t.Fatalf("counts = %+v, want the review reported as done", got)
+	}
+	assertOneReviewCommit(t, repo, before+"..HEAD")
+}
+
 func TestStackedPRsPublishWorkTheAgentCommitted(t *testing.T) {
 	for name, body := range agentCommits {
 		t.Run(name, func(t *testing.T) {

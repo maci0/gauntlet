@@ -553,9 +553,9 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 
 // leftTreeAlone reports whether a review that printed the skip line changed
 // nothing, which is what the line claims. A lane or stack checkout starts
-// clean, so any status entry is the review's own; a status that cannot be
-// read counts as a change, because a lane discards the tree of a review that
-// is not ok. In place the tree may already be dirty, so the measured lines
+// clean at its base, so any status entry or commit is the review's own; a
+// checkout that cannot be read counts as a change, because a lane discards the
+// tree of a review that is not ok. In place the tree may already be dirty, so the measured lines
 // decide, and a run that measured none takes the agent's word.
 func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Result) bool {
 	if wt == nil {
@@ -565,7 +565,12 @@ func (r *Runner) leftTreeAlone(ctx context.Context, wt *gitx.Worktree, res Resul
 		// as one it left alone.
 		return !res.HaveLines || (res.Ins == 0 && res.Del == 0)
 	}
-	scope, err := wt.CommitScope(context.WithoutCancel(ctx))
+	ctx = context.WithoutCancel(ctx)
+	tip, err := r.repo.SubRepo(wt.Dir).Tip(ctx, "HEAD")
+	if err != nil || tip != wt.Base() {
+		return false
+	}
+	scope, err := wt.CommitScope(ctx)
 	return err == nil && len(scope) == 0
 }
 
