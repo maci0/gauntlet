@@ -588,7 +588,41 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusBadRequest, "dir is required")
 		return
 	}
-	argv, blocked, _, err := s.argvForState(r.Context(), st)
+	s.launch(w, r, key, st, nil)
+}
+
+// handleWebRelaunch starts the last run's command again. The body names the argv
+// the page shows, so a page behind another's launch cannot start that one.
+func (s *webServer) handleWebRelaunch(w http.ResponseWriter, r *http.Request) {
+	if !webPostOnly(w, r) {
+		return
+	}
+	key, ok := webIdempotencyKey(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Argv []string `json:"argv"`
+	}
+	if _, ok := decodeWebJSON(w, r, &req, "invalid relaunch: "); !ok {
+		return
+	}
+	s.mu.Lock()
+	webRun.mu.Lock()
+	st, last := s.launched, webRun.argv
+	webRun.mu.Unlock()
+	s.mu.Unlock()
+	if len(last) == 0 || !slices.Equal(last, req.Argv) {
+		writeWebError(w, http.StatusConflict, "this is not the last run's command: reload the page")
+		return
+	}
+	s.launch(w, r, key, st, last)
+}
+
+// launch starts argv, or st's own command when argv is nil, unless something
+// refuses st now.
+func (s *webServer) launch(w http.ResponseWriter, r *http.Request, key string, st webState, argv []string) {
+	built, blocked, _, err := s.argvForState(r.Context(), st)
 	if err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
@@ -596,6 +630,9 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	if blocked != "" {
 		writeWebError(w, http.StatusBadRequest, blocked)
 		return
+	}
+	if argv == nil {
+		argv = built
 	}
 	// Single-flight: run() installs process-wide signal handlers and
 	// writes the process stdout, so two launches in one server process
@@ -637,7 +674,7 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	gate := runner.NewPauseGate()
 	setWebTap(s.onRunEvent, gate)
 	webRun.start(argv, gate, s.clock()())
-	s.running = true
+	s.running, s.launched = true, st
 	// Recorded under the lock acquisition that claimed the slot, so a
 	// concurrent duplicate cannot slip between the claim and the ledger entry.
 	s.launches.record(key, fp, http.StatusAccepted, accepted)

@@ -134,6 +134,7 @@
   var currentConfigDir = "";
   var lastPreviewArgv = [];
   var launchBusy = false;
+  var pendingRun = null; // the run the open confirmation asks about
   var dryRunBusy = false;
   var previewTimer = null;
   var previewSeq = 0;
@@ -382,8 +383,7 @@
     blockedMsgEl.hidden = !text;
     launchBtnEl.disabled = !!text || launchBusy;
     dryRunBtnEl.disabled = !!text || launchBusy || dryRunBusy || !configLoaded;
-    liveRerunBtnEl.disabled = launchBtnEl.disabled;
-    liveRerunBtnEl.title = text ? "Fix the blocked reason in Configure, then run again." : "";
+    liveRerunBtnEl.disabled = launchBusy;
     renderSummary();
   }
 
@@ -1209,24 +1209,29 @@
           : loops > 0
             ? `, ${fmtCount(loops)}${pluralCategory(loops) === "one" ? " pass" : " passes"}`
             : ", repeating until stopped"),
-      changes: stackedEl.checked
+      ...runEffects(
+        ...[stackedEl, pushEl, commitEl, noSandboxEl, yoloEl].map((option) => option.checked),
+      ),
+    };
+  }
+
+  // What a run does with its changes, and what it asks about first.
+  function runEffects(stacked, push, commit, noSandbox, yolo) {
+    return {
+      changes: stacked
         ? "Each review that changes something opens a stacked pull request."
-        : pushEl.checked
+        : push
           ? "Changes are committed and pushed."
-          : commitEl.checked
+          : commit
             ? "Changes are committed."
             : "Changes stay uncommitted in the working tree.",
       unsafe: [
-        noSandboxEl.checked
-          ? "The write sandbox is off: nothing limits where agents can write."
-          : "",
-        yoloEl.checked ? "Caution rules are off: agents are told to make bigger changes." : "",
+        noSandbox ? "The write sandbox is off: nothing limits where agents can write." : "",
+        yolo ? "Caution rules are off: agents are told to make bigger changes." : "",
       ].filter(Boolean),
       outward: [
-        pushEl.checked && !stackedEl.checked
-          ? "Commits are pushed to the remote as the run goes."
-          : "",
-        stackedEl.checked ? "Pull requests are opened as the run goes." : "",
+        push && !stacked ? "Commits are pushed to the remote as the run goes." : "",
+        stacked ? "Pull requests are opened as the run goes." : "",
       ].filter(Boolean),
     };
   }
@@ -1267,36 +1272,64 @@
     confirmListEl.appendChild(div);
   }
 
-  // Start asks first when the run is large, removes a safeguard, or reaches
-  // outside this machine. A small run that keeps every safeguard starts at
-  // once, the same as before.
-  function askOrLaunch() {
+  function startRun() {
     if (effectiveBlockedText() || launchBusy) {
       return;
     }
     var s = summaryParts();
-    var warnings = s.unsafe.concat(s.outward);
-    if (s.count <= 30 && !warnings.length) {
-      launchRun();
+    askOrLaunch({
+      ...s,
+      path: "/api/v1/runs",
+      body: { state: collectState() },
+      command: argvPreviewEl.textContent,
+      opener: launchBtnEl,
+      agents: `${sentenceCase(s.agents)}, ${s.pace}.`,
+      reviews: `${sentenceCase(s.reviews)}.`,
+    });
+  }
+
+  // The command of the run on screen. The form is no record of it: it may have
+  // been edited since, and a reload resets it.
+  function runAgain() {
+    var flags = ["--stacked-prs", "--push", "--commit", "--no-sandbox", "--yolo"];
+    askOrLaunch({
+      ...runEffects(...flags.map((flag) => live.argv.includes(flag))),
+      path: "/api/v1/runs/current/again",
+      body: { argv: live.argv },
+      command: commandLine(live.argv),
+      opener: liveRerunBtnEl,
+      count: live.total || Number.POSITIVE_INFINITY,
+      agents: `${[...live.lanes.keys()].join(", ") || "n/a"}.`,
+      reviews: `${live.total ? fmtCount(live.total) : "n/a"} in the last run.`,
+    });
+  }
+
+  // Asks first when the run is large, removes a safeguard, or reaches outside
+  // this machine. A small run that keeps every safeguard starts at once.
+  function askOrLaunch(run) {
+    var warnings = run.unsafe.concat(run.outward);
+    if (run.count <= 30 && !warnings.length) {
+      launchRun(run);
       return;
     }
+    pendingRun = run;
     confirmListEl.textContent = "";
-    confirmRow("Reviews", `${sentenceCase(s.reviews)}.`);
-    confirmRow("Agents", `${sentenceCase(s.agents)}, ${s.pace}.`);
-    confirmRow("Changes", s.changes);
-    confirmRow("Command", argvPreviewEl.textContent || "");
+    confirmRow("Reviews", run.reviews);
+    confirmRow("Agents", run.agents);
+    confirmRow("Changes", run.changes);
+    confirmRow("Command", run.command);
     confirmWarnEl.replaceChildren(...warnings.map((w) => mkEl("li", "", w)));
-    confirmGoEl.textContent = s.unsafe.length ? "Start with safeguards off" : "Start run";
-    confirmGoEl.classList.toggle("unsafe", s.unsafe.length > 0);
-    openDialog(confirmDialogEl, launchBtnEl);
+    confirmGoEl.textContent = run.unsafe.length ? "Start with safeguards off" : "Start run";
+    confirmGoEl.classList.toggle("unsafe", run.unsafe.length > 0);
+    openDialog(confirmDialogEl, run.opener);
     confirmCancelEl.focus();
   }
 
-  function showResult(title, text) {
+  function showResult(title, text, opener) {
     $("resultTitle").textContent = title;
     $("resultOutput").textContent = text;
     if (!resultPanelEl.open) {
-      openDialog(resultPanelEl, launchBtnEl.disabled ? dryRunBtnEl : launchBtnEl);
+      openDialog(resultPanelEl, opener);
       resultCloseEl.focus();
     }
   }
@@ -2568,17 +2601,14 @@
     renderLiveFeed();
   }
 
-  function launchRun() {
-    if (effectiveBlockedText() || launchBusy) {
-      return;
-    }
+  function launchRun(run) {
     launchBusy = true;
     renderBlocked();
     footerStatusEl.textContent = "Starting…";
     // One key per Start click: a retry of this POST after a lost response
     // replays the server's acceptance instead of starting the run twice.
     // A fresh click (launchBusy cleared) mints a new key.
-    apiPost("/api/v1/runs", { state: collectState() }, { "Idempotency-Key": crypto.randomUUID() })
+    apiPost(run.path, run.body, { "Idempotency-Key": crypto.randomUUID() })
       .then(
         () => {
           // The run itself arrives on the event stream.
@@ -2587,7 +2617,7 @@
           footerStatusEl.textContent = "Run started.";
         },
         (err) => {
-          showResult("The run did not start", err.message);
+          showResult("The run did not start", err.message, run.opener);
           footerStatusEl.textContent = "The run did not start.";
         },
       )
@@ -2607,11 +2637,11 @@
     apiPost("/api/v1/runs/dry-run", { state: collectState() })
       .then(
         (data) => {
-          showResult("Dry run", data.output || commandLine(data.argv));
+          showResult("Dry run", data.output || commandLine(data.argv), launchBtnEl);
           footerStatusEl.textContent = "Dry run complete.";
         },
         (err) => {
-          showResult("Dry run failed", err.message);
+          showResult("Dry run failed", err.message, launchBtnEl);
           footerStatusEl.textContent = "Dry run failed.";
         },
       )
@@ -2855,8 +2885,7 @@
     liveControl("stop");
   });
   liveBackBtnEl.addEventListener("click", () => switchSection(lastConfigSection, true));
-  // Same gates and confirmation as Start run: relaunching is launching.
-  liveRerunBtnEl.addEventListener("click", askOrLaunch);
+  liveRerunBtnEl.addEventListener("click", runAgain);
   liveFeedAllBtnEl.addEventListener("click", () => setLiveFeedFilter("all"));
   liveFeedErrBtnEl.addEventListener("click", () => setLiveFeedFilter("err"));
   liveFeedPauseBtnEl.addEventListener("click", () => {
@@ -2876,7 +2905,7 @@
     }
   });
 
-  launchBtnEl.addEventListener("click", askOrLaunch);
+  launchBtnEl.addEventListener("click", startRun);
   dryRunBtnEl.addEventListener("click", dryRun);
   // A dialog opened over a disabled or hidden trigger (a failed launch's
   // result over the busy Start, a dry run's over its busy button) restores
@@ -2902,7 +2931,7 @@
   confirmCancelEl.addEventListener("click", () => confirmDialogEl.close());
   confirmGoEl.addEventListener("click", () => {
     confirmDialogEl.close();
-    launchRun();
+    launchRun(pendingRun);
   });
   $("argvCopy").addEventListener("click", () =>
     copyToStatus(

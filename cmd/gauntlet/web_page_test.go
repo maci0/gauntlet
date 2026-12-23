@@ -86,10 +86,11 @@ func TestWebPage(t *testing.T) {
 	step("retry passes", events(onAgent(firstEnd, "codex", 2)))
 	step("finish", func() { webRun.finish(1, now) })
 	step("restart", func() {
-		webRun.start([]string{"--once"}, runner.NewPauseGate(), now)
+		webRun.start([]string{"--once", "--push"}, runner.NewPauseGate(), now)
 		setWebRunControls(func() {}, func() {}, "run-2")
 	})
-	webRun.finish(0, now) // the server the page asks has no run
+	// Also leaves the server the page asks with no run.
+	step("restart ends", func() { webRun.finish(0, now) })
 
 	dir := t.TempDir()
 	script, err := json.Marshal(frames)

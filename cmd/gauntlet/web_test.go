@@ -1311,7 +1311,7 @@ func TestWebReviewsEmptyStateOffersRecovery(t *testing.T) {
 		"argvPreviewEl.title = argvPreviewEl.textContent",
 		`reviewDetailEl.addEventListener("keydown"`,
 		"liveRerunBtnEl.hidden",
-		"askOrLaunch()",
+		"runAgain()",
 		"liveReviewEmptyEl.hidden",
 		"No reviews have started yet.",
 	} {
@@ -1629,10 +1629,10 @@ func TestWebDialogsReturnFocusToARunControl(t *testing.T) {
 	s := string(js)
 	for _, want := range []string{
 		"function openDialog(dialog, ret)",
+		"openDialog(confirmDialogEl, run.opener)",
+		"openDialog(resultPanelEl, opener)",
 		`confirmDialogEl.addEventListener("close", returnDialogFocus);`,
 		`resultPanelEl.addEventListener("close", returnDialogFocus);`,
-		"openDialog(confirmDialogEl, launchBtnEl)",
-		"openDialog(resultPanelEl, launchBtnEl.disabled ? dryRunBtnEl : launchBtnEl)",
 		"resultPanelEl.close()",
 		"confirmDialogEl.close()",
 		"ret.focus()",

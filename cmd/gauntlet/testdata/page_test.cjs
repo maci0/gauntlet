@@ -285,6 +285,7 @@ class Page {
   timers = new Map();
   lastTimer = 0;
   requests = new Set();
+  sent = []; // [path, body] of each POST
   answers = new Map(); // path to response data, in place of the server's
   focused = null;
 
@@ -371,6 +372,9 @@ class Page {
     return this.lastTimer;
   }
   fetch(path, options) {
+    if (options.method === "POST") {
+      this.sent.push([path, JSON.parse(options.body)]);
+    }
     const canned = this.answers.get(path);
     const request = canned
       ? Promise.resolve({ status: 200, json: async () => ({ code: 0, msg: "", data: canned }) })
@@ -545,4 +549,39 @@ test("closing a result returns focus to Start", async () => {
   page.$("resultPanel").close();
   await page.run(0);
   assert.equal(page.document.activeElement, page.$("launchBtn"));
+});
+
+test("Run again starts the finished run's command, not the form's", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/current/again", { accepted: true });
+  await page.run(1000);
+  await page.send("start", "first ends", "last ends", "finish");
+  page.$("maxLoops").value = "-1"; // a form that cannot start
+  page.$("maxLoops").fire("input");
+  await page.run(1000);
+  assert.equal(page.$("launchBtn").disabled, true);
+  page.sent = [];
+  page.$("liveRerunBtn").click();
+  assert.deepEqual(page.sent, [
+    ["/api/v1/runs/current/again", { argv: ["--append", "don't stop", "--once"] }],
+  ]);
+});
+
+test("Run again asks before a run that pushes", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/current/again", { accepted: true });
+  await page.run(1000);
+  await page.send("restart", "restart ends");
+  page.sent = [];
+  page.$("liveRerunBtn").click();
+  assert.equal(page.$("confirmDialog").open, true);
+  assert.match(page.text("confirmList"), /Commandgauntlet --once --push$/);
+  assert.equal(page.text("confirmWarn"), "Commits are pushed to the remote as the run goes.");
+  page.$("confirmCancel").click();
+  await page.run(0);
+  assert.equal(page.document.activeElement, page.$("liveRerunBtn"));
+  assert.deepEqual(page.sent, []);
+  page.$("liveRerunBtn").click();
+  page.$("confirmGo").click();
+  assert.deepEqual(page.sent, [["/api/v1/runs/current/again", { argv: ["--once", "--push"] }]]);
 });

@@ -135,6 +135,7 @@ type webServer struct {
 	// commands (extend, review-once) must not apply twice when a retry
 	// loses the first response.
 	launches webIdempotencyLedger
+	launched webState // the form behind webRun.argv, whose refusals a relaunch checks again
 	controls webIdempotencyLedger
 	toolbar  webIdempotencyLedger
 
@@ -371,6 +372,7 @@ func (s *webServer) routes() http.Handler {
 	mux.HandleFunc("/api/v1/runs/dry-run", s.api(s.handleWebDryRun))
 	mux.HandleFunc("/api/v1/runs", s.api(s.handleWebLaunch))
 	mux.HandleFunc("/api/v1/runs/current", s.api(s.handleWebCurrent))
+	mux.HandleFunc("/api/v1/runs/current/again", s.api(s.handleWebRelaunch))
 	mux.HandleFunc("/api/v1/runs/current/controls", s.api(s.handleWebControls))
 	mux.HandleFunc("/api/v1/runs/current/events", s.api(s.handleWebCurrentEvents))
 	mux.HandleFunc("/api/v1/runs/current/pause", s.api(s.handleWebRunControl("pause")))
