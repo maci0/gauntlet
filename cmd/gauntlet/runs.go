@@ -32,13 +32,9 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 	if restore != "" {
 		return restoreRun(out, pal, restore, asJSON)
 	}
-	// The first read sizes the page. Recent rebuilds a missing index while it
-	// reads, so the history a restore compares is a second read, after that
-	// rebuild. A journal cut mid-line is on the second read, and a listing
-	// that cannot tell a whole archive from a short one is the answer a
-	// restore cannot be checked against. The JSON form has always counted it;
-	// the table reads the same number so the two views cannot disagree about
-	// whether the history is complete.
+	// The first read sizes the page. Reading it rebuilds a missing index, so
+	// the history that a restore is checked against, cut journals included,
+	// is read again after that. Table and JSON share that second read.
 	st, stErr := journal.Inspect()
 	if stErr != nil {
 		return failExit("failed", fmt.Sprintf("cannot read the run history: %v", stErr))
@@ -61,9 +57,6 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 		}
 		return exitCodeFor(short)
 	}
-	// One resolution for every path this listing prints: journal.Home()
-	// resolves the state root per call, and the table names it in up to
-	// three places.
 	home := journal.Home()
 	bw := bufio.NewWriter(out)
 	w := report.ErrWriter{Out: bw}
@@ -84,53 +77,35 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 	} else {
 		cols := newRunsColumns(entries)
 		w.Println(cols.header())
-		// The column's name overstates what it counts; say so once, right where
-		// it first appears, or a run whose only trouble was a conflict reads as clean.
-		// It has to name every bucket, including the one that catches a terminal
-		// status a newer journal wrote and this build cannot read.
+		// FAILED counts more than its name says: without this line, a run
+		// whose only trouble was a conflict reads as clean.
 		w.Println(pal.Dim("FAILED counts failures, timeouts, merge conflicts, and statuses this build does not recognize"))
 		for i := range entries {
 			w.Println(cols.row(i, pal))
 		}
-		// A page is a truncation the reader cannot see from the rows alone:
-		// the JSON form says so with total and truncated, so the table names
-		// the page it printed and the offset that continues it. Without the
-		// line, a first page reads as the whole history.
+		// Without this line, a first page reads as the whole history.
 		if shown := len(entries); offset+shown < total {
 			w.Printf("%s\n", pal.Dim(fmt.Sprintf(
 				"Showing %d of %d runs (offset %d); %d more, --offset %d for the next page",
 				shown, total, offset, total-(offset+shown), offset+shown)))
 		}
 	}
-	// Where the journals live is a fact about this machine, not a row of the
-	// table, so it goes to stderr. The legend above stays on stdout: it heads
-	// the table and a consumer skipping two lines knows where the rows start.
-	// Without this the last line of `gauntlet runs | tail -1` was a path.
+	// Where the journals live is no row of the table, so it goes to stderr:
+	// on stdout, `gauntlet runs | tail -1` printed a path. The legend above
+	// stays, at a fixed place over the rows.
 	//
-	// Shortened, like every other path this command prints and like the two
-	// the JSON form carries (see writeRunsJSON): a listing is a transcript
-	// people paste into an issue or a chat, and a resolved path under
-	// /Users/<account> names the operator in every copy of it. "~" is the
-	// spelling the operator reads, and the one a shell expands for them.
-	// Flush first: the table sits in bw until return, and an unbuffered
-	// stderr write would land ahead of it when both streams share one
-	// destination (`2>&1`), printing the location before the listing it
-	// belongs after.
+	// The home directory is shortened because people paste listings, and
+	// /Users/<account> names the operator. Flushed first, or the unbuffered
+	// stderr line lands above the table under `2>&1`.
 	if err := bw.Flush(); err != nil && w.Err == nil {
 		w.Err = err
 	}
 	fmt.Fprintf(os.Stderr, "\nJournals: %s\n", normalize.RedactHome(filepath.Join(home, "runs")))
-	// A prune is unattended, so the runs it moved out of the listing are
-	// named where the user reads the listing: a dropped run is recoverable
-	// only by someone who knows it is still on disk. The bound keeps a
-	// large quarantine from printing two hundred ids. An empty listing says
-	// it too, since an index that has been pruned to nothing is exactly the
-	// case where the quarantine is the only place the history is.
+	// A pruned run can only be recovered by someone who knows it is still on
+	// disk, so the listing names some, also when it is itself empty.
 	held, err := journal.Quarantined()
 	if err != nil {
-		// The JSON form reports this, so the table does too: a pruned list that
-		// could not be read would otherwise read as a claim that nothing is
-		// recoverable.
+		// Silence would claim that nothing is recoverable.
 		return failExit("failed", fmt.Sprintf("cannot read the pruned run list: %v", err))
 	}
 	if len(held) > 0 {
@@ -145,12 +120,9 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 			"Pruned, still recoverable (gauntlet runs --restore ID): %s%s",
 			strings.Join(shown, " "), more)))
 	}
-	// A journal cut mid-line is a silent loss the table cannot show: the run
-	// still lists, and its counts look whole, because the half-line every
-	// reader drops is the only evidence its tail is gone. The listing is where
-	// an operator checks a restored tree against what it remembers, so the
-	// shortfall is named there and reflected in the exit code beside the rows
-	// that did read.
+	// A cut journal still lists, with counts that look whole. A restored
+	// tree is checked against this listing, so the shortfall is named here
+	// and in the exit code.
 	if st.Truncated > 0 {
 		w.Printf("%s\n", pal.Yellow(fmt.Sprintf(
 			"%s mid-line: the last events are missing, so the counts above fall short",
@@ -159,9 +131,8 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 	return exitCodeFor(short)
 }
 
-// truncatedError reports a mid-line journal as a listing shortfall, so the exit
-// code says the answer is incomplete the same way it does for a journal that
-// could not be read. Zero cut journals is not a shortfall.
+// truncatedError makes n journals cut mid-line a listing shortfall, so the
+// exit code says that the answer is incomplete.
 func truncatedError(n int) error {
 	if n <= 0 {
 		return nil
@@ -170,10 +141,8 @@ func truncatedError(n int) error {
 		humanize.Plural(n, "journal ends", "journals end"))
 }
 
-// exitCodeFor turns a listing that came back short into a failing exit. The
-// rows that did read are still printed: a listing that names what it missed
-// beats no listing, and a script reading the exit code still learns the answer
-// is not the whole answer.
+// exitCodeFor fails a listing that came back short. Its rows are still
+// printed.
 func exitCodeFor(err error) int {
 	if err != nil {
 		return exitFail
@@ -185,22 +154,15 @@ func exitCodeFor(err error) int {
 // counts the rest.
 const listedQuarantined = 5
 
-// pageRuns returns one page of the newest runs. Offset 0 reads the newest
-// limit, which is the listing this command has always printed. A later page
-// reads only the rows it needs, and never more than the tree holds. total is
-// the journal count when the tree has journals, and the index row count
-// otherwise. An offset past that end is an empty page. Recent still runs,
-// and its row is discarded, so a missing index is rebuilt before the history
-// read the same way a page that returns rows rebuilds it. total stays the
-// count from before that rebuild.
+// pageRuns returns one page of the newest runs, reading only the rows it
+// needs. total is the number of journals, or of index rows in a tree without
+// journals. A page past the end is empty, but still reads one row, so that a
+// missing index is rebuilt as on any other page. total stays the count from
+// before that rebuild.
 func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, total int, err error) {
-	// The flag contract (limit >= 1, offset >= 0, offset+limit fits) is
-	// enforced upstream, but this arithmetic does not trust it: a negative
-	// offset sends Recent(limit) and then reports len < total-offset with
-	// the inflated remainder, so a complete first page reads truncated; a
-	// negative limit panics on entries[:limit]; a negative total takes the
-	// past-the-end branch for every page. Clamp to the valid domain here so
-	// total-offset stays a real remainder in [0, total].
+	// finishFlags already bounds these. Unclamped, a negative offset would
+	// call a complete page truncated, and a negative limit would panic
+	// below.
 	total = st.Journals
 	if total == 0 {
 		total = st.Rows
@@ -214,12 +176,7 @@ func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, 
 	}
 	n := limit
 	if offset > 0 {
-		// Saturate instead of offset+limit: a caller bypassing flag
-		// validation (the offset guard lives in flags.go, out of scope
-		// here) with offset near MaxInt wraps the sum negative, and
-		// min(wrapped, total) then asks Recent for a negative count.
-		// total-offset cannot overflow: offset < total just held, so the
-		// difference is in (0, total].
+		// offset+limit can overflow. total-offset cannot: offset < total.
 		n = total
 		if limit < total-offset {
 			n = offset + limit
@@ -233,24 +190,17 @@ func pageRuns(limit, offset int, st journal.Status) (entries []journal.Summary, 
 			entries = nil
 		}
 	}
-	// The limit trims at offset 0 too: Recent is asked for n, and a journal
-	// count read before an index rebuild can leave Recent returning more
-	// rows than the page holds.
+	// At offset 0 too: a rebuilt index can hold more rows than st counted.
 	if len(entries) > limit {
 		entries = entries[:limit]
 	}
 	return entries, total, err
 }
 
-// runsJSON is what `gauntlet runs --json` prints. The table is for a person:
-// fixed columns, a legend line above them, and a dim note whose width follows
-// the terminal. A script wants the same facts under stable names and nothing
-// else on the stream it parses, so the legend, the column layout, and the
-// humanized durations stay behind, and every count is the number the run
-// recorded. The runs are the index rows as journaled, so a field a future
-// journal adds reaches the consumer without a flag change. The two state paths
-// are the exception to "as journaled": they are not run data, and they carry
-// the home directory shortened to "~" (see writeRunsJSON).
+// runsJSON is what `gauntlet runs --json` prints: the table's facts under
+// stable names, with every count as recorded. The runs are the index rows as
+// journaled, so a field a later journal adds reaches the consumer. The two
+// state paths have the home directory shortened to "~" (see writeRunsJSON).
 type runsJSON struct {
 	Home      string      `json:"home"`
 	Journals  string      `json:"journals"`
@@ -264,29 +214,16 @@ type runsJSON struct {
 	Truncated bool        `json:"truncated"`
 }
 
-// historyJSON is what the state tree holds behind those rows: the journals the
-// index is derived from, the rows the index could answer with, the runs the two
-// copies tell apart, how many pruned journals are still restorable, and how
-// many journals were cut short mid-line. It is
-// what `gauntlet doctor` prints on its Run history line, carried here because
-// a restore is checked against the tree rather than against the exit code of the
-// run that wrote it, and doctor's exit code is about the agent inventory.
+// historyJSON is what the state tree holds behind those rows: journals, rows
+// the index could answer with, runs the two disagree on, restorable pruned
+// journals, and journals cut mid-line. `gauntlet doctor` prints the same on
+// its Run history line; here a restore can be checked without doctor's exit
+// code, which is about agents.
 //
-// Agents is the last member the documented archive carries, and it is here
-// because every other one is counted: a tree restored without it runs, lists
-// its history, and reads as whole, but the custom agent definitions it held are
-// gone and the next run silently reviews with the built-in agents instead. It
-// is a count rather than a path because the document is the one an archive job
-// carries off the machine, and a resolved path under /home names the operator
-// in every copy. Zero is the ordinary answer and is what a fresh install
-// reports: nothing about the shape of this object is a finding on its own.
-//
-// Presets is the same argument for the archived presets directory: a tree
-// restored without it runs and lists whole, but every saved dashboard
-// preset is gone and its next use fails as an unknown name. Counting it
-// here lets the restore drill prove the directory arrived, the way Agents
-// proves agents.json did; without the count the drill compared every
-// member except the one whose loss reads as a whole tree.
+// Agents and Presets count the definitions and saved presets, because a tree
+// restored without them lists whole while the next run uses the built-in
+// agents, or a preset is an unknown name. Counts, not paths: this document
+// leaves the machine. Zero is the ordinary answer of a fresh install.
 type historyJSON struct {
 	Journals  int `json:"journals"`
 	Rows      int `json:"rows"`
@@ -297,15 +234,11 @@ type historyJSON struct {
 	Presets   int `json:"presets"`
 }
 
-// writeRunsJSON prints the index for a consumer, and prints nothing else: the
-// paths a human is told about on stderr are in the object, so a redirected
-// stdout holds one document and a pipe is never split by a note. An empty
-// listing is an empty array, never a null and never a message on the stream a
-// caller is parsing.
+// writeRunsJSON prints one document and nothing else on stdout. An empty
+// listing is an empty array, never null.
 //
-// st is the tree after the listing rebuilt a missing index. total was sized
-// from the read before that rebuild, so a page already taken is not resized.
-// The counts here and the table's warning are that second read.
+// st was read after the listing rebuilt a missing index. total is from
+// before it, so a page already taken is not resized.
 func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, offset, limit, total int, fields []string) int {
 	// A failed read is not reported as an empty quarantine: a pruned list that
 	// could not be read would read as a claim that nothing is recoverable.
@@ -315,36 +248,20 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	}
 	pruned = nonNil(pruned)
 	entries = nonNil(entries)
-	// The two state paths name where this install keeps its tree, which is a
-	// fact about the machine and not about any run, so nothing matches on them
-	// and no consumer needs the account to use them. The home directory is
-	// shortened for the same reason the journal's free text is: this document is
-	// the one an archive job or a script carries off the machine, and a resolved
-	// path under /home/<account> names the operator in every copy. "~" is the
-	// spelling the operator recognizes and can expand. A row's own paths are
-	// shortened the same way (see redactSummaryPaths): the index keeps them
-	// resolved because the listing and the history matcher resolve against
-	// them, and nothing here does.
+	// This document leaves the machine, so every path in it has the home
+	// directory shortened: /home/<account> names the operator. The index
+	// keeps rows resolved, since the listing and the history matcher resolve
+	// against them.
 	//
-	// The definitions file is read from the tree this document reports on, not
-	// from this process's own state root, and it is counted rather than
-	// named: the count is what a restore compares across two trees without
-	// carrying a resolved path off the machine. A file that cannot be parsed
-	// is an error rather than a zero, because a corrupt definitions file is
-	// not a tree that had no agents, it is an archive whose copy of them
-	// cannot be read, and the two need opposite responses.
-	// One resolution for the three paths this document carries (see the
-	// table form in cmdRuns).
+	// The definitions are counted from the tree this document reports on. A
+	// file that cannot be parsed is an error, not a zero: that archive's
+	// agents are unreadable, which is not the same as having none.
 	home := journal.Home()
 	definitions, defErr := agent.DefinitionsOnDisk(filepath.Join(home, "agents.json"))
 	if defErr != nil {
 		return failLast(fmt.Sprintf("cannot read the agent definitions: %v", defErr))
 	}
-	// Presets are counted from the same tree as the definitions above, for
-	// the same reason: a presets directory that cannot be read is not a
-	// tree that held no presets, and a restore that dropped the directory
-	// must not read as a clean zero. A tree with no presets directory is
-	// the ordinary fresh-install answer and counts as zero.
+	// The same goes for presets. A tree without the directory counts zero.
 	presets, presetErr := presetsOnDisk(filepath.Join(home, "presets"))
 	if presetErr != nil {
 		return failLast(fmt.Sprintf("cannot read the dashboard presets: %v", presetErr))
@@ -372,10 +289,8 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 		Total:  total,
 		Offset: offset,
 		Limit:  limit,
-		// offset+len(entries) can wrap when offset is near MaxInt (see
-		// pageRuns), reading as a fresh page that is not truncated. The
-		// remainder is clamped the same way pageRuns clamps its inputs, so
-		// a negative offset cannot inflate it past the rows that exist.
+		// Not offset+len(entries), which can overflow. Clamped as in
+		// pageRuns.
 		Truncated: len(entries) < max(total-max(offset, 0), 0),
 	}
 	if err := writeIndentedJSON(out, doc); err != nil {
@@ -384,31 +299,18 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 	return exitOK
 }
 
-// redactSummaryPaths returns entries with the home directory shortened in the
-// path fields a row carries: where its journal sits, where the run was
-// launched, and the directories the run reviewed. Both are resolved paths
-// under the operator's account in every case where the tree lives in their
-// home, and this document is the copy that leaves the machine, so a resolved
-// one puts the account name in every archive and every dashboard payload
-// that keeps it. The command line gets the same pass journaledArgs applies
-// on write: a row written before home redaction covered Args, or carrying a
-// URL userinfo argument, reads back raw until this export shortens it.
-//
-// The index rows themselves stay resolved, because the listing and the history
-// matcher resolve a path the person typed against them. Only the rendered copy
-// is shortened, and only where there is an account to take out: a
-// GAUNTLET_HOME outside the home directory, or a reviewed tree on another
-// mount, has no account in it and comes out whole.
+// redactSummaryPaths returns entries as they may leave the machine: the home
+// directory shortened in the journal path and the reviewed directories, and
+// the agents and arguments redacted as on write, since older or rebuilt rows
+// hold them raw. The index rows stay resolved, because the listing and the
+// history matcher resolve typed paths against them. A path outside the home
+// directory comes out whole.
 func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 	out := make([]journal.Summary, len(entries))
 	for i, e := range entries {
 		e.Path = normalize.RedactHome(e.Path)
 		e.Dirs = mapSlice(e.Dirs, normalize.RedactHome)
-		// Agents is tool:model@effort: a model id can carry a home
-		// path or an address, and an index row written before the
-		// write-side pass, or rebuilt from a journal, carries it raw.
-		// The rendered copy is redacted here; the row on disk that
-		// writeSummary writes passes the same redaction first.
+		// A model id can carry a home path or an address.
 		e.Agents = mapSlice(e.Agents, redactJournalEntry)
 		e.Args = mapSlice(e.Args, redactJournalEntry)
 		out[i] = e
@@ -416,20 +318,14 @@ func redactSummaryPaths(entries []journal.Summary) []journal.Summary {
 	return out
 }
 
-// presentSummaries renders index rows for a consumer. The row's own encoding
-// cannot say whether its timeout count is known: json drops a false bool, so a
-// row written before the field existed and a row this build wrote with no
-// timeouts encode the same, and a consumer that subtracted them would read a
-// deadline as an agent failure. timeouts_known says which of the two it is,
-// and a folded row drops its timeouts key so the zero is not read as a count.
-// The marker stays off this document because the index is what a later listing
-// re-reads, and writing the rendered row back would make every old row claim
-// the split.
+// presentSummaries renders index rows for a consumer. JSON drops a false
+// bool, so a row from before timeouts were counted encodes like one with
+// none. timeouts_known tells them apart, and an unknown count is left out
+// rather than shown as zero. The marker is not stored: written back, it
+// would make every old row claim the split.
 //
-// Rows decode to raw-message maps, not any-maps: the values are re-marshaled
-// verbatim by the document encoder below, and decoding every number and
-// string into an interface (the any form) boxed each one only to marshal it
-// back, the listing's whole cost at a long --limit.
+// Rows decode to raw messages, since boxing every value only to marshal it
+// again was the whole cost of a long listing.
 //
 // fields keeps only the named keys; empty keeps them all. A named field the
 // row left out stays absent.
@@ -459,16 +355,11 @@ func presentSummaries(entries []journal.Summary, fields []string) ([]map[string]
 	return out, nil
 }
 
-// restoreRun puts a pruned journal back in the listing and says so plainly:
-// a restore that failed has to read as a failure, not as a listing.
+// restoreRun puts a pruned journal back in the listing.
 //
-// A run with a checkpoint still on disk is one a crash cut off and
-// `gauntlet resume` can continue: its journal is the record of the reviews
-// it finished, and restoring a pruned copy of it into the listing while
-// the checkpoint stands would list a run as finished history and then
-// re-run its unfinished reviews on resume. Refuse until the checkpoint
-// is settled, resumed to completion (which deletes it) or dropped,
-// so the listing never claims a run resume is about to continue.
+// Refused while the run has a checkpoint: `gauntlet resume` can still
+// continue it, and the listing would show as finished what resume then goes
+// on with. Finishing the resumed run drops the checkpoint.
 func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) int {
 	if path, err := checkpointPath(runID); err == nil {
 		if _, err := os.Stat(path); err == nil {
@@ -488,9 +379,6 @@ func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) in
 		}
 	}
 	if asJSON {
-		// The same one fact a line said, under a name. The hint the human form
-		// appends is already in every consumer's error path, and here it would
-		// be a second string to parse.
 		if err := writeIndentedJSON(out, struct {
 			Restored string `json:"restored"`
 		}{runID}); err != nil {
@@ -505,12 +393,9 @@ func restoreRun(out io.Writer, pal report.Palette, runID string, asJSON bool) in
 	return exitOK
 }
 
-// runsColumn is one column of the listing. A number is right-aligned and a
-// name is not, and every column is as wide as its widest cell, not a width
-// chosen when the flag was written: a run id is a 16-character stamp, a dash,
-// and the pid in unpadded hex, so it is 18 characters at the shortest (pid 1)
-// and grows with the pid from there, and a fixed width that lined up the
-// header on the first shoved every column after RUN sideways on a longer one.
+// runsColumn is one column of the listing, as wide as its widest cell: a run
+// id ends in the pid in unpadded hex, so a fixed width misplaced every
+// column after RUN. Numbers are right-aligned.
 type runsColumn struct {
 	head  string
 	right bool
@@ -574,22 +459,14 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		if d, ok := e.Duration(); ok {
 			dur = humanize.Duration(d)
 		}
-		// The reviewed tree picks these directory names, and the listing
-		// writes them straight to a terminal: a name holding an escape
-		// sequence or a control character would otherwise repaint, beep, or
-		// hide part of the row. RUN needs no such care because ValidRunID
-		// admits only a safe charset.
+		// The reviewed tree picks these names, and an escape sequence in one
+		// would repaint or hide the row. ValidRunID keeps RUN safe.
 		dirs := mapSlice(e.Dirs, func(d string) string { return normalize.Sanitize(filepath.Base(d)) })
-		// TimeoutsCounted, not e.Timeouts: a folded (pre-field) row
-		// already counted its deadlines inside Failed and its
-		// Timeouts number is unrecoverable, so adding it would
-		// count those reviews twice in FAILED.
+		// A row from before timeouts were counted has them inside Failed
+		// already.
 		timeouts, _ := e.TimeoutsCounted()
-		// Saturate like the stats folds that wrote these counts: a row
-		// read from a journal/index a hand-written or newer build left
-		// can carry near-MaxInt buckets, and a plain sum wraps negative,
-		// printing a failed run as a negative FAILED count beside its
-		// own OK column.
+		// Saturating: a hand-written or newer row can hold counts near
+		// MaxInt, and a wrapped sum prints negative.
 		bad := e.Failed
 		for _, n := range [...]int{timeouts, e.Conflicts, e.Other} {
 			runner.AddSaturating(&bad, n)
@@ -601,9 +478,8 @@ func newRunsColumns(entries []journal.Summary) runsColumns {
 		}
 		lines := fmt.Sprintf("+%d/-%d", e.Ins, e.Del)
 		if !e.LinesMeasured {
-			// Git was missing, or concurrent reviews made attribution
-			// impossible. An unmeasured run is not a run that changed
-			// nothing, and +0/-0 says it was.
+			// No git, or no attribution among concurrent reviews: +0/-0
+			// would claim that nothing changed.
 			lines = "n/a"
 		}
 		started := "n/a"
@@ -647,23 +523,17 @@ func (cs runsColumns) row(i int, pal report.Palette) string {
 	return cs.joinLine(func(j int) string { return cs[j].field(i, pal) })
 }
 
-// startCell renders a run's start for the listing: local wall clock with the
-// zone offset, the same fields humanize.Clock carries for a log line.
-//
-// The offset is not decoration here either. Local wall clock names one instant
-// per day unambiguously, so on each fall-back the listing prints two runs an
-// hour apart under the same STARTED: in Europe/Warsaw on 2026-10-25 a run at
-// 00:30 UTC and one at 01:30 UTC are both 02:30:00 locally, and the listing
-// could not say which ran first. A run start is an instant, and the id beside
-// it names the zone the offset came from.
+// startCell renders a run's start as local wall clock with the zone offset.
+// Without the offset, two runs an hour apart at a fall-back print the same
+// STARTED: in Europe/Warsaw on 2026-10-25, 00:30 and 01:30 UTC are both
+// 02:30:00.
 func startCell(t time.Time, loc *time.Location) string {
 	return t.In(loc).Format("2006-01-02 15:04:05-0700")
 }
 
 // showTime renders a journal timestamp as local wall clock and its offset.
-// UnmarshalText is the inverse of encoding/json's time.Time marshal, so a Z
-// stamp, an offset, and a fractional second all round-trip; Parse(RFC3339Nano)
-// is close but not that inverse, and a stamp the encoder wrote must replay.
+// UnmarshalText is the exact inverse of how encoding/json wrote it;
+// Parse(RFC3339Nano) is not.
 func showTime(s string) string {
 	var t time.Time
 	if err := t.UnmarshalText([]byte(s)); err != nil || t.IsZero() {
@@ -672,16 +542,13 @@ func showTime(s string) string {
 	return humanize.Clock(t)
 }
 
-// showRedactKeys are the event fields cmdShow redacts per replayed event.
-// dir carries the reviewed tree's absolute path (and possibly an address- or
-// URL-shaped directory name), so it takes the same pass as the free-text keys.
+// showRedactKeys are the event fields cmdShow redacts. dir too: it names the
+// account, and a directory can be named like an address or a URL.
 var showRedactKeys = [...]string{"dir", "text", "agent", "url", "branch", "base", "review"}
 
-// cmdShow replays one run's journal. Text mode is a timestamp, the event
-// kind, and the remaining fields. JSON mode is one object per event,
-// including ts and ev. The encoder keeps HTML escaping on: a journaled
-// directory name reaches a terminal through this line, and the encoder is
-// what quotes it.
+// cmdShow replays one run's journal: a timestamp, the event kind, and the
+// remaining fields, or with JSON one object per event. The encoder's HTML
+// escaping stays on, since it quotes directory names bound for a terminal.
 func cmdShow(out io.Writer, runID string, asJSON bool) int {
 	// One event in memory at a time: a long run's journal can be far larger
 	// than the screen it is being replayed onto.
@@ -705,9 +572,7 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 				}
 			}
 		}
-		// A journal written before the write-side pass covered the run
-		// list, or by hand, carries it unredacted: redact it here too,
-		// or a replay pastes the home path or address back in.
+		// Older and hand-written journals hold the agents raw.
 		if agents, ok := ev["agents"].([]any); ok {
 			for i, a := range agents {
 				if s, ok := a.(string); ok {
@@ -730,12 +595,9 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 			werr = merr
 			return
 		}
-		// The journal records events verbatim, and event text can carry
-		// fragments of a hostile repository (git error output, merge-conflict
-		// file names). json.Marshal escapes control bytes but lets bidi
-		// overrides and other formatting characters through, and this line
-		// goes straight to a terminal: strip them here, where every other
-		// display surface already does.
+		// Event text can quote a hostile repository, and json.Marshal
+		// escapes control bytes but not bidi overrides or other formatting
+		// characters.
 		safe := normalize.Sanitize(string(rest))
 		if asJSON {
 			_, werr = fmt.Fprintln(bw, safe)
@@ -750,19 +612,15 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		err = fmt.Errorf("cannot write the journal: %w", werr)
 	}
 	if err != nil {
-		// An id that names nothing is a bad argument, like an unknown review
-		// name for --show-prompt: exit 2, kind not_found. A journal that
-		// exists but cannot be read is a general failure. An id outside the
-		// safe charset never named a run at all: usage, the kind resume and
-		// restore give the same value, so a script need not learn two spellings
-		// for one bad argument.
+		// An id outside the safe charset never named a run: usage, as resume
+		// and restore answer. A valid one that names nothing is not_found,
+		// and both exit 2. A journal that cannot be read is a general
+		// failure.
 		if !journal.ValidRunID(runID) {
 			return failExit("usage", fmt.Sprintf("invalid run id: %q", runID))
 		}
 		if errors.Is(err, journal.ErrNoJournal) {
-			// A pruned journal is not missing, and sending its reader to
-			// gauntlet runs shows the id only under the quarantine note, with
-			// the command that brings it back unsaid. Name it instead.
+			// The listing names a pruned run only in its quarantine note.
 			if journal.Pruned(runID) {
 				return failExit("not_found", fmt.Sprintf("%v (restore it with: gauntlet runs --restore %s)", err, runID))
 			}
@@ -770,10 +628,8 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		}
 		return failExit("failed", err.Error())
 	}
-	// A run that started and recorded nothing has a journal, so this is not a
-	// miss, and silence reads as a successful replay of an empty run. It fails
-	// in both modes, with the note on stderr and stdout carrying only the
-	// replay, so a script sees the same exit whichever format it asked for.
+	// Such a run has a journal, so it is not a miss, and silence would read
+	// as a replay. Both formats fail, with the note on stderr.
 	if events == 0 {
 		return failExit("failed", fmt.Sprintf("run %s recorded no events: it was interrupted before its first event was written", runID))
 	}
