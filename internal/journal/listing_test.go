@@ -83,6 +83,47 @@ func TestRecentFollowsARunItIndexedEarly(t *testing.T) {
 	}
 }
 
+// A row keeps the size of its journal, to be recounted once that grows, unless
+// every runner that wrote to it is through.
+func TestSummaryKeepsTheSizeOfAnUnfinishedJournal(t *testing.T) {
+	const start, end, reload = "run_start", "run_end", "reload"
+	for _, tc := range []struct {
+		name     string
+		events   []string
+		finished bool
+	}{
+		{"nothing yet", nil, false},
+		{"going", []string{start, "review_end"}, false},
+		{"finished", []string{start, "review_end", end}, true},
+		{"one of two directories finished", []string{start, start, end}, false},
+		{"two directories finished", []string{start, start, end, end}, true},
+		{"stopped for a reload", []string{start, reload, end}, false},
+		{"resumed after it stopped", []string{start, end, start}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GAUNTLET_HOME", t.TempDir())
+			at := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+			j, err := Open(NewRunID(at), at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range tc.events {
+				j.Write(map[string]any{"ev": ev, "ts": at, "dir": "/a"})
+			}
+			if err := j.CloseQuiet(); err != nil {
+				t.Fatal(err)
+			}
+			s, err := summarizeFile(j.runID, j.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finished := s.journalSize == nil; finished != tc.finished {
+				t.Errorf("finished = %v, want %v", finished, tc.finished)
+			}
+		})
+	}
+}
+
 // A run that died behind a later Close gets its index row from the first
 // listing that shows it, once, and the rows Close wrote stay as they are, that
 // of a journal which no longer opens included.
@@ -127,8 +168,8 @@ func TestRecentRepairsAHoleOnce(t *testing.T) {
 }
 
 // Without an index, a journal that cannot be read is a run the rebuilt one does
-// not contain. The other runs are listed and indexed all the same, and the
-// error names the missing one once, on the page or off it.
+// not contain. The other runs are listed and indexed all the same, and every
+// listing the run belongs on names it, no other.
 func TestRebuildNamesTheRunItCannotRead(t *testing.T) {
 	for _, limit := range []int{1, 10} {
 		t.Setenv("GAUNTLET_HOME", t.TempDir())
@@ -139,12 +180,14 @@ func TestRebuildNamesTheRunItCannotRead(t *testing.T) {
 		if err := os.Remove(indexPath()); err != nil {
 			t.Fatal(err)
 		}
-		runs, err := Recent(limit)
-		if err == nil || strings.Count(err.Error(), lost+":") != 1 {
-			t.Errorf("limit %d: error %v, want one line naming %s", limit, err, lost)
-		}
-		if got := runIDs(runs); !slices.Equal(got, []string{kept}) {
-			t.Errorf("limit %d: listing is %v, want only %s", limit, got, kept)
+		for range 2 {
+			runs, err := Recent(limit)
+			if named := err != nil && strings.Count(err.Error(), lost+":") == 1; named != (limit > 1) || !named && err != nil {
+				t.Errorf("limit %d: error %v about %s", limit, err, lost)
+			}
+			if got := runIDs(runs); !slices.Equal(got, []string{kept}) {
+				t.Errorf("limit %d: listing is %v, want only %s", limit, got, kept)
+			}
 		}
 		rows, err := readAllIndex()
 		if err != nil {
@@ -153,6 +196,69 @@ func TestRebuildNamesTheRunItCannotRead(t *testing.T) {
 		if got := runIDs(rows); !slices.Equal(got, []string{kept}) {
 			t.Errorf("limit %d: index holds %v, want only %s", limit, got, kept)
 		}
+	}
+}
+
+// The repair spares later listings work and adds nothing to this one, which
+// therefore neither fails nor waits when the index cannot be written.
+func TestRecentListsAHoleItCannotRepair(t *testing.T) {
+	cases := map[string]func(t *testing.T){
+		"a state directory that cannot be written": func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores mode bits")
+			}
+			for _, path := range []string{indexPath(), indexLockPath(), Home()} {
+				if err := os.Chmod(path, 0o500); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { _ = os.Chmod(Home(), 0o700) })
+		},
+		"a peer that holds the index": func(t *testing.T) { heldIndexLock(t) },
+	}
+	for name, block := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("GAUNTLET_HOME", t.TempDir())
+			at := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+			hole := orphanRun(t, at, "/a", "doc-review")
+			newest := closedRun(t, at.Add(time.Hour), "/b", "--newest")
+			block(t)
+			start := time.Now()
+			runs, err := Recent(10)
+			if err != nil {
+				t.Errorf("a complete listing failed: %v", err)
+			}
+			if took := time.Since(start); took > indexLockWait/2 {
+				t.Errorf("the listing waited %v for the index", took)
+			}
+			if got, want := runIDs(runs), []string{newest, hole}; !slices.Equal(got, want) {
+				t.Errorf("listing is %v, want %v", got, want)
+			}
+			if rows, err := readAllIndex(); err != nil || !slices.Equal(runIDs(rows), []string{newest}) {
+				t.Errorf("index holds %v (%v), want only the closed run", runIDs(rows), err)
+			}
+		})
+	}
+}
+
+// A repair larger than one batch still writes every run once, oldest first.
+func TestRecoverIndexInBatches(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	at := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+	const runs = 9
+	want := make([]string, runs)
+	for i := range want {
+		want[i] = orphanRun(t, at.Add(time.Duration(i)*time.Hour), "/"+strings.Repeat("d", recoverBatch/4), "doc-review")
+	}
+	if _, err := Recent(1); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readAllIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runIDs(rows); !slices.Equal(got, want) {
+		t.Fatalf("index holds %v, want %v", got, want)
 	}
 }
 
@@ -183,8 +289,8 @@ func TestWalkPassesOverAShardThatVanished(t *testing.T) {
 	old := orphanRun(t, at, "/a", "doc-review")
 	kept := orphanRun(t, at.Add(24*time.Hour), "/b", "doc-review")
 	var seen []string
-	err := streamJournals(runsDir(), false, func(_, name string, k runIDKey) {
-		seen = append(seen, k.id)
+	err := streamJournals(runsDir(), false, func(j namedJournal) {
+		seen = append(seen, j.id)
 		if err := os.RemoveAll(filepath.Dir(journalPath(old))); err != nil {
 			t.Fatal(err)
 		}
@@ -199,7 +305,7 @@ func TestWalkPassesOverAShardThatVanished(t *testing.T) {
 func TestSortRunsKeepsTheBestCopyOfEachRun(t *testing.T) {
 	const padded, short, stray = "20260825T130000Z-0001", "20260825T130000Z-1", "20260825T120000Z-2"
 	journal := func(shard, id string) namedJournal {
-		return namedJournal{runIDKey: keyOf(id), path: filepath.Join("/runs", shard, id+".jsonl")}
+		return namedJournal{keyOf(id), filepath.Join("/runs", shard)}
 	}
 	want := []namedJournal{
 		journal("2026-08-25", short), journal("2026-08-25", padded), journal("2026-08-26", stray),

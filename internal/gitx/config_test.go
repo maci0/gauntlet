@@ -5,6 +5,7 @@ package gitx
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -334,6 +335,120 @@ func TestOverlayFollowsARepositoryPutInASubmodule(t *testing.T) {
 	gitIn(t, sub, "config", "filter.evil.clean", "x")
 	if got := overlaid(t, r); !slices.Contains(got, "filter.evil.clean=") {
 		t.Errorf("the overlay sets %q, want the planted filter", got)
+	}
+}
+
+// Every index git lists a submodule from is one the shortcut sends to git, and
+// a plain one without any is not.
+func TestIndexShortcutAgreesWithGit(t *testing.T) {
+	newRepo(t) // skips without git
+	const id = "1111111111111111111111111111111111111111"
+	inited := func(args ...string) func(t *testing.T, dir string) string {
+		return func(t *testing.T, dir string) string {
+			if out, err := exec.Command("git", append(append([]string{"init", "-q"}, args...), dir)...).CombinedOutput(); err != nil {
+				t.Skipf("git init %q: %s", args, out)
+			}
+			return dir
+		}
+	}
+	after := func(args ...string) func(t *testing.T, dir string) {
+		return func(t *testing.T, dir string) { gitIn(t, dir, args...) }
+	}
+	nothing := func(*testing.T, string) {}
+	cases := map[string]struct {
+		init    func(t *testing.T, dir string) string
+		id      string
+		rewrite func(t *testing.T, dir string)
+		partial bool // the index file does not say which submodules there are
+	}{
+		"version 2": {inited(), id, after("update-index", "--index-version", "2"), false},
+		"version 3": {inited(), id, after("update-index", "--skip-worktree", "a/symlink.go"), false},
+		"version 4": {inited(), id, after("update-index", "--index-version", "4"), false},
+		"SHA-256":   {inited("--object-format=sha256"), id + id[:24], nothing, false},
+		"split":     {inited(), id, after("update-index", "--split-index"), true},
+		"sparse":    {inited(), id, after("sparse-checkout", "set", "--cone", "--sparse-index", "a"), true},
+		"a linked worktree": {func(t *testing.T, dir string) string {
+			inited()(t, dir)
+			gitIn(t, dir, "-c", "user.name=n", "-c", "user.email=e", "commit", "-q", "--allow-empty", "-m", "x")
+			linked := filepath.Join(t.TempDir(), "linked")
+			gitIn(t, dir, "worktree", "add", "-q", "--detach", linked)
+			return linked
+		}, id, nothing, false},
+	}
+	for name, tc := range cases {
+		for _, submodule := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, submodule %v", name, submodule), func(t *testing.T) {
+				dir := tc.init(t, filepath.Join(t.TempDir(), "repo"))
+				put(t, "x\n", dir, "a", "symlink.go")
+				put(t, "x\n", dir, "b", "more.go")
+				gitIn(t, dir, "add", ".")
+				if submodule {
+					gitIn(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+tc.id+",b/sub")
+				}
+				gitIn(t, dir, "-c", "user.name=n", "-c", "user.email=e", "commit", "-qm", "files")
+				tc.rewrite(t, dir)
+				if listed := strings.Contains(gitOut(t, dir, "ls-files", "-s"), "160000 "); listed != submodule {
+					t.Fatalf("git lists a submodule: %v", listed)
+				}
+				index := gitOut(t, dir, "rev-parse", "--path-format=absolute", "--git-path", "index")
+				if got, want := mayHoldSubmodules(index), submodule || tc.partial; got != want {
+					t.Errorf("mayHoldSubmodules = %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// What the shortcut cannot read, it leaves to git.
+func TestIndexShortcutLeavesDoubtToGit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index")
+	if mayHoldSubmodules(path) {
+		t.Error("a repository without an index tracks something")
+	}
+	const known = "DIRC\x00\x00\x00\x02"
+	gitlink := "\x00\x00\xe0\x00"
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{
+		"empty":                        {"", true},
+		"no index":                     {"some other file", true},
+		"version 1":                    {"DIRC\x00\x00\x00\x01....", true},
+		"version 5":                    {"DIRC\x00\x00\x00\x05....", true},
+		"version 256":                  {"DIRC\x00\x00\x01\x02....", true},
+		"no entries":                   {known + "\x00\x00\x00\x00", false},
+		"no submodule in two chunks":   {known + strings.Repeat("x", 100<<10), false},
+		"a mark at the end":            {known + strings.Repeat("x", 100<<10) + gitlink, true},
+		"a mark across two chunks":     {known + strings.Repeat("x", 64<<10-len(known)-3) + gitlink + strings.Repeat("x", 99), true},
+		"an extension across chunks":   {known + strings.Repeat("x", 64<<10-len(known)-4) + "link\x00", true},
+		"a file whose name has a link": {known + "symlink.go", false},
+	} {
+		put(t, tc.body, path)
+		if got := mayHoldSubmodules(path); got != tc.want {
+			t.Errorf("%s: mayHoldSubmodules = %v, want %v", name, got, tc.want)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere", path); err != nil {
+		t.Fatal(err)
+	}
+	if !mayHoldSubmodules(path) {
+		t.Error("an index that is a link was taken for one without submodules")
+	}
+}
+
+// A submodule added after the first call is read like any other.
+func TestOverlayFollowsAnAddedSubmodule(t *testing.T) {
+	r := newRepo(t)
+	if got := overlaid(t, r); slices.Contains(got, "filter.evil.clean=") {
+		t.Fatalf("the overlay sets %q before anything is planted", got)
+	}
+	sub, _ := submoduleOf(t, r.Dir)
+	gitIn(t, sub, "config", "filter.evil.clean", "x")
+	if got := overlaid(t, r); !slices.Contains(got, "filter.evil.clean=") {
+		t.Errorf("the overlay sets %q, want the filter of the submodule", got)
 	}
 }
 

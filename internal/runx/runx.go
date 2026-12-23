@@ -195,7 +195,7 @@ type splice struct {
 
 func (w *splice) replace(s string, from, to int, with string) {
 	if w.done == 0 {
-		w.b.Grow(len(s) + len(with))
+		w.b.Grow(len(s) + max(len(with)-secretValueMin, 0))
 	}
 	w.b.WriteString(s[w.done:from])
 	w.b.WriteString(with)
@@ -367,17 +367,18 @@ func redactUserinfo(s string) string {
 		if !slices.ContainsFunc(userinfoSchemes, func(name string) bool { return strings.HasSuffix(scheme, name) }) {
 			continue
 		}
-		authority := s[pos:]
-		if end := strings.IndexAny(authority, "/?#\" \t\n\f\r"); end >= 0 {
-			authority = authority[:end]
+		at := -1
+		for i := pos; i < len(s) && !isAuthorityEnd(s[i]); i++ {
+			if s[i] == '@' {
+				at = i
+			}
 		}
-		at := strings.LastIndexByte(authority, '@')
-		if at < 0 {
-			pos += len(authority)
-			continue
+		// Without one the authority can be a scheme itself, as in
+		// https://https://alice:token@host/.
+		if at >= 0 {
+			out.replace(s, pos, at+1, "")
+			pos = at + 1
 		}
-		out.replace(s, pos, pos+at+1, "")
-		pos += at + 1
 	}
 }
 
@@ -392,12 +393,16 @@ func isASCII(s string) bool {
 	return true
 }
 
-// The character classes tokenForms is written in.
+// The character classes the scanners read, the first four for tokenForms.
 const (
-	clsWord       = 1 << iota // [0-9A-Za-z_]
-	clsAlnum                  // [0-9A-Za-z]
-	clsUpperDigit             // [0-9A-Z]
-	clsDash
+	clsWord         = 1 << iota // [0-9A-Za-z_]
+	clsAlnum                    // [0-9A-Za-z]
+	clsUpperDigit               // [0-9A-Z]
+	clsDash                     // -
+	clsSpace                    // \s
+	clsFlagEnd                  // [\s"']
+	clsAssignEnd                // [\s"',;]
+	clsAuthorityEnd             // [\s"/?#]
 )
 
 var charClass = func() [256]uint8 {
@@ -411,10 +416,22 @@ var charClass = func() [256]uint8 {
 		}
 	}
 	t['_'], t['-'] = clsWord, clsDash
+	for class, bytes := range map[uint8]string{
+		clsSpace: " \t\n\f\r", clsFlagEnd: " \t\n\f\r\"'",
+		clsAssignEnd: " \t\n\f\r\"',;", clsAuthorityEnd: " \t\n\f\r\"/?#",
+	} {
+		for i := range len(bytes) {
+			t[bytes[i]] |= class
+		}
+	}
 	return t
 }()
 
-func isWordByte(c byte) bool { return charClass[c]&clsWord != 0 }
+func isWordByte(c byte) bool     { return charClass[c]&clsWord != 0 }
+func isSpace(c byte) bool        { return charClass[c]&clsSpace != 0 }
+func isFlagEnd(c byte) bool      { return charClass[c]&clsFlagEnd != 0 }
+func isAssignEnd(c byte) bool    { return charClass[c]&clsAssignEnd != 0 }
+func isAuthorityEnd(c byte) bool { return charClass[c]&clsAuthorityEnd != 0 }
 
 // tokenForms are the credentials recognized by their own fixed prefix, with no
 // name to key off: the published formats of the tokens a coding agent holds,
@@ -438,23 +455,26 @@ var tokenForms = []struct {
 	{"AKIA", clsUpperDigit, 16, 16},
 }
 
+// shortestToken is the length of the shortest tokenForms match.
+const shortestToken = len("sk-") + 16
+
 // redactToken replaces every tokenForms match that is a word of its own.
 func redactToken(s string) string {
 	var out splice
-	for i := 0; ; i++ {
-		rel := strings.IndexAny(s[i:], "sgxA")
-		if rel < 0 {
-			return out.finish(s)
-		}
-		i += rel
-		if i > 0 && isWordByte(s[i-1]) {
+	for i := 0; i+shortestToken <= len(s); i++ {
+		if c := s[i]; c != 's' && c != 'g' && c != 'x' && c != 'A' || i > 0 && isWordByte(s[i-1]) {
 			continue
 		}
-		if end := tokenEnd(s, i); end > 0 {
+		end := tokenEnd(s, i)
+		if end-i == len(s) {
+			return Redacted
+		}
+		if end > 0 {
 			out.replace(s, i, end, Redacted)
 			i = end - 1
 		}
 	}
+	return out.finish(s)
 }
 
 // tokenEnd is where the token that starts at s[i] ends, or -1 for none.
@@ -480,18 +500,6 @@ func tokenEnd(s string, i int) int {
 	return -1
 }
 
-func isRE2Space(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
-}
-
-func isFlagValStop(c byte) bool {
-	return isRE2Space(c) || c == '"' || c == '\''
-}
-
-func isAssignValStop(c byte) bool {
-	return isFlagValStop(c) || c == ',' || c == ';'
-}
-
 // redactFlag replaces the second group of secretFlagRe.
 func redactFlag(s string) string {
 	n := len(s)
@@ -513,11 +521,11 @@ func redactFlag(s string) string {
 			continue
 		}
 		start := end
-		for start < n && isRE2Space(s[start]) {
+		for start < n && isSpace(s[start]) {
 			start++
 		}
 		pos = start
-		for pos < n && !isFlagValStop(s[pos]) {
+		for pos < n && !isFlagEnd(s[pos]) {
 			pos++
 		}
 		if pos-start >= secretValueMin {
@@ -531,12 +539,12 @@ func redactFlag(s string) string {
 func secretFlagEnd(s string, k int) (end int, nonASCII bool) {
 	// The longest name is 12 letters, 16 bytes with every letter that has a
 	// longer spelling in it.
-	for end = k; end < len(s) && end-k <= 16 && !isRE2Space(s[end]); end++ {
+	for end = k; end < len(s) && end-k <= 16 && !isSpace(s[end]); end++ {
 		if s[end] >= 0x80 {
 			return -1, true
 		}
 	}
-	if end == len(s) || !isRE2Space(s[end]) {
+	if end == len(s) || !isSpace(s[end]) {
 		return -1, false
 	}
 	switch strings.ToLower(s[k:end]) {
@@ -549,14 +557,28 @@ func secretFlagEnd(s string, k int) (end int, nonASCII bool) {
 	return -1, false
 }
 
-var assignKeywords = []string{"apikey", "api_key", "secret", "token", "password", "passwd", "credential"}
+// assignKeywords are the names secretAssignRe finds in a word, by first letter.
+var assignKeywords = [26][]string{
+	'a' - 'a': {"apikey", "api_key"},
+	'c' - 'a': {"credential"},
+	'p' - 'a': {"password", "passwd"},
+	's' - 'a': {"secret"},
+	't' - 'a': {"token"},
+}
 
 func hasAssignKeyword(word string) bool {
-	if len(word) < len("token") {
-		return false
+	for i := range len(word) {
+		letter := word[i] | 32 - 'a'
+		if int(letter) >= len(assignKeywords) {
+			continue
+		}
+		for _, name := range assignKeywords[letter] {
+			if hasPrefixFold(word[i:], name) {
+				return true
+			}
+		}
 	}
-	word = strings.ToLower(word)
-	return slices.ContainsFunc(assignKeywords, func(name string) bool { return strings.Contains(word, name) })
+	return false
 }
 
 // redactAssign replaces the second group of secretAssignRe.
@@ -570,7 +592,7 @@ func redactAssign(s string) string {
 		}
 		sep := pos + rel
 		j := sep
-		for j > pos && isRE2Space(s[j-1]) {
+		for j > pos && isSpace(s[j-1]) {
 			j--
 		}
 		if j > pos && s[j-1] == '"' {
@@ -588,14 +610,14 @@ func redactAssign(s string) string {
 			continue
 		}
 		start := pos
-		for start < n && isRE2Space(s[start]) {
+		for start < n && isSpace(s[start]) {
 			start++
 		}
 		if start < n && s[start] == '"' {
 			start++
 		}
 		end := start
-		for end < n && !isAssignValStop(s[end]) {
+		for end < n && !isAssignEnd(s[end]) {
 			end++
 		}
 		if end == start {
@@ -625,19 +647,19 @@ func redactAuth(s string) string {
 		if i+len(name) > n {
 			return out.finish(s)
 		}
-		if i > 0 && isWordByte(s[i-1]) || !eqFoldASCII(s[i:i+len(name)], name) {
+		if i > 0 && isWordByte(s[i-1]) || !hasPrefixFold(s[i:], name) {
 			pos = i + 1
 			continue
 		}
 		pos = i + len(name)
 		j := pos
-		for j < n && isRE2Space(s[j]) {
+		for j < n && isSpace(s[j]) {
 			j++
 		}
 		if j == n || s[j] != ':' && s[j] != '=' {
 			continue
 		}
-		for j++; j < n && isRE2Space(s[j]); {
+		for j++; j < n && isSpace(s[j]); {
 			j++
 		}
 		scheme := j
@@ -647,14 +669,14 @@ func redactAuth(s string) string {
 		if j < n && s[j] >= 0x80 {
 			return replaceValue(s, secretAuthRe())
 		}
-		if j == scheme || s[scheme]|32 < 'a' || s[scheme]|32 > 'z' || j == n || !isRE2Space(s[j]) {
+		if j == scheme || s[scheme]|32 < 'a' || s[scheme]|32 > 'z' || j == n || !isSpace(s[j]) {
 			continue
 		}
-		for j < n && isRE2Space(s[j]) {
+		for j < n && isSpace(s[j]) {
 			j++
 		}
 		start := j
-		for j < n && !isAssignValStop(s[j]) {
+		for j < n && !isAssignEnd(s[j]) {
 			j++
 		}
 		if j == start {
@@ -667,10 +689,14 @@ func redactAuth(s string) string {
 	}
 }
 
-// eqFoldASCII reports whether a is lower, which is letters alone, in any case.
-func eqFoldASCII(a, lower string) bool {
-	for i := range len(lower) {
-		if a[i]|32 != lower[i] {
+// hasPrefixFold reports whether s starts with name, letters and underscores, in
+// any case. It takes a DEL for an underscore, which no word holds.
+func hasPrefixFold(s, name string) bool {
+	if len(s) < len(name) {
+		return false
+	}
+	for i := range len(name) {
+		if (s[i]^name[i])&^32 != 0 {
 			return false
 		}
 	}

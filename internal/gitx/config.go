@@ -8,17 +8,22 @@
 package gitx
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // safeConfig overrides, in every git call, the settings that name a program
@@ -291,7 +296,7 @@ func (r *Repo) buildOverlay() *overlay {
 	// Watched whether or not they exist, and stamped before they are read.
 	o.watch(filepath.Join(at.gitDir, "config"))
 	o.watch(filepath.Join(at.gitDir, "config.worktree"))
-	o.err = o.read(r.Dir, cmp.Or(at.top, at.gitDir), 0)
+	o.err = o.read(r.Dir, at.gitDir, cmp.Or(at.top, at.gitDir), 0)
 	o.readModules(filepath.Join(RealPath(at.gitDir), "modules"))
 	return o
 }
@@ -328,7 +333,7 @@ var emptyTrees = map[string]string{
 
 // read derives the overlay from the configuration git reads in dir, whose
 // relative origins are relative to top.
-func (o *overlay) read(dir, top string, nested int) error {
+func (o *overlay) read(dir, gitDir, top string, nested int) error {
 	var env []string
 	if nested > 0 {
 		// The way git enters a submodule, which trusts any owner.
@@ -393,7 +398,7 @@ func (o *overlay) read(dir, top string, nested int) error {
 			}
 		}
 	}
-	if nested < maxNestedRepos {
+	if nested < maxNestedRepos && mayHoldSubmodules(filepath.Join(gitDir, "index")) {
 		if err := o.readSubmodules(top, env, nested+1); err != nil {
 			return err
 		}
@@ -446,7 +451,7 @@ func (o *overlay) readSubmodules(top string, env []string, nested int) error {
 		if err != nil {
 			continue
 		}
-		err = o.read(dir, dir, nested)
+		err = o.read(dir, entry, dir, nested)
 		if failed, ok := errors.AsType[*exec.ExitError](err); ok && failed.Exited() {
 			o.inSubmodule, o.unread = true, true
 		} else if err != nil {
@@ -455,6 +460,40 @@ func (o *overlay) readSubmodules(top string, env []string, nested int) error {
 		o.readModules(filepath.Join(entry, "modules"))
 	}
 	return nil
+}
+
+// submoduleMarks are the bytes one of which is in every index that lists a
+// submodule: its mode, which no version compresses, or the start of the
+// extension of an index that leaves entries out, a split or a sparse one. The
+// zero is the first byte of the extension's length, which keeps the names of
+// most files from looking like one.
+var submoduleMarks = [][]byte{{0, 0, 0xe0, 0}, []byte("link\x00"), []byte("sdir\x00")}
+
+// mayHoldSubmodules reports whether the index file could list a submodule. The
+// listing readSubmodules asks git for is as long as the tree, so it is only
+// made then, and whenever the file leaves a doubt. One of a gigabyte could hold
+// an extension whose length does not start with a zero.
+func mayHoldSubmodules(index string) bool {
+	f, fi, err := safefile.OpenRead(index)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist) // without one nothing is tracked
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 64<<10)
+	head, err := br.Peek(8)
+	if err != nil || fi.Size() >= 1<<30 || !bytes.HasPrefix(head, []byte("DIRC\x00\x00\x00")) || head[7] < 2 || head[7] > 4 {
+		return true
+	}
+	for {
+		chunk, err := br.Peek(br.Size())
+		if slices.ContainsFunc(submoduleMarks, func(mark []byte) bool { return bytes.Contains(chunk, mark) }) {
+			return true
+		}
+		if err != nil {
+			return !errors.Is(err, io.EOF)
+		}
+		_, _ = br.Discard(len(chunk) - 4) // a mark can begin in the last four
+	}
 }
 
 // inModules reports whether the git directory a submodule.<name>.gitdir names

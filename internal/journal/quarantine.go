@@ -70,7 +70,7 @@ func (q *quarantiner) moveRun(copies []namedJournal) (moved bool, err error) {
 		}
 	}()
 	for _, c := range copies {
-		f, idle, err := probeJournal(c.path)
+		f, idle, err := probeJournal(c.path())
 		if err != nil {
 			return false, fmt.Errorf("cannot tell whether %s is in use: %w", c.id, err)
 		}
@@ -85,20 +85,20 @@ func (q *quarantiner) moveRun(copies []namedJournal) (moved bool, err error) {
 	// replaces this process's own shared lock, so a stream opened here since
 	// its probe is known only by name.
 	for _, c := range copies {
-		if holdsStream(c.path) {
+		if holdsStream(c.path()) {
 			return false, nil
 		}
 	}
-	if err := q.move(copies[0].id, copies[0].path); err != nil {
+	if err := q.move(copies[0].id, copies[0].path()); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil // already gone, which is what the move wanted
 		}
 		return false, err
 	}
 	for _, c := range copies[1:] {
-		switch rerr := os.Remove(c.path); {
+		switch rerr := os.Remove(c.path()); {
 		case rerr == nil:
-			q.left[filepath.Dir(c.path)] = true
+			q.left[c.dir] = true
 		case !errors.Is(rerr, fs.ErrNotExist):
 			err = errors.Join(err, rerr)
 		}
@@ -214,14 +214,14 @@ func trimQuarantine(keep int) (int, error) {
 			// not counted as this trim's loss. One that will not go is
 			// reported and passed over, so it cannot keep the bound from
 			// holding for every other run.
-			if err := os.Remove(c.path); err != nil {
+			if err := os.Remove(c.path()); err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
 					errs = append(errs, err)
 				}
 				continue
 			}
 			removed = true
-			left[filepath.Dir(c.path)] = true
+			left[c.dir] = true
 		}
 		if removed {
 			evicted++
@@ -321,7 +321,7 @@ func Restore(runID string) error {
 		if len(copies) == 0 {
 			return fmt.Errorf("%w: %s under %s", ErrNotPruned, runID, prunedDir())
 		}
-		src, dst := copies[0].path, filepath.Join(runsDir(), shardFromRunID(runID), runID+".jsonl")
+		src, dst := copies[0].path(), filepath.Join(runsDir(), shardFromRunID(runID), runID+".jsonl")
 		if err := gauntlethome.MkdirAllPrivateDurable(filepath.Dir(dst)); err != nil {
 			return err
 		}
@@ -335,8 +335,8 @@ func Restore(runID string) error {
 		left := map[string]bool{filepath.Dir(src): true}
 		var errs []error
 		for _, c := range copies[1:] {
-			if err := os.Remove(c.path); err == nil {
-				left[filepath.Dir(c.path)] = true
+			if err := os.Remove(c.path()); err == nil {
+				left[c.dir] = true
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				errs = append(errs, err)
 			}

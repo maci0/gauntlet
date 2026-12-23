@@ -77,7 +77,7 @@ func Inspect() (Status, error) {
 	}
 	for _, list := range [][]namedJournal{journals, held} {
 		for _, j := range list {
-			if truncated(j.path) {
+			if truncated(j.path()) {
 				st.Truncated++
 			}
 		}

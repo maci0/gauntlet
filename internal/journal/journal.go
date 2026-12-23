@@ -305,7 +305,8 @@ type Summary struct {
 	ExitCode *int `json:"exit_code,omitempty"`
 
 	// journalSize is how long the journal was when this row was reconstructed
-	// from it, nil for a row Close wrote. The index stores it as journal_size.
+	// from it, nil when nothing more was to come: Close wrote the row, or every
+	// runner had written its run_end. The index stores it as journal_size.
 	journalSize *int64
 }
 

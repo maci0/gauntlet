@@ -528,12 +528,15 @@ from them, except for the fields only Close records below. When `gauntlet
 runs` or the file-signal suggester lists a journal the index does not name, it
 appends a row for every such journal in the tree, oldest first, and leaves the
 rows Close wrote alone. A missing index is rebuilt that way, and a process that
-flushed events then died before writing the summary row still lists. The row of
-a run that was still going carries `journal_size`, and is recounted from the
-journal by every listing after the journal has grown. `gauntlet show <run-id>`
-reads the journal file directly and does not need the index. A
-reconstructed summary has no `args`, `exit_code`, or `elapsed_s`; only a
-clean close records those. A zero exit is therefore never invented for a run
+flushed events then died before writing the summary row still lists. The append
+only spares later listings the work: a state directory that cannot be written,
+or an index another process holds, lists the same runs. `gauntlet runs` exits
+nonzero over a failed append only when the newest run is the one it could not
+add. The row of a run that was still going carries `journal_size`, and is
+recounted from the journal by every listing after the journal has grown.
+`gauntlet show <run-id>` reads the journal file directly and does not need the
+index. A reconstructed summary has no `args`, `exit_code`, or `elapsed_s`; only
+a clean close records those. A zero exit is therefore never invented for a run
 that died before closing, which is what `exit_code` being a pointer buys: a
 plain zero would have claimed the run succeeded. Rebuilds and Close serialize
 so a listing cannot drop a summary that landed while the index was being
