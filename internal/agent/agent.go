@@ -126,18 +126,21 @@ func foldName(s string) string {
 }
 
 // isValid reports whether name is a supported agent CLI, built in or defined.
-func isValid(name string) bool {
+func (o Overrides) isValid(name string) bool {
 	if isBuiltinTool(name) {
 		return true
 	}
-	_, ok := CustomDef(name)
+	_, ok := o.CustomDef(name)
 	return ok
 }
 
 // UnknownToolError is an agent name that is neither built in nor defined.
 // Its own type because --suggest-agent takes a different set of names than
 // Error lists.
-type UnknownToolError struct{ Tool string }
+type UnknownToolError struct {
+	Tool  string
+	valid []string
+}
 
 func (e UnknownToolError) Error() string {
 	return e.Describe("mixed for all")
@@ -146,13 +149,13 @@ func (e UnknownToolError) Error() string {
 // Describe is Error with the caller's own last alternative.
 func (e UnknownToolError) Describe(also string) string {
 	return fmt.Sprintf("unknown tool: %q%s (valid: %s, or %s)",
-		e.Tool, didYouMean(e.Tool), strings.Join(AllNames(), ", "), also)
+		e.Tool, didYouMean(e.Tool, e.valid), strings.Join(e.valid, ", "), also)
 }
 
-// didYouMean names the agent closest to an unrecognized one, as a suffix for
-// the error that rejects it, or "" when nothing is near enough to guess.
-func didYouMean(tool string) string {
-	c := fuzzy.Suggest(tool, AllNames())
+// didYouMean names the valid agent closest to an unrecognized one, as a suffix
+// for the error that rejects it, or "" when nothing is near enough to guess.
+func didYouMean(tool string, valid []string) string {
+	c := fuzzy.Suggest(tool, valid)
 	if c == "" {
 		return ""
 	}
@@ -160,8 +163,10 @@ func didYouMean(tool string) string {
 }
 
 // AllNames lists every usable agent name, built in and defined, in order.
-func AllNames() []string {
-	out := slices.Concat(Valid, CustomNames())
+func AllNames() []string { return current().allNames() }
+
+func (o Overrides) allNames() []string {
+	out := slices.Concat(Valid, o.customNames())
 	fuzzy.Sort(out)
 	return out
 }
@@ -343,8 +348,11 @@ func needsExpand(p string) bool {
 // Binary returns the executable name or path for an agent tool.
 // For built-in agents, this is the tool name itself.
 // For custom agents, it is the first argument of the agent's Argv definition.
-func Binary(tool string) string {
-	def, custom := CustomDef(tool)
+func Binary(tool string) string { return current().Binary(tool) }
+
+// Binary is the package function for this command line.
+func (o Overrides) Binary(tool string) string {
+	def, custom := o.CustomDef(tool)
 	return binaryOfDef(tool, def, custom)
 }
 
@@ -375,14 +383,17 @@ func BinaryError(tool string) error {
 // Installed lists agents eligible for auto-detection and "mixed", in name
 // order. Discovery is PATH-based: an agent whose binary is not on PATH under
 // its own name must be named explicitly (see --bin).
-func Installed() []Spec {
-	all := AllNames()
+func Installed() []Spec { return current().Installed() }
+
+// Installed is the package function for this command line.
+func (o Overrides) Installed() []Spec {
+	all := o.allNames()
 	// One definition fetch per name serves both questions, opt-in and
 	// executable: CustomDef clones a custom definition's slices.
 	names := make([]string, 0, len(all))
 	bins := make([]string, 0, len(all))
 	for _, t := range all {
-		def, custom := CustomDef(t)
+		def, custom := o.CustomDef(t)
 		if isOptInDef(t, def, custom) {
 			continue
 		}
@@ -418,7 +429,10 @@ var effortRe = lazyRegexp(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // "claude:opus,codex:gpt-5-codex,claude:opus@xhigh"), preserving order and
 // dropping duplicates. The part after the last "@" is a reasoning effort;
 // ":" and "/" both occur inside model ids, so "@" is the one separator left.
-func ParseSpecs(s string) ([]Spec, error) {
+func ParseSpecs(s string) ([]Spec, error) { return current().ParseSpecs(s) }
+
+// ParseSpecs is the package function for this command line.
+func (o Overrides) ParseSpecs(s string) ([]Spec, error) {
 	var specs []Spec
 	seen := map[Spec]bool{}
 	add := func(sp Spec) {
@@ -432,7 +446,7 @@ func ParseSpecs(s string) ([]Spec, error) {
 		if entry == "" {
 			continue
 		}
-		if err := parseEntry(entry, add); err != nil {
+		if err := o.parseEntry(entry, add); err != nil {
 			return nil, err
 		}
 	}
@@ -444,7 +458,7 @@ func ParseSpecs(s string) ([]Spec, error) {
 
 // parseEntry resolves one comma-separated entry and hands every spec it names
 // to add: one for a named tool, every installed agent for a set keyword.
-func parseEntry(entry string, add func(Spec)) error {
+func (o Overrides) parseEntry(entry string, add func(Spec)) error {
 	tool, model, hasModel := strings.Cut(entry, ":")
 	var effort string
 	if hasModel {
@@ -467,7 +481,7 @@ func parseEntry(entry string, add func(Spec)) error {
 		if hasModel || strings.Contains(entry, "@") {
 			return fmt.Errorf("%q selects every installed agent and cannot pin a model or effort: %q", tool, entry)
 		}
-		inst := Installed()
+		inst := o.Installed()
 		if len(inst) == 0 {
 			return fmt.Errorf("%q matched no installed tools (supported: %s)",
 				entry, strings.Join(sortedValid(), ", "))
@@ -479,9 +493,9 @@ func parseEntry(entry string, add func(Spec)) error {
 	}
 	// One definition fetch serves the validity, model and effort checks:
 	// CustomDef clones a custom definition's slices.
-	def, custom := CustomDef(tool)
+	def, custom := o.CustomDef(tool)
 	if !isBuiltinTool(tool) && !custom {
-		return UnknownToolError{tool}
+		return UnknownToolError{tool, o.allNames()}
 	}
 	if hasModel && !takesModel(tool, def, custom) {
 		return fmt.Errorf("%s does not support specifying a model: %q", tool, entry)
@@ -945,7 +959,7 @@ func validateModel(model string) error {
 }
 
 // ParseBin parses a TOOL=PATH override into (tool, absolute executable).
-func ParseBin(s string) (string, string, error) {
+func (o Overrides) ParseBin(s string) (string, string, error) {
 	tool, path, ok := strings.Cut(s, "=")
 	tool, path = strings.TrimSpace(tool), strings.TrimSpace(path)
 	if !ok || tool == "" || path == "" {
@@ -954,9 +968,10 @@ func ParseBin(s string) (string, string, error) {
 	// The map the runner reads is keyed by the name ParseSpecs produces, so
 	// the override is stored in that spelling and not the one typed here.
 	tool = foldName(tool)
-	if !isValid(tool) {
-		return "", "", fmt.Errorf("unknown agent: %q%s (valid: %s)", tool, didYouMean(tool),
-			strings.Join(AllNames(), ", "))
+	if !o.isValid(tool) {
+		valid := o.allNames()
+		return "", "", fmt.Errorf("unknown agent: %q%s (valid: %s)", tool, didYouMean(tool, valid),
+			strings.Join(valid, ", "))
 	}
 	expanded, err := gauntlethome.ExpandPath(path)
 	if err != nil {

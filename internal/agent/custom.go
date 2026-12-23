@@ -453,9 +453,13 @@ func checkedCustomName(name string, def Custom) (string, error) {
 		return "", err
 	}
 	if isBuiltinTool(name) {
-		return "", fmt.Errorf("%q is a built-in agent and cannot be redefined", name)
+		return "", builtinError(name)
 	}
 	return name, nil
+}
+
+func builtinError(name string) error {
+	return fmt.Errorf("%q is a built-in agent and cannot be redefined", name)
 }
 
 // Register adds a custom agent definition. It refuses a name that is already
@@ -503,42 +507,11 @@ func removeCustom(names []string) {
 	}
 }
 
-// ReplaceCustom adds a custom agent definition, replacing any definition
-// already registered under the name, by any spelling. Unlike an
-// Unregister+Register pair there is no window in which the name is
-// unregistered: the swap is one lock acquisition, so a reader never finds
-// the name missing mid-replacement. A definition that fails validation, or
-// a built-in tool name, leaves the registry untouched.
-func ReplaceCustom(name string, def Custom) error {
-	name, err := checkedCustomName(name, def)
-	if err != nil {
-		return err
-	}
-	customMu.Lock()
-	defer customMu.Unlock()
-	removeCustom([]string{name})
-	custom[name] = cloneCustom(def)
-	rebuildCustomFold()
-	return nil
-}
-
 // CustomDef returns the definition for a custom agent. The name folds case,
 // the way every other lookup of an agent name does: -a folds the spelling
 // before it reaches here, so a definition written "MyAgent" is still found
 // under "myagent" and vice versa.
-func CustomDef(name string) (Custom, bool) {
-	customMu.RLock()
-	defer customMu.RUnlock()
-	key, ok := lookupCustom(fuzzy.NFC(name))
-	if !ok {
-		def, exists := optionalCustom[foldName(name)]
-		if !exists {
-			return Custom{}, false
-		}
-		return cloneCustom(def), true
-	}
-	return cloneCustom(custom[key]), true
-}
+func CustomDef(name string) (Custom, bool) { return current().CustomDef(name) }
 
 // lookupCustom finds the stored key for a name, matching it through foldName
 // so a definition is found by the same spelling every other agent-name lookup
@@ -556,18 +529,7 @@ func lookupCustom(name string) (string, bool) {
 }
 
 // CustomNames lists the defined custom agents, in name order.
-func CustomNames() []string {
-	customMu.RLock()
-	defer customMu.RUnlock()
-	out := slices.Collect(maps.Keys(custom))
-	for n := range optionalCustom {
-		if _, exists := lookupCustom(n); !exists {
-			out = append(out, n)
-		}
-	}
-	fuzzy.Sort(out)
-	return out
-}
+func CustomNames() []string { return current().customNames() }
 
 // isBuiltinTool reports whether a name is compiled in, as opposed to defined.
 // Case folds, because a redefinition of a built-in under another spelling is

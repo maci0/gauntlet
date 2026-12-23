@@ -146,8 +146,12 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   `--pick` lacks vs `agent.Spec{Tool, Model, Effort}`); custom agents from
   `agents.json` listed with their argv templates; `--continue-sessions`
   toggle. "No agent CLI installed" is the blocked reason, as in pick.
+  `agents.json` is read again for every page load, preview and launch, except
+  while a run is in progress, and one a run could not read is refused there too.
   Not yet built: a `--bin` override field and `--agent-cmd` entries. The API
   takes both as `binOverrides` and `agentCmds`, split as the flags split them.
+  An agent `agentCmds` defines can be ticked, suggest, and take a `--bin` in the
+  same request; the definition ends with that launch or dry run.
   A mark is the vendor's logo from `webassets/logos.js` (SVG text taken
   from `@lobehub/icons-static-svg` 1.107.0, MIT; each logo remains its
   owner's trademark), inlined so the page loads nothing for it, or two
@@ -276,7 +280,7 @@ Phase 3 routes stay unadvertised until they exist.
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed or zero `timeout`, an unrecognized `yolo`, a bad `max_fixes` or `max_fix_lines` (or a non-default one with `yolo`), a bad `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the pool; a scan that cannot run is a 400 envelope error, a partial scan answers 200 with its error in `data.error` |
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
-| `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept). One runs at a time, and a launch waits for it. `409` when a run is live and an agent suggester is combined with `--agent-cmd`, which would change the agents that run launches |
+| `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept). One runs at a time, and a launch waits for it. `409` when a run is live and an agent suggester is combined with `--agent-cmd`, or is an agent that run defines with it: both launch by name from one set of definitions |
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal. Optional `Idempotency-Key` header: a retry with the same key and argv replays the original `202` instead of launching twice (the ledger keeps the last 128 keys); the same key with a different argv is `409`. The page mints one key per Start click |
 | `POST /runs/current/again` `{argv}` | **Run again**: launch the last run's argv, whatever the form holds now. `argv` is the one the page shows; any other is `409`. Refusals, answer and `Idempotency-Key` are those of `POST /runs` |
 | `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code, and `lastError`, why the run failed when its reviews do not say (else empty) |

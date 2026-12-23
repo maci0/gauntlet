@@ -418,19 +418,13 @@ func webComboBlocked(st webState, jobs int) string {
 			return "--usage-cmd: not an executable: " + fields[0]
 		}
 	}
-	for _, b := range webPairs(st.BinOverrides) {
-		if _, _, err := agent.ParseBin(b); err != nil {
-			return "--bin " + b + ": " + err.Error()
-		}
+	defs, err := agent.ParseAgentCmds(webPairs(st.AgentCmds))
+	if err != nil {
+		return err.Error()
 	}
-	for _, c := range webPairs(st.AgentCmds) {
-		name, _, err := agent.ParseAgentCmd(c)
-		if err != nil {
-			return "--agent-cmd " + c + ": " + err.Error()
-		}
-		// Only a built-in is refused: a definition here replaces the file's.
-		if slices.ContainsFunc(agent.Valid, func(tool string) bool { return strings.EqualFold(tool, name) }) {
-			return "--agent-cmd " + c + ": " + name + " is a built-in agent and cannot be redefined"
+	for _, b := range webPairs(st.BinOverrides) {
+		if _, _, err := defs.ParseBin(b); err != nil {
+			return "--bin " + b + ": " + err.Error()
 		}
 	}
 	for _, d := range st.SandboxWrite {

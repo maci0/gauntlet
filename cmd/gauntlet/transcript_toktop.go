@@ -23,6 +23,7 @@ func enableOpenCodeDB(on bool) bool { return agentusage.EnableOpenCodeDB(on) }
 
 // registerTranscript teaches the reader where a defined agent keeps its
 // session transcripts, which is what gives a non-built-in agent live counts.
+// A nil spec makes it forget where an earlier definition of the name said.
 //
 // The roots arrive resolved: a definition writes them the way every other path
 // in this program is written, with ~ and $VAR, and this is where those are
@@ -30,6 +31,10 @@ func enableOpenCodeDB(on bool) bool { return agentusage.EnableOpenCodeDB(on) }
 // anything else, so a root it received verbatim would name a directory that
 // does not exist and the counts would silently stay at zero.
 func registerTranscript(name string, u *agent.UsageSpec) error {
+	if u == nil {
+		agentusage.UnregisterSpec(name)
+		return nil
+	}
 	roots, err := u.ResolvedRoots()
 	if err != nil {
 		return fmt.Errorf("custom agent %q: %w", name, err)

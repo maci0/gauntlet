@@ -110,7 +110,7 @@ type webServer struct {
 
 	// pipeline is held by a dry run from start to end, which an agent
 	// suggester makes minutes, and by a launch while it claims its slot: both
-	// put agent definitions in the one registry. Taken before mu, so a dry run
+	// define their --agent-cmd agents process-wide. Taken before mu, so a dry run
 	// holds up neither the live run's controls nor the argv preview.
 	pipeline sync.Mutex
 

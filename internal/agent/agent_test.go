@@ -317,7 +317,7 @@ func FuzzParseSpecs(f *testing.F) {
 				t.Fatalf("ParseSpecs(%q) returned duplicate spec %+v", s, sp)
 			}
 			seen[sp] = true
-			if !isValid(sp.Tool) {
+			if !current().isValid(sp.Tool) {
 				t.Fatalf("ParseSpecs(%q) returned invalid tool %q", s, sp.Tool)
 			}
 			if sp.Tool != strings.ToLower(strings.TrimSpace(sp.Tool)) {
@@ -402,7 +402,7 @@ func TestParseBinRejects(t *testing.T) {
 		{"nope:/bin/sh", "expected TOOL=PATH"},
 	}
 	for _, c := range cases {
-		tool, path, err := ParseBin(c.in)
+		tool, path, err := current().ParseBin(c.in)
 		if err == nil {
 			t.Errorf("%q = (%q, %q), should be rejected", c.in, tool, path)
 			continue
@@ -424,7 +424,7 @@ func TestParseBinResolvesBeforeAnyChdir(t *testing.T) {
 	if err != nil {
 		t.Skip("cannot locate this test binary")
 	}
-	tool, path, err := ParseBin("claude=" + self)
+	tool, path, err := current().ParseBin("claude=" + self)
 	if err != nil || tool != "claude" || !filepath.IsAbs(path) {
 		t.Fatalf("got %q %q %v", tool, path, err)
 	}
@@ -439,18 +439,18 @@ func TestParseBinResolvesBeforeAnyChdir(t *testing.T) {
 	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, path, err = ParseBin("codex=~/bin/fake-agent")
+	_, path, err = current().ParseBin("codex=~/bin/fake-agent")
 	if err != nil || path != fake {
 		t.Fatalf("~ expansion lost: %q %v", path, err)
 	}
 
-	if _, _, err := ParseBin("kimi=./relative-agent"); err == nil {
+	if _, _, err := current().ParseBin("kimi=./relative-agent"); err == nil {
 		t.Fatal("a relative path must not resolve")
 	}
 
 	t.Setenv("GAUNTLET_TEST_MISSING", "x")
 	os.Unsetenv("GAUNTLET_TEST_MISSING")
-	if _, _, err := ParseBin("claude=$GAUNTLET_TEST_MISSING"); err == nil ||
+	if _, _, err := current().ParseBin("claude=$GAUNTLET_TEST_MISSING"); err == nil ||
 		!strings.Contains(err.Error(), "GAUNTLET_TEST_MISSING") {
 		t.Fatalf("unset $VAR must be refused, got %v", err)
 	}
@@ -1746,7 +1746,7 @@ func TestCustomAgentInvocation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !isValid("myagent") {
+	if !current().isValid("myagent") {
 		t.Fatal("a defined agent should be usable")
 	}
 
@@ -2526,49 +2526,83 @@ func TestLoadCustomFileRefusesAShippedName(t *testing.T) {
 	}
 }
 
-func TestReplaceCustom(t *testing.T) {
+// One command line's definitions win over the registry's while they are set, and
+// leave it as it was.
+func TestOverrides(t *testing.T) {
 	t.Cleanup(resetCustom(t))
 	old := Custom{Argv: []string{"oldtool", "-p", "{prompt}"}, Stream: []string{"--old"}}
 	if err := Register("replacedagent", old); err != nil {
 		t.Fatal(err)
 	}
-	replacement := Custom{Argv: []string{"newtool", "-p", "{prompt}"}, Stream: []string{"--new"}}
-	// A different spelling replaces by folded name: the old key is gone,
-	// not left as a second definition the same name also folds to.
-	if err := ReplaceCustom("ReplacedAgent", replacement); err != nil {
+	before := CustomNames()
+	defs, err := ParseAgentCmds([]string{"ReplacedAgent=newtool {prompt}", "onlyhere=newtool {prompt}", "copilot=newtool {prompt}"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if def, ok := CustomDef("replacedagent"); !ok || !reflect.DeepEqual(def, replacement) {
-		t.Fatalf("replacement not installed: %+v", def)
-	}
-	matched := 0
-	for _, name := range CustomNames() {
-		if foldName(name) == "replacedagent" {
-			matched++
-			if name != "ReplacedAgent" {
-				t.Fatalf("old spelling %q still registered beside its replacement", name)
-			}
+	argv := func(def Custom, _ bool) string { return strings.Join(def.Argv, " ") }
+	specs := func(o Overrides) string {
+		got, err := o.ParseSpecs("REPLACEDAGENT,onlyhere,copilot")
+		if err != nil {
+			return err.Error()
 		}
+		return strings.Join(Labels(got), " ")
 	}
-	if matched != 1 {
-		t.Fatalf("name registered %d times after replacement, want 1", matched)
+
+	// Parsed and not set, they answer for their own command line alone.
+	if got := argv(defs.CustomDef("replacedagent")); got != "newtool {prompt}" {
+		t.Errorf("the command line runs %q, want its own definition", got)
 	}
-	// A built-in tool name is refused, by any spelling, and a definition
-	// that fails validation leaves the installed one in place.
-	if err := ReplaceCustom("claude", replacement); err == nil {
-		t.Fatal("ReplaceCustom should refuse a built-in tool name")
+	if got := specs(defs); got != "replacedagent onlyhere copilot" {
+		t.Errorf("the command line names %q", got)
 	}
-	if err := ReplaceCustom("Claude", replacement); err == nil {
-		t.Fatal("ReplaceCustom should refuse a built-in tool name by another spelling")
+	if _, _, err := defs.ParseBin("onlyhere=/bin/sh"); err != nil {
+		t.Errorf("--bin for an agent the command line defines: %v", err)
 	}
-	if _, ok := CustomDef("claude"); ok {
-		t.Fatal("refused builtin gained a custom definition")
+	if def, _ := CustomDef("replacedagent"); !reflect.DeepEqual(def, old) || !slices.Equal(CustomNames(), before) {
+		t.Errorf("parsing changed the run in progress: %+v, %q", def, CustomNames())
 	}
-	if err := ReplaceCustom("replacedagent", Custom{}); err == nil {
-		t.Fatal("ReplaceCustom should refuse an invalid definition")
+
+	SetOverrides(defs)
+	if got := argv(CustomDef("replacedAGENT")); got != "newtool {prompt}" || Binary("onlyhere") != "newtool" {
+		t.Errorf("the run launches %q and %q", got, Binary("onlyhere"))
 	}
-	if def, ok := CustomDef("replacedagent"); !ok || !reflect.DeepEqual(def, replacement) {
-		t.Fatalf("refused replacement changed the installed definition: %+v", def)
+	// The replaced name is listed once, as the command line spells it.
+	want := append(slices.DeleteFunc(slices.Clone(before), func(n string) bool { return n == "replacedagent" }), "ReplacedAgent", "onlyhere")
+	fuzzy.Sort(want)
+	if got := CustomNames(); !slices.Equal(got, want) {
+		t.Errorf("CustomNames() = %q, want %q", got, want)
+	}
+
+	SetOverrides(nil)
+	if def, _ := CustomDef("replacedagent"); !reflect.DeepEqual(def, old) || !slices.Equal(CustomNames(), before) {
+		t.Errorf("after the run: %+v, %q", def, CustomNames())
+	}
+	if got := specs(current()); !strings.Contains(got, `unknown tool: "onlyhere"`) || strings.Contains(got, "onlyhere,") {
+		t.Errorf("after the run the agent it defined reads %q", got)
+	}
+	// The optional default is still a default, which agents.json may define.
+	path := filepath.Join(t.TempDir(), "agents.json")
+	if err := os.WriteFile(path, []byte(`{"copilot":{"argv":["mine","{prompt}"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadCustomFile(path); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestParseAgentCmdsRefusals(t *testing.T) {
+	for _, c := range []struct {
+		cmds []string
+		want string
+	}{
+		{[]string{"claude=x {prompt}"}, "built-in"},
+		{[]string{"mine=x {prompt}", "Claude=x {prompt}"}, "--agent-cmd Claude=x {prompt}: \"Claude\" is a built-in"},
+		{[]string{"mine=x {prompt}", "MINE=y {prompt}"}, "given twice"},
+		{[]string{"mine=x"}, "--agent-cmd mine=x: "},
+	} {
+		if defs, err := ParseAgentCmds(c.cmds); defs != nil || err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q = %v, %v; want %q", c.cmds, defs, err, c.want)
+		}
 	}
 }
 
@@ -3030,11 +3064,13 @@ func resetCustom(t *testing.T) func() {
 	maps.Copy(saved, custom)
 	savedLoaded := make(map[string]loadedCustomFile, len(loadedCustomFiles))
 	maps.Copy(savedLoaded, loadedCustomFiles)
+	savedActive := active
 	customMu.Unlock()
 	return func() {
 		customMu.Lock()
 		custom = saved
 		loadedCustomFiles = savedLoaded
+		active = savedActive
 		rebuildCustomFold()
 		customMu.Unlock()
 	}

@@ -112,13 +112,33 @@ func decodeWebState(w http.ResponseWriter, r *http.Request) (webState, bool) {
 // st.Dir to the absolute dir the doc resolved, so -C is absolute exactly
 // as resolvedDirs would make it) and renders argv+blocked from it.
 func (s *webServer) argvForState(ctx context.Context, st webState) ([]string, string, bool, error) {
+	if err := s.loadAgentFile(); err != nil {
+		return nil, "", false, err
+	}
 	doc, bctx, _, err := s.buildWebConfig(ctx, st.Dir, st.PromptDir)
 	if err != nil {
 		return nil, "", false, err
 	}
+	// The form can tick an agent only its own agentCmds defines. A bad entry
+	// is the blocked reason below.
+	if defs, err := agent.ParseAgentCmds(webPairs(st.AgentCmds)); err == nil {
+		bctx.Installed = defs.Installed()
+	}
 	st.Dir = doc.Dir
 	argv, blocked := buildWebArgv(st, bctx)
 	return argv, blocked, bctx.Dirty, nil
+}
+
+// loadAgentFile rereads agents.json, so the page offers, and a launch is held
+// to, the agents a run would load now. A run in progress keeps those it has.
+func (s *webServer) loadAgentFile() error {
+	path := agent.CustomFilePath()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if path == "" || s.running {
+		return nil
+	}
+	return agent.LoadCustomFile(path)
 }
 
 // validateWebArgv runs the real flag parser in its pure mode: every
@@ -135,6 +155,10 @@ func (s *webServer) validateWebArgv(argv []string) error {
 
 func (s *webServer) handleWebConfig(w http.ResponseWriter, r *http.Request) {
 	if !webGetOnly(w, r) {
+		return
+	}
+	if err := s.loadAgentFile(); err != nil {
+		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	q := r.URL.Query()
@@ -362,8 +386,8 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 	argv = append(argv, "--dry-run")
 
 	// One pipeline at a time. The parse itself is pure (no agent registry
-	// mutation); the one mutating step is configuring agents for an agent
-	// suggester, targeted and restored below. The pipeline is run()'s
+	// mutation); the one mutating step is defining agents for an agent
+	// suggester, taken back below. The pipeline is run()'s
 	// informational path replicated against buffers (following main.go's mode
 	// dispatch and modes.go's planReviews/dryRun), never run() itself with a
 	// redirected stdout.
@@ -385,22 +409,18 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 		writeWebError(w, http.StatusBadRequest, errMsg)
 		return
 	}
-	// An agent suggester is launched by planReviews and resolves its
-	// definition from the registry, so this one path configures agents,
-	// only the names this argv defines, and restores them right after. A live
-	// run reads the same registry each time it launches a review.
+	// planReviews launches an agent suggester by its name, as a live run
+	// launches each review's agent, and one set of --agent-cmd definitions
+	// answers both.
 	if opts.suggest && opts.suggestAgent != nil && opts.suggestAgent.Tool != evidence.AgentName {
-		cmds := webPairs(st.AgentCmds)
-		if running && len(cmds) > 0 {
-			writeWebError(w, http.StatusConflict, "a run is in progress, and --agent-cmd would change the agents it launches")
+		if running && (len(opts.agentDefs) > 0 || agent.Overridden(opts.suggestAgent.Tool)) {
+			writeWebError(w, http.StatusConflict, "a run is in progress, and an agent suggester cannot run beside it with other --agent-cmd definitions")
 			return
 		}
-		restore, err := s.configureDryRunAgents(cmds)
-		if err != nil {
-			writeWebError(w, http.StatusBadRequest, err.Error())
-			return
+		if !running {
+			agent.SetOverrides(opts.agentDefs)
+			defer agent.SetOverrides(nil)
 		}
-		defer restore()
 	}
 	var runs []*dirRun
 	for _, dir := range opts.resolvedDirs {
@@ -682,6 +702,7 @@ func (s *webServer) launch(w http.ResponseWriter, r *http.Request, key string, s
 
 	go func() {
 		code := run(argv)
+		agent.SetOverrides(nil)
 		s.mu.Lock()
 		s.running = false
 		setWebTap(nil, nil)
@@ -692,58 +713,4 @@ func (s *webServer) launch(w http.ResponseWriter, r *http.Request, key string, s
 		}
 	}()
 	writeWebLaunchResponse(w, http.StatusAccepted, accepted)
-}
-
-// configureDryRunAgents registers this dry run's --agent-cmd definitions
-// (and the file's, idempotently) for a suggester launch, returning a
-// restore that puts back exactly the names it touched. Caller holds
-// s.pipeline.
-func (s *webServer) configureDryRunAgents(cmds []string) (func(), error) {
-	type pending struct {
-		name string
-		def  agent.Custom
-	}
-	var todo []pending
-	saved := map[string]agent.Custom{}
-	existed := map[string]bool{}
-	// restore puts back exactly the names configureDryRunAgents touched.
-	// A failed re-registration is named on s.out at the moment it happens:
-	// the restore func itself returns nothing, and its caller cannot tell a
-	// restored registry from one still holding the dry run's definition.
-	restore := func() {
-		for name, def := range saved {
-			if existed[name] {
-				if err := agent.ReplaceCustom(name, def); err != nil && s.out != nil {
-					fmt.Fprintf(s.out, "gauntlet web: cannot restore custom agent %s: %v\n", name, err)
-				}
-			} else {
-				agent.Unregister(name)
-			}
-		}
-	}
-	for _, raw := range cmds {
-		name, def, err := agent.ParseAgentCmd(raw)
-		if err != nil {
-			return nil, fmt.Errorf("--agent-cmd %s: %w", raw, err)
-		}
-		if _, dup := saved[name]; !dup {
-			old, ok := agent.CustomDef(name)
-			saved[name] = old
-			existed[name] = ok
-		}
-		todo = append(todo, pending{name, def})
-	}
-	if path := agent.CustomFilePath(); path != "" {
-		if err := agent.LoadCustomFile(path); err != nil {
-			restore()
-			return nil, err
-		}
-	}
-	for _, p := range todo {
-		if err := agent.ReplaceCustom(p.name, p.def); err != nil {
-			restore()
-			return nil, fmt.Errorf("--agent-cmd: %w", err)
-		}
-	}
-	return restore, nil
 }
