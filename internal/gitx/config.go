@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -131,7 +132,10 @@ type overlay struct {
 	packs, inSubmodule bool
 	// perWorktree says linked worktrees read a configuration file of their own.
 	perWorktree bool
-	watched     []watchedConfig
+	// unread says git could not read a submodule, so nothing watched here
+	// tells when it can again.
+	unread  bool
+	watched []watchedConfig
 }
 
 // watchedConfig is one file the overlay was derived from, and its identity
@@ -154,7 +158,7 @@ func (o *overlay) watch(path string) bool {
 // review runs with its permissions bypassed and can write .git/config itself,
 // so the next git call has to see a program planted after the first one.
 func (o *overlay) stale() bool {
-	return o.err != nil || slices.ContainsFunc(o.watched, func(w watchedConfig) bool {
+	return o.err != nil || o.unread || slices.ContainsFunc(o.watched, func(w watchedConfig) bool {
 		return w.stamp != stampConfig(w.path)
 	})
 }
@@ -325,7 +329,12 @@ var emptyTrees = map[string]string{
 // read derives the overlay from the configuration git reads in dir, whose
 // relative origins are relative to top.
 func (o *overlay) read(dir, top string, nested int) error {
-	entries, byEnv, err := configEntries(dir)
+	var env []string
+	if nested > 0 {
+		// The way git enters a submodule, which trusts any owner.
+		env = []string{"GIT_DIR=.git"}
+	}
+	entries, byEnv, err := configEntries(dir, env)
 	if err != nil {
 		return fmt.Errorf("cannot read the git configuration of %s: %w", dir, err)
 	}
@@ -385,7 +394,7 @@ func (o *overlay) read(dir, top string, nested int) error {
 		}
 	}
 	if nested < maxNestedRepos {
-		if err := o.readSubmodules(top, nested+1); err != nil {
+		if err := o.readSubmodules(top, env, nested+1); err != nil {
 			return err
 		}
 	}
@@ -417,23 +426,33 @@ func (o *overlay) read(dir, top string, nested int) error {
 
 // readSubmodules reads the configuration of every submodule checked out under
 // top: git status and git add run git inside each one, where the environment is
-// this overlay's and the filters are the submodule's own.
-func (o *overlay) readSubmodules(top string, nested int) error {
+// this overlay's and the filters are the submodule's own. One that git fails to
+// read runs nothing and refuses nothing else: it only keeps git out.
+func (o *overlay) readSubmodules(top string, env []string, nested int) error {
 	var links gitlinks
 	r := &Repo{Dir: top}
-	_, err := r.execGitEnv(context.Background(), nil, &links, nil, gitQuick, staticArgv("ls-files", "-s", "-z")...)
+	_, err := r.execGitEnv(context.Background(), nil, &links, env, gitQuick, staticArgv("ls-files", "-s", "-z")...)
 	if err != nil {
 		return fmt.Errorf("cannot list the submodules of %s: %w", top, err)
 	}
 	for _, path := range links.paths {
 		dir := filepath.Join(top, path)
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		entry := filepath.Join(dir, ".git")
+		fi, err := os.Lstat(entry)
+		if err != nil || !fi.IsDir() {
+			// A repository can appear here, or the file name another one.
+			o.watch(entry)
+		}
+		if err != nil {
 			continue
 		}
-		if err := o.read(dir, dir, nested); err != nil {
+		err = o.read(dir, dir, nested)
+		if failed, ok := errors.AsType[*exec.ExitError](err); ok && failed.Exited() {
+			o.inSubmodule, o.unread = true, true
+		} else if err != nil {
 			return err
 		}
-		o.readModules(filepath.Join(dir, ".git", "modules"))
+		o.readModules(filepath.Join(entry, "modules"))
 	}
 	return nil
 }
@@ -520,19 +539,19 @@ func (g *gitlinks) Write(p []byte) (int, error) {
 
 // configEntries is everything git reads as configuration in dir, included
 // files too, in the order it reads them. byEnv says this git takes settings
-// from the environment.
-func configEntries(dir string) (entries []configEntry, byEnv bool, err error) {
+// from the environment. env is extra environment for git.
+func configEntries(dir string, env []string) (entries []configEntry, byEnv bool, err error) {
 	r := &Repo{Dir: dir}
 	ctx := context.Background()
 	probe := setting{"overlay.probe", "1"}
-	out, err := r.execGitEnv(ctx, nil, nil, configEnv([]setting{probe}), gitQuick,
+	out, err := r.execGitEnv(ctx, nil, nil, append(configEnv([]setting{probe}), env...), gitQuick,
 		staticArgv("config", "--list", "--show-scope", "--show-origin", "-z")...)
 	scoped := true
 	if exitsWith(err, 129) {
 		// Git before 2.26 does not name scopes, so only the repository's own
 		// entries are asked for.
 		scoped = false
-		out, err = r.execGit(ctx, nil, gitQuick,
+		out, err = r.execGitEnv(ctx, nil, nil, env, gitQuick,
 			staticArgv("config", "--local", "--includes", "--list", "--show-origin", "-z")...)
 	}
 	if err != nil {

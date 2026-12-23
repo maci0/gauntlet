@@ -294,6 +294,49 @@ func TestSubmoduleCheckoutIsAccepted(t *testing.T) {
 	}
 }
 
+// A submodule whose git directory is gone stops git in there, not in the
+// repository around it, and is read again once it leads somewhere.
+func TestSubmoduleGitCannotRead(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	sub, _ := submoduleOf(t, r.Dir)
+	if err := os.RemoveAll(filepath.Join(r.Dir, ".git", "modules", "sub")); err != nil {
+		t.Fatal(err)
+	}
+	tip, err := r.Tip(ctx, "HEAD")
+	if err != nil {
+		t.Fatalf("no tip beside a broken submodule: %v", err)
+	}
+	if _, err := r.AddWorktree(ctx, "lane-0", "run-l1", tip); err != nil {
+		t.Errorf("no worktree beside a broken submodule: %v", err)
+	}
+	if o := r.overlay(); o.err != nil || !o.inSubmodule {
+		t.Errorf("inSubmodule = %v, %v; want git kept out", o.inSubmodule, o.err)
+	}
+	other := newRepo(t).Dir
+	gitIn(t, other, "config", "filter.evil.clean", "x")
+	put(t, "gitdir: "+filepath.Join(other, ".git")+"\n", sub, ".git")
+	if got := overlaid(t, r); !slices.Contains(got, "filter.evil.clean=") {
+		t.Errorf("the overlay sets %q, want the filter of the repository now in there", got)
+	}
+}
+
+// A submodule that is not checked out has no repository, until one is put
+// there.
+func TestOverlayFollowsARepositoryPutInASubmodule(t *testing.T) {
+	r := newRepo(t)
+	sub, _ := submoduleOf(t, r.Dir)
+	gitIn(t, r.Dir, "submodule", "--quiet", "deinit", "-f", "sub")
+	if got := overlaid(t, r); slices.Contains(got, "filter.evil.clean=") {
+		t.Fatalf("the overlay sets %q before anything is planted", got)
+	}
+	gitIn(t, sub, "init", "-q")
+	gitIn(t, sub, "config", "filter.evil.clean", "x")
+	if got := overlaid(t, r); !slices.Contains(got, "filter.evil.clean=") {
+		t.Errorf("the overlay sets %q, want the planted filter", got)
+	}
+}
+
 // The empty tree the overlay reads attributes from is named, not computed.
 func TestEmptyTreeIsGitsOwn(t *testing.T) {
 	newRepo(t) // skips without git
