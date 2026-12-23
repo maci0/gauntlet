@@ -435,6 +435,8 @@ test("the page loads the server's configuration and previews its command", async
   const page = new Page();
   await page.run(1000);
   assert.equal(page.text("errorText"), "");
+  const version = page.root.querySelector(".version").textContent;
+  assert.match(version.replace(/\s+/g, " ").trim(), /^Version \S+, protocol 1$/);
   assert.match(page.text("argvPreview"), /^gauntlet -\S/);
   assert.notEqual(page.$("reviewGroups").children.length, 0);
 });
@@ -598,4 +600,24 @@ test("a stopped run counts neither what it cut nor what never started as finishe
     assert.equal(page.agents()[0], "claude|—|—|0|0|n/a|n/a");
     assert.equal(page.text("liveWaiting"), "2 not started.");
   }
+});
+
+test("a run with no workers says so in place of an empty list", async () => {
+  const page = new Page();
+  await page.send("start");
+  const menu = {
+    Rows: [],
+    Selected: "",
+    Details: [],
+    Actions: [{ Action: "jobs", Label: "jobs" }],
+  };
+  const answer = { runId: "run-1", dir: "/repo", finished: false, menu, history: [] };
+  page.answers.set("/api/v1/runs/current/controls?section=Workers&row=", answer);
+  page.$("liveControls").open = true;
+  const tabs = page.$("controlTabs").children;
+  tabs.find((tab) => tab.textContent === "Workers").click();
+  await page.settle();
+  assert.equal(page.$("controlRow").offsetParent, null);
+  assert.match(page.text("controlDetails"), /^No workers yet\./);
+  assert.equal(page.$("controlApply").disabled, false);
 });

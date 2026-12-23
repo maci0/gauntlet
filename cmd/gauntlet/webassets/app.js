@@ -532,7 +532,7 @@
     return apiGet("/api/v1/meta").then(
       (data) => {
         metaVersionEl.textContent = data.version;
-        protocolVersionEl.textContent = `protocol ${data.protocol_version}`;
+        protocolVersionEl.textContent = `, protocol ${data.protocol_version}`;
         protocolVersionEl.hidden = false;
         if (!dirInputEl.value.trim()) {
           dirInputEl.value = data.dir;
@@ -2434,11 +2434,13 @@
             row.options[i].text = item.Summary;
           });
         }
-        row.disabled = !rows.length;
+        row.parentElement.hidden = !rows.length;
         $("controlFeed").hidden = section !== "Workers" || !menu.Selected;
         $("controlDetails").textContent =
           menu.Details.join("\n") ||
-          (section === "Workers" ? "No isolated workers. Choose jobs to change concurrency." : "");
+          (section === "Workers"
+            ? "No workers yet. A run in one checkout gets them at its next loop, once jobs is above 1."
+            : "");
         $("controlHistory").textContent = data.history.join("\n") || "No changes yet.";
         if (changed) {
           action.replaceChildren(...actions.map((item) => new Option(item.Label, item.Action)));
