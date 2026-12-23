@@ -44,29 +44,8 @@ func (e *StackDirtyError) Error() string {
 		e.PathList())
 }
 
-// DisplayPaths returns sanitized tracked paths followed by sanitized
-// untracked paths, ready for terminal output. The exact paths remain in the
-// fields for programmatic handling; only their display form is altered.
-func (e *StackDirtyError) DisplayPaths() []string {
-	if e == nil {
-		return nil
-	}
-	// Sanitize tracked then untracked into one slice: concatenating first
-	// copied every path into a slice safePaths then replaced element by
-	// element, two full-size allocations for one display list.
-	out := make([]string, 0, len(e.Tracked)+len(e.Untracked))
-	for _, group := range [...][]string{e.Tracked, e.Untracked} {
-		for _, p := range group {
-			out = append(out, normalize.Sanitize(p))
-		}
-	}
-	return out
-}
-
-// PathList is DisplayPaths rendered for a one-line message, which names a few
-// and counts the rest. It is what Error formats with, and an error is printed
-// once per log line, so it reads the first names off the two lists rather than
-// joining and sanitizing all of them.
+// PathList is the uncommitted paths for a one-line message, tracked first,
+// sanitized: the first few by name and the rest as a count.
 func (e *StackDirtyError) PathList() string {
 	if e == nil {
 		return ""

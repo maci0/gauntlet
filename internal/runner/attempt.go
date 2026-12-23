@@ -723,14 +723,6 @@ func retryDelays() (base, max time.Duration) {
 	return retryBaseDelay, retryMaxDelay
 }
 
-// setRetryDelays replaces both delays as one pair. Tests use it instead of
-// assigning the vars directly, so a write never races a concurrent backoff.
-func setRetryDelays(base, max time.Duration) {
-	retryDelayMu.Lock()
-	retryBaseDelay, retryMaxDelay = base, max
-	retryDelayMu.Unlock()
-}
-
 // retry reruns a review after a launch failure or a nonzero exit: first on the
 // same agent, backing off between tries, then on a different one. Timeouts are
 // deliberately not retried: the next attempt would most likely spend the same

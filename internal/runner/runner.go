@@ -306,7 +306,7 @@ type Runner struct {
 	taken     []queued
 	pendingMu sync.Mutex
 	pending   []queued
-	// queueSeq mints queued identities. It never resets: setPending arms a
+	// queueSeq mints queued identities. It never resets: setPendingLocked arms a
 	// new loop over the same taken list, and an identity reused across
 	// loops would let a stale record retire a later loop's occurrence.
 	queueSeq int
@@ -656,23 +656,16 @@ func (ro *rolling) oldestLocked() (running, queued []string) {
 	return running, queued
 }
 
-// pendingQueue is what the current loop had not started when the runner stopped.
-// Handing it to a successor lets a hot reload finish the loop rather than
-// starting it over.
-func (r *Runner) pendingQueue() []string { return r.queueSnapshot(false) }
-
 // unfinished is what a crash at this moment would leave undone in the current
 // loop: the reviews running now, whose agents may survive a crash, then the
 // ones not started, in scheduled order. A review whose result is recorded is
 // never in it. Read it before the stats when the two must agree: a review
 // that finishes between the two reads then shows in both and runs again on
 // resume, rather than in neither and being lost.
-func (r *Runner) unfinished() []string { return r.queueSnapshot(true) }
-
-func (r *Runner) queueSnapshot(includeRunning bool) []string {
+func (r *Runner) unfinished() []string {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
-	queue, _ := r.queueSnapshotLocked(includeRunning)
+	queue, _ := r.queueSnapshotLocked(true)
 	return queue
 }
 

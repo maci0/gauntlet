@@ -261,18 +261,11 @@ func probeKey(binary, dir string, argv ...string) acpProbeKey {
 	return acpProbeKey{binary: resolved, stamp: stamp, dir: dir, path: runx.AbsPATH(), argv: strings.Join(argv, "\x00")}
 }
 
-// runProbe executes fn once per key: a completed answer is served from
+// runProbeCtx executes fn once per key: a completed answer is served from
 // store, concurrent callers wait for the in-flight probe, and a probe fn
-// reports as aborted (a cancelled context) stores nothing.
-func runProbe[T any](store map[acpProbeKey]T, key acpProbeKey, fn func() (T, bool)) T {
-	return runProbeCtx(context.Background(), store, key, fn)
-}
-
-// runProbeCtx is runProbe for a caller whose context may cancel while a
-// lane-mate's probe is in flight: the waiter stops waiting with the zero
-// answer its own cancelled launch would get from fn, instead of parking
-// until the leader finishes (up to its probe timeout past this caller's
-// cancellation). The leader is unaffected: it still stores its answer.
+// reports as aborted (a cancelled context) stores nothing. A waiter whose own
+// ctx ends stops waiting with the zero answer; the probe it left still stores
+// its answer.
 func runProbeCtx[T any](ctx context.Context, store map[acpProbeKey]T, key acpProbeKey, fn func() (T, bool)) T {
 	for {
 		acpProbes.Lock()
@@ -355,14 +348,12 @@ func probeHelp(parent context.Context, binary, dir string, argv ...string) (help
 // launch. TestACPProbesRunOncePerKey reads it; no verdict reads it.
 var probeExecs atomic.Int64
 
-func probeExecCount() int64 { return probeExecs.Load() }
-
 // probeSettled reports whether a failed probe ran to a settled answer:
 // the probe's own deadline fired, or its parent ended first, and either
 // says the command did not finish rather than that it answered false.
 // Only a probe that ended on its own (exit error, parent alive, own
 // deadline unfired) settles false. A probe a cancelled context cut
-// short stores nothing (runProbe's rule), so the next caller probes
+// short stores nothing (runProbeCtx's rule), so the next caller probes
 // fresh instead of inheriting a timeout read as a verdict.
 func probeSettled(ctx, parent context.Context) bool {
 	return ctx.Err() == nil && parent.Err() == nil
@@ -440,12 +431,7 @@ func acpFlag(parent context.Context, binary, dir string) string {
 
 // acpSession exchanges newline-delimited JSON-RPC with one agent process.
 // The caller owns the process, its deadline, and both streams.
-func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), rejectKimiCode ...bool) error {
-	return acpSessionWithBilling(in, out, dir, prompt, model, effort, resume, mode, allow, requireResume,
-		text, progress, usage, sessionID, nil, nil, rejectKimiCode...)
-}
-
-func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), billing *billingReport, admitCost func() error, rejectKimiCode ...bool) error {
+func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), billing *billingReport, admitCost func() error, rejectKimiCode bool) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	encoder := json.NewEncoder(out)
@@ -713,7 +699,7 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			}
 			// shortcut: allow only verified Python releases until Kimi Code fixes failed-turn reporting.
 			pythonKimi := slices.Contains([]string{"1.49.0", "1.50.0", "1.51.0"}, result.AgentInfo.Version) && result.Capabilities.MCP.HTTP && (result.Capabilities.MCP.SSE == nil || !*result.Capabilities.MCP.SSE)
-			if len(rejectKimiCode) != 0 && rejectKimiCode[0] && result.AgentInfo.Name == "Kimi Code CLI" && !pythonKimi {
+			if rejectKimiCode && result.AgentInfo.Name == "Kimi Code CLI" && !pythonKimi {
 				return fmt.Errorf("%w: Kimi Code", errACPAgentUnsupported)
 			}
 			for _, method := range result.AuthMethods {

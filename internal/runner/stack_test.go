@@ -814,14 +814,7 @@ func TestStackedPRsDirtyCheckoutNeedsConsentAndUsesRemoteBase(t *testing.T) {
 		!strings.Contains(dirty.Error(), "main.go") || !strings.Contains(dirty.Error(), "untracked.txt") {
 		t.Fatalf("dirty stack detail = %+v (%v)", dirty, dirty)
 	}
-	display := dirty.DisplayPaths()
-	if len(display) != 2 || display[0] != "main.go" || display[1] != "untracked.txt" {
-		t.Fatalf("dirty.DisplayPaths() = %v, want [main.go, untracked.txt]", display)
-	}
 	var nilDirty *StackDirtyError
-	if nilDirty.DisplayPaths() != nil {
-		t.Fatalf("nil.DisplayPaths() = %v, want nil", nilDirty.DisplayPaths())
-	}
 	if nilDirty.PathList() != "" {
 		t.Fatalf("nil.PathList() = %q, want empty", nilDirty.PathList())
 	}

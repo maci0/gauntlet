@@ -65,7 +65,3 @@ func init() {
 func getOpenTranscript(tool, dir string, since time.Time) transcriptReader {
 	return (*openTranscript.Load())(tool, dir, since)
 }
-
-func setOpenTranscript(f openTranscriptFunc) {
-	openTranscript.Store(&f)
-}

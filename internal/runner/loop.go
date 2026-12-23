@@ -141,21 +141,13 @@ func (r *Runner) checkLaunchTree(ctx context.Context) error {
 	return nil
 }
 
-// schedule returns loop loopNo's review order and arms the pending queue. The
-// first call consumes a resume queue handed over by a previous process.
+// order returns loop loopNo's review order. The first call consumes a resume
+// queue handed over by a previous process.
 //
 // The shuffle is a keyed draw per Fisher-Yates step, not a random stream: loop
 // 3's order is the same pure function of the seed whether this process has
 // scheduled two loops before it or inherited the run from a hot reload, which
 // is what lets the successor continue the interrupted schedule exactly.
-func (r *Runner) schedule(loopNo int) []string {
-	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-	order := r.orderLocked(loopNo)
-	r.setPendingLocked(order, 0)
-	return order
-}
-
 func (r *Runner) order(loopNo int) []string {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
@@ -263,12 +255,6 @@ func (r *Runner) returnTaken(q queued) {
 		r.taken = slices.Delete(r.taken, i, i+1)
 		r.pending = slices.Insert(r.pending, 0, q)
 	}
-}
-
-func (r *Runner) setPending(names []string) {
-	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-	r.setPendingLocked(names, 0)
 }
 
 func (r *Runner) setPendingLocked(names []string, start int) {

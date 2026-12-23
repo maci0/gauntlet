@@ -64,19 +64,15 @@ func TestSafePathListMatchesFullSanitize(t *testing.T) {
 	}
 }
 
-// PathList names the first few of a dirty tree across both its lists and
-// counts the rest, so it has to read the same as DisplayPaths rendered for one
-// line. The split point falls inside the untracked half here, which is the
-// case a bounded read of the tracked half alone would get wrong.
-func TestStackDirtyPathListMatchesDisplayPaths(t *testing.T) {
+// PathList names the first few of a dirty tree across both its lists,
+// sanitized, and counts the rest. The cut falls inside the untracked half.
+func TestStackDirtyPathListCrossesBothLists(t *testing.T) {
 	dirty := &StackDirtyError{
 		Dir:       "wt",
-		Tracked:   []string{"a.go", "b.go", "c.go"},
-		Untracked: []string{"d.go", "e\u202ef.go", "f.go", "g.go"},
+		Tracked:   []string{"a.go", "b.go"},
+		Untracked: []string{"c\u202ed.go", "e.go", "f.go"},
 	}
-	shown := dirty.DisplayPaths()
-	want := humanize.ListOf(shown, pathListLimit, len(shown))
-	if got := dirty.PathList(); got != want {
+	if want, got := "a.go, b.go, cd.go and 2 more", dirty.PathList(); got != want {
 		t.Errorf("PathList = %q, want %q", got, want)
 	}
 }

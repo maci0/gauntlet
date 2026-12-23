@@ -57,15 +57,7 @@ func init() {
 
 func getDrainGrace() time.Duration { return time.Duration(drainGrace.Load()) }
 
-func setDrainGrace(d time.Duration) { drainGrace.Store(int64(max(d, 0))) }
-
 func getMaxLineBytes() int { return int(maxLineBytes.Load()) }
-
-// A non-positive cap disables the chunking bound scanLines chunks against:
-// len(buf) >= limit holds from the first bufferful, so every line arrives
-// pre-cut at the read-buffer size instead of whole. The production default is
-// positive; a test shrinking the cap below it still passes a positive n.
-func setMaxLineBytes(n int) { maxLineBytes.Store(int64(max(n, 1))) }
 
 // streamLineCols is the cap on one line of agent output, shared by the
 // normalizer and by stream events that bypass it (thinking lines, raw echo).
@@ -658,7 +650,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			}
 			handle, flushText := newStreamSink("stdout")
 			splitter := newLineSplitter(handle)
-			err := acpSessionWithBilling(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
+			err := acpSession(outR, acpIn, o.Dir, *o.ACPPrompt, o.ACPModel, o.ACPEffort, o.ACPResume, o.ACPMode, true, o.ACPRequireResume, splitter.WriteString, progress, reportACPFinal, func(id string) { acpSessionID = id }, &acpCost, o.admitCost, o.ACPRejectKimiCode)
 			if norm != nil {
 				emitTool(norm.Flush())
 			}

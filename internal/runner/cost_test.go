@@ -268,8 +268,8 @@ func TestCostACPPromptBilling(t *testing.T) {
 		`{"id":5,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"cachedInputTokens":75,"outputTokens":40,"thoughtTokens":7,"totalTokens":147}}}`,
 	}, "\n")
 	var billed billingReport
-	if err := acpSessionWithBilling(strings.NewReader(input), io.Discard, "/work", "review", "", "", "", "",
-		true, false, nil, nil, nil, nil, &billed, nil); err != nil {
+	if err := acpSession(strings.NewReader(input), io.Discard, "/work", "review", "", "", "", "",
+		true, false, nil, nil, nil, nil, &billed, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if !billed.Attempted || !billed.Known || billed.Input != 100 || billed.Output != 47 {
@@ -277,8 +277,8 @@ func TestCostACPPromptBilling(t *testing.T) {
 	}
 	billed = billingReport{}
 	blocked := errors.New("unpriced")
-	if err := acpSessionWithBilling(strings.NewReader(input), io.Discard, "/work", "review", "", "", "", "",
-		true, false, nil, nil, nil, nil, &billed, func() error { return blocked }); !errors.Is(err, blocked) || billed.Attempted {
+	if err := acpSession(strings.NewReader(input), io.Discard, "/work", "review", "", "", "", "",
+		true, false, nil, nil, nil, nil, &billed, func() error { return blocked }, false); !errors.Is(err, blocked) || billed.Attempted {
 		t.Fatalf("blocked ACP prompt billed: %+v (%v)", billed, err)
 	}
 }
