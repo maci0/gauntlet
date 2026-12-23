@@ -1507,31 +1507,12 @@ func TestVulnscanUsesLocalTargetAndRunsOnMainGoModPush(t *testing.T) {
 	}
 }
 
-// govulncheck answers one question: is a vulnerable symbol reachable from this
-// code. Reachability is a property of the source, so a `paths:` filter naming
-// the manifests alone skips the scan for the one change that moves the verdict
-// with no dependency moving, a new call into a module the tree already
-// requires. Both triggers therefore list the Go source as well, and a filter
-// narrowed back to go.mod and go.sum fails here instead of leaving the weekly
-// run to read the change a week after it merged. Assembly is source the same
-// way, and the embedded prompt and rule texts are compiled in by go:embed
-// (`internal/prompt/prompt.go` reads `prompts/*.md`, `compose.go` reads
-// `rules/*`), so a prompt edit that starts naming a call into a required
-// module moves the verdict with no .go file changed, and header.txt, the one
-// non-markdown rule file the `rules/*` embed compiles in, moves it the same
-// way: the filter names the directory rather than the markdown glob, so a
-// change to header.txt alone still triggers the scan. The dashboard assets
-// compiled in by `//go:embed webassets` in `web.go` are the third embed:
-// the filter names the whole `cmd/gauntlet/webassets/` tree, so an edit
-// there that only renames or adds a file still triggers the scan. ci.yml carries the
-// go-version pin the Makefile holds to one literal, so it is an input too,
-// and the filter names the whole workflow directory: a new workflow carrying
-// a pin moves the scan's toolchain the same way, and a list naming only the
-// files that exist today narrows the scan by omission. `.go-version` carries
-// the same pin for local switchers (TestGoVersionPinMatchesCI holds it to
-// the Makefile's), so a bump there is a toolchain change the scan models
-// with no workflow or Makefile file touched. Narrowing any of them back out
-// fails here.
+// govulncheck reports what is reachable from this code, so its inputs are the
+// source and what go:embed compiles in, the Makefile and .go-version with the
+// tool and toolchain pins, and every workflow, besides the manifests. A filter
+// narrowed to go.mod and go.sum would leave a new call into a vulnerable module
+// to the weekly run. Directories are named whole where a new file must count:
+// rules/ (header.txt is no markdown), webassets, and the workflows.
 func TestVulnscanTriggersCoverTheSourceItReasonsAbout(t *testing.T) {
 	text := workflowText(t, "vulnscan.yml")
 	_, after, ok := strings.Cut(text, "\non:")

@@ -302,12 +302,7 @@ func TestArtifactPathsAreQuoted(t *testing.T) {
 				t.Errorf("make %s never names the quoted DIST the caller asked for, so a path with a space word-splits into a different one:\n%s", target, out)
 			}
 			for line := range strings.SplitSeq(text, "\n") {
-				// A message the recipe prints is not an argument the
-				// shell splits; every other use of the path is. So
-				// quote spans are dropped and only what is left can
-				// be an unquoted argument. `cd` and the `[ -s ]`
-				// loop read bare names by design and are named
-				// here so the check says what it skips.
+				// The shell does not split a message the recipe prints.
 				if strings.Contains(line, "echo ") {
 					continue
 				}
