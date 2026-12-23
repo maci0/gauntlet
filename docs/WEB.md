@@ -143,7 +143,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   `--pick` lacks vs `agent.Spec{Tool, Model, Effort}`); custom agents from
   `agents.json` listed with their argv templates; `--continue-sessions`
   toggle. "No agent CLI installed" is the blocked reason, as in pick.
-  Not yet built: a `--bin` override field and `--agent-cmd` entries.
+  Not yet built: a `--bin` override field and `--agent-cmd` entries. The API
+  takes both as `binOverrides` and `agentCmds`, split as the flags split them.
   A mark is the vendor's logo from `webassets/logos.js` (SVG text taken
   from `@lobehub/icons-static-svg` 1.107.0, MIT; each logo remains its
   owner's trademark), inlined so the page loads nothing for it, or two
@@ -175,7 +176,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
 - **Launch bar**, pinned: a sentence built from the form (how many
   reviews, how many agents, pace, what happens to the changes, any
   safeguard that is off, in the warning colour), the live argv preview
-  (copyable; the same argv pick would print), the blocked-reason line,
+  (copyable, quoted for a shell; the same argv pick would print), the blocked-reason line,
   **Dry run** (emits `--dry-run` argv and shows the planned schedule pick
   and `--list` already produce), and **Start run**. Start run opens a
   confirmation naming the same facts when more than 30 reviews are
@@ -303,8 +304,8 @@ finish and stop so neither can hang behind it.
 - Stdlib only: `net/http`, `go:embed` for assets under
   `cmd/gauntlet/webassets/`. No direct-module additions, so the
   `go.mod`/DESIGN external-dependency tables do not change. The assets are
-  hand-written except `logos.js` (see Agents above); each served file is a
-  case in `handleWebRoot`. One bundled
+  hand-written except `logos.js` (see Agents above); each served file is an
+  entry in `webAssetContents`. One bundled
   app, served as static files. This is explicitly not dsh's serve-time plugin
   composition.
 - New subcommand goes through the contract process: `goldenCommands` +
