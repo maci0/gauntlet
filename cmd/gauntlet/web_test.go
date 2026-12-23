@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -779,9 +780,9 @@ func TestWebStaticServesShell(t *testing.T) {
 // the config fetch. Async runs it on arrival; marks drawn before then
 // show the fallback and upgradeMarks swaps the vendor SVG in on load,
 // and a failed logos.js leaves the fallback beside the agent's name.
-// The live poll and tick
-// timers skip a hidden tab: the SSE stream stays open, but a
-// background tab pays no 2s poll or 1s render wakeups.
+// The page's one repeating timer runs only while a live run is in view: the
+// SSE stream stays open, but an idle page or a background tab wakes for
+// nothing else.
 func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	base, token, srv := startWebTestServer(t, t.TempDir())
 	get := func(path, accept string) *http.Response {
@@ -846,33 +847,31 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	if !strings.Contains(string(js), "upgradeMarks") {
 		t.Error("app.js lost upgradeMarks: marks drawn before async logos.js would keep the fallback forever")
 	}
-	if !strings.Contains(string(js), `name === "live"`) {
-		t.Error("app.js lost the live-panel repaint on section entry")
-	}
-	if !strings.Contains(string(js), "document.hidden") {
-		t.Error("app.js lost the document.hidden guard: the live timers must skip a hidden tab")
-	}
-	// Hidden-panel renders paint nothing: the feed (up to 300 rows every
-	// 120ms) and the lane rows (every 1s tick) skip while Configure is
-	// showing, and renderSection repaints all three on entry to Run, so
-	// the skip loses no update. Dropping a guard repaints hidden chrome;
-	// dropping a repaint leaves the Run panel stale on return.
+	// Hidden renders paint nothing: the panel, its feed and its lane rows skip
+	// while Configure is showing or the tab is in the background, and entering
+	// Run or coming back to the tab repaints from state, so the skip loses no
+	// update. Dropping a guard repaints hidden chrome; dropping a repaint
+	// leaves the Run panel stale on return.
 	for _, want := range []string{
-		`currentSection !== "live"`,
-		"renderLiveFeed();\n      renderLiveAgents();",
+		`return currentSection === "live" && !document.hidden;`,
+		"if (!runShown()) {\n      return;\n    }\n\n    setText(liveStateEl, state);",
+		"// Entering Run repaints it from state, and leaving it stops the clocks.\n    renderLive();",
+		"var on = live.running && !live.lost && runShown();",
+		`document.addEventListener("visibilitychange"`,
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost the hidden-panel live render guard/repaint (%q)", want)
 		}
 	}
-	if strings.Contains(string(js), "setInterval(syncLiveState, 2000)") {
-		t.Error("app.js polls syncLiveState on a bare interval that fires in a hidden tab")
+	if n := strings.Count(string(js), "setInterval("); n != 1 {
+		t.Errorf("app.js starts %d repeating timers, want the one armLiveTick stops", n)
 	}
-	// Init fetches meta, config, and live state together: each is
-	// independent (config with no dir asks for the server start
-	// directory), so queueing them waits on the slowest three times.
-	if !strings.Contains(string(js), "Promise.all([loadMeta(), loadConfig(), syncLiveState()])") {
-		t.Error("app.js lost the parallel init fetches")
+	// Startup fetches meta and config together: each is independent (config
+	// with no dir asks for the server start directory), so queueing them
+	// waits on both in turn. The run comes with the event stream.
+	if !strings.Contains(string(js), "connectLive();\n  // Independent") ||
+		!strings.Contains(string(js), "  loadMeta();\n  loadConfig();\n") {
+		t.Error("app.js lost the parallel startup fetches")
 	}
 	// Elapsed spans run on the monotonic clock: a wall step (NTP, manual
 	// change, a DST offset change while the tab sleeps) must not jump a
@@ -1126,7 +1125,7 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"railReviewsEl.textContent = total ? `${fmtCount(on)}/${fmtCount(total)}`",
 		"railAgentsEl.textContent = agentRowsState.length",
 		"`Showing ${fmtCount(shown)} of ${fmtCount(total)}. `",
-		": fmtCount(suggestion.weight))",
+		"`weight ${fmtCount(suggestion.weight)}`",
 		"`Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`",
 		// The live title, meter text, waiting line, lane cells, run
 		// summary, and elapsed hours are reader-facing counts too: each
@@ -1138,7 +1137,8 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"`all ${fmtCount(total)}`",
 		"setText(ui.cells[3], fmtCount(lane.done))",
 		"setText(ui.cells[4], fmtCount(lane.failed))",
-		"lane.rate > 0 ? fmtCount(lane.rate)",
+		"setText(ui.cells[5], fmtTokens(tokens))",
+		"return fmtCount(rate >= 10 ? Math.round(rate) : Math.max(Math.round(rate * 10) / 10, 0.1));",
 		"` ×${fmtCount(rev.runs)}`",
 		"` (x${fmtCount(line.repeat)})`",
 		// Plural and elapsed fields follow the browser locale too: the
@@ -1411,12 +1411,11 @@ func TestWebReviewSelectionAndSummaryAreOperable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`document.createElement("button")`,
-		"Show details for ${reviewName}: ${summaryEl.textContent}",
+		`var summaryEl = mkBtn("r-sum"`,
+		"Show details for ${review.name}: ${summaryEl.textContent}",
 		`rowEl.setAttribute("aria-current", "true")`,
 		`nameEl.setAttribute("aria-current", "true")`,
-		"ev.target === en.summaryEl",
-		"entry.summaryEl = summaryEl",
+		"ev.target === nameEl || ev.target === summaryEl",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: the review summary must be a keyboard-operable button naming its full text, and the selected row must expose its state (SC 2.1.1, 4.1.2)", want)
@@ -1508,6 +1507,48 @@ func TestWebPauseAndFeedEmptyStateGiveFeedback(t *testing.T) {
 	// reader's place (SC 2.4.3, 2.2.2).
 	if strings.Contains(string(js), "liveFeedEl.textContent = \"\";\n    var shown") {
 		t.Error("app.js rebuilds the whole live feed on every render, destroying focus and reading position (SC 2.4.3)")
+	}
+}
+
+// The Apply answer compared a revision it had bumped itself, so no answer ever
+// matched: the form stayed on "Applying…", refusals never showed, and "copy
+// command" copied nothing. The fields of that form also reached the Configure
+// form's listener, and each keystroke in them asked the server for a command
+// preview.
+func TestWebLiveControlsShowTheirAnswer(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(js), "sentRevision") {
+		t.Error("app.js compares the Apply answer with a revision the click itself moved on")
+	}
+	for _, want := range []string{
+		"if (menuState !== state) {\n          return;\n        }\n        controlStatus.textContent = `${choice.Label} applied.`;",
+		"if (menuState === state) {\n          controlStatus.textContent = err.message;",
+		"if (ev.target === dirInputEl || panel.contains(ev.target)) {",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: the live controls must show what the server answered", want)
+		}
+	}
+}
+
+// The narrow-screen rule named classes no element has, so a suggestion's reason
+// and weight kept their wide-screen columns on a phone.
+func TestWebSuggestionClassesMatchTheirRules(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := webAssets.ReadFile("webassets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, class := range regexp.MustCompile(`\.(suggest\w*-(?:reason|weight|name))\b`).FindAllStringSubmatch(string(css), -1) {
+		if !strings.Contains(string(js), `"`+class[1]+`"`) {
+			t.Errorf("app.css styles .%s, which app.js never sets", class[1])
+		}
 	}
 }
 
