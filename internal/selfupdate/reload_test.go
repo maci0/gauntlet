@@ -733,4 +733,7 @@ func TestDropHandoffRemovesAndToleratesAMissingFile(t *testing.T) {
 	if err := DropState(path); err != nil {
 		t.Fatalf("dropping a handoff that is already gone must succeed, got: %v", err)
 	}
+	if err := DropState(filepath.Join(dir, "never", "run-1.json")); err != nil {
+		t.Fatalf("dropping a handoff whose directory never was must succeed, got: %v", err)
+	}
 }
