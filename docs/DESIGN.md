@@ -254,7 +254,7 @@ other's half-applied change, and neither diff is attributable afterwards. So
 the unit of safe parallelism is **the directory**, not the agent.
 
 ```
---dirs ~/a ~/b ~/c
+--dirs ~/a,~/b,~/c
     ┌─ worker(~/a) ─ lock ─ sequential loop over reviews ─┐
     ├─ worker(~/b) ─ lock ─ sequential loop over reviews ─┼─► events
     └─ worker(~/c) ─ lock ─ sequential loop over reviews ─┘

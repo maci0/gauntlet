@@ -551,7 +551,7 @@ func buildSchemaUncached() schemaDoc {
 					{Name: "protocol_version", Type: "integer"},
 				},
 				Errors: []string{"usage", "failed", "interrupted"},
-				Args:   argsByName([]string{"port", "host", "no-open"}),
+				Args:   argsByName([]string{"dir", "port", "host", "no-open"}),
 			},
 			{
 				Name: "schema", Effects: "read_only", OutputKind: "opaque", MediaType: "application/json",
@@ -779,11 +779,9 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 		return a
 	case durationFlag:
 		// DefValue is humanize.Duration's spelling ("30m00s", "1h05m",
-		// "45s"), which parseDuration refuses: it takes one unit, so a
-		// consumer passing the published default back gets a parse error.
-		// Publish the whole-seconds spelling the parser accepts ("30m",
-		// "1h", "45s", "0s"); humanize already drops sub-second parts,
-		// so the seconds are exact, not a truncation.
+		// "45s"). Publish the one-unit spelling the documentation uses
+		// ("30m", "1h", "45s", "0s"); humanize already drops sub-second
+		// parts, so the seconds are exact, not a truncation.
 		if rf.DefValue != "" {
 			if d, err := time.ParseDuration(rf.DefValue); err == nil && d >= 0 {
 				a.Default = schemaValue{v: durationSpelling(d), set: true}
@@ -850,14 +848,14 @@ func flagArg(fs *flag.FlagSet, f flagDoc) schemaArg {
 	return a
 }
 
-// durationSpelling renders d in the one-unit syntax parseDuration
-// takes, in whole seconds: days when the hours divide evenly, else
+// durationSpelling renders d in one unit, the documentation's
+// spelling, in whole seconds: days when the hours divide evenly, else
 // hours, minutes, or seconds. d is a schema default parsed from
 // humanize.Duration, which already dropped sub-second parts, so
 // seconds are whole; the division is exact for every spelling
 // humanize produces (a nonzero minute or second remainder falls
 // through to the smaller unit rather than rounding). A negative d
-// spells "0s", as humanize.Duration clamps it: parseDuration refuses
+// spells "0s", as humanize.Duration clamps it: ParseDuration refuses
 // negatives, so "-90s" or "-1d" from the modulo below would publish
 // a default no consumer can pass back, and Go's truncating division
 // would spell -1.5s as "-1s" besides.

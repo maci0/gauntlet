@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/maci0/gauntlet/internal/humanize"
 )
 
 type runLimits struct {
@@ -219,8 +221,17 @@ func (r *Runner) resetSettings() {
 	s.signalWakeLocked()
 }
 
+// liveDuration reads a duration typed into the live controls: the syntax the
+// duration flags take, so 2d works in both, and the rest of Go's.
+func liveDuration(value string) (time.Duration, error) {
+	if d, err := humanize.ParseDuration(value); err == nil {
+		return d, nil
+	}
+	return time.ParseDuration(value)
+}
+
 func settingDuration(value string) (time.Duration, error) {
-	d, err := time.ParseDuration(value)
+	d, err := liveDuration(value)
 	if err != nil || d < 0 {
 		return 0, fmt.Errorf("expected a nonnegative duration, such as 30m or 0")
 	}

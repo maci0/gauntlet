@@ -162,7 +162,7 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 	// that did read.
 	if st.Truncated > 0 {
 		w.Printf("%s\n", pal.Yellow(fmt.Sprintf(
-			"%s end mid-line: the last events are missing, so those runs list as shorter than they were",
+			"%s mid-line: the last events are missing, so the counts above fall short",
 			humanize.Plural(st.Truncated, "journal ends", "journals end"))))
 	}
 	return exitCodeFor(short)
@@ -175,7 +175,7 @@ func truncatedError(n int) error {
 	if n <= 0 {
 		return nil
 	}
-	return fmt.Errorf("%s end mid-line: the last events are missing",
+	return fmt.Errorf("%s mid-line: the last events are missing",
 		humanize.Plural(n, "journal ends", "journals end"))
 }
 

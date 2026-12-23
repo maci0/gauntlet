@@ -3,8 +3,8 @@
 
 // Package fuzzy holds the name forms the tool compares by. NFC and Fold are
 // those forms, IsASCII is the fast answer that skips them for plain ASCII,
-// and SearchFold is the looser form a typed filter searches by. Closest is
-// the one fuzzy match, the "did you mean" behind a rejected name.
+// and SearchFold is the looser form a typed filter searches by. Suggest is
+// the "did you mean" behind a rejected name, and Closest the fuzzy match in it.
 package fuzzy
 
 import (
@@ -334,6 +334,33 @@ func Comparator() func(a, b string) int {
 // from looking like several edits' worth of typos.
 func Closest(want string, candidates []string) string {
 	return ClosestWithin(want, candidates, min(max(utf8.RuneCountInString(want)/2, 1), Limit))
+}
+
+// suggestPrefixMin is the shortest prefix Suggest completes: two letters open
+// too many names to be a guess worth printing.
+const suggestPrefixMin = 3
+
+// Suggest is the "did you mean" for a rejected name: the one candidate want is
+// cut short from ("doc" for "doctor"), else the Closest one. Candidates that
+// extend each other ("perf", "perf-review") count as one, the shortest.
+func Suggest(want string, candidates []string) string {
+	key := FoldKey(want)
+	if utf8.RuneCountInString(key) < suggestPrefixMin {
+		return Closest(want, candidates)
+	}
+	match, stem := "", ""
+	for _, c := range candidates {
+		if f := FoldKey(c); strings.HasPrefix(f, key) && (match == "" || len(f) < len(stem)) {
+			match, stem = c, f
+		}
+	}
+	if match == "" || slices.ContainsFunc(candidates, func(c string) bool {
+		f := FoldKey(c)
+		return strings.HasPrefix(f, key) && !strings.HasPrefix(f, stem)
+	}) {
+		return Closest(want, candidates)
+	}
+	return match
 }
 
 // ClosestWithin is Closest with the caller's own edit-distance ceiling, for a

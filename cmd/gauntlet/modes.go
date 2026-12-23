@@ -201,12 +201,32 @@ func dryRun(out io.Writer, pal report.Palette, runs []*dirRun, agents []agent.Sp
 	if opts.runtime > 0 {
 		w.Printf("Runtime budget: %s\n", humanize.Duration(opts.runtime))
 	}
-	if opts.commit || opts.push {
-		action := "commit"
+	if opts.tokenBudget > 0 {
+		w.Printf("Token budget: %s\n", humanize.Plural(opts.tokenBudget, "token", "tokens"))
+	}
+	if opts.usageLimit > 0 {
+		w.Printf("Usage limit: %g%% of the provider's window\n", opts.usageLimit)
+	}
+	// Lanes merge and push each review themselves, and the agent's commit step
+	// waits for the loop to drain; a landing branch has no commit step.
+	if opts.jobsTarget != "" {
+		w.Printf("Reviews land on: %s\n", opts.jobsTarget)
+	}
+	if opts.push && opts.jobs > 1 {
+		w.Println("After each merged review: push")
+	}
+	if opts.commit && opts.jobsTarget == "" {
+		action, when := "commit", "review"
 		if opts.push {
 			action = "commit+push"
 		}
-		w.Printf("After each review: %s step (agent writes the message, no AI attribution)\n", action)
+		if opts.jobs > 1 {
+			when = "loop"
+		}
+		w.Printf("After each %s: %s step (agent writes the message, no AI attribution)\n", when, action)
+	}
+	if opts.mergeInto != "" {
+		w.Printf("After each loop: merge into %s\n", opts.mergeInto)
 	}
 	return w.Err
 }

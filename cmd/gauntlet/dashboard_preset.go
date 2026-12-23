@@ -69,20 +69,38 @@ func checkPresetDir(dir string) error {
 // each file parses is loadDashboardPreset's question, not this count's,
 // exactly as DefinitionsOnDisk counts entries without expanding them.
 func presetsOnDisk(dir string) (int, error) {
+	names, err := presetNames(dir)
+	return len(names), err
+}
+
+func presetNames(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
+			return nil, nil
 		}
-		return 0, err
+		return nil, err
 	}
-	count := 0
+	var names []string
 	for _, entry := range entries {
-		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
-			count++
+		if name, ok := strings.CutSuffix(entry.Name(), ".json"); ok && entry.Type().IsRegular() {
+			names = append(names, name)
 		}
 	}
-	return count, nil
+	return names, nil
+}
+
+// noPreset is the error for a name no preset has. Nothing else lists the names
+// --preset takes, so it does. A file whose name --preset would refuse is left
+// out, which also keeps a planted one off the terminal.
+func noPreset(dir, name string) error {
+	names, _ := presetNames(dir)
+	names = slices.DeleteFunc(names, func(n string) bool { return !presetName.MatchString(n) })
+	saved := "none saved; the dashboard's Settings tab saves one"
+	if len(names) > 0 {
+		saved = "saved: " + strings.Join(names, ", ")
+	}
+	return fmt.Errorf("no saved preset named %q%s (%s): %w", name, closestHint(name, names), saved, os.ErrNotExist)
 }
 
 func loadDashboardPreset(name string) (dashboardPreset, error) {
@@ -93,13 +111,13 @@ func loadDashboardPreset(name string) (dashboardPreset, error) {
 	}
 	if err := checkPresetDir(filepath.Dir(path)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return preset, fmt.Errorf("no saved preset named %q: %w", name, os.ErrNotExist)
+			return preset, noPreset(filepath.Dir(path), name)
 		}
 		return preset, err
 	}
 	f, info, err := safefile.OpenRead(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return preset, fmt.Errorf("no saved preset named %q: %w", name, os.ErrNotExist)
+		return preset, noPreset(filepath.Dir(path), name)
 	}
 	if err != nil {
 		return preset, err

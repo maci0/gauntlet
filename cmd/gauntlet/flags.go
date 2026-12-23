@@ -201,13 +201,17 @@ func printHelpScreen(o *options, fs *flag.FlagSet) error {
 	return werr
 }
 
-// reportUsage writes a usage error and a pointer to --help to stderr and returns
-// the error marked as reported. The help screen itself would scroll the cause
-// off the terminal. Every rejection from parsing goes through this, so any
-// bad invocation reads the same way.
-func reportUsage(err error) error {
+// reportUsage writes a usage error and a pointer to command's --help to stderr
+// and returns the error marked as reported. The help screen itself would scroll
+// the cause off the terminal. Every rejection from parsing goes through this,
+// so any bad invocation reads the same way.
+func reportUsage(command string, err error) error {
 	fmt.Fprintln(os.Stderr, err)
-	fmt.Fprintln(os.Stderr, "Run 'gauntlet --help' for usage.")
+	screen := "gauntlet --help"
+	if hasOwnHelp(command) {
+		screen = "gauntlet " + command + " --help"
+	}
+	fmt.Fprintf(os.Stderr, "Run '%s' for usage.\n", screen)
 	pe := parseError{err: err, kind: "usage"}
 	if flagged, ok := errors.AsType[flaggedError](err); ok {
 		if flagged.kind != "" {
@@ -227,7 +231,7 @@ func (l *listFlag) Set(v string) error {
 	return nil
 }
 
-// durationFlag accepts the CLI's duration syntax (90s, 30m, 1h, 2d). Flags
+// durationFlag accepts the CLI's duration syntax (90s, 30m, 1h30m, 2d). Flags
 // with allowZero also take 0, where the runner reads it as "unlimited".
 type durationFlag struct {
 	d         *time.Duration
@@ -243,7 +247,7 @@ func (f durationFlag) String() string {
 
 func (f durationFlag) Set(v string) error {
 	// The flag package already prints the value and the flag name.
-	d, err := scanDuration(v)
+	d, err := humanize.ParseDuration(v)
 	if err != nil {
 		return err
 	}
@@ -291,46 +295,14 @@ func intVar(fs *flag.FlagSet, dst *int, name string, def int, usage string) {
 	fs.Var(intFlag{dst: dst}, name, usage)
 }
 
-var (
-	errDurationSyntax = errors.New("want a duration such as 90s, 30m, 1h, or 2d")
-	errDurationRange  = errors.New("duration is too large")
-)
-
-// parseDuration is scanDuration with the value named in the error, for callers
-// that do not print it themselves.
+// parseDuration is humanize.ParseDuration with the value named in the error,
+// for callers that do not print it themselves.
 func parseDuration(s string) (time.Duration, error) {
-	d, err := scanDuration(s)
+	d, err := humanize.ParseDuration(s)
 	if err != nil {
 		return 0, fmt.Errorf("invalid duration %q: %w", s, err)
 	}
 	return d, nil
-}
-
-func scanDuration(s string) (time.Duration, error) {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return 0, errDurationSyntax
-	}
-	unit := time.Second
-	digits := trimmed
-	switch last := trimmed[len(trimmed)-1]; last {
-	case 's', 'S':
-		digits = trimmed[:len(trimmed)-1]
-	case 'm', 'M':
-		unit, digits = time.Minute, trimmed[:len(trimmed)-1]
-	case 'h', 'H':
-		unit, digits = time.Hour, trimmed[:len(trimmed)-1]
-	case 'd', 'D':
-		unit, digits = 24*time.Hour, trimmed[:len(trimmed)-1]
-	}
-	n, err := strconv.ParseInt(digits, 10, 64)
-	if errors.Is(err, strconv.ErrRange) || (err == nil && n > math.MaxInt64/int64(unit)) {
-		return 0, errDurationRange
-	}
-	if err != nil || n < 0 {
-		return 0, errDurationSyntax
-	}
-	return time.Duration(n) * unit, nil
 }
 
 // parseSeed reads a --seed value as the help states it: decimal, or a 0x hex
@@ -478,7 +450,7 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	case cmd == "":
 		// the default run
 	case !slices.Contains(commandNames, cmd):
-		return nil, reportUsage(unknownCommand(cmd))
+		return nil, reportUsage("", unknownCommand(cmd))
 	default:
 		o.command = canonicalCommand(cmd)
 	}
@@ -513,6 +485,9 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	expanded := expandAttachedValues(fs, argv)
+	if err := swallowedFlag(fs, expanded); err != nil {
+		return nil, reportUsage(o.command, err)
+	}
 	if err := fs.Parse(expanded); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			if werr := printHelpScreen(o, fs); werr != nil {
@@ -520,12 +495,12 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 			}
 			return nil, errHelp
 		}
-		return nil, reportUsage(enhanceFlagError(err, o, fs, argv))
+		return nil, reportUsage(o.command, enhanceFlagError(err, o, fs, argv))
 	}
 	if isFlagSet(fs, "preset") && !raw.help && !raw.showVersion && (o.command == "" || o.command == "review") {
 		args, err := presetRunArgs(o, fs)
 		if err != nil {
-			return nil, reportUsage(err)
+			return nil, reportUsage(o.command, err)
 		}
 		opts, err := parseFlagsMode(args, configureAgents)
 		if err == nil {
@@ -541,7 +516,7 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 		if _, ok := errors.AsType[errHelpWrite](err); ok {
 			return nil, err // run() reports it; do not add a usage pointer
 		}
-		return nil, reportUsage(err)
+		return nil, reportUsage(o.command, err)
 	}
 	return opts, nil
 }
@@ -859,6 +834,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	suggestAgent, suggest, once, showVersion := raw.suggestAgent, raw.suggest, raw.once, raw.showVersion
 	// --yolo always resolves conflicts: it already answers yes for the
 	// operator, and a run that cannot push piles up work nobody sees.
+	forcedResolve := o.yolo && !o.resolveConflicts
 	o.resolveConflicts = o.resolveConflicts || o.yolo
 
 	// Help wins over every other flag and validation: an explicitly requested
@@ -913,10 +889,10 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// --version deep in the same argv is held to the same rule, which is
 	// why this runs before it wins below.
 	if len(o.peeledExtra) > 0 {
-		return nil, misplacedArgument(o.peeledExtra[0], "")
+		return nil, misplacedArgument(o, fs, o.peeledExtra[0], "")
 	}
 	if fs.NArg() > 0 {
-		return nil, misplacedArgument(fs.Arg(0), precedingBoolFlag(fs, expanded))
+		return nil, misplacedArgument(o, fs, fs.Arg(0), precedingBoolFlag(fs, expanded))
 	}
 	if showVersion {
 		// The peeled word was a positional before --version too:
@@ -925,7 +901,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		// here with it as the peeled word of show. Only --version
 		// with no peeled word (or the version word itself) prints.
 		if o.peeledWord != "" {
-			return nil, misplacedArgument(o.peeledWord, "")
+			return nil, misplacedArgument(o, fs, o.peeledWord, "")
 		}
 		o.command = "version"
 	}
@@ -1060,6 +1036,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		o.suggestAgent = &agent.Spec{Tool: evidence.AgentName}
 	} else if suggestAgent != "" {
 		specs, err := agent.ParseSpecs(suggestAgent)
+		if unknown, ok := errors.AsType[agent.UnknownToolError](err); ok {
+			return nil, fmt.Errorf("--suggest-agent: %s", unknown.Describe(evidence.AgentName+" for file signals with no agent"))
+		}
 		if err != nil {
 			return nil, fmt.Errorf("--suggest-agent: %w", err)
 		}
@@ -1115,7 +1094,11 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// "suggest" is a request, not a review name: it can arrive as --suggest or
 	// inside --reviews, and either way the rest of the list survives it.
 	o.suggest = suggest
+	declined := isFlagSet(fs, "suggest", "s") && !suggest
 	if named := splitNames(o.reviews); slices.Contains(named, prompt.Suggest) {
+		if declined {
+			return nil, errors.New("--reviews suggest conflicts with --suggest=false")
+		}
 		o.suggest = true
 		kept := make([]string, 0, len(named))
 		for _, n := range named {
@@ -1128,7 +1111,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	}
 	// Naming who suggests also asks for a suggestion: alone it did nothing, and a run silently kept the full schedule.
 	if isFlagSet(fs, "suggest-agent") {
-		if isFlagSet(fs, "suggest", "s") && !suggest {
+		if declined {
 			return nil, errors.New("--suggest-agent conflicts with --suggest=false")
 		}
 		o.suggest = true
@@ -1175,7 +1158,13 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		o.tokenBudget = cap
 	}
 	if o.push {
+		if isFlagSet(fs, "commit", "c") && !o.commit {
+			return nil, errors.New("--push conflicts with --commit=false: only committed work is pushed")
+		}
 		o.commit = true
+	}
+	if forcedResolve {
+		fmt.Fprintln(os.Stderr, "Warning: --yolo always resolves conflicts; ignoring --resolve-conflicts=false")
 	}
 	if o.jobs < 1 {
 		return nil, errors.New("--jobs must be >= 1")
@@ -1211,6 +1200,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		return nil, fmt.Errorf("--update-repo: %w", err)
 	}
 	o.updateRepo = repo
+	if isFlagSet(fs, "update-repo") && o.command != "update" && !o.autoUpdate {
+		return nil, errors.New("--update-repo requires --auto-update, or 'gauntlet update'")
+	}
 	if isFlagSet(fs, "dirs", "target-dirs") && len(dirs) == 0 {
 		return nil, errors.New("--dirs is empty")
 	}
@@ -1241,6 +1233,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 		}
 		if o.mergeInto != "" {
 			return nil, errors.New("--stacked-prs creates unmerged PRs and conflicts with --merge-into")
+		}
+		if o.jobs > 1 {
+			fmt.Fprintf(os.Stderr, "Warning: --stacked-prs runs one review at a time; ignoring --jobs %d\n", o.jobs)
 		}
 		o.jobs = 1
 		// Default stacked is one pass. An explicit --max-loops (0 = unlimited)
@@ -1449,7 +1444,9 @@ func validateLogPath(raw string) (string, error) {
 		}
 	} else if !os.IsNotExist(err) {
 		return "", fmt.Errorf("--log %s: %w", expanded, err)
-	} else if fi, err := os.Stat(filepath.Dir(expanded)); err != nil || !fi.IsDir() {
+	} else if fi, err := os.Stat(filepath.Dir(expanded)); errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("--log %s: no such directory: %s", expanded, filepath.Dir(expanded))
+	} else if err != nil || !fi.IsDir() {
 		// The file not existing yet is the normal case and openLogFile creates
 		// it. Its parent existing is not, and the open is the only thing that
 		// says so: without this the one --log value no other rejection covers
@@ -1500,7 +1497,7 @@ var subcommandFlags = map[string][]string{
 	"doctor": {"agent-cmd", "bin"},
 	"update": {"check", "update-repo"},
 	"runs":   {"limit", "offset", "restore", "fields"},
-	"web":    {"port", "host", "no-open"},
+	"web":    {"C", "dir", "port", "host", "no-open"},
 	"show":   {},
 	"resume": {},
 	"schema": {},
@@ -1819,23 +1816,37 @@ func peelShowRunExtra(fs *flag.FlagSet, argv []string) (id string, rest, extra [
 	return id, rest, extra
 }
 
-// closestHint returns a " (did you mean ...?)" suffix when word is within
-// typoDistance of a candidate. The shared fuzzy limit alone turns "doc" into
-// "pick" and "xyz" into "web", guesses at words the reader did not half-write.
+// closestHint returns a " (did you mean ...?)" suffix when word is a typo of a
+// candidate or its beginning.
 func closestHint(word string, candidates []string) string {
-	if c := fuzzy.Closest(word, candidates); c != "" {
+	if c := fuzzy.Suggest(word, candidates); c != "" {
 		return fmt.Sprintf(" (did you mean %q?)", c)
 	}
 	return ""
 }
 
 func unknownCommand(name string) error {
-	pathHint := ""
-	if name == "." || name == ".." || strings.ContainsRune(name, '/') || strings.HasPrefix(name, "~/") {
-		pathHint = " (to review a directory, use -C/--dir)"
+	hint := runWordHint(name)
+	if hint == "" {
+		hint = closestHint(name, commandNames)
 	}
-	return fmt.Errorf("unknown command: %q%s%s (try: %s)",
-		name, closestHint(name, commandNames), pathHint, strings.Join(commandNames, ", "))
+	return fmt.Errorf("unknown command: %q%s (try: %s)", name, hint, strings.Join(commandNames, ", "))
+}
+
+// runWordHint names the flag a bare word belongs to when it is a directory, a
+// review or set, or a run flag typed without its dashes, else "".
+func runWordHint(word string) string {
+	if word == "." || word == ".." || strings.ContainsRune(word, '/') {
+		return " (to review a directory, use -C/--dir)"
+	}
+	if slices.Contains(prompt.SetNames(), word) ||
+		slices.Contains(prompt.BundledNames(), strings.TrimSuffix(word, "-review")+"-review") {
+		return " (to choose reviews, use --reviews with a comma-separated list)"
+	}
+	if utf8.RuneCountInString(word) > 1 && !schemaSkip[word] && schemaFlagSet().Lookup(word) != nil {
+		return fmt.Sprintf(" (did you mean --%s?)", word)
+	}
+	return ""
 }
 
 // checkHelpTopics refuses a leftover word after `help` or -h that names no
@@ -1877,8 +1888,7 @@ func helpTopic(word string) error {
 
 // helpCommand is the subcommand whose own screen a help request asks for, or
 // "" for the full one: the command itself (`runs --help`), else the first
-// topic after `help` or --help. review takes every flag, so it gets the full
-// screen. Topics are already checked by checkHelpTopics.
+// topic after `help` or --help. Topics are already checked by checkHelpTopics.
 func helpCommand(o *options, fs *flag.FlagSet) string {
 	name := o.command
 	if name == "" || name == "help" {
@@ -1889,10 +1899,17 @@ func helpCommand(o *options, fs *flag.FlagSet) string {
 			name = canonicalCommand(args[0])
 		}
 	}
-	if _, ok := subcommandFlags[name]; !ok || name == "help" {
+	if !hasOwnHelp(name) {
 		return ""
 	}
 	return name
+}
+
+// hasOwnHelp reports whether command has a short screen of its own. review
+// takes every flag, so it gets the full screen.
+func hasOwnHelp(command string) bool {
+	_, ok := subcommandFlags[command]
+	return ok && command != "help"
 }
 
 // flagSpelling matches the flag name in each message the flag package writes
@@ -2002,11 +2019,55 @@ func enhanceFlagError(err error, o *options, fs *flag.FlagSet, argv []string) er
 	if !ok || utf8.RuneCountInString(name) < 2 {
 		return errors.New(msg)
 	}
-	c := fuzzy.Closest(name, readableFlags(o, fs))
+	if sw := clusteredSwitches(fs, typedFlagSpelling(name, argv)); sw != "" {
+		return fmt.Errorf("%s (switches do not combine: write %s)", msg, sw)
+	}
+	c := fuzzy.Suggest(name, readableFlags(o, fs))
 	if c == "" {
 		return errors.New(msg)
 	}
 	return fmt.Errorf("%s (did you mean %s?)", msg, spellFlag(c))
+}
+
+// clusteredSwitches spells out a run of shorthand switches typed as one word
+// ("-cp" as "-c -p"), or "" when token is anything else.
+func clusteredSwitches(fs *flag.FlagSet, token string) string {
+	letters, ok := strings.CutPrefix(token, "-")
+	if !ok || strings.HasPrefix(letters, "-") {
+		return ""
+	}
+	var out []string
+	for _, r := range letters {
+		f := fs.Lookup(string(r))
+		if f == nil || !isBoolFlag(f) {
+			return ""
+		}
+		out = append(out, "-"+string(r))
+	}
+	return strings.Join(out, " ")
+}
+
+// swallowedFlag refuses a flag whose value is the next flag: `--log --once`
+// wrote a file named --once and dropped the loop limit. An attached value
+// (--log=--once) says it on purpose.
+func swallowedFlag(fs *flag.FlagSet, argv []string) error {
+	for i := 0; i+1 < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--" || len(arg) < 2 || arg[0] != '-' {
+			return nil
+		}
+		name, _, attached := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if !takesNextArg(fs, name, attached) {
+			continue
+		}
+		i++
+		next, _, _ := strings.Cut(argv[i], "=")
+		if long, ok := strings.CutPrefix(next, "--"); ok && fs.Lookup(long) != nil {
+			return fmt.Errorf("%s needs a value, but %s follows it (if that is the value, write %s=%s)",
+				spellFlag(name), next, spellFlag(name), argv[i])
+		}
+	}
+	return nil
 }
 
 // typedFlagSpelling names an unregistered flag the way argv spelled it: the
@@ -2046,12 +2107,23 @@ func precedingBoolFlag(fs *flag.FlagSet, expanded []string) string {
 // that is not global ends the search and `gauntlet --limit 3 runs` arrives
 // here with "runs" as a leftover. Naming the leftover alone points the reader
 // at the wrong end of the line, so the order is what the message says.
-func misplacedArgument(word, prevBool string) error {
+//
+// Any other leftover of a run is most often a list typed with spaces, or a
+// glob the shell expanded, so it gets the hint for the flag it belongs to.
+func misplacedArgument(o *options, fs *flag.FlagSet, word, prevBool string) error {
 	if (word == "true" || word == "false") && prevBool != "" {
 		return fmt.Errorf("unexpected argument: %q (a switch takes its value after an equals sign: %s=%s)", word, prevBool, word)
 	}
 	if !slices.Contains(commandNames, word) {
-		return fmt.Errorf("unexpected argument: %q", word)
+		own, known := subcommandFlags[o.command]
+		hint := ""
+		switch {
+		case isFlagSet(fs, "dirs", "target-dirs"):
+			hint = " (--dirs takes a comma-separated list, or a quoted glob: --dirs '~/src/*')"
+		case !known, slices.Contains(own, "dir") && strings.ContainsRune(word, '/'):
+			hint = runWordHint(word)
+		}
+		return fmt.Errorf("unexpected argument: %q%s", word, hint)
 	}
 	return fmt.Errorf("unexpected argument: %q (a subcommand's own flags go after "+
 		"it: gauntlet %s ...)", word, word)

@@ -253,9 +253,8 @@ func webOriginString(origin prompt.Origin) string {
 	}
 }
 
-// webDurString formats a duration in the flag parser's own spelling:
-// whole minutes as "30m", anything else as total seconds. Never the
-// compound humanize form, which parseDuration rejects. A negative
+// webDurString formats a duration in one unit, the spelling the form's
+// hints use: whole minutes as "30m", anything else as total seconds. A negative
 // duration clamps to "0s", as durationSpelling and humanize.Duration
 // clamp theirs: parseDuration refuses negatives, so "-90s" would
 // publish a default no consumer can pass back. The figures are int64,

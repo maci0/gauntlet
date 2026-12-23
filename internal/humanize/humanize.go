@@ -7,6 +7,7 @@
 package humanize
 
 import (
+	"errors"
 	"math"
 	"math/bits"
 	"strconv"
@@ -92,6 +93,48 @@ func AppendDuration(dst []byte, d time.Duration) []byte {
 		dst = strconv.AppendInt(dst, secs, 10)
 		return append(dst, 's')
 	}
+}
+
+// The two ways ParseDuration refuses a value.
+var (
+	ErrDurationSyntax = errors.New("want a duration such as 90s, 30m, 1h30m, or 2d")
+	ErrDurationRange  = errors.New("duration is too large")
+)
+
+// ParseDuration reads whole days, hours, minutes, and seconds, largest unit
+// first (2d, 1h30m, 90s), so every value Duration prints parses back. A bare
+// number is seconds.
+func ParseDuration(s string) (time.Duration, error) {
+	rest := strings.ToLower(strings.TrimSpace(s))
+	if rest == "" {
+		return 0, ErrDurationSyntax
+	}
+	if !strings.ContainsAny(rest, "dhms") {
+		rest += "s"
+	}
+	var total time.Duration
+	for _, u := range []struct {
+		letter string
+		unit   time.Duration
+	}{{"d", 24 * time.Hour}, {"h", time.Hour}, {"m", time.Minute}, {"s", time.Second}} {
+		digits, tail, ok := strings.Cut(rest, u.letter)
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseInt(digits, 10, 64)
+		if errors.Is(err, strconv.ErrRange) || (err == nil && n > int64((math.MaxInt64-total)/u.unit)) {
+			return 0, ErrDurationRange
+		}
+		if err != nil || n < 0 {
+			return 0, ErrDurationSyntax
+		}
+		total += time.Duration(n) * u.unit
+		rest = tail
+	}
+	if rest != "" {
+		return 0, ErrDurationSyntax
+	}
+	return total, nil
 }
 
 // Clock renders an instant as local wall clock with its zone offset: the

@@ -101,6 +101,7 @@ func TestLiveTimedActionsComposeAndRestoreLimits(t *testing.T) {
 	bus.SetClock(func() time.Time { return now })
 	r := &Runner{bus: bus, wallClock: func() time.Time { return now }}
 	setLive(t, r, "resume-at", now.Add(time.Minute).Format(time.RFC3339))
+	setLive(t, r, "runtime", "2d")
 	setLive(t, r, "jobs-for", "3@2m")
 	setLive(t, r, "memory-pressure", "on")
 

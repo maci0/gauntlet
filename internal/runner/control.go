@@ -241,7 +241,7 @@ func (r *Runner) changeReviewsLocked(c ControlCommand) error {
 		if action == "pause" && c.Value == "" {
 			break
 		}
-		d, err := time.ParseDuration(c.Value)
+		d, err := liveDuration(c.Value)
 		if err != nil || d <= 0 {
 			return fmt.Errorf("invalid pause duration %q", c.Value)
 		}

@@ -26,6 +26,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/evidence"
 	"github.com/maci0/gauntlet/internal/fuzzy"
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/gitx"
@@ -580,6 +581,13 @@ func run(argv []string) (code int) {
 	agents, autoDetected, errMsg := resolveRunAgents(opts)
 	if errMsg != "" {
 		return failExit("usage", errMsg)
+	}
+	// Beside the review agents, so both missing CLIs are the same usage error.
+	// A resumed run already has its suggestions.
+	if opts.suggest && !resumed && opts.needsAgents() && opts.suggestAgent.Tool != evidence.AgentName {
+		if missing := missingAgentTool([]agent.Spec{*opts.suggestAgent}, opts.bin); missing != "" {
+			return failExit("usage", fmt.Sprintf("Required tool not found in PATH: %s (named by --suggest-agent)", missing))
+		}
 	}
 	// The indexer --semcode needs is checked here, beside the agent CLIs and
 	// before the locks: a machine without it learns so from the invocation,

@@ -994,3 +994,23 @@ func TestEditDistanceASCIIWithinMatchesRune(t *testing.T) {
 		}
 	}
 }
+
+func TestSuggestCompletesACutShortName(t *testing.T) {
+	names := []string{"doctor", "update", "upgrade", "perf-review", "perf", "perfectionism", "sec", "sec-review", "limit"}
+	for want, in := range map[string][]string{
+		"doctor": {"doc", "DOCT"},
+		"sec":    {"secc"},
+		"limit":  {"lim", "limt"},
+		"":       {"up", "d", "xyzzy"},
+	} {
+		for _, w := range in {
+			if got := Suggest(w, names); got != want {
+				t.Errorf("Suggest(%q) = %q, want %q", w, got, want)
+			}
+		}
+	}
+	// Two unrelated completions are no answer; Closest still gets its say.
+	if got := Suggest("perf", names[3:6]); got != Closest("perf", names[3:6]) {
+		t.Errorf("Suggest(perf) = %q, want the closest name", got)
+	}
+}

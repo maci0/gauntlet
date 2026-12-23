@@ -4,6 +4,7 @@
 package humanize
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -310,6 +311,23 @@ func TestSecondsAcceptsWhatTheHistogramRecords(t *testing.T) {
 	} {
 		if _, ok := Seconds(tc.secs); ok != tc.ok {
 			t.Errorf("Seconds(%v) ok = %v, want %v", tc.secs, ok, tc.ok)
+		}
+	}
+}
+
+// What the tool prints, a flag must take back.
+func TestParseDurationReadsWhatDurationPrints(t *testing.T) {
+	for _, d := range []time.Duration{0, 45 * time.Second, 187 * time.Second, 30 * time.Minute, 125 * time.Minute, 49 * time.Hour} {
+		if got, err := ParseDuration(Duration(d)); err != nil || got != d {
+			t.Errorf("ParseDuration(%q) = %v, %v, want %v", Duration(d), got, err, d)
+		}
+	}
+	for in, want := range map[string]error{
+		"1h30": ErrDurationSyntax, "30m1h": ErrDurationSyntax, "h": ErrDurationSyntax,
+		"106752d": ErrDurationRange, "106751d24h": ErrDurationRange,
+	} {
+		if _, err := ParseDuration(in); !errors.Is(err, want) {
+			t.Errorf("ParseDuration(%q) error = %v, want %v", in, err, want)
 		}
 	}
 }

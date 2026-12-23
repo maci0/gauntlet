@@ -269,6 +269,43 @@ func TestShowPromptStripsTerminalEscapes(t *testing.T) {
 	}
 }
 
+// Lanes run the agent's commit step once a loop drains and push each review as
+// it merges, and a landing branch has no commit step: the dry run must not
+// promise the in-place order for them.
+func TestDryRunSaysWhenCommitsHappen(t *testing.T) {
+	d := &dirRun{dir: t.TempDir(), set: promptPair(t), reviews: []string{"sec-review"}}
+	for _, tt := range []struct {
+		name       string
+		opts       options
+		want, omit []string
+	}{
+		{"in place", options{jobs: 1, commit: true, push: true},
+			[]string{"After each review: commit+push step"}, []string{"After each loop", "After each merged review"}},
+		{"lanes", options{jobs: 4, commit: true, mergeInto: "main", tokenBudget: 5000, usageLimit: 80},
+			[]string{"After each loop: commit step", "After each loop: merge into main", "Token budget: 5,000 tokens", "Usage limit: 80%"},
+			[]string{"After each review", "After each merged review"}},
+		{"landing branch", options{jobs: 4, commit: true, push: true, jobsTarget: "dev"},
+			[]string{"Reviews land on: dev", "After each merged review: push"}, []string{"commit+push step"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := dryRun(&out, report.Palette{}, []*dirRun{d}, nil, &tt.opts); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("missing %q in:\n%s", w, out.String())
+				}
+			}
+			for _, w := range tt.omit {
+				if strings.Contains(out.String(), w) {
+					t.Errorf("unexpected %q in:\n%s", w, out.String())
+				}
+			}
+		})
+	}
+}
+
 // TestDryRunReportsTheMaxReviewsCap pins that --dry-run tells the truth about
 // a capped loop: the per-loop count names both the cap and the full schedule,
 // and in stack mode — whose order is known here, unshuffled — the printed

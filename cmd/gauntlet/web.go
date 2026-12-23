@@ -154,6 +154,9 @@ func (s *webServer) webTimer() runner.TimerFn {
 }
 
 func cmdWeb(ctx context.Context, out io.Writer, opts *options) int {
+	if len(opts.resolvedDirs) > 1 {
+		return failExit("usage", fmt.Sprintf("web starts in one directory; --dir matched %d", len(opts.resolvedDirs)))
+	}
 	// Custom agent definitions are loaded the way a run loads them, so
 	// the Configure screen lists the same agents a run would auto-detect.
 	if path := agent.CustomFilePath(); path != "" {

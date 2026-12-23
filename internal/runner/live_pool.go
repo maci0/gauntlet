@@ -239,7 +239,7 @@ func (a *poolAgent) control(c ControlCommand, now time.Time) error {
 	case "agent-pause":
 		var until time.Time
 		if c.Value != "" {
-			d, err := time.ParseDuration(c.Value)
+			d, err := liveDuration(c.Value)
 			if err != nil || d <= 0 {
 				return errors.New("expected a positive pause duration")
 			}

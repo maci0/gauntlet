@@ -609,7 +609,7 @@ func ParseAgentCmd(s string) (string, Custom, error) {
 	name, rest, ok := strings.Cut(s, "=")
 	name = strings.TrimSpace(name)
 	if !ok || name == "" || strings.TrimSpace(rest) == "" {
-		return "", Custom{}, fmt.Errorf("expected NAME=ARGV, got %q", s)
+		return "", Custom{}, errors.New("expected NAME=ARGV")
 	}
 	// Compose before returning, for the reason Register does it before storing.
 	// The caller folds the name it gets back to notice a duplicate --agent-cmd,

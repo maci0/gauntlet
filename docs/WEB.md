@@ -21,7 +21,7 @@ search), Mintlify/Plane (described option rows, danger zone), Snowflake
 
 ## Entry and lifecycle
 
-- `gauntlet web [--port N] [--host IP] [--json]`: new subcommand, pinned like
+- `gauntlet web [-C DIR] [--port N] [--host IP] [--json]`: new subcommand, pinned like
   the others (`goldenCommands`, help table, `docs/CLI.md`, CHANGELOG).
 - `--port 0` (default) lets the OS pick a free port. `--host` takes one
   concrete IP literal; wildcard binds are refused (dsh stance).

@@ -41,6 +41,23 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 ### Added
 
 - `power-review` audits CPU C-states, timer and polling wakeups, idle burn, hidden-view rendering, discrete GPU and silent-audio holds, wake locks, radio and storage power tails, and efficiency-core QoS scheduling. Included in `cpu-performance`, `frontend`, and `game-development`, with built-in `--suggest` and `doctor` tool support.
+- `gauntlet web` takes `-C/--dir`, the directory the page opens on.
+- Duration flags accept compound values (`1h30m`, and the `30m00s` the CLI prints), and the dashboard's live controls accept days (`2d`) as the flags do.
+
+### Changed
+
+- `--dry-run` lists the token budget, usage limit, landing branch, and merge branch, and says the commit step runs after each loop, not each review, when `--jobs` is above 1.
+- A usage error points at the command's own help (`Run 'gauntlet runs --help' for usage.`).
+- Rejected names get more help: a cut-short name is completed (`--lim`, `-a cursor`, `-r perceived`), a run flag, review, or directory typed as a bare word names the flag it belongs to, `-cp` is spelled out as `-c -p`, an unknown `--preset` lists the saved ones, and `--suggest-agent` lists `gauntlet` among the valid names.
+- `--stacked-prs` with `--jobs` above 1 and `--yolo` with `--resolve-conflicts=false` warn that the second flag is ignored.
+
+### Fixed
+
+- A flag missing its value no longer takes the next flag as that value: `--log --once` wrote a file named `--once` and looped without a limit, and is now a usage error. `--log=--once` still names that file.
+- `--update-repo` on a run without `--auto-update`, `--push` with `--commit=false`, and `--reviews suggest` with `--suggest=false` are usage errors instead of being silently ignored.
+- A `--suggest-agent` CLI that is not installed exits 2 before anything runs, like a missing `--agents` CLI, instead of exiting 1 after the suggest step started.
+- `gauntlet runs` no longer says a cut-off journal "ends end mid-line".
+- The help example for `--dirs` quotes its glob: unquoted, the shell split it into words the parser refused.
 
 ## 1.68.0
 

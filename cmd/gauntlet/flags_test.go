@@ -151,6 +151,9 @@ func TestDurationFlag(t *testing.T) {
 		"9223372036s": 9223372036 * time.Second,
 		"2562047h":    2562047 * time.Hour,
 		"106751d":     106751 * 24 * time.Hour,
+		"1h30m":       90 * time.Minute,
+		"30m00s":      30 * time.Minute,
+		"1d2h3m4s":    26*time.Hour + 3*time.Minute + 4*time.Second,
 	}
 	for _, allowZero := range []bool{false, true} {
 		for in, want := range cases {
@@ -176,7 +179,7 @@ func TestDurationFlag(t *testing.T) {
 				t.Errorf("Set(%q), allowZero=false: got %v, %v", in, got, err)
 			}
 		}
-		for _, bad := range []string{"", "-5m", "abc", "10y",
+		for _, bad := range []string{"", "-5m", "abc", "10y", "1h30", "30m1h", "1h1h", "1h-5m", "1.5h", "106751d24h",
 			"9999999999999999999999d", "5124096h", "36893488148s", "177922d"} {
 			got := time.Minute
 			f := durationFlag{d: &got, allowZero: allowZero}
@@ -314,7 +317,7 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 				t.Fatal("continueSessions should be true")
 			}
 		}},
-		{"update-repo fork", []string{"--update-repo", "other/gauntlet"}, "", func(t *testing.T, o *options) {
+		{"update-repo fork", []string{"--auto-update", "--update-repo", "other/gauntlet"}, "", func(t *testing.T, o *options) {
 			t.Helper()
 			if o.updateRepo != "other/gauntlet" {
 				t.Fatalf("updateRepo = %q, want %q", o.updateRepo, "other/gauntlet")
@@ -460,6 +463,28 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 		{"value after a switch", []string{"--commit", "false"}, "--commit=false", nil},
 		{"value after stream switch", []string{"--stream", "false"}, "--stream=false", nil},
 		{"value after json switch on runs", []string{"runs", "--json", "false"}, "--json=false", nil},
+		{"value flag before a flag", []string{"--log", "--once"}, "--log needs a value, but --once follows it", nil},
+		{"value shorthand before a flag", []string{"-r", "--json=true"}, "-r needs a value, but --json follows it", nil},
+		{"flag-shaped value attached", []string{"--append=--once"}, "", func(t *testing.T, o *options) {
+			t.Helper()
+			if o.appendInstruction != "--once" || o.maxLoops != 0 {
+				t.Fatalf("append %q, max loops %d", o.appendInstruction, o.maxLoops)
+			}
+		}},
+		{"negative number is a value", []string{"--max-loops", "-1"}, "--max-loops must be >= 0", nil},
+		{"update-repo without auto-update", []string{"--update-repo", "a/b"}, "--update-repo requires --auto-update", nil},
+		{"update-repo with auto-update", []string{"--update-repo", "a/b", "--auto-update"}, "", nil},
+		{"push without commit", []string{"--push", "--commit=false"}, "--push conflicts with --commit=false", nil},
+		{"suggest set with suggest=false", []string{"--reviews", "suggest", "--suggest=false"}, "--reviews suggest conflicts with --suggest=false", nil},
+		{"unknown suggest-agent", []string{"--suggest-agent", "claud"}, "or gauntlet for file signals", nil},
+		{"space-separated dirs", []string{"--dirs", "a", "b"}, "--dirs takes a comma-separated list", nil},
+		{"review as a word", []string{"review", "sec"}, "use --reviews", nil},
+		{"space-separated reviews", []string{"-r", "sec", "perf"}, "use --reviews", nil},
+		{"review as a command", []string{"sec-review"}, "use --reviews", nil},
+		{"flag as a command", []string{"list"}, "did you mean --list?", nil},
+		{"directory after pick", []string{"pick", "../x"}, "use -C/--dir", nil},
+		{"cut-short flag", []string{"runs", "--lim", "3"}, "did you mean --limit?", nil},
+		{"log in a missing directory", []string{"--log", "/nonexistent-dir/x"}, "no such directory: /nonexistent-dir", nil},
 		{"missing preset", []string{"--preset", "absent-preset"}, `no saved preset named "absent-preset"`, nil},
 		{"empty preset", []string{"--preset", " "}, "--preset is empty", nil},
 		{"preset conflict no double prefix", []string{"--preset", "foo", "--jobs", "2"}, "--preset cannot be combined with --jobs", nil},
@@ -587,6 +612,12 @@ func TestParseFlagsShorthandsAndConflicts(t *testing.T) {
 			}
 			if o.webPort != 8080 || o.webHost != "127.0.0.1" {
 				t.Fatalf("webPort/webHost = %d/%q", o.webPort, o.webHost)
+			}
+		}},
+		{"web reads its directory", []string{"web", "-C", "/"}, "", func(t *testing.T, o *options) {
+			t.Helper()
+			if !slices.Equal(o.resolvedDirs, []string{"/"}) {
+				t.Fatalf("resolvedDirs = %q, want /", o.resolvedDirs)
 			}
 		}},
 		{"stray jobs under web", []string{"web", "--jobs", "4"}, "does not apply to 'gauntlet web'", nil},
@@ -1019,11 +1050,14 @@ func TestUnknownCommandSuggestsClosest(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `did you mean "runs"`) {
 		t.Fatalf("unknown command should hint the closest name, got %v", err)
 	}
+	if _, err := parseFlags([]string{"vers"}); err == nil || !strings.Contains(err.Error(), `did you mean "version"`) {
+		t.Errorf("a cut-short command should be completed, got %v", err)
+	}
 	// A miss farther than half the word is not a typo of any command,
 	// and naming one anyway sends the reader to the wrong door:
 	// "doc" is not "pick", and a one-letter word is two edits from
 	// every command on the list.
-	for _, wd := range []string{"doc", "xyz", "d", "vers"} {
+	for _, wd := range []string{"doc", "xyz", "d"} {
 		_, err := parseFlags([]string{wd})
 		if err == nil || strings.Contains(err.Error(), "did you mean") {
 			t.Errorf("%q is too far from every command to hint one, got %v", wd, err)
@@ -1805,5 +1839,62 @@ func TestHelpTopicHonorsTrailingFlagsAndPresetPrefix(t *testing.T) {
 	if _, err := parseFlags([]string{"show", "20260102T150405Z-1", "false"}); err == nil ||
 		strings.Contains(err.Error(), "--commit=false") {
 		t.Errorf("misleading switch hint in %v", err)
+	}
+}
+
+// A flag another one overrides is named, not dropped.
+func TestOverriddenFlagsWarn(t *testing.T) {
+	for _, tt := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"--stacked-prs", "--jobs", "4"}, "ignoring --jobs 4"},
+		{[]string{"--yolo", "--resolve-conflicts=false"}, "ignoring --resolve-conflicts=false"},
+		{[]string{"--stacked-prs", "--yolo"}, ""},
+	} {
+		got, reported := captureParseStderr(t, tt.argv)
+		if reported || (tt.want == "" && got != "") || !strings.Contains(got, tt.want) {
+			t.Errorf("%v: stderr %q, want %q", tt.argv, got, tt.want)
+		}
+	}
+}
+
+func TestUnknownPresetListsTheSavedOnes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GAUNTLET_HOME", home)
+	if _, err := loadDashboardPreset("nightly"); err == nil || !strings.Contains(err.Error(), "none saved") {
+		t.Fatalf("no presets: %v", err)
+	}
+	dir := filepath.Join(home, "presets")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"nightly.json", "bad\x1bname.json", "note.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := loadDashboardPreset("night")
+	if err == nil || !strings.Contains(err.Error(), `(did you mean "nightly"?) (saved: nightly)`) {
+		t.Fatalf("want the saved preset named, got %v", err)
+	}
+}
+
+// A missing suggest CLI is the usage error a missing review CLI is, reported
+// before the step starts.
+func TestMissingSuggestAgentIsAUsageError(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	code := exitOK
+	got := captureStderr(t, func() int {
+		code = run([]string{"--dir", t.TempDir(), "--agents", "claude", "--suggest-agent", "codex", "--dry-run"})
+		return code
+	})
+	if code != exitUsage || !strings.Contains(got, "codex (named by --suggest-agent)") {
+		t.Fatalf("exit %d, stderr %q", code, got)
 	}
 }

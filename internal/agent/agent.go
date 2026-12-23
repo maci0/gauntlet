@@ -138,10 +138,25 @@ func isValid(name string) bool {
 	return ok
 }
 
+// UnknownToolError is an agent name that is neither built in nor defined.
+// Its own type because --suggest-agent takes a different set of names than
+// Error lists.
+type UnknownToolError struct{ Tool string }
+
+func (e UnknownToolError) Error() string {
+	return e.Describe("mixed for all")
+}
+
+// Describe is Error with the caller's own last alternative.
+func (e UnknownToolError) Describe(also string) string {
+	return fmt.Sprintf("unknown tool: %q%s (valid: %s, or %s)",
+		e.Tool, didYouMean(e.Tool), strings.Join(AllNames(), ", "), also)
+}
+
 // didYouMean names the agent closest to an unrecognized one, as a suffix for
 // the error that rejects it, or "" when nothing is near enough to guess.
 func didYouMean(tool string) string {
-	c := fuzzy.Closest(tool, AllNames())
+	c := fuzzy.Suggest(tool, AllNames())
 	if c == "" {
 		return ""
 	}
@@ -520,8 +535,7 @@ func parseEntry(entry string, add func(Spec)) error {
 	// unchanged (valid, then model support, then the checks below).
 	def, custom := CustomDef(tool)
 	if !isBuiltinTool(tool) && !custom {
-		return fmt.Errorf("unknown tool: %q%s (valid: %s, or mixed for all)",
-			tool, didYouMean(tool), strings.Join(AllNames(), ", "))
+		return UnknownToolError{tool}
 	}
 	if !takesModelDef(tool, def, custom) && (model != "" || hasModel) {
 		return fmt.Errorf("%s does not support specifying a model: %q", tool, entry)
@@ -1009,7 +1023,7 @@ func ParseBin(s string) (string, string, error) {
 	tool, path, ok := strings.Cut(s, "=")
 	tool, path = strings.TrimSpace(tool), strings.TrimSpace(path)
 	if !ok || tool == "" || path == "" {
-		return "", "", fmt.Errorf("expected TOOL=PATH, got: %q", s)
+		return "", "", errors.New("expected TOOL=PATH")
 	}
 	// The map the runner reads is keyed by the name ParseSpecs produces, so
 	// the override is stored in that spelling and not the one typed here.

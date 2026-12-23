@@ -25,7 +25,7 @@ Each subcommand reads only the flags that mean something to it: `pick` takes
 `-C/--dir`, `--dirs` (and its `--target-dirs` alias), and `--prompt-dir`;
 `doctor` takes `--bin` and `--agent-cmd`; `update` takes `--check` and
 `--update-repo`; `runs` takes `--limit`, `--offset`, `--restore`, and
-`--fields`; `web` takes `--port`, `--host`, and `--no-open`; `show`, `resume`, `schema`, `version`, and `help` take none of
+`--fields`; `web` takes `-C/--dir`, `--port`, `--host`, and `--no-open`; `show`, `resume`, `schema`, `version`, and `help` take none of
 their own. `review` takes the same flags as a bare `gauntlet`, which in turn
 refuses `--check` and the `runs` flags rather than starting a run that ignores
 them. `--output`, `--json`, `--log`, and `--no-color` work on every command and
@@ -256,8 +256,8 @@ cooldowns, queue edits, or usage totals.
 `gauntlet web` serves the browser UI on loopback (design and API:
 [Web UI](WEB.md)). It prints a one-time token URL and opens the browser
 there; `--no-open` suppresses that, and `--json` never opens it (the
-ready line is for scripts). The directory defaults to where the server
-was started; type another path and choose **Reload config** to re-read
+ready line is for scripts). The directory defaults to `-C/--dir`, else
+where the server was started; type another path and choose **Reload config** to re-read
 it. Outside a git repository the Reviews list shows the bundled reviews
 only, with a warning, instead of walking the whole tree.
 
@@ -321,14 +321,20 @@ that it cannot quietly expand to every review: nothing was filtered, and the
 message names the flag.
 
 A shorthand takes its value glued on, spaced, or with an equals sign: `-j3`,
-`-j 3`, and `-j=3` are the same flag.
+`-j 3`, and `-j=3` are the same flag. Switches do not combine: write `-c -p`,
+not `-cp`. A flag that needs a value refuses a following `--flag`, so
+`--log --once` is a usage error rather than a file named `--once`; write
+`--log=--once` when that is the value.
+
+Durations are whole days, hours, minutes, and seconds, largest unit first:
+`90s`, `30m`, `1h30m`, `2d`. A bare number is seconds.
 
 ### Choosing reviews
 
 | Flag | Default | Purpose |
 |---|---|---|
 | `-r, --reviews LIST` | all | Reviews and/or set names to run. The `-review` suffix is optional (`sec` means `sec-review`). Naming one twice runs it twice per loop. Repeatable. |
-| `-x, --exclude LIST` | none | Reviews and/or sets to skip. |
+| `-x, --exclude LIST` | none | Reviews and/or sets to skip. Repeatable. |
 | `--append TEXT` | none | Append a custom instruction to every review prompt. It remains subject to the ground rules and containment. Capped at 4 KiB: the text is pasted into every review prompt, so a longer value is refused rather than dispatched. Also shown by `--show-prompt`. |
 | `--paths LIST` | whole tree | Scope every review to these paths, relative to the reviewed directory. An entry may be a single file (`scripts/bolide.py`), a directory (everything under it), or a glob; comma-separated and repeatable. The agent still works from the full repository for context (the scope is prompt-enforced, not mechanical) but is told to report findings on and modify only the listed paths. An explicit empty `--paths` is refused, as is an entry that is absolute, climbs out with `..`, names `.` or `~`, carries a line break, a backtick, or more than 200 characters: the entries are pasted into the prompt as instructions, so one that is not a path is refused where the operator can see it. |
 | `--split REVIEW=N` | none | Run each pass of REVIEW as N copies at once instead of one. At the start of each loop the runner lists the tree, cuts it into N parts of similar size (whole directories where they fit, their subdirectories where one is too big), and gives each copy one part as its `--paths` scope, so the copies edit disjoint files and their merges do not collide. The cut is logged as `Split: REVIEW part K/N: ...`. A part with no files does not run and is recorded as skipped. Weight still counts passes: `-r sec,sec --split sec=3` is two passes of three copies each. Needs `--jobs N` or more; refused with `--paths`, whose scope the parts replace, and with `--stacked-prs`. The name may omit `-review`; a set name (`--split cpu-performance=3`) splits each review in the set, and a review named twice keeps the larger count. Only source files are divided: config, docs, and other non-code files are in no copy's part unless the tree has no code. A directory too wide to name file by file stays in one part, and the others are still split. Repeatable. |
@@ -358,16 +364,16 @@ explicit prefetching or data loading alongside a UI suggest `prefetch`.
 A cache or HTTP client alone selects neither. The reviews use existing
 traces and flag missing measurements unless a workload is authorized.
 
+Use `-r power` (also in `cpu-performance`, `frontend`, and `game-development`)
+to audit CPU C-states, timer wakeups, idle burn, wake locks, radio/storage
+power tails, and efficiency-core scheduling. Explicit power/wake-lock APIs or
+periodic timers in interactive or concurrent code suggest `power-review`.
+
 TDD suggestions require production source, contract evidence, and an existing
 test runner. Native Go/Rust modules, framework imports, and recognized test
 configuration or commands can establish the runner; dependency names and
 placeholder scripts cannot. The review verifies that the runner actually works
 before changing code.
-
-Use `-r power` (also in `cpu-performance`, `frontend`, and `game-development`)
-to audit CPU C-states, timer wakeups, idle burn, wake locks, radio/storage
-power tails, and efficiency-core scheduling. Explicit power/wake-lock APIs or
-periodic timers in interactive or concurrent code suggest `power-review`.
 
 ### Choosing agents
 
@@ -492,11 +498,11 @@ runs.
 | Flag | Default | Purpose |
 |---|---|---|
 | `-C, --dir DIR` | cwd | Directory to review. |
-| `--dirs LIST` | none | Review several directories in parallel; globs are expanded. Conflicts with `--dir`. Also accepted as `--target-dirs`, the name the Python tool used. |
+| `--dirs LIST` | none | Review several directories in parallel. Comma-separated and repeatable; quote a glob (`--dirs '~/src/*'`), since one the shell expands arrives as separate words and is refused. Conflicts with `--dir`. Also accepted as `--target-dirs`, the name the Python tool used. |
 | `--preset NAME` | none | Start a fresh run from a [saved dashboard preset](#saved-dashboard-presets). |
 | `--retries N` | 2 | Reruns of a failed review on the same agent, waiting longer each time (5s, then doubling, jittered, capped at 2m). A value above 5 is clamped to 5 with a warning. Each retry starts from the same tree the first attempt saw. A run that exhausts them still falls back to another agent. Retries and fallback require a restorable starting tree; unavailable snapshots (including outside Git) or failed restoration stop them. Timeouts are never retried, and neither is a command that would not build: the same argv would fail the same way, so that goes straight to the fallback. Retries and fallback stop when a run budget is exhausted, including during backoff. |
 | `-j, --jobs N` | 1 | Parallel lanes **per directory**, capped at 64: a larger value is refused (each lane sizes a slice entry, a goroutine, and an agent process); >1 uses N persistent worktrees and merges back. A lane that has run its reviews of one loop starts its reviews of the next without waiting for the other lanes, so loops overlap; a review never runs twice at once, so a lane whose next review is still running in an earlier loop waits for it. With `--dirs`, the agents running at once are `jobs x directories`. Above 1, without `--jobs-target`, the run needs a repository with at least one commit and no uncommitted changes to tracked files, which it refuses to start without: commit or stash first. Untracked files are fine, and stay out of the review. |
-| `-t, --timeout DUR` | `30m` | Per-review timeout (`90s`, `30m`, `1h`, `2d`). |
+| `-t, --timeout DUR` | `30m` | Per-review timeout (`90s`, `30m`, `1h30m`, `2d`). |
 | `--runtime DUR` | unlimited | Elapsed-time budget for the whole run, measured on the monotonic clock so an NTP step or a manual clock change cannot exhaust or extend it. |
 | `--token-budget N` | unlimited | Stop starting reviews once reported tokens total N across all loops, lanes, agents, and directories. A launch reaching N on its own is stopped as `OVER BUDGET` and not retried. Other in-flight reviews finish and final commit and merge steps still run. The live cap uses machine-readable usage or transcript counters, including transcripts when `--stream=false` and a reader is available. Commit and conflict launches add their reported tokens to the total. The suggest triage and the standalone commit offered for a dirty tree are capped live as helper launches: one shared ceiling of 250,000 reported tokens per step covers every agent tried, lowered to this budget when it is smaller, and their spend joins the total. Missing counters can undercount, so this is not a hard provider spend quota. |
 | `--usage-cmd CMD` | none | Command whose stdout is the percentage of the provider's usage window already spent. Split on whitespace and executed directly, so no shell parses it; a value that splits into nothing is a usage error, and so is a first word that does not resolve to an executable on the absolute-only `PATH`. Used only with `--usage-limit`. A probe that fails once the run is under way is reported and ignored, since a ceiling that ends a run on a transient error is worse than none. The probe runs under the ambient locale, and its answer is read in the host's number format: a comma decimal point (`85,5`), grouped thousands (`1.234,5`), and a percent sign after a space all parse. |
@@ -508,14 +514,14 @@ runs.
 | `--resolve-conflicts` | on | When a review's branch will not merge, an agent resolves it in a scratch checkout and the result is merged. A resolution the agent finished but the merge then refused is kept on its own branch, named in the log with the command to land it, because that commit is the only copy of the resolver's work. Under `--yolo`, a push whose `pull --rebase` fails merges the upstream into the local tip in a scratch checkout instead, the same agent resolves any conflict, and the branch fast-forwards to that merge before the push. Off (`--resolve-conflicts=false`) keeps the branch unmerged for a human, which is the older behavior. `--yolo` forces it on. |
 | `--jobs-target BRANCH` | none | With `--jobs N` (N > 1), squash each review onto the named existing local branch. Use `HEAD` to pin the branch checked out at startup in each repository. Merges run in a detached checkout. This checkout's branch, HEAD, index, and files stay as they are, including when it is on the target branch or switches away later. While it is on the target, that branch ref waits and the commits sit on `refs/gauntlet/jobs-target/<branch>` until the checkout leaves it. `--push` requires a configured upstream on a remote and pushes that upstream after each landing. Conflicts with `--merge-into` and `--stacked-prs`. |
 | `--merge-into BRANCH` | none | After each loop, merge this branch's committed work into BRANCH, in a scratch checkout so your own is never switched. Needs `--commit` or `--push`, since only committed work merges. Untracked files do not block it, matching `--jobs`. A dirty tree, or one whose git status cannot be read, is refused rather than reported as merged. A conflict aborts, leaves both branches untouched, and makes the run exit nonzero. |
-| `--stacked-prs` | off | Run the selected reviews in their configured order, using one isolated worktree at a time. Every changed review is committed, pushed, and opened as a PR against the preceding changed review. Nothing is merged and the original checkout is untouched. This mode owns commits and pushes, forces `--jobs 1`, and conflicts with `--commit`, `--push`, and `--merge-into`. Default is one loop. `-n N` (or `-n 0` for unlimited) continues each later loop from the last pushed tip, reusing a retained checkout or creating a new worktree after a fully published pass. Already-applied fixes remain in the tree. Loop 1 keeps the historical `review/<NN>-<review>-<topic>` branch names; later loops insert the loop number. |
+| `--stacked-prs` | off | Run the selected reviews in their configured order, using one isolated worktree at a time. Every changed review is committed, pushed, and opened as a PR against the preceding changed review. Nothing is merged and the original checkout is untouched. This mode owns commits and pushes, forces `--jobs 1` (a larger value is ignored with a warning), and conflicts with `--commit`, `--push`, and `--merge-into`. Default is one loop. `-n N` (or `-n 0` for unlimited) continues each later loop from the last pushed tip, reusing a retained checkout or creating a new worktree after a fully published pass. Already-applied fixes remain in the tree. Loop 1 keeps the historical `review/<NN>-<review>-<topic>` branch names; later loops insert the loop number. |
 | `--pr-base BRANCH` | current branch name | Remote base for `--stacked-prs`. Gauntlet fetches `REMOTE/BRANCH` and starts the isolated worktree at that commit; the local branch and checkout do not move or need to match it. Requires `--stacked-prs`. |
 | `--push-remote REMOTE` | `origin` | Remote receiving stack branches and identifying the GitHub PR repository. Gauntlet verifies a dry-run new-branch push before launching an agent. Requires `--stacked-prs`. |
 | `--no-sandbox` | off | Disable the default kernel filesystem write sandbox for trusted runs. Independent of `--yolo`. |
 | `--sandbox-write DIR` | none | Allow writes beneath an additional existing directory; repeatable. Relative paths resolve against each reviewed worktree; `~` and environment variables expand. A grant that is not an existing directory is a usage error, reported while parsing, as for the other path flags. Conflicts with `--no-sandbox`. |
 | `--max-fixes N` | 10 | Distinct issues one review may fix; `0` removes the limit. The other caution rules still apply. The limit is prompt text, not enforced, and a review still ends at `--timeout`, so raise both together. Conflicts with `--yolo`, which has no limit. |
 | `--max-fix-lines N` | 300 | Tell the agent to skip a fix that would change more than N lines in one file; `0` removes the limit. Prompt text, not enforced. Conflicts with `--yolo`, which has no limit. |
-| `--yolo` | off | Drop the caution rules: no fix count or diff-size limit, public APIs may change. Containment is unaffected. It commits nothing on its own; it does answer yes to confirmation prompts, and it forces `--resolve-conflicts` on. |
+| `--yolo` | off | Drop the caution rules: no fix count or diff-size limit, public APIs may change. Containment is unaffected. It commits nothing on its own; it does answer yes to confirmation prompts, and it forces `--resolve-conflicts` on, ignoring `--resolve-conflicts=false` with a warning. |
 | `-y, --yes` | off | Answer yes to confirmation prompts, including excluding the original checkout's uncommitted files from a stacked run. |
 | `--semcode` | off | Build a semcode index before the loop, with the `semcode-index` helper; `gauntlet doctor` reports whether this machine has it. Without it a run stops with a usage error before it takes the locks, and `--dry-run` says so beside the schedule. |
 | `--keep-runs N` | 200 | How many run journals to keep under `GAUNTLET_HOME`. A run files a journal and an index row, and at the end of every run the ones past the newest `N` start instants leave the listing, along with the day directories they emptied. The index row is dropped with the journal, so the listing never names a run whose journal is gone. The journal itself is moved to `pruned/`, not deleted, and the quarantine is bounded by the same `N`, so a run stays recoverable until `N` newer runs have replaced it: see [Backing up and restoring the state tree](RUNS.md#backup-and-restore). A journal a run still has open is never pruned, so a run sharing `GAUNTLET_HOME` with a longer one is not moved out of the listing while it is writing. A closed long run can already be outside the window when it finishes. `0` keeps every run. |
@@ -531,7 +537,7 @@ runs.
 | Flag or subcommand | Purpose |
 |---|---|
 | `doctor` (subcommand) | Report installed agent CLIs and helper tools, the state root in use, the file agent definitions were read from, and which of the environment variables below this process actually saw. A variable set to empty is reported as `(empty)`, so it is distinguishable from one left unset. `GITHUB_TOKEN` and `GH_TOKEN` are reported as `(set)` and never as values, so a pasted transcript cannot leak one. A state root that is not a directory or cannot be written to is reported, since a run that cannot write it loses the journal. The local branches under `gauntlet/` are reported too: a run deletes a lane branch once its review lands, so what is left is a review whose merge conflicted or failed, whose commits no copy of the state tree holds. Stacked layers under `review/` are not listed, since a stacked run publishes each one as a pull request. Exits 1 if no agent is usable or the state root is unusable. |
-| `-l, --list` / `--dry-run` | Show reviews and sets / the planned schedule, then exit. `--list` does not need an agent CLI on PATH; `--dry-run` does, because it names the agents a real run would launch. Neither launches a review, but both print the schedule that `--suggest` produces, so with `--suggest` the built-in file-signal step runs first, for free. Naming an external `--suggest-agent AGENT` calls that agent and spends its tokens. |
+| `-l, --list` / `--dry-run` | Show reviews and sets / the planned schedule, then exit. `--list` does not need an agent CLI on PATH; `--dry-run` does, because it names the agents a real run would launch. Neither launches a review, but both print the schedule that `--suggest` produces, so with `--suggest` the built-in file-signal step runs first, for free. Naming an external `--suggest-agent AGENT` calls that agent and spends its tokens; one that is not on PATH is a usage error (exit 2), like a missing `--agents` CLI. `--dry-run` also names the budgets, the landing or merge branch, and when the commit step runs. |
 | `--show-prompt REVIEW` | Print the exact composed prompt an agent would receive. Does not need an agent CLI on PATH. |
 | `--log FILE` | Also write all output to FILE. The file is created if it is not there; a symlink, a directory, a non-regular file, or a parent directory that is missing or is not a directory is a usage error (exit 2). |
 | `-q, --quiet` / `--raw` | Discard agent output / bypass normal output processing, while retaining display sanitization, line-length limits, and secret redaction. Mutually exclusive. |
@@ -548,7 +554,7 @@ runs.
 |---|---|---|
 | `--hot-reload` | on | When this binary is replaced during a run (by `gauntlet update`, `make install`, or a rebuild), finish the reviews in flight and hand the rest of the loop to the new binary instead of exiting. A finish request (`s`, Ctrl-C, SIGQUIT) made before the swap ends the run on the current binary instead. `--hot-reload=false` watches for nothing, so the run finishes on the binary it started with whatever replaces it on disk. |
 | `--auto-update` | off | During a run, check for a new release shortly after start and every six hours, install it, and hand over at the next safe point like a hot reload. A failed check is reported and the run goes on. |
-| `--update-repo REPO` | `maci0/gauntlet` | GitHub repository `gauntlet update` and `--auto-update` fetch releases from, as `owner/repo`. A URL or extra path segment is a usage error. |
+| `--update-repo REPO` | `maci0/gauntlet` | GitHub repository `gauntlet update` and `--auto-update` fetch releases from, as `owner/repo`. A URL or extra path segment is a usage error, and so is the flag on a run without `--auto-update`. |
 | `--check` | off | Report the latest release without installing. |
 
 Only the latest release is supported, and `gauntlet update` resolves

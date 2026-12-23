@@ -1375,7 +1375,7 @@ func TestRunsTableReportsAJournalCutMidLine(t *testing.T) {
 	if !strings.Contains(buf.String(), id) {
 		t.Errorf("the run is missing from the listing:\n%s", buf.String())
 	}
-	if !strings.Contains(buf.String(), "mid-line") {
+	if !strings.Contains(buf.String(), "1 journal ends mid-line") {
 		t.Errorf("a journal that ends mid-line is not named:\n%s", buf.String())
 	}
 	if code != exitFail {

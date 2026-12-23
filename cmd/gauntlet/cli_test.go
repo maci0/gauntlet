@@ -336,8 +336,12 @@ func TestUsageErrorsCarryTheMessageAndThePointer(t *testing.T) {
 			t.Errorf("%v: a usage error printed the help screen:\n%.200s", argv, got)
 		}
 		lines := strings.Split(strings.TrimRight(got, "\n"), "\n")
-		if len(lines) != 2 || !strings.Contains(lines[1], "gauntlet --help") {
-			t.Errorf("%v: want the message, then one --help pointer:\n%.200s", argv, got)
+		want := "Run 'gauntlet --help' for usage."
+		if argv[0] == "show" {
+			want = "Run 'gauntlet show --help' for usage."
+		}
+		if len(lines) != 2 || lines[1] != want {
+			t.Errorf("%v: want the message, then %q:\n%.200s", argv, want, got)
 		}
 	}
 }
@@ -1061,7 +1065,7 @@ func TestFlagErrorSpellingMatchesTheHelpScreen(t *testing.T) {
 	}{
 		{[]string{"--json=banana", "version"}, `invalid boolean value "banana" for --json: want true or false`},
 		{[]string{"--jobs=banana", "--list"}, `invalid value "banana" for flag --jobs: want a whole number`},
-		{[]string{"-qV"}, "unknown flag: -qV (did you mean -V?)"},
+		{[]string{"-qV"}, "unknown flag: -qV (switches do not combine: write -q -V)"},
 		{[]string{"-unknownlong"}, "unknown flag: -unknownlong"},
 		{[]string{"runs", "--limt", "5"}, "unknown flag: --limt (did you mean --limit?)"},
 	} {

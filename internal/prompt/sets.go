@@ -226,7 +226,7 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 
 	described := make([]string, 0, len(names))
 	for _, n := range names {
-		if c := fuzzy.Closest(n, candidates); c != "" {
+		if c := fuzzy.Suggest(n, candidates); c != "" {
 			described = append(described, fmt.Sprintf("%s (did you mean %q?)", n, c))
 			continue
 		}
