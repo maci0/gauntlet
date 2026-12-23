@@ -1106,8 +1106,14 @@ func (r *Repo) cleanHere(ctx context.Context, branch, commit string) error {
 	if err := r.forceCheckout(ctx, branch, commit); err != nil {
 		return err
 	}
+	return r.cleanUntracked(ctx)
+}
+
+// cleanUntracked removes every untracked file that no ignore rule covers, over
+// the whole tree, repositories included.
+func (r *Repo) cleanUntracked(ctx context.Context) error {
 	for {
-		out, err := r.run(ctx, gitNormal, "clean", "-ffd")
+		out, err := r.run(ctx, gitNormal, "clean", "-ffd", "--", ":/")
 		if err != nil {
 			return fmt.Errorf("git clean: %w", err)
 		}
