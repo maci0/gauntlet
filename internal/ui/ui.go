@@ -423,7 +423,9 @@ type model struct {
 
 	loop   int
 	counts map[string]int
-	tokens int
+	// notStarted counts the reviews a stop reached first, which counts omits.
+	notStarted int
+	tokens     int
 	// timedTokens is tokens's share from review ends that carried a usable
 	// elapsed: the only tokens agentTime's seconds can faithfully rate.
 	timedTokens int
@@ -1059,6 +1061,10 @@ func (m *model) apply(ev runner.Event) {
 			m.liveRate = m.aggregateRate()
 		}
 	case runner.EvReviewEnd:
+		if ev.NeverStarted() {
+			m.notStarted++
+			break // its cell keeps what it said, pending or an earlier loop's outcome
+		}
 		r := m.review(ev.Review)
 		// An empty status is publication metadata recovered without launching
 		// an agent, not an outcome: runner.Stats.fold and the journal index
@@ -1102,7 +1108,7 @@ func (m *model) apply(ev runner.Event) {
 		}
 		m.endRun(ev)
 		if l := m.lane(m.laneKey(ev)); l != nil {
-			if ev.Status != "" {
+			if ev.Status != "" && ev.Status != runner.StatusInterrupted {
 				l.done++
 			}
 			l.tokens = boundedToken(l.tokens, ev.Tokens)

@@ -93,7 +93,9 @@ The keys `--tui` reads while a run is on screen:
 | `?`, `h` | help, with the list of unmerged branches; `q` / `esc` / `ctrl+c` close it |
 
 Review glyphs: `·` pending, `▸` running, `✓` ok, `✗` fail, `⧖` timeout,
-`⑂` merge conflict, `–` skipped, `␘` interrupted, `?` other. A review that has
+`⑂` merge conflict, `–` skipped, `␘` interrupted, `?` other. A review a stop
+reached before it started keeps its glyph, and counts as "not started" here and
+in the end summary, not as interrupted. A review that has
 finished at least once carries its count after the name, as in `sec ×3`:
 every finish counts, whatever its outcome.
 

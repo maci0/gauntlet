@@ -185,7 +185,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
 
 ### Run
 
-Fed by SSE (below): state pill (Running, Paused, Finishing, Connection
+Fed by SSE (below): state pill (Starting, Running, Paused, Finishing, Connection
 lost, Finished, Finished with failures, Ended early, with the exit code),
 "N of M reviews finished" against `total` from `run_start`/`loop_start` times the pass
 number, a progress bar split into finished-without-failure and failed,
@@ -193,13 +193,18 @@ counts (finished, failed, running, elapsed, tokens), the argv, an Agents
 table with fixed columns (one row per agent: mark, agent, oldest running
 review + attempt and `+N` for the others it runs in parallel, time on it,
 done/failed, tokens, tok/s), a Reviews list
-(Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started yet"), and the Feed
+(Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started"), and the Feed
 (retained lines, `!` error mark, repeat counts; all / results-and-errors
 filter, pause button). The tab title carries progress and outcome.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
 (graceful), **Stop now** (two-step confirm, the `q`×2 rule); they leave
 when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
 think share, sparkline, activity chart, budget meter, conflicts list.
+A review a stop cut short is Interrupted and not finished; the ones behind it
+never started, and are only in the "not started" count.
+A run launched here never asks on the server's terminal: what needs an answer
+is refused or goes ahead, as without a terminal. It can be stopped from its
+start, also while an agent is still suggesting its reviews.
 A page opened, reloaded, or reconnected during a run shows the whole run so
 far, except feed lines from before it connected. Agent output is sanitized
 and stripped of secrets before it reaches the stream, and the page renders
@@ -268,6 +273,7 @@ Phase 3 routes stay unadvertised until they exist.
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
 | `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept). One runs at a time, and a launch waits for it. `409` when a run is live and an agent suggester is combined with `--agent-cmd`, which would change the agents that run launches |
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal. Optional `Idempotency-Key` header: a retry with the same key and argv replays the original `202` instead of launching twice (the ledger keeps the last 128 keys); the same key with a different argv is `409`. The page mints one key per Start click |
+| `POST /runs/current/again` `{argv}` | **Run again**: launch the last run's argv, whatever the form holds now. `argv` is the one the page shows; any other is `409`. Refusals, answer and `Idempotency-Key` are those of `POST /runs` |
 | `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
 | `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus control frames: `web_state` (the run so far, below), `web_meta` (`run_id`, `running`, `finishing`, `paused`) and `web_done` (`exit_code`, `run_id`). It opens with `web_state`, once a run has been launched, and `web_meta`; both are sent again at each launch, and `web_meta` at each change; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
 | `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish. Body is strict-decoded `{}`: an unknown field, trailing JSON, or empty body is 400 before the run-state checks. Optional `Idempotency-Key` header: a retry with the same key and action replays the first `200` (the ledger keeps the last 128 keys); the same key with a different action is `409`. The page mints one key per click |
@@ -282,7 +288,9 @@ while the run starts), `argv`, `exit_code` (`null` until the run ends),
 `elapsed_ms`, `total` (reviews per loop), `loop`, `agents`, `done`
 (`{agent, review, status, runs, tokens}` for each combination, latest last)
 and `running` (`{agent, lane, review, attempt, tokens, elapsed_ms}`, oldest
-first; `tokens` is 0 until the agent reports).
+first; `tokens` is 0 until the agent reports). A `review_end` that is
+`interrupted` with no `prompt_sha256` ends a review that never started; `done`
+leaves those out.
 
 Live events reuse the bus with a bounded buffer per client, and go out at
 most every 100 ms. `output`/`usage` events drop for a slow client (the bus's

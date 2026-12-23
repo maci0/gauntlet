@@ -73,12 +73,13 @@ func TestWebPage(t *testing.T) {
 	})
 	now = now.Add(5 * time.Minute)
 	step("first ends", events(firstEnd))
-	step("open late", func() {
+	late := func() {
 		webRun.mu.Lock()
 		defer webRun.mu.Unlock()
 		webRun.send(webRun.stateEvent(now), false)
 		webRun.send(webRun.metaEvent(), false)
-	})
+	}
+	step("open late", late)
 	step("usage", events(usage))
 	step("more usage", events(moreUsage))
 	step("last ends", events(lastEnd))
@@ -86,10 +87,27 @@ func TestWebPage(t *testing.T) {
 	step("retry passes", events(onAgent(firstEnd, "codex", 2)))
 	step("finish", func() { webRun.finish(1, now) })
 	step("restart", func() {
-		webRun.start([]string{"--once"}, runner.NewPauseGate(), now)
+		webRun.start([]string{"--once", "--push"}, runner.NewPauseGate(), now)
 		setWebRunControls(func() {}, func() {}, "run-2")
 	})
-	webRun.finish(0, now) // the server the page asks has no run
+	// Also leaves the server the page asks with no run.
+	step("restart ends", func() { webRun.finish(0, now) })
+	step("suggesting", func() {
+		webRun.start([]string{"--suggest", "--once"}, runner.NewPauseGate(), now)
+		setWebRunControls(func() {}, func() {}, "")
+	})
+	step("stopped", func() {
+		webRun.start([]string{"--once"}, runner.NewPauseGate(), now)
+		cut, queued := onLane(runner.EvReviewEnd, 0), onLane(runner.EvReviewEnd, 0)
+		cut.Status, cut.PromptSHA = runner.StatusInterrupted, "ab"
+		queued.Status, queued.Review = runner.StatusInterrupted, "sec-review"
+		events(
+			runner.Event{Kind: runner.EvRunStart, Dir: "/repo", Total: 3, Agents: []string{"claude"}},
+			onLane(runner.EvReviewStart, 0), cut, queued, queued,
+		)()
+		webRun.finish(130, now)
+	})
+	step("open late, stopped", late)
 
 	dir := t.TempDir()
 	script, err := json.Marshal(frames)

@@ -853,6 +853,9 @@ func (m *model) writeGridTitle(b *strings.Builder, pal *palette, w int) int {
 			return dw
 		}
 	}
+	if m.notStarted > 0 && !writeSeg(paletteDim, "not started", m.notStarted) {
+		return dw
+	}
 	// Likewise an outcome the tally cannot name: a row that hid a review
 	// would report a run shorter than the one that happened.
 	if n := m.otherCount(); n > 0 {
@@ -1449,6 +1452,9 @@ func (m *model) renderMinimal() string {
 		if n := c[s]; n > 0 {
 			tally.WriteString("  " + s + " " + itoa(n))
 		}
+	}
+	if m.notStarted > 0 {
+		tally.WriteString("  not started " + itoa(m.notStarted))
 	}
 	if n := m.otherCount(); n > 0 {
 		tally.WriteString("  other " + itoa(n))

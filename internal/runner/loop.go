@@ -556,7 +556,7 @@ func (r *Runner) abandonQueue(loopNo int) {
 // same way a real launch would draw it, so a replay names the same one.
 func (r *Runner) interrupted(review string) Result {
 	return Result{Review: review, Agent: r.pickAgent(review, nil),
-		ExitCode: -1, Status: StatusInterrupted}
+		ExitCode: -1, Status: StatusInterrupted, unstarted: true}
 }
 
 func (r *Runner) mergeReview(ctx context.Context, branch, message string) gitx.MergeResult {

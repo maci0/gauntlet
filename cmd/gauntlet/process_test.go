@@ -264,3 +264,32 @@ echo "RESULT: no-changes"
 		t.Errorf("a shell the agent started ignored SIGPIPE: %q", got)
 	}
 }
+
+// The end summary counts what ran. A stop also ends the reviews behind the one
+// it interrupted, which never started.
+func TestStoppedRunCountsOnlyWhatRan(t *testing.T) {
+	f := newHeldRun(t)
+	for _, name := range []string{"c-review", "d-review"} {
+		if err := os.WriteFile(filepath.Join(f.promptDir, name+".md"), []byte("Your goal is to test.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := childCLI(t, t.TempDir(), f.argv()...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForPid(t, f.pid)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitWithin(t, cmd, "SIGTERM"); code != exitInterrupted {
+		t.Errorf("exit code %d, want %d", code, exitInterrupted)
+	}
+	for _, want := range []string{"Total reviews run: 2 (2 not started)\n", "  Passed: 1\n", "  Interrupted: 1\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the summary lacks %q:\n%s", want, out.String())
+		}
+	}
+}

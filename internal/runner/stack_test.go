@@ -1225,6 +1225,9 @@ sleep 10`)
 		t.Fatalf("interrupted = %d, want the canceled review and both it stranded",
 			counts.Interrupted)
 	}
+	if counts.NotStarted != 2 {
+		t.Fatalf("not started = %d, want the two the cancel stranded", counts.NotStarted)
+	}
 	if got := r.pendingQueue(); len(got) != 0 {
 		t.Fatalf("queue left behind with no successor to take it: %v", got)
 	}
@@ -1253,8 +1256,8 @@ func TestStackSetupFailureAfterCancelCountsAsInterrupted(t *testing.T) {
 		"create stack branch", errors.New("signal: killed"))
 	bus.Close()
 
-	if got := r.Stats().Counts(); got.Interrupted != 1 || got.Failures() != 0 {
-		t.Fatalf("counts = %+v, want the canceled setup recorded as interrupted", got)
+	if got := r.Stats().Counts(); got.Interrupted != 1 || got.NotStarted != 1 || got.Failures() != 0 {
+		t.Fatalf("counts = %+v, want the canceled setup recorded as interrupted before it started", got)
 	}
 	if n := countKind(<-done, EvPullRequest); n != 0 {
 		t.Fatalf("published %d pull_request events for a layer nobody attempted", n)

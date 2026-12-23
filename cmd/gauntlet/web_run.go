@@ -184,6 +184,9 @@ func (t *webTally) apply(ev runner.Event, now time.Time) {
 			t.running[ev.Lane] = r
 		}
 	case runner.EvReviewEnd:
+		if ev.NeverStarted() {
+			return
+		}
 		delete(t.running, ev.Lane)
 		end := webReviewsDone{Agent: ev.Agent, Review: ev.Review, Status: ev.Status}
 		if i := slices.IndexFunc(t.done, func(d webReviewsDone) bool {

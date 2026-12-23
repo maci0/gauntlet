@@ -285,6 +285,7 @@ class Page {
   timers = new Map();
   lastTimer = 0;
   requests = new Set();
+  sent = []; // [path, body] of each POST
   answers = new Map(); // path to response data, in place of the server's
   focused = null;
 
@@ -371,6 +372,9 @@ class Page {
     return this.lastTimer;
   }
   fetch(path, options) {
+    if (options.method === "POST") {
+      this.sent.push([path, JSON.parse(options.body)]);
+    }
     const canned = this.answers.get(path);
     const request = canned
       ? Promise.resolve({ status: 200, json: async () => ({ code: 0, msg: "", data: canned }) })
@@ -431,6 +435,8 @@ test("the page loads the server's configuration and previews its command", async
   const page = new Page();
   await page.run(1000);
   assert.equal(page.text("errorText"), "");
+  const version = page.root.querySelector(".version").textContent;
+  assert.match(version.replace(/\s+/g, " ").trim(), /^Version \S+, protocol 1$/);
   assert.match(page.text("argvPreview"), /^gauntlet -\S/);
   assert.notEqual(page.$("reviewGroups").children.length, 0);
 });
@@ -501,6 +507,14 @@ test("a launch from another tab replaces the last run", async () => {
   assert.deepEqual([page.reviews(), page.agents()], [[], []]);
 });
 
+test("a run whose reviews are still being chosen says so", async () => {
+  const page = new Page();
+  await page.send("suggesting");
+  assert.equal(page.text("liveState"), "Starting");
+  assert.equal(page.text("liveReviewEmpty"), "The suggester is choosing reviews.");
+  assert.equal(page.$("liveStopBtn").disabled, false);
+});
+
 test("the run's command is quoted for a shell", async () => {
   const page = new Page();
   await page.send("start");
@@ -545,4 +559,73 @@ test("closing a result returns focus to Start", async () => {
   page.$("resultPanel").close();
   await page.run(0);
   assert.equal(page.document.activeElement, page.$("launchBtn"));
+});
+
+test("Run again starts the finished run's command, not the form's", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/current/again", { accepted: true });
+  await page.run(1000);
+  await page.send("start", "first ends", "last ends", "finish");
+  page.$("maxLoops").value = "-1"; // a form that cannot start
+  page.$("maxLoops").fire("input");
+  await page.run(1000);
+  assert.equal(page.$("launchBtn").disabled, true);
+  page.sent = [];
+  page.$("liveRerunBtn").click();
+  assert.deepEqual(page.sent, [
+    ["/api/v1/runs/current/again", { argv: ["--append", "don't stop", "--once"] }],
+  ]);
+});
+
+test("Run again asks before a run that pushes", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/current/again", { accepted: true });
+  await page.run(1000);
+  await page.send("restart", "restart ends");
+  page.sent = [];
+  page.$("liveRerunBtn").click();
+  assert.equal(page.$("confirmDialog").open, true);
+  assert.match(page.text("confirmList"), /Commandgauntlet --once --push$/);
+  assert.equal(page.text("confirmWarn"), "Commits are pushed to the remote as the run goes.");
+  page.$("confirmCancel").click();
+  await page.run(0);
+  assert.equal(page.document.activeElement, page.$("liveRerunBtn"));
+  assert.deepEqual(page.sent, []);
+  page.$("liveRerunBtn").click();
+  page.$("confirmGo").click();
+  assert.deepEqual(page.sent, [["/api/v1/runs/current/again", { argv: ["--once", "--push"] }]]);
+});
+
+test("a stopped run counts neither what it cut nor what never started as finished", async () => {
+  for (const step of ["stopped", "open late, stopped"]) {
+    const page = new Page();
+    page.$("navLive").click();
+    await page.send(step);
+    assert.equal(page.text("liveState"), "Ended early (exit 130)");
+    assert.equal(page.text("liveTitle"), "0 of 3 reviews finished", step);
+    assert.equal(page.text("statDone"), "0");
+    assert.deepEqual(page.reviews(), ["Interrupted|doc-review|claude"], step);
+    assert.equal(page.agents()[0], "claude|—|—|0|0|n/a|n/a");
+    assert.equal(page.text("liveWaiting"), "2 not started.");
+  }
+});
+
+test("a run with no workers says so in place of an empty list", async () => {
+  const page = new Page();
+  await page.send("start");
+  const menu = {
+    Rows: [],
+    Selected: "",
+    Details: [],
+    Actions: [{ Action: "jobs", Label: "jobs" }],
+  };
+  const answer = { runId: "run-1", dir: "/repo", finished: false, menu, history: [] };
+  page.answers.set("/api/v1/runs/current/controls?section=Workers&row=", answer);
+  page.$("liveControls").open = true;
+  const tabs = page.$("controlTabs").children;
+  tabs.find((tab) => tab.textContent === "Workers").click();
+  await page.settle();
+  assert.equal(page.$("controlRow").offsetParent, null);
+  assert.match(page.text("controlDetails"), /^No workers yet\./);
+  assert.equal(page.$("controlApply").disabled, false);
 });

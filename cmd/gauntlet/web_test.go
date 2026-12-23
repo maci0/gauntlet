@@ -1141,7 +1141,7 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		// named below so a partial conversion cannot leave one raw.
 		"`${fmtCount(t.done)} of ${fmtCount(t.of)}`",
 		"`${fmtCount(t.done)} of ${fmtCount(t.of)} reviews finished, ${fmtCount(t.failed)} failed`",
-		"`${fmtCount(left)} not started yet.`",
+		"`${fmtCount(t.left)} not started${",
 		"`Maximum ${fmtCount(currentCpus)} (CPUs).`",
 		"`all ${fmtCount(total)}`",
 		"setText(ui.cells[3], fmtCount(lane.done))",
@@ -1177,7 +1177,7 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"setText(ui.cells[3], String(lane.done))",
 		"setText(ui.cells[4], String(lane.failed))",
 		"`${t.done} of ${t.of}`",
-		"`${left} not started yet.`",
+		"`${t.left} not started${",
 		"`Maximum ${currentCpus} (CPUs).`",
 		"`${h}:${p(m)}:${p(sec)}`",
 		"tabName.toLowerCase()",
@@ -1311,7 +1311,7 @@ func TestWebReviewsEmptyStateOffersRecovery(t *testing.T) {
 		"argvPreviewEl.title = argvPreviewEl.textContent",
 		`reviewDetailEl.addEventListener("keydown"`,
 		"liveRerunBtnEl.hidden",
-		"askOrLaunch()",
+		"runAgain()",
 		"liveReviewEmptyEl.hidden",
 		"No reviews have started yet.",
 	} {
@@ -1323,7 +1323,7 @@ func TestWebReviewsEmptyStateOffersRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".detail-close", "margin-block-end:"} {
+	for _, want := range []string{".detail-close", "inset-block: 0"} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("app.css lost %q: the narrow detail drawer must keep its Close reachable", want)
 		}
@@ -1629,10 +1629,10 @@ func TestWebDialogsReturnFocusToARunControl(t *testing.T) {
 	s := string(js)
 	for _, want := range []string{
 		"function openDialog(dialog, ret)",
+		"openDialog(confirmDialogEl, run.opener)",
+		"openDialog(resultPanelEl, opener)",
 		`confirmDialogEl.addEventListener("close", returnDialogFocus);`,
 		`resultPanelEl.addEventListener("close", returnDialogFocus);`,
-		"openDialog(confirmDialogEl, launchBtnEl)",
-		"openDialog(resultPanelEl, launchBtnEl.disabled ? dryRunBtnEl : launchBtnEl)",
 		"resultPanelEl.close()",
 		"confirmDialogEl.close()",
 		"ret.focus()",

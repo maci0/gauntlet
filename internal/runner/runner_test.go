@@ -2553,16 +2553,28 @@ func testCancelAccounting(t *testing.T, jobs int, mayFail bool) {
 		}
 	}
 
-	published := map[string]bool{}
+	started, published := map[string]bool{}, map[string]bool{}
+	neverStarted := 0
 	for _, ev := range <-done {
-		if ev.Kind == EvReviewEnd {
+		switch ev.Kind {
+		case EvReviewStart:
+			started[ev.Review] = true
+		case EvReviewEnd:
 			published[ev.Review] = true
+			if want := ev.Status == StatusInterrupted && !started[ev.Review]; ev.NeverStarted() != want {
+				t.Errorf("review %s: NeverStarted = %t, want %t", ev.Review, ev.NeverStarted(), want)
+			} else if want {
+				neverStarted++
+			}
 		}
 	}
 	for _, name := range names {
 		if !published[name] {
 			t.Errorf("review %s has no review_end event: its outcome was never published", name)
 		}
+	}
+	if got := r.Stats().Counts().NotStarted; got != neverStarted || got == 0 {
+		t.Errorf("counts say %d reviews never started, the events %d", got, neverStarted)
 	}
 }
 

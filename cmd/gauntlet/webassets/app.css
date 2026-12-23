@@ -389,6 +389,7 @@ input.switch:checked::after {
 
 /* Stage */
 .stage {
+  position: relative;
   display: grid;
   grid-template-columns: 168px minmax(0, 1fr);
   min-height: 0;
@@ -923,23 +924,25 @@ body.has-detail[data-mode="configure"] .stage {
   table-layout: fixed;
   font-variant-numeric: tabular-nums;
 }
-.lanes th:nth-child(1) {
-  width: 11.5em;
-}
-.lanes th:nth-child(3) {
-  width: 4.5em;
-}
-.lanes th:nth-child(4) {
-  width: 3.6em;
-}
-.lanes th:nth-child(5) {
-  width: 4.2em;
-}
-.lanes th:nth-child(6) {
-  width: 6em;
-}
-.lanes th:nth-child(7) {
-  width: 4.4em;
+@media (min-width: 721px) {
+  .lanes th:nth-child(1) {
+    width: 11.5em;
+  }
+  .lanes th:nth-child(3) {
+    width: 4.5em;
+  }
+  .lanes th:nth-child(4) {
+    width: 3.6em;
+  }
+  .lanes th:nth-child(5) {
+    width: 4.2em;
+  }
+  .lanes th:nth-child(6) {
+    width: 6em;
+  }
+  .lanes th:nth-child(7) {
+    width: 4.4em;
+  }
 }
 .lanes td {
   height: 44px;
@@ -1000,6 +1003,7 @@ body.has-detail[data-mode="configure"] .stage {
   white-space: nowrap;
 }
 .run-reviews .by {
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 0.86rem;
 }
@@ -1156,18 +1160,14 @@ button.primary:hover:not(:disabled) {
   body.has-detail[data-mode="configure"] .stage {
     grid-template-columns: 168px minmax(0, 1fr);
   }
+  /* Over the stage, not over the header or Start run. */
   .detail {
-    position: fixed;
+    position: absolute;
     inset-inline-end: 0;
-    inset-block-start: 0;
-    inset-block-end: 0;
+    inset-block: 0;
     width: min(360px, 92vw);
     z-index: 5;
     border-inline-start: 1px solid var(--control-line);
-    /* Over the dimmed stage, not over the launch bar: at 92vw a full-height
-       drawer buries Start run, so leaving the detail would mean hunting
-       for Close first. */
-    margin-block-end: 84px;
   }
   .detail-close {
     position: sticky;
@@ -1212,22 +1212,56 @@ button.primary:hover:not(:disabled) {
   .launch {
     flex-direction: column;
     align-items: stretch;
+    gap: 6px;
+    padding-block: 8px;
+  }
+  .launch-actions .hint:empty {
+    margin-inline-end: -8px;
   }
   .dir-form {
     margin-inline-start: 0;
   }
-  .lanes {
-    table-layout: auto;
+  /* Two lines a row: the agent and its review, then the figures. */
+  .lanes tr {
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+  }
+  .lanes :is(th, td) {
+    grid-column: span 2;
+    height: auto;
+    white-space: normal;
+  }
+  .lanes td {
+    overflow-wrap: anywhere;
+  }
+  .lanes :is(th, td):nth-child(-n + 2) {
+    grid-column: span 5;
+    border-bottom: 0;
   }
 }
-/* WCAG 1.4.10 Reflow: at 400% zoom the header and launch bar alone can fill
-   a short viewport, and with the body clipped the panels get no height at
-   all. There the page scrolls as one document instead. */
-@media (max-height: 560px) {
+/* WCAG 1.4.10 Reflow: on a phone, and at 400% zoom, the header and launch bar
+   leave the panels little or no height. There the page scrolls as one document
+   instead, and the detail covers the window. */
+@media (max-height: 560px), (max-width: 480px) {
   body {
     height: auto;
     min-height: 100dvh;
     overflow: visible;
+  }
+}
+@media (max-width: 1000px) and (max-height: 560px), (max-width: 480px) {
+  .detail {
+    position: fixed;
+  }
+}
+/* Start run stays in reach where it leaves room for the page. */
+@media (max-width: 480px) and (min-height: 561px) {
+  html {
+    scroll-padding-block-end: 11rem;
+  }
+  .launch {
+    position: sticky;
+    inset-block-end: 0;
   }
 }
 /* Forced colors drop author backgrounds and box shadows: a switch's on
@@ -1307,14 +1341,35 @@ button.primary:hover:not(:disabled) {
   .suggestion-weight {
     grid-column: 2;
   }
-  .lanes,
-  .agents {
-    display: block;
-    overflow-x: auto;
-    max-width: 100%;
+  .rail button {
+    padding-inline: 9px;
   }
-  .cmd {
+  .agents tr {
+    display: grid;
+    grid-template-columns: 66px repeat(2, minmax(0, 1fr));
+  }
+  .agents :is(th, td):nth-child(2) {
+    grid-column: span 2;
+  }
+  .agents :is(th, td):nth-child(3) {
+    grid-column: 2;
+  }
+  .agents :is(th, td):nth-child(-n + 2) {
+    border-bottom: 0;
+  }
+  .run-reviews li {
+    grid-template-columns: 11ch minmax(0, 1fr) minmax(0, 0.6fr);
+  }
+  .feed li {
+    grid-template-columns: 12ch minmax(0, 1fr);
+  }
+  .meta-line {
     flex-wrap: wrap;
+    gap: 0 16px;
+  }
+  .summary {
+    font-size: 0.86rem;
+    line-height: 1.35;
   }
 }
 
@@ -1324,7 +1379,6 @@ button.primary:hover:not(:disabled) {
 }
 #liveControls > details,
 #controlSetsLabel {
-  display: block;
   margin-top: 10px;
 }
 .control-grid {

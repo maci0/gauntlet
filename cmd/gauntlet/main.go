@@ -434,6 +434,10 @@ func run(argv []string) (code int) {
 	switch c := opts.command; {
 	case stagesInterrupts(c):
 		watchSignals(ctx, stop, runCtl, graceful)
+		if webTapState.Load() != nil {
+			// The page can stop a run that is still choosing its reviews.
+			setWebRunControls(func() { graceful.request(nil) }, stop, "")
+		}
 	case c == "pick" || c == "update" || c == "web":
 		// Ctrl-C or SIGTERM cancels what these are waiting on.
 		var stopSignals context.CancelFunc
@@ -1378,7 +1382,10 @@ func missingAgentTool(agents []agent.Spec, bin map[string]string) string {
 // stdinIsTerminal reports whether stdin is a real terminal. A character
 // device check is not enough: /dev/null is a character device, and treating
 // it as interactive would park an unattended run on a prompt nobody answers.
-func stdinIsTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+// Nor does anyone at the page see what its run asks on the server's terminal.
+func stdinIsTerminal() bool {
+	return webTapState.Load() == nil && term.IsTerminal(int(os.Stdin.Fd()))
+}
 
 // wasInterrupted reports whether the run was cut short instead of running to
 // its own end. A cancelled context does not say on its own: the dashboard
