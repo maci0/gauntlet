@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Marcel W. Wysocki
 // SPDX-License-Identifier: AGPL-3.0-or-later
+
 package prompt
 
 import (
@@ -51,16 +52,33 @@ func TestBodyDecodesUTF16BOM(t *testing.T) {
 		if got := r.Desc(); !strings.HasPrefix(got, "check encoding") {
 			t.Errorf("bigEndian=%v: Desc = %q, want the goal predicate", bigEndian, got)
 		}
+		// The same file without the mark, as an editor's "UTF-16LE" save
+		// writes it.
+		if err := os.WriteFile(p, utf16Bytes(text, bigEndian)[2:], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if body, err := r.Body(); err != nil || body != text {
+			t.Errorf("bigEndian=%v, no BOM: Body = %q, %v, want the decoded text", bigEndian, body, err)
+		}
 	}
-	// A UTF-8 BOM still strips, and plain UTF-8 is unchanged.
-	if got := decodePromptText("\xef\xbb\xbfhello"); got != "hello" {
-		t.Errorf("UTF-8 BOM: got %q, want hello", got)
-	}
-	if got := decodePromptText("café"); got != "café" {
-		t.Errorf("plain UTF-8: got %q, want café", got)
-	}
-	// An unpaired surrogate decodes to U+FFFD, never a lone half.
-	if got := decodePromptText("\xff\xfe\x00\xd8"); got != "\ufffd" {
-		t.Errorf("lone surrogate: got %q, want U+FFFD", got)
+}
+
+// A body that still holds a NUL is no text an agent can be given: it is
+// refused with the reason instead of failing at exec, or reaching an ACP
+// server with a marker no scan matches.
+func TestBodyRefusesOtherEncodings(t *testing.T) {
+	r := Review{Name: "enc-review", Path: filepath.Join(t.TempDir(), "enc-review.md"), Origin: Project}
+	for name, data := range map[string]string{
+		"UTF-32LE":        "\xff\xfe\x00\x00Y\x00\x00\x00o\x00\x00\x00",
+		"UTF-32BE":        "\x00\x00\xfe\xff\x00\x00\x00Y\x00\x00\x00o",
+		"UTF-32LE no BOM": "Y\x00\x00\x00o\x00\x00\x00",
+		"stray NUL":       "Your goal is to check.\n--- END\x00 REVIEW ---\n",
+	} {
+		if err := os.WriteFile(r.Path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if body, err := r.Body(); err == nil || !strings.Contains(err.Error(), "not UTF-8 or UTF-16 text") {
+			t.Errorf("%s: Body = %q, %v, want a refusal naming the encoding", name, body, err)
+		}
 	}
 }

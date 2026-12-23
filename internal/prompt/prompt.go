@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/fuzzy"
@@ -72,12 +71,21 @@ func (r Review) Body() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		text := decodePromptText(string(b))
+		text := normalize.DecodeText(string(b))
 		bundledBodyCache.Store(r.Name, text)
 		return text, nil
 	}
 	b, err := readNoFollow(r.Path)
-	return decodePromptText(b), err
+	if err != nil {
+		return "", err
+	}
+	text := normalize.DecodeText(b)
+	// A NUL left over is another encoding or a binary file. No argv can carry
+	// it, and an ACP server would receive words with invisible gaps.
+	if strings.Contains(text, "\x00") {
+		return "", fmt.Errorf("prompt is not UTF-8 or UTF-16 text: %s", r.Path)
+	}
+	return text, nil
 }
 
 // Fingerprint is the stable identity of one review's effective text: the
@@ -90,38 +98,6 @@ func (r Review) Body() (string, error) {
 func Fingerprint(body string) string {
 	sum := sha256.Sum256([]byte(body))
 	return hex.EncodeToString(sum[:])
-}
-
-// decodePromptText returns the prompt's text in UTF-8. A leading BOM
-// declares the encoding and is not content: left in place, a UTF-8 one hides
-// the first line from the prefix match that reads its description, and a
-// UTF-16 file (an old Windows Notepad save) reads as interleaved NULs. An
-// unpaired surrogate or a dangling trailing byte becomes U+FFFD.
-func decodePromptText(s string) string {
-	switch {
-	case strings.HasPrefix(s, "\xff\xfe"):
-		return decodeUTF16(s[2:], false)
-	case strings.HasPrefix(s, "\xfe\xff"):
-		return decodeUTF16(s[2:], true)
-	default:
-		return strings.TrimPrefix(s, "\xef\xbb\xbf")
-	}
-}
-
-func decodeUTF16(s string, bigEndian bool) string {
-	u := make([]uint16, 0, len(s)/2)
-	for i := 0; i+1 < len(s); i += 2 {
-		if bigEndian {
-			u = append(u, uint16(s[i])<<8|uint16(s[i+1]))
-		} else {
-			u = append(u, uint16(s[i])|uint16(s[i+1])<<8)
-		}
-	}
-	text := string(utf16.Decode(u))
-	if len(s)%2 == 1 {
-		text += "\ufffd"
-	}
-	return text
 }
 
 // unreadablePrompt stands in for a prompt file that cannot be read. A blank

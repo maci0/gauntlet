@@ -418,7 +418,7 @@ func sameContent(prev Review, path string) bool {
 		return false
 	}
 	got, ok := readBounded(path, size+1)
-	return ok && decodePromptText(string(got)) == want
+	return ok && normalize.DecodeText(string(got)) == want
 }
 
 // sameFile reports whether two prompt copies are byte-identical.

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
@@ -179,6 +180,36 @@ func Repair(s string) string {
 		return s
 	}
 	return string([]rune(s))
+}
+
+// DecodeText returns the text of a file in UTF-8. A leading BOM declares the
+// encoding and is not content. Without one, the NUL halves of the first two
+// characters tell UTF-16 and its byte order, as RFC 4627 reads JSON. An
+// unpaired surrogate or a dangling byte becomes U+FFFD. Any other text comes
+// back as it is, so a NUL in the result means neither encoding.
+func DecodeText(s string) string {
+	var order binary.ByteOrder = binary.LittleEndian
+	switch {
+	case strings.HasPrefix(s, "\xff\xfe"):
+		s = s[2:]
+	case strings.HasPrefix(s, "\xfe\xff"):
+		s, order = s[2:], binary.BigEndian
+	case len(s) >= 4 && s[0] != 0 && s[1] == 0 && s[2] != 0 && s[3] == 0:
+	case len(s) >= 4 && s[0] == 0 && s[1] != 0 && s[2] == 0 && s[3] != 0:
+		order = binary.BigEndian
+	default:
+		return strings.TrimPrefix(s, "\xef\xbb\xbf")
+	}
+	b := []byte(s)
+	units := make([]uint16, len(b)/2)
+	for i := range units {
+		units[i] = order.Uint16(b[2*i:])
+	}
+	text := string(utf16.Decode(units))
+	if len(b)%2 == 1 {
+		text += "\ufffd"
+	}
+	return text
 }
 
 // Truncate cuts s to at most w code points of content, without splitting a
