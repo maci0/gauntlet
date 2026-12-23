@@ -106,11 +106,11 @@ func Discover(ctx context.Context, promptDir, projectRoot string) (Set, []string
 func buildSet(byName map[string]Review) Set {
 	names := slices.Collect(maps.Keys(byName))
 	fuzzy.Sort(names)
-	byFold := make(map[string]Review, len(names))
+	byFold := make(map[string]string, len(names))
 	for _, n := range names {
 		key := fuzzy.FoldKey(n)
 		if _, exists := byFold[key]; !exists {
-			byFold[key] = byName[n]
+			byFold[key] = n
 		}
 	}
 	return Set{names: names, byName: byName, byFold: byFold}
@@ -206,11 +206,10 @@ func promptsFromDir(promptDir string) (map[string]Review, []string, error) {
 // earlier candidate is left alone, so the first copy in the walk wins.
 func addProjectPrompts(byName map[string]Review, candidates []string) []string {
 	var warnings []string
-	seen := map[string]string{} // name -> winning path
 	for _, path := range candidates {
 		stem, warn, ok := validatePromptPath(path, "project prompt", func(s string) (string, bool) {
-			p, dup := seen[s]
-			return p, dup
+			p := byName[s]
+			return p.Path, p.IsProject()
 		})
 		if warn != "" {
 			warnings = append(warnings, warn)
@@ -224,7 +223,6 @@ func addProjectPrompts(byName map[string]Review, candidates []string) []string {
 			// reporting; only a divergent override is news.
 			warnings = append(warnings, fmt.Sprintf("project prompt %s overrides the bundled one", normalize.Sanitize(path)))
 		}
-		seen[stem] = path
 		byName[stem] = Review{Name: stem, Path: path, Origin: Project}
 	}
 	return warnings
@@ -397,12 +395,13 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir,
 	if err != nil {
 		return nil, false
 	}
+	// The walk's collation order, taken before the root is put in front: every
+	// comparison would read through that first.
+	rels = slices.DeleteFunc(rels, skipProjectRel)
+	fuzzy.Sort(rels)
 	found := make([]string, 0, len(rels))
 	sep := string(os.PathSeparator)
 	for _, rel := range rels {
-		if skipProjectRel(rel) {
-			continue
-		}
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if absPromptDir != "" {
 			// The listing is per file, so a prompt inside promptDir has to
@@ -425,7 +424,6 @@ func gitProjectPrompts(ctx context.Context, repo *gitx.Repo, root, absPromptDir,
 		}
 		found = append(found, path)
 	}
-	fuzzy.Sort(found) // collation order; see walkProject's sort
 	return found, true
 }
 

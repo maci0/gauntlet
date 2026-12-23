@@ -457,7 +457,7 @@ func signalsFromBody(body string) []string {
 type Set struct {
 	names  []string // sorted
 	byName map[string]Review
-	byFold map[string]Review // folded key -> first sorted match, populated by Discover/DiscoverBundled
+	byFold map[string]string // folded key -> first sorted name, populated by Discover/DiscoverBundled
 }
 
 // Names is the sorted review names, as a copy: the slice is the identity
@@ -481,8 +481,8 @@ func (s Set) Get(name string) (Review, bool) {
 	}
 	key := fuzzy.FoldKey(name)
 	if s.byFold != nil {
-		r, ok := s.byFold[key]
-		return r, ok
+		n, ok := s.byFold[key]
+		return s.byName[n], ok
 	}
 	for _, n := range s.names { // sorted: first fold match is deterministic
 		if fuzzy.FoldKey(n) == key {

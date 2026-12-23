@@ -1175,6 +1175,37 @@ func TestWalkProjectGitListingHonorsDirectorySkips(t *testing.T) {
 	}
 }
 
+// The first copy of a duplicated prompt wins, so whether git or the walk lists
+// the tree must not change the order.
+func TestGitListingKeepsTheWalksOrder(t *testing.T) {
+	dir := gitRepo(t)
+	for _, rel := range []string{
+		"b-review.md", "B-review.md", "\u00e4-review.md", "z-review.md", "a/z-review.md", "a-b/c-review.md",
+		"a b/c-review.md", "\u00c4/x-review.md", "a/\u0301-review.md", "a2/c-review.md", "a10/c-review.md", "\u65e5/c-review.md",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, path, "Your goal is to be ordered.\n")
+	}
+	list := func() []string {
+		t.Helper()
+		found, err := walkProject(t.Context(), gitx.Open(dir), dir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	listed := list()
+	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if walked := list(); len(walked) < 11 || !slices.Equal(listed, walked) {
+		t.Fatalf("git listing and walk disagree:\n%q\n%q", listed, walked)
+	}
+}
+
 // Duplicate detection compares files from the reviewed tree, so it must
 // answer from sizes where it can and never buffer more than a prompt could
 // be: an oversized *-review.md is reported as conflicting, not read whole.
