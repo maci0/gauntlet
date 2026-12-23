@@ -1357,19 +1357,15 @@ func evalWorkflowCondition(expr string, cell map[string]string) (bool, error) {
 	// into three fields, so it goes before the expression is split.
 	expr = strings.Join(strings.Fields(expr), "")
 	for or := range strings.SplitSeq(expr, "||") {
-		any := false
-		for and := range strings.SplitSeq(or, "&&") {
-			all := true
-			for factor := range strings.FieldsSeq(and) {
-				v, err := evalWorkflowFactor(factor, cell)
-				if err != nil {
-					return false, err
-				}
-				all = all && v
+		all := true
+		for factor := range strings.SplitSeq(or, "&&") {
+			v, err := evalWorkflowFactor(factor, cell)
+			if err != nil {
+				return false, err
 			}
-			any = any || all
+			all = all && v
 		}
-		if any {
+		if all {
 			return true, nil
 		}
 	}
@@ -1450,7 +1446,7 @@ func workflowOperand(operand string) (func(map[string]string) string, bool) {
 // what the workflow's own condition compares against.
 func runnerOS(image string) string {
 	if strings.HasPrefix(image, "macos") {
-		return "Darwin"
+		return "macOS"
 	}
 	return "Linux"
 }
@@ -1474,6 +1470,10 @@ func TestWorkflowConditionReader(t *testing.T) {
 		{`matrix.tags != 'sqlite' || runner.os != 'Linux'`, linux, false},
 		{`matrix.tags != 'sqlite' && runner.os != 'Linux'`, mac, true},
 		{`matrix.tags == 'sqlite' && runner.os == 'Linux'`, linux, true},
+		{`matrix.tags == 'sqlite' && runner.os == 'Linux'`, empty, false},
+		{`matrix.tags == 'sqlite' && runner.os == 'Linux'`, mac, false},
+		{`runner.os == 'macOS'`, mac, true},
+		{`runner.os == 'macOS'`, linux, false},
 		{`matrix.tags == 'sqlite'`, empty, false},
 		{`!matrix.tags`, empty, true},
 		{`matrix.tags == "sqlite"`, linux, true},

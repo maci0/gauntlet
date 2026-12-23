@@ -599,8 +599,10 @@ func TestScriptsChecksMatchCI(t *testing.T) {
 	ci := readRepoFile(t, filepath.Join(root, ".github", "workflows", "ci.yml"))
 
 	cmds := checkScriptsCommands(makefile)
-	if len(cmds) == 0 {
-		t.Fatal("check-scripts runs no analysis commands")
+	for _, tool := range []string{"uvx ", "shellcheck ", "node "} {
+		if !slices.ContainsFunc(cmds, func(cmd string) bool { return strings.HasPrefix(cmd, tool) }) {
+			t.Errorf("no %scommand was read out of check-scripts, so none is compared", tool)
+		}
 	}
 	for _, cmd := range cmds {
 		if !strings.Contains(ci, cmd) {
@@ -761,7 +763,7 @@ func TestAnalysisScopesCoverEveryLintedFile(t *testing.T) {
 		for _, tool := range owners {
 			if underScope(file, scopes[tool]) {
 				covered++
-				break
+				continue
 			}
 			t.Errorf("%s: no %s path in check-scripts covers it; add it, or move it under one of %v", file, tool, scopes[tool])
 		}
@@ -991,6 +993,13 @@ func checkScriptsCommands(makefile string) []string {
 	cmds := make([]string, 0, 4)
 	for line := range strings.SplitSeq(recipe, "\n") {
 		cmd := strings.TrimSpace(line)
+		// The uvx lines name their cache directories first.
+		for field := range strings.FieldsSeq(cmd) {
+			if !strings.Contains(field, "=") {
+				break
+			}
+			cmd = strings.TrimSpace(strings.TrimPrefix(cmd, field))
+		}
 		switch {
 		case strings.HasPrefix(cmd, "uvx "), strings.HasPrefix(cmd, "shellcheck "), strings.HasPrefix(cmd, "node "):
 		default:
