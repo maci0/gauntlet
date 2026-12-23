@@ -4,7 +4,7 @@
 package main
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,7 +64,7 @@ func setWebRunControls(finish func(), cancel context.CancelFunc, runID string) {
 	webRun.cancelFn = cancel
 	webRun.runID = runID
 	webRun.mu.Unlock()
-	webRun.broadcast(webRun.metaEvent())
+	webRun.publishMeta()
 }
 
 type webRunState struct {
@@ -80,30 +80,165 @@ type webRunState struct {
 	gate      *runner.PauseGate
 	finishFn  func()
 	cancelFn  context.CancelFunc
+	tally     webTally
 	subs      map[chan []byte]struct{}
-	subCount  atomic.Int64
 }
 
 func newWebRunState() *webRunState {
 	return &webRunState{subs: map[chan []byte]struct{}{}}
 }
 
+// start claims the state for a launch. Every page is sent the new run's empty
+// state, or a page that watched the last one would add this one to its counts.
+func (s *webRunState) start(argv []string, gate *runner.PauseGate, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running, s.finishing, s.paused = true, false, false
+	s.argv, s.runID, s.lastCode = slices.Clone(argv), "", nil
+	s.gate, s.finishFn, s.cancelFn = gate, nil, nil
+	s.tally = webTally{started: now}
+	s.send(s.stateEvent(now), false)
+	s.send(s.metaEvent(), false)
+}
+
+func (s *webRunState) finish(code int, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running, s.finishing, s.paused = false, false, false
+	s.controls = dashboardControls{}
+	s.lastCode, s.finishFn, s.cancelFn = &code, nil, nil
+	s.tally.ended = now
+	done, _ := json.Marshal(map[string]any{"ev": "web_done", "exit_code": code, "run_id": s.runID})
+	s.send(done, false)
+	s.send(s.metaEvent(), false)
+}
+
 // webRun is the one live run this server process can have (single-flight
-// launch); its mutex guards every field.
+// launch). mu guards every field but editor, which serializes the control
+// POSTs and is taken before it.
 var webRun = newWebRunState()
 
-// maxWebEventSubscribers bounds live SSE subscribers: each holds a
-// buffered channel and a handler goroutine for the connection's life, and
-// an unauthenticated flood (or a reconnect storm) past it is refused
-// rather than growing the registry without bound.
-const maxWebEventSubscribers = 1024
+const (
+	// maxWebEventSubscribers bounds live SSE subscribers: each holds a
+	// buffered channel and a handler goroutine for the connection's life, so
+	// a reconnect storm past it is refused rather than growing the registry
+	// without bound.
+	maxWebEventSubscribers = 1024
 
-func (s *webRunState) snapshotJSON() []byte {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(s.snapshot())
-	return buf.Bytes()
+	// webEventBuffer is how many frames a slow subscriber may fall behind, and
+	// webEventReserve the last of them, which output and usage never take: a
+	// burst of agent output cannot crowd out the end of a review.
+	webEventBuffer  = 4096
+	webEventReserve = 512
+
+	// webEventPace is how long a stream waits after a flush before it looks for
+	// more. Agents print a line at a time and the page draws every 120ms, so
+	// what arrives in between goes out in one write.
+	webEventPace = 100 * time.Millisecond
+)
+
+// webTally is what a page needs to draw a run it did not watch from the start.
+// Finished reviews fold by agent, review and outcome, so a run that loops for
+// days holds no more than its review list does.
+type webTally struct {
+	started, ended time.Time // started is zero before the first launch
+	total, loop    int
+	dir            string
+	agents         []string
+	done           []webReviewsDone // latest last
+	running        map[webWorker]webReviewRunning
+}
+
+// webWorker is one place a review runs: an agent, its directory, and the worker
+// it is on (0 for none).
+type webWorker struct {
+	Agent string `json:"agent"`
+	Dir   string `json:"dir"`
+	Lane  int    `json:"lane"`
+}
+
+type webReviewsDone struct {
+	Agent  string        `json:"agent"`
+	Dir    string        `json:"dir"`
+	Review string        `json:"review"`
+	Status runner.Status `json:"status"`
+	Runs   int           `json:"runs"`
+	Tokens int           `json:"tokens"`
+}
+
+type webReviewRunning struct {
+	webWorker
+	Review    string `json:"review"`
+	Attempt   int    `json:"attempt"`
+	Tokens    int    `json:"tokens"` // 0 until the agent reports
+	ElapsedMS int64  `json:"elapsed_ms"`
+	started   time.Time
+}
+
+func (t *webTally) apply(ev runner.Event, now time.Time) {
+	worker := webWorker{Agent: ev.Agent, Dir: ev.Dir, Lane: ev.Lane}
+	switch ev.Kind {
+	case runner.EvRunStart:
+		t.total, t.dir, t.agents = ev.Total, ev.Dir, ev.Agents
+	case runner.EvLoopStart:
+		t.loop, t.total = ev.Loop, cmp.Or(ev.Total, t.total)
+	case runner.EvReviewStart:
+		if t.running == nil {
+			t.running = map[webWorker]webReviewRunning{}
+		}
+		t.running[worker] = webReviewRunning{webWorker: worker, Review: ev.Review, Attempt: ev.Attempt, started: now}
+	case runner.EvUsage:
+		if r, ok := t.running[worker]; ok {
+			r.Tokens = ev.Tokens
+			t.running[worker] = r
+		}
+	case runner.EvReviewEnd:
+		delete(t.running, worker)
+		end := webReviewsDone{Agent: ev.Agent, Dir: ev.Dir, Review: ev.Review, Status: ev.Status}
+		if i := slices.IndexFunc(t.done, func(d webReviewsDone) bool {
+			return d.Agent == end.Agent && d.Dir == end.Dir && d.Review == end.Review && d.Status == end.Status
+		}); i >= 0 {
+			end = t.done[i]
+			t.done = slices.Delete(t.done, i, i+1)
+		}
+		end.Runs++
+		runner.AddSaturating(&end.Tokens, ev.Tokens)
+		t.done = append(t.done, end)
+	}
+}
+
+// stateEvent is the web_state frame: the whole run as of now, which a page draws
+// in place of whatever it holds. It is nil before the first launch. Caller holds
+// mu.
+func (s *webRunState) stateEvent(now time.Time) []byte {
+	t := &s.tally
+	if t.started.IsZero() {
+		return nil
+	}
+	running := make([]webReviewRunning, 0, len(t.running))
+	for _, r := range t.running {
+		r.ElapsedMS = now.Sub(r.started).Milliseconds()
+		running = append(running, r)
+	}
+	slices.SortFunc(running, func(a, b webReviewRunning) int { return a.started.Compare(b.started) })
+	end := now
+	if !t.ended.IsZero() {
+		end = t.ended
+	}
+	b, _ := json.Marshal(map[string]any{
+		"ev":         "web_state",
+		"run_id":     s.runID,
+		"argv":       nonNil(s.argv),
+		"exit_code":  s.lastCode, // null while the run goes on
+		"elapsed_ms": end.Sub(t.started).Milliseconds(),
+		"total":      t.total,
+		"loop":       t.loop,
+		"dir":        t.dir,
+		"agents":     nonNil(t.agents),
+		"done":       nonNil(t.done),
+		"running":    running,
+	})
+	return b
 }
 
 func (s *webRunState) snapshot() map[string]any {
@@ -125,47 +260,65 @@ func (s *webRunState) snapshot() map[string]any {
 	}
 }
 
-func (s *webRunState) broadcast(b []byte) {
-	if s.subCount.Load() == 0 {
+func webFrame(b []byte) []byte {
+	return slices.Concat([]byte("data: "), b, []byte("\n\n"))
+}
+
+// send queues one frame to every subscriber, and never waits for one: a stalled
+// page must not stall the run's consumer. Droppable frames skip a subscriber
+// that is behind. One too far behind for anything else is cut off, since its
+// page would draw a run that never happened: the browser reconnects, and
+// web_state gives it the whole run again. Caller holds mu.
+func (s *webRunState) send(b []byte, droppable bool) {
+	if len(s.subs) == 0 {
 		return
 	}
-	frame := make([]byte, 0, len("data: ")+len(b)+len("\n\n"))
-	frame = append(frame, "data: "...)
-	frame = append(frame, b...)
-	frame = append(frame, "\n\n"...)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	frame := webFrame(b)
 	for ch := range s.subs {
+		if droppable && cap(ch)-len(ch) <= webEventReserve {
+			continue
+		}
 		select {
 		case ch <- frame:
 		default:
-			// Slow client: drop rather than stall the run's consumer.
-			// The journal remains the ground truth; the UI re-syncs
-			// state from /runs/current on its poll.
+			delete(s.subs, ch)
+			close(ch)
 		}
 	}
 }
 
-func (s *webRunState) metaEvent() []byte {
+// publishMeta tells every page the run's id and controls state.
+func (s *webRunState) publishMeta() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.send(s.metaEvent(), false)
+}
+
+// metaEvent is the web_meta frame. Caller holds mu.
+func (s *webRunState) metaEvent() []byte {
 	b, _ := json.Marshal(map[string]any{
-		"ev":      "web_meta",
-		"run_id":  s.runID,
-		"paused":  s.isPaused(),
-		"running": s.running,
+		"ev":        "web_meta",
+		"run_id":    s.runID,
+		"paused":    s.isPaused(),
+		"finishing": s.finishing,
+		"running":   s.running,
 	})
 	return b
 }
 
-// onRunEvent is the tap run() captured: fan the event out to SSE
-// subscribers. The run id arrives via setWebRunControls at bus creation.
+// onRunEvent is the tap run() captured: count the event, then fan it out. Both
+// happen under one lock, so a page that subscribes finds each event in the
+// state it is sent or in the frames after it, never in both or neither.
 func (s *webServer) onRunEvent(ev runner.Event) {
-	if webRun.subCount.Load() == 0 {
+	now := s.clock()()
+	webRun.mu.Lock()
+	defer webRun.mu.Unlock()
+	webRun.tally.apply(ev, now)
+	if len(webRun.subs) == 0 {
 		return
 	}
 	if b, err := json.Marshal(ev); err == nil {
-		webRun.broadcast(b)
+		webRun.send(b, runner.Droppable(ev.Kind))
 	}
 }
 
@@ -194,7 +347,7 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 		writeWebError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-	ch := make(chan []byte, 4096)
+	ch := make(chan []byte, webEventBuffer)
 	webRun.mu.Lock()
 	if len(webRun.subs) >= maxWebEventSubscribers {
 		webRun.mu.Unlock()
@@ -207,7 +360,10 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	webRun.subs[ch] = struct{}{}
-	webRun.subCount.Add(1)
+	if state := webRun.stateEvent(s.clock()()); state != nil {
+		ch <- webFrame(state)
+	}
+	ch <- webFrame(webRun.metaEvent())
 	webRun.mu.Unlock()
 
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -216,21 +372,29 @@ func (s *webServer) handleWebCurrentEvents(w http.ResponseWriter, r *http.Reques
 	defer func() {
 		webRun.mu.Lock()
 		delete(webRun.subs, ch)
-		webRun.subCount.Add(-1)
 		webRun.mu.Unlock()
 	}()
 
-	fmt.Fprintf(w, "data: %s\n\n", webRun.metaEvent())
-	flusher.Flush()
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case frame := <-ch:
+		case frame, ok := <-ch:
+			if !ok {
+				return
+			}
 			_, _ = w.Write(frame)
+			for range len(ch) {
+				_, _ = w.Write(<-ch)
+			}
 			flusher.Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(webEventPace):
+			}
 		case <-ticker.C:
 			fmt.Fprint(w, ": heartbeat\n\n")
 			flusher.Flush()
@@ -320,16 +484,8 @@ func (s *webServer) handleWebRunControl(action string) http.HandlerFunc {
 			}
 			cancelFn()
 		}
-		webRun.broadcast(webRun.metaEvent())
-		if key != "" {
-			body := webRun.snapshotJSON()
-			s.mu.Lock()
-			s.toolbar.record(key, fp, http.StatusOK, body)
-			s.mu.Unlock()
-			writeWebLaunchResponse(w, http.StatusOK, body)
-			return
-		}
-		writeWebJSON(w, http.StatusOK, webRun.snapshot())
+		webRun.publishMeta()
+		s.answerOnce(w, &s.toolbar, key, fp, webRun.snapshot())
 	}
 }
 
@@ -463,19 +619,9 @@ func (s *webServer) handleWebControls(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if key != "" {
-			if recorded, merr := marshalWebSuccess(map[string]string{"command": command}); merr == nil {
-				s.mu.Lock()
-				s.controls.record(key, fp, http.StatusOK, recorded)
-				s.mu.Unlock()
-				writeWebLaunchResponse(w, http.StatusOK, recorded)
-				return
-			}
-			// The command already landed; an unencodable success
-			// falls through to the plain envelope below rather than
-			// answering nothing.
-		}
-		writeWebJSON(w, http.StatusOK, map[string]string{"command": command})
+		// A menu command can pause or resume dispatch, which other pages show.
+		webRun.publishMeta()
+		s.answerOnce(w, &s.controls, key, fp, map[string]string{"command": command})
 		return
 	}
 	state := c.snapshot(dir)

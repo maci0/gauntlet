@@ -361,15 +361,21 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	argv = append(argv, "--dry-run")
 
-	// Serialize the whole pipeline. The parse itself is pure (no agent
-	// registry mutation); the one mutating step is configuring agents for
-	// an agent suggester, targeted and restored below. The pipeline is
-	// run()'s informational path replicated against buffers (following
-	// main.go's mode dispatch and modes.go's planReviews/dryRun), never
-	// run() itself with a redirected stdout.
+	// One pipeline at a time. The parse itself is pure (no agent registry
+	// mutation); the one mutating step is configuring agents for an agent
+	// suggester, targeted and restored below. The pipeline is run()'s
+	// informational path replicated against buffers (following main.go's mode
+	// dispatch and modes.go's planReviews/dryRun), never run() itself with a
+	// redirected stdout.
+	s.pipeline.Lock()
+	defer s.pipeline.Unlock()
+	if r.Context().Err() != nil {
+		return
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	running := s.running
 	opts, err := parseFlagsMode(argv, false)
+	s.mu.Unlock()
 	if err != nil {
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
@@ -381,8 +387,13 @@ func (s *webServer) handleWebDryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// An agent suggester is launched by planReviews and resolves its
 	// definition from the registry, so this one path configures agents —
-	// targeted to the names this argv defines, restored right after.
+	// targeted to the names this argv defines, restored right after. A live
+	// run reads the same registry each time it launches a review.
 	if opts.suggest && opts.suggestAgent != nil && opts.suggestAgent.Tool != evidence.AgentName {
+		if running && len(webAgentCmdValues(argv)) > 0 {
+			writeWebError(w, http.StatusConflict, "a run is in progress, and --agent-cmd would change the agents it launches")
+			return
+		}
 		restore, err := s.configureDryRunAgents(argv)
 		if err != nil {
 			writeWebError(w, http.StatusBadRequest, err.Error())
@@ -537,6 +548,20 @@ func writeWebLaunchResponse(w http.ResponseWriter, status int, body []byte) {
 	_, _ = w.Write(body)
 }
 
+// answerOnce writes a control's success envelope and records it under key, so a
+// retry that lost the answer gets the same bytes.
+func (s *webServer) answerOnce(w http.ResponseWriter, l *webIdempotencyLedger, key string, fp [32]byte, data any) {
+	body, err := marshalWebSuccess(data)
+	if err != nil {
+		writeWebError(w, http.StatusInternalServerError, "response encoding failed")
+		return
+	}
+	s.mu.Lock()
+	l.record(key, fp, http.StatusOK, body)
+	s.mu.Unlock()
+	writeWebLaunchResponse(w, http.StatusOK, body)
+}
+
 // fingerprintControlBody hashes one control POST body (runId, dir,
 // command) so a same-key retry replays only when it is the same logical
 // operation.
@@ -577,6 +602,16 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	// same lock acquisition; the goroutine's own full parse registers
 	// agents for the run itself.
 	fp := fingerprintArgv(argv)
+	accepted, err := marshalWebSuccess(map[string]any{"accepted": true, "argv": argv})
+	if err != nil {
+		writeWebError(w, http.StatusInternalServerError, "response encoding failed")
+		return
+	}
+	s.pipeline.Lock()
+	defer s.pipeline.Unlock()
+	if r.Context().Err() != nil {
+		return
+	}
 	s.mu.Lock()
 	// A retry of a launch that already landed replays its acceptance
 	// whether the run is still going or long finished: the 202 was the
@@ -600,40 +635,11 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	gate := runner.NewPauseGate()
 	setWebTap(s.onRunEvent, gate)
-	webRun.mu.Lock()
-	webRun.running = true
-	webRun.finishing = false
-	webRun.paused = false
-	webRun.argv = append([]string(nil), argv...)
-	webRun.runID = ""
-	webRun.lastCode = nil
-	webRun.gate = gate
-	webRun.finishFn = nil
-	webRun.cancelFn = nil
-	webRun.mu.Unlock()
+	webRun.start(argv, gate, s.clock()())
 	s.running = true
-	var acceptedBody []byte
-	if key != "" {
-		// Record under the same lock acquisition that claimed the slot,
-		// so a concurrent duplicate cannot slip between the claim and
-		// the ledger entry. The body is the exact envelope written
-		// below; a replay returns it verbatim. A marshal failure here
-		// must not record an empty body under a success status: the
-		// run has not started yet, so release the claim and name it.
-		var merr error
-		acceptedBody, merr = marshalWebSuccess(map[string]any{"accepted": true, "argv": argv})
-		if merr != nil {
-			s.running = false
-			setWebTap(nil, nil)
-			s.mu.Unlock()
-			webRun.mu.Lock()
-			webRun.running = false
-			webRun.mu.Unlock()
-			writeWebError(w, http.StatusInternalServerError, "response encoding failed")
-			return
-		}
-		s.launches.record(key, fp, http.StatusAccepted, acceptedBody)
-	}
+	// Recorded under the lock acquisition that claimed the slot, so a
+	// concurrent duplicate cannot slip between the claim and the ledger entry.
+	s.launches.record(key, fp, http.StatusAccepted, accepted)
 	s.mu.Unlock()
 
 	go func() {
@@ -641,33 +647,19 @@ func (s *webServer) handleWebLaunch(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.running = false
 		setWebTap(nil, nil)
-		webRun.mu.Lock()
-		webRun.running = false
-		webRun.finishing = false
-		webRun.paused = false
-		webRun.controls = dashboardControls{}
-		webRun.lastCode = &code
-		webRun.finishFn = nil
-		webRun.cancelFn = nil
-		runID := webRun.runID
-		webRun.mu.Unlock()
-		webRun.broadcast([]byte(fmt.Sprintf(`{"ev":"web_done","exit_code":%d,"run_id":%q}`, code, runID)))
-		webRun.broadcast(webRun.metaEvent())
+		webRun.finish(code, s.clock()())
 		s.mu.Unlock()
 		if s.out != nil {
 			fmt.Fprintf(s.out, "gauntlet web: run finished (exit %d)\n", code)
 		}
 	}()
-	if acceptedBody != nil {
-		writeWebLaunchResponse(w, http.StatusAccepted, acceptedBody)
-		return
-	}
-	writeWebJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "argv": argv})
+	writeWebLaunchResponse(w, http.StatusAccepted, accepted)
 }
 
 // configureDryRunAgents registers this dry run's --agent-cmd definitions
 // (and the file's, idempotently) for a suggester launch, returning a
-// restore that puts back exactly the names it touched. Caller holds s.mu.
+// restore that puts back exactly the names it touched. Caller holds
+// s.pipeline.
 func (s *webServer) configureDryRunAgents(argv []string) (func(), error) {
 	type pending struct {
 		name string
