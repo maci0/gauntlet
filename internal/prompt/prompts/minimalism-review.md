@@ -19,8 +19,7 @@ Slop-review owns surface noise (comments, naming, churn); arch-review owns modul
 Review the following:
 
 1. Unreachable and unused code
-- Functions, branches, parameters, fields, config keys with no caller, reader, or setter
-- Conditions that are provably always true or always false given their call sites
+- Functions, branches, fields, config keys with no caller, reader, or setter (unused parameters and always-true guards belong to slop-review)
 - Feature flags whose off-path (or on-path) can never execute
 - Exports kept "public" that nothing outside the module uses
 

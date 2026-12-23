@@ -95,7 +95,7 @@ Review the following:
 - No coverage-guided fuzzing configuration
 - Missing regression test generation from crash artifacts
 - No fuzzing performance metrics or dashboard
-- Missing seed corpus derived from production traffic or API specs
+- Missing seed corpus derived from public specs, API definitions, or samples already in the tree
 - No integration with fuzzing platforms (OSS-Fuzz, ClusterFuzz, custom)
 
 10. Language and framework-specific concerns
