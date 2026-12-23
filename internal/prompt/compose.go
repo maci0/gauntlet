@@ -46,26 +46,36 @@ func rule(name string) string {
 // A body that already contains either marker is rewritten to the (text) form
 // so the wrapper's own pair stays the only real fence.
 const (
-	reviewBegin     = "--- BEGIN REVIEW ---"
-	reviewEnd       = "--- END REVIEW ---"
-	reviewBeginText = "--- BEGIN REVIEW (text) ---"
-	reviewEndText   = "--- END REVIEW (text) ---"
+	reviewBegin = "--- BEGIN REVIEW ---"
+	reviewEnd   = "--- END REVIEW ---"
 )
 
+// markerRe matches either marker in any spelling a model reads as one: case
+// variants, and other or missing spaces between its parts.
+var markerRe = lazyRegexp(`(?i)---[\t\p{Z}]*(BEGIN|END)[\t\p{Z}]+REVIEW[\t\p{Z}]*---`)
+
 // escapeMarkers rewrites every marker in a review body to its (text) form.
+// Characters that show as nothing (escape sequences, controls, zero-width
+// marks) can split a marker and still read as one, so the body is also judged
+// without them, and one that carries a marker is delivered without them.
+//
 // One pass is not enough: the (text) form ends in the same "---" the marker
 // ends in, so a body whose markers share their dashes can re-form a marker at
 // the seam and leave the fence open. The rewrite is repeated until it holds,
 // which takes at most a second pass in practice.
 func escapeMarkers(body string) string {
+	marker := markerRe()
+	shown := stripInvisible(normalize.Document(body))
+	if !marker.MatchString(body) && !marker.MatchString(shown) {
+		return body
+	}
 	for range markerEscapePasses {
-		if !strings.Contains(body, reviewEnd) && !strings.Contains(body, reviewBegin) {
+		if !marker.MatchString(shown) {
 			break
 		}
-		body = strings.ReplaceAll(body, reviewEnd, reviewEndText)
-		body = strings.ReplaceAll(body, reviewBegin, reviewBeginText)
+		shown = marker.ReplaceAllString(shown, "--- $1 REVIEW (text) ---")
 	}
-	return body
+	return shown
 }
 
 // markerEscapePasses bounds escapeMarkers so a body that somehow kept
