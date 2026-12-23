@@ -149,6 +149,12 @@ func ParseDuration(s string) (time.Duration, error) {
 // 13 characters. `gauntlet show` prints it before a kind column padded
 // to 13; keep the width so lines align.
 func Clock(t time.Time) string {
+	var buf [16]byte
+	return string(AppendClock(buf[:0], t))
+}
+
+// AppendClock is Clock, appended to dst.
+func AppendClock(dst []byte, t time.Time) []byte {
 	lt := t.Local()
 	h, m, s := lt.Clock()
 	_, offset := lt.Zone()
@@ -160,16 +166,15 @@ func Clock(t time.Time) string {
 	}
 	oh, om := mag/3600, (mag%3600)/60
 	if oh > 99 {
-		return lt.Format("15:04:05-0700")
+		return lt.AppendFormat(dst, "15:04:05-0700")
 	}
-	return string([]byte{
-		byte('0' + h/10), byte('0' + h%10), ':',
-		byte('0' + m/10), byte('0' + m%10), ':',
-		byte('0' + s/10), byte('0' + s%10),
+	return append(dst,
+		byte('0'+h/10), byte('0'+h%10), ':',
+		byte('0'+m/10), byte('0'+m%10), ':',
+		byte('0'+s/10), byte('0'+s%10),
 		sign,
-		byte('0' + oh/10), byte('0' + oh%10),
-		byte('0' + om/10), byte('0' + om%10),
-	})
+		byte('0'+oh/10), byte('0'+oh%10),
+		byte('0'+om/10), byte('0'+om%10))
 }
 
 // Count renders an integer with thousands separators.

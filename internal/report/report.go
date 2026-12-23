@@ -149,7 +149,8 @@ func (r *Reporter) timestamped(at time.Time, msg string) string {
 		}
 		at = now()
 	}
-	return "[" + humanize.Clock(at) + "] " + normalize.Sanitize(msg) + "\n"
+	var clock [16]byte
+	return "[" + string(humanize.AppendClock(clock[:0], at)) + "] " + normalize.Sanitize(msg) + "\n"
 }
 
 func (r *Reporter) write(s string) {
