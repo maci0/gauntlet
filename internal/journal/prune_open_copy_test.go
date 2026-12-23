@@ -14,10 +14,9 @@ import (
 )
 
 // A second copy of a stale run, opened by a still-running writer in
-// another shard, must not be unlinked by Prune. the listing dedupes by id
-// and picks the preferred copy; pruneLocked checks only that copy for
-// idleness and unlinks every stray copy unchecked, so the run stays whole
-// while any copy of it is still open.
+// another shard, must not be unlinked by Prune. The listing dedupes by id and
+// picks the preferred copy, so an idle check on that copy alone would unlink a
+// stray one still being written.
 func TestPruneKeepsARunsOpenStrayCopy(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	base := time.Date(2026, 8, 25, 9, 0, 0, 0, time.UTC)
