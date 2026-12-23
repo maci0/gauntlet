@@ -2,7 +2,8 @@
 
 `make verify` must pass before you push: `make check`, `make check-scripts`,
 and the suite under all three build-tag configurations. That is everything CI
-runs on a pull request except the coverage, dist, and reproducibility legs.
+runs on a pull request except the coverage, dist, reproducibility, and
+vulnerability legs.
 `make ci` is the Go-only half (`make check && make test`) and skips the
 scripts lint, so a Python or shell change can be green there and red in the
 `scripts` job.
@@ -33,8 +34,9 @@ in the environment, not with `go env -w`: the Makefile exports `GOENV=off`
 over every recipe, so a value in the go env file never applies. The targets
 also preflight their own tools, so an older Go fails `make build`,
 `make vet`, and `make fmt` directly and `make check-scripts` names `uvx` and
-shellcheck itself. `tar` and `cmp` for `repro`, `install` for `make install`, and a
-checksum tool for `artifacts` are checked by `make doctor` alone.
+shellcheck itself. `tar` and `cmp` for `repro`, `od` for `dist`, `install` for
+`make install`, and a checksum tool for `artifacts` are checked by `make doctor`
+alone.
 
 - Go. The minimum is the `go` line in [go.mod](go.mod); any newer toolchain
   builds, tests, and formats the tree. The Makefile sets `GOTOOLCHAIN=local`,
@@ -263,8 +265,8 @@ checked-in one. The script preflights both families with `fc-match` and
 refuses when either resolves to a substitute. Regenerate the screenshots in
 the same change whenever the dashboard or launcher changes shape.
 
-The file-signal suggester is scored against what agents picked in past runs,
-read from the journal:
+The file-signal suggester is scored against what agents picked in past runs
+that named one with `--suggest-agent`, read from the journal:
 
 ```sh
 uv run --isolated scripts/suggest-calibrate.py --detail
@@ -327,7 +329,7 @@ is what every consumer resolves, and a published release cannot be replaced.
 It does not re-run the pull-request checks, so land the branch first and tag
 `main`. It then runs `make release` (the race suite and every platform),
 smoke-tests the host binary and verifies every line of `checksums.txt`, signs
-a build-provenance attestation for each binary, and publishes the binaries,
+a build-provenance attestation for each file it lists, and publishes the binaries,
 the checksum list, the SBOM, and the license text through a draft, so a failed
 upload is never visible.
 

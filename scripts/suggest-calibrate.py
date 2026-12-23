@@ -7,11 +7,11 @@
 # ///
 """Score the file-signal suggester against what agents actually picked.
 
-Past runs are the only labelled data this project has: a `--suggest` run
-records the schedule its triage step produced, per directory. This replays
-`--suggest-agent gauntlet` over those same directories and reports how much of
-the agent's pick it reproduces (recall) and how much of its own proposal the
-agent shared (precision).
+Past runs are the only labelled data this project has: a run that named an
+agent with `--suggest-agent` records the schedule its triage step produced, per
+directory. This replays `--suggest-agent gauntlet`, the default, over those same
+directories and reports how much of the agent's pick it reproduces (recall) and
+how much of its own proposal the agent shared (precision).
 
 The agent is a reference, not ground truth: it picks differently on different
 days, and some of this suggester's rules (missing documentation, a review that
@@ -29,6 +29,7 @@ import os
 import pathlib
 import re
 import shutil
+import statistics
 import subprocess
 
 # A suggest run that scheduled nearly the whole catalog is a fallback, not a
@@ -142,6 +143,19 @@ def run_picks(run: pathlib.Path) -> tuple[str, set[str]]:
     return directory, reviews
 
 
+def suggester(args: list[object]) -> str:
+    """Name who picked the reviews of a recorded command line.
+
+    Returns:
+        The value of --suggest-agent, or gauntlet, its default.
+
+    """
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--suggest-agent", default="gauntlet")
+    known, _ = parser.parse_known_args([str(arg) for arg in args])
+    return str(known.suggest_agent).strip().lower()
+
+
 def agent_picks() -> dict[str, set[str]]:
     """Collect what the triage step scheduled, per directory, across recorded runs.
 
@@ -153,7 +167,8 @@ def agent_picks() -> dict[str, set[str]]:
         SystemExit: If the run index is missing.
 
     """
-    index = gauntlet_home() / "index.jsonl"
+    home = gauntlet_home()
+    index = home / "index.jsonl"
     if not index.is_file():
         msg = f"no runs to calibrate against: {index} is missing"
         raise SystemExit(msg)
@@ -169,7 +184,7 @@ def agent_picks() -> dict[str, set[str]]:
             if not isinstance(summary, dict):
                 continue
             args = summary.get("args")
-            if not isinstance(args, list) or not ("--suggest" in args or "-s" in args):
+            if not isinstance(args, list) or suggester(args) == "gauntlet":
                 continue
             # A non-string path cannot name a journal: skip the row rather
             # than crash the scoring on a corrupt index line.
@@ -177,6 +192,9 @@ def agent_picks() -> dict[str, set[str]]:
             if not isinstance(picked_path, str):
                 continue
             run = pathlib.Path(picked_path)
+            if not run.is_file():
+                # A row written before the state root moved names the old one.
+                run = home / "runs" / run.parent.name / run.name
             if not run.is_file():
                 continue
             directory, reviews = run_picks(run)
@@ -309,38 +327,18 @@ def main() -> None:
     args = ap.parse_args()
 
     root = module_root()
-    binary = root / ".scratch" / "gauntlet-calibrate"
-    binary.parent.mkdir(parents=True, exist_ok=True)
     make = shutil.which("make")
     if make is None:
         msg = "make is not on PATH"
         raise SystemExit(msg)
-    # `make build` is the only build of this binary the project maintains, and
-    # it owns the tag set, the ldflags, and the environment the go build needs
-    # (CGO_ENABLED, GOWORK, GOTOOLCHAIN, -mod=readonly). Spelling the go build
-    # out here instead left this scoring a binary no release would ever ship:
-    # the Makefile's default TAGS is sqlite, and this one had no tags at all,
-    # so a number produced against the wrong flavor of the same source was
-    # being compared to the previous run's. `make build` writes ./gauntlet;
-    # move it rather than building a second copy of the tree.
-    subprocess.run(
-        [make, "--no-print-directory", "build"],
-        cwd=root,
-        check=True,
-    )
-    shutil.move(root / "gauntlet", binary)
+    # The Makefile owns the tag set, the ldflags, and the build environment, so
+    # the score is that of the build a release ships.
+    subprocess.run([make, "--no-print-directory", "build"], cwd=root, check=True)
+    binary = root / "gauntlet"
 
-    # Each directory's replay is an independent subprocess run of the
-    # suggester against a different tree, so the directories score in
-    # parallel: the wall time is the slowest replay times the ceiling on
-    # concurrency, not the sum over every recorded directory. The pool
-    # yields in submission order, so scores and the --detail rows stay in
-    # the sorted-directory order the sequential loop printed, and a
-    # SystemExit fast_picks raises in a worker is re-raised here on the
-    # main thread when its result is read.
+    # The replays are independent processes over different trees. The pool
+    # yields in submission order and re-raises what fast_picks raised.
     picks_by_dir = sorted(agent_picks().items())
-    # One stat per directory: two is_dir() passes re-stat every recorded
-    # directory to partition it.
     skipped: list[tuple[str, set[str]]] = []
     live: list[tuple[str, set[str]]] = []
     for d, p in picks_by_dir:
@@ -368,23 +366,12 @@ def main() -> None:
         strict=True,
     ):
         if args.detail:
-            # Precision is undefined in a directory the suggester proposed
-            # nothing in, not zero: 0.00 there reads as "everything proposed
-            # was wrong" when nothing was proposed at all. The pooled line
-            # below says n/a for the same case. A separate name from the
-            # pooled `precision` below, which is a ratio: this is the cell
-            # this row prints.
-            precision_txt = "n/a" if proposed_n == 0 else f"{shared / proposed_n:.2f}"
-            # Recall is undefined where the agent picked nothing, not
-            # zero, for the same reason precision is n/a above: 0.00
-            # claims a complete miss of picks that never existed.
-            # agent_picks filters such directories out today, but the
-            # division must not depend on that filter staying.
-            recall_txt = "n/a" if picked_n == 0 else f"{shared / picked_n:.2f}"
+            # Undefined where nothing was proposed, not zero.
+            precision_txt = f"{shared / proposed_n:.2f}" if proposed_n else "n/a"
             print(
                 f"{pathlib.Path(directory).name:<16} "
                 f"agent={picked_n:>3} fast={proposed_n:>3} "
-                f"recall={recall_txt} "
+                f"recall={shared / picked_n:.2f} "
                 f"precision={precision_txt}",
             )
             print(f"   missed: {missed}")
@@ -394,41 +381,21 @@ def main() -> None:
             f"{[d for d, _ in skipped]}",
         )
     if not scores:
-        msg = "no --suggest runs recorded yet: nothing to calibrate against"
+        msg = "no --suggest runs recorded yet that an agent picked for: nothing to calibrate"
         raise SystemExit(msg)
 
-    # The headline numbers are the pooled counts, not the mean of the
-    # per-directory ratios. A directory the agent picked three reviews in and
-    # one it picked thirty in are both one directory, so the unweighted mean
-    # lets the small one move the score as much as the large one and reports a
-    # number no pick actually contributed to. Pooling is also what the two
-    # names mean: recall is how much of everything the agent picked came
-    # back, precision how much of everything proposed was shared.
-    picked_total = sum(p for p, _, _, _ in scores)
+    # The headline numbers are pooled over every pick, so a directory weighs by
+    # the reviews picked in it. agent_picks keeps PICK_MIN picks or more, so
+    # recall is always defined; precision is only where something was proposed.
     shared_total = sum(s for _, _, s, _ in scores)
     proposed_total = sum(f for _, f, _, _ in scores)
-    # agent_picks keeps only directories with PICK_MIN..PICK_MAX picks, so a
-    # non-empty scores list has picked_total > 0 today; guard the division
-    # anyway, the way precision below is guarded, so a future loosening of
-    # that filter cannot turn this into a ZeroDivisionError.
-    recall = shared_total / picked_total if picked_total else 0.0
-    # Per-directory means divide by the directories they average over, not
-    # by the subset that proposed something: a directory where the suggester
-    # proposed nothing has recall 0 (it shared nothing of what the agent
-    # picked), and dropping it from the recall mean lets that directory's
-    # emptiness raise the reported mean. Precision stays undefined there,
-    # so its mean averages only the directories that did propose, the way
-    # the per-directory line above prints n/a. A directory with no picks
-    # (impossible under agent_picks' filter today) has no recall either, so
-    # it is excluded from the recall mean on the same terms.
-    recall_dirs = [(s / p) for p, _, s, _ in scores if p > 0]
-    precision_dirs = [(s / f) for _, f, s, _ in scores if f > 0]
+    recall = shared_total / sum(p for p, _, _, _ in scores)
     if proposed_total:
         precision = shared_total / proposed_total
-        f1 = 2 * recall * precision / (recall + precision) if recall + precision else 0.0
+        f1 = 2 * recall * precision / (recall + precision) if shared_total else 0.0
         macro = (
-            sum(recall_dirs) / len(recall_dirs) if recall_dirs else 0.0,
-            sum(precision_dirs) / len(precision_dirs) if precision_dirs else 0.0,
+            statistics.fmean(s / p for p, _, s, _ in scores),
+            statistics.fmean(s / f for _, f, s, _ in scores if f),
         )
         print(
             f"{len(scores)} directories: recall={recall:.2f} "
@@ -436,8 +403,6 @@ def main() -> None:
             f"per-directory means recall={macro[0]:.2f} precision={macro[1]:.2f})",
         )
     else:
-        # Nothing was proposed anywhere, so no proposal was shared: precision
-        # and f1 are undefined rather than zero.
         print(
             f"{len(scores)} directories: recall={recall:.2f} "
             f"precision=n/a f1=n/a  (nothing proposed in any directory)",

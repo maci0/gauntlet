@@ -1078,8 +1078,8 @@ build, scratch, and versioned MSVC installation directories are excluded in both
 the git listing and the fallback walk. File-content opens remain rooted at the
 reviewed directory and refuse non-regular files.
 
-`scripts/suggest-calibrate.py` scores the result against what agents picked in
-past runs. It is a reference, not ground truth: several of these rules are
+`scripts/suggest-calibrate.py` scores the result against what the agents named
+with `--suggest-agent` picked in past runs. It is a reference, not ground truth: several of these rules are
 meant to diverge from a model's opinion.
 
 ## Run journal
