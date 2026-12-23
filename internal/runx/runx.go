@@ -367,18 +367,23 @@ func redactUserinfo(s string) string {
 		if !slices.ContainsFunc(userinfoSchemes, func(name string) bool { return strings.HasSuffix(scheme, name) }) {
 			continue
 		}
-		authority := s[pos:]
-		if end := strings.IndexAny(authority, "/?#\" \t\n\f\r"); end >= 0 {
-			authority = authority[:end]
+		at := -1
+		for i := pos; i < len(s) && !isAuthorityEnd(s[i]); i++ {
+			if s[i] == '@' {
+				at = i
+			}
 		}
-		at := strings.LastIndexByte(authority, '@')
-		if at < 0 {
-			pos += len(authority)
-			continue
+		// Without one the authority can be a scheme itself, as in
+		// https://https://alice:token@host/.
+		if at >= 0 {
+			out.replace(s, pos, at+1, "")
+			pos = at + 1
 		}
-		out.replace(s, pos, pos+at+1, "")
-		pos += at + 1
 	}
+}
+
+func isAuthorityEnd(c byte) bool {
+	return isRE2Space(c) || c == '/' || c == '?' || c == '#' || c == '"'
 }
 
 var userinfoSchemes = []string{"http", "https", "ssh", "git", "ftp", "ftps"}
