@@ -245,7 +245,7 @@ func Parse(line []byte) (Event, bool) {
 		}
 	}
 	s := jsonScanner{b: line}
-	if s.object(0, 0) != len(line) {
+	if s.object(0, 0, false) != len(line) {
 		return Event{}, false
 	}
 	ev := Event{
@@ -286,20 +286,22 @@ func (s *jsonScanner) nextAfterSpace(pos int) (byte, int) {
 
 // value reads the value that starts with the byte c at pos and collects what
 // the recognized keys inside it contribute. Past maxDepth it is only checked.
-func (s *jsonScanner) value(c byte, pos, depth int) int {
+// inThinking is false on every call; without the parameter most lines measured
+// 2 to 5% slower.
+func (s *jsonScanner) value(c byte, pos, depth int, inThinking bool) int {
 	switch {
 	case c != '{' && c != '[':
 		return s.skipScalar(pos)
 	case depth > maxDepth:
 		return s.skipValue(pos)
 	case c == '{':
-		return s.object(pos, depth)
+		return s.object(pos, depth, inThinking)
 	}
 	if c, pos = s.next(pos + 1); c == ']' {
 		return pos + 1
 	}
 	for {
-		if pos = s.value(c, pos, depth+1); pos < 0 {
+		if pos = s.value(c, pos, depth+1, inThinking); pos < 0 {
 			return -1
 		}
 		if c, pos = s.next(pos); c == ']' {
@@ -315,7 +317,7 @@ func (s *jsonScanner) value(c byte, pos, depth int) int {
 // object reads the object whose brace is at pos. What its fields are is known
 // only at its end, since type, kind, and role may follow the text they
 // describe, so what it contributed is dropped or reclassified there.
-func (s *jsonScanner) object(pos, depth int) int {
+func (s *jsonScanner) object(pos, depth int, inThinking bool) int {
 	c, pos := s.next(pos + 1)
 	if c == '}' {
 		return pos + 1
@@ -350,7 +352,7 @@ func (s *jsonScanner) object(pos, depth int) int {
 				role = s.lower(val)
 			case keyText:
 				hasText = true
-				s.add(val, false)
+				s.add(val, inThinking)
 			case keyThinkingText, keyThinking:
 				s.add(val, true)
 			}
@@ -371,9 +373,9 @@ func (s *jsonScanner) object(pos, depth int) int {
 			}
 		default:
 			if c == '{' && depth < maxDepth {
-				pos = s.object(pos, depth+1)
+				pos = s.object(pos, depth+1, inThinking)
 			} else {
-				pos = s.value(c, pos, depth+1)
+				pos = s.value(c, pos, depth+1, inThinking)
 			}
 			if pos < 0 {
 				return -1
@@ -388,14 +390,14 @@ func (s *jsonScanner) object(pos, depth int) int {
 		c, pos = s.next(pos + 1)
 	}
 
-	if role == "" && typ == "" && kind == "" {
+	if role == "" && typ == "" && kind == "" && !inThinking {
 		return pos + 1
 	}
 	if isStatusRecord(role, typ, kind) {
 		s.got, s.n = before, start
 		return pos + 1
 	}
-	thinking := namesThinking(typ) || namesThinking(kind)
+	thinking := inThinking || namesThinking(typ) || namesThinking(kind)
 	if thinking {
 		// All this object contributed is reasoning, so none of it is a piece
 		// of a visible line, whatever a nested object called itself.

@@ -85,12 +85,12 @@ type referencePiece struct {
 	thinking bool
 }
 
-func referenceWalk(v any, depth int) (pieces []referencePiece, got found) {
+func referenceWalk(v any, depth int, inThinking bool) (pieces []referencePiece, got found) {
 	if depth > maxDepth {
 		return nil, found{}
 	}
 	take := func(v any) {
-		p, f := referenceWalk(v, depth+1)
+		p, f := referenceWalk(v, depth+1, inThinking)
 		pieces = append(pieces, p...)
 		got.Output = max(got.Output, f.Output)
 		got.Thinking = max(got.Thinking, f.Thinking)
@@ -118,7 +118,7 @@ func referenceWalk(v any, depth int) (pieces []referencePiece, got found) {
 					role = strings.ToLower(val)
 				case keyText:
 					hasText = true
-					pieces = append(pieces, referencePiece{val, false})
+					pieces = append(pieces, referencePiece{val, inThinking})
 				case keyThinkingText, keyThinking:
 					pieces = append(pieces, referencePiece{val, true})
 				}
@@ -147,7 +147,7 @@ func referenceWalk(v any, depth int) (pieces []referencePiece, got found) {
 		if strings.EqualFold(role, "tool") || strings.EqualFold(role, "user") {
 			return nil, found{}
 		}
-		thinking := false
+		thinking := inThinking
 		for _, word := range []string{"thinking", "reasoning"} {
 			thinking = thinking || containsFold(typ, word) || containsFold(kind, word)
 		}
@@ -199,7 +199,7 @@ func referenceParse(line []byte) (Event, bool) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.UseNumber()
-	pieces, got := referenceWalk(referenceValue(dec), 0)
+	pieces, got := referenceWalk(referenceValue(dec), 0, false)
 	join := func(thinking bool) string {
 		var texts []string
 		for _, p := range pieces {
