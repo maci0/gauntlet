@@ -538,6 +538,25 @@ func TestReadOnlyControlsOfferNoActions(t *testing.T) {
 	}
 }
 
+// Two checkouts of one name are told apart by the fewest path elements that do.
+func TestDirectoriesOfOneNameAreToldApart(t *testing.T) {
+	cfg := demoConfig()
+	cfg.Dirs = []string{"/src/left/api", "/src/right/api", "/old/left/api", "/src/web", "/api"}
+	cfg.Agents = []string{"claude"}
+	m := newModel(cfg)
+	m.w, m.h, m.ready = 120, 40, true
+	view := stripANSI(m.View())
+	for _, want := range []string{"src/left/api", "right/api", "old/left/api", "web", "/api"} {
+		if !strings.Contains(view, "│ claude @"+want+" ") {
+			t.Errorf("no row for claude @%s:\n%s", want, view)
+		}
+	}
+	m.apply(runner.Event{Kind: runner.EvReviewStart, Dir: "/src/right/api", Agent: "claude", Review: "sec-review"})
+	if len(m.lanes) != len(cfg.Dirs) || m.lane("claude @right/api").review != "sec-review" {
+		t.Fatalf("a start opened a row of its own: %v", m.laneOrd)
+	}
+}
+
 func TestControlsUseRealAgentAndSettingsValues(t *testing.T) {
 	r := controlTestRunner(t)
 	m := newModel(Config{Controls: controlTestRead(r.Controls), Control: func(_ string, cmd runner.ControlCommand) error { return r.Control(cmd) }})
