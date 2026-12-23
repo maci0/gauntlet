@@ -100,6 +100,7 @@ func TestFromEnv(t *testing.T) {
 		{name: "endpoint userinfo refused", env: map[string]string{envEndpoint: "http://user:s3cret@127.0.0.1:4318"}, errHas: envEndpoint, errNot: "s3cret"},
 		{name: "endpoint traces suffix refused", env: map[string]string{envEndpoint: "http://127.0.0.1:4318/v1/traces"}, errHas: envEndpoint},
 		{name: "endpoint metrics suffix refused", env: map[string]string{envEndpoint: "http://127.0.0.1:4318/v1/metrics/"}, errHas: envEndpoint},
+		{name: "endpoint suffix behind a prefix refused", env: map[string]string{envEndpoint: "http://127.0.0.1:4318/otlp/v1/traces"}, errHas: envEndpoint},
 		{name: "endpoint path prefix kept", env: map[string]string{envEndpoint: "http://127.0.0.1:4318/custom"}, does: "serve,metrics,traces"},
 		{name: "protobuf refused", env: map[string]string{envEndpoint: "http://127.0.0.1:1", envProtocol: "http/protobuf"},
 			errHas: envProtocol},

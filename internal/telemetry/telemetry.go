@@ -294,8 +294,10 @@ func FromEnv(version string) (*Telemetry, error) {
 		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 			return nil, fmt.Errorf("%s: query and fragment are not allowed in a base URL", envEndpoint)
 		}
-		if p := strings.TrimSuffix(u.Path, "/"); p == "/v1/traces" || p == "/v1/metrics" {
-			return nil, fmt.Errorf("%s: name the base URL, without the %s suffix; gauntlet appends it", envEndpoint, p)
+		for _, suffix := range []string{"/v1/traces", "/v1/metrics"} {
+			if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), suffix) {
+				return nil, fmt.Errorf("%s: name the base URL, without the %s suffix; gauntlet appends it", envEndpoint, suffix)
+			}
 		}
 		// Headers usually carry a bearer token: plain http only to a local collector.
 		if len(headers) > 0 && u.Scheme == "http" && !loopback(u.Hostname()) {
