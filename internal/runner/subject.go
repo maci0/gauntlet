@@ -72,8 +72,8 @@ var errMovedHead = errors.New("the agent committed or moved HEAD itself")
 // Only edits on top of the base are the review's for certain. Commits between
 // the base and HEAD can be the agent's or those of a branch it switched to,
 // merged, or reset to, so they never land: they and the edits go to a lane
-// branch named from tag, wt's current one afterwards, with errWorkKept. Edits git
-// cannot commit at all stay in a directory the error names.
+// branch named from tag, wt's current one afterwards, with errWorkKept. Files git
+// cannot commit stay in a directory the error names.
 func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result, tag string,
 	loopNo, laneIdx int) (subject string, changed bool, err error) {
 
@@ -114,7 +114,7 @@ func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result
 	}
 	subject = commitSubject(res.Subject, changes)
 	changed, err = wt.CommitAll(ctx, subject)
-	committed = changed || err == nil
+	committed = err == nil
 	switch {
 	case err != nil && changed:
 		if !keep {

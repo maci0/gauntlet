@@ -861,8 +861,7 @@ func (w *Worktree) SetAside(name string) (string, error) {
 
 // unstageRepositories takes the repositories inside the checkout off the index
 // and staged, and names them in an error. Git stages the commit of one and none
-// of its files, which are gone with the checkout. One that .gitmodules names is
-// a submodule, and stays.
+// of its files. One that .gitmodules names is a submodule, and stays.
 func (r *Repo) unstageRepositories(ctx context.Context, staged map[string]string) error {
 	var found []string
 	for path, entry := range staged {
