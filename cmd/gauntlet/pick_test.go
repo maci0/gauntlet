@@ -52,6 +52,32 @@ func TestPickRefusesSeveralDirectories(t *testing.T) {
 	}
 }
 
+// --log and --no-color work on every command, and for pick the output is the
+// composed run's: a log that held only the launched command line, beside a
+// colored run, is what leaving them behind gave.
+func TestPickHandsItsLogAndColorToTheRun(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "run.log")
+	picked, err := parseFlags([]string{"pick", "-C", ".", "--log", log, "--no-color"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := append([]string{"-C", ".", "--once"}, everyCommandFlags(picked)...)
+	composed, err := parseFlags(argv)
+	if err != nil {
+		t.Fatalf("%q: %v", argv, err)
+	}
+	if composed.logFile != picked.logFile || !composed.noColor {
+		t.Errorf("%q logs to %q with noColor %v, want %q and true", argv, composed.logFile, composed.noColor, picked.logFile)
+	}
+
+	if picked, err = parseFlags([]string{"pick", "-C", "."}); err != nil {
+		t.Fatal(err)
+	}
+	if got := everyCommandFlags(picked); len(got) != 0 {
+		t.Errorf("a plain pick adds %q", got)
+	}
+}
+
 func TestTreeStateUntrackedDoesNotCountAsDirty(t *testing.T) {
 	dir, _ := gitRepo(t, "package main\n")
 
