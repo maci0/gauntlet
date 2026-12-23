@@ -23,13 +23,13 @@ func (f flagDoc) names() []string {
 }
 
 // TestRunsColumnsMatchPadReference pins the Builder column joins and
-// the measured-width fast path in field to the PadCells forms they
-// replaced: header and rows must equal a join of PadCells/PadCellsLeft
+// the measured-width padding in field to the PadCells forms:
+// header and rows must equal a join of PadCells/PadCellsLeft
 // cells, trimmed at the line end, byte for byte. The span tests in
 // runs_test.go compare field against itself, so a join that kept the
 // last column's padding (or dropped the gap before an empty last
 // cell) passes them; this reference build catches both. It also pins
-// the FAILED colour gate and the other-width fall-back.
+// the FAILED colour gate.
 func TestRunsColumnsMatchPadReference(t *testing.T) {
 	entries := []journal.Summary{
 		{RunID: "20260102T030405Z-1f4", Dirs: []string{"/src/a", "/src/x"}, Failed: 0},
@@ -55,7 +55,7 @@ func TestRunsColumnsMatchPadReference(t *testing.T) {
 		var cells []string
 		for _, c := range cols {
 			p := pad(c, c.cells[r])
-			if c.failed && strings.TrimSpace(p) != "0" {
+			if c.head == "FAILED" && strings.TrimSpace(p) != "0" {
 				p = pal.Red(p)
 			}
 			cells = append(cells, p)
@@ -64,13 +64,5 @@ func TestRunsColumnsMatchPadReference(t *testing.T) {
 		if got := cols.row(r, pal); got != want {
 			t.Errorf("row %d = %q, want PadCells reference %q", r, got, want)
 		}
-	}
-	failed := cols[5]
-	if failed.head != "FAILED" {
-		t.Fatalf("column 5 is %q, want FAILED", failed.head)
-	}
-	// Other widths fall back to PadCells verbatim, colour gate included.
-	if got, want := failed.field(1, failed.w+3, report.Palette{}), report.PadCellsLeft(failed.cells[1], failed.w+3); got != want {
-		t.Errorf("fall-back field = %q, want %q", got, want)
 	}
 }
