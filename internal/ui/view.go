@@ -544,34 +544,52 @@ func (m *model) writeLane(out *strings.Builder, pal *palette, l *laneState, hue 
 	return rowW
 }
 
-// writeLaneRows fills the agent panel, one row per lane. A lane that does not
-// fit is announced, not dropped: an agent missing from the panel reads as one
-// that is not running. The marker takes a row of its own, so what stays hidden
-// is everything past the rows drawn.
+// writeLaneRows fills the agent panel, one row per lane. The lanes that do not
+// fit are counted on a last row, idle ones first: an agent missing from the
+// panel reads as one that is not running.
 func (m *model) writeLaneRows(out *strings.Builder, pal *palette, innerW, innerH int) {
 	if innerH <= 0 {
 		return
 	}
-	f, lanes := &pal.frame, m.laneOrd
-	if len(lanes) > innerH {
-		lanes = lanes[:innerH-1]
+	f := &pal.frame
+	room, busy, hidden := innerH, 0, 0
+	if len(m.laneOrd) > innerH {
+		room--
+		for _, l := range m.lanes {
+			if len(l.runs) > 0 {
+				busy++
+			}
+		}
 	}
+	idle := room - busy
 	cols := laneColumnsFor(innerW, len(m.cfg.Dirs))
 	still := motionStillNow()
-	for _, key := range lanes {
+	for _, key := range m.laneOrd {
+		l := m.lanes[key]
+		switch {
+		case len(l.runs) > 0 && room > 0:
+			busy--
+		case len(l.runs) == 0 && idle > 0:
+			idle--
+		default:
+			hidden++
+			continue
+		}
+		room--
 		out.WriteString(f.left)
-		f.endRow(out, innerW-m.writeLane(out, pal, m.lanes[key], &pal.hues[m.hues.slot(key)], cols, innerW, still))
+		f.endRow(out, innerW-m.writeLane(out, pal, l, &pal.hues[m.hues.slot(key)], cols, innerW, still))
 	}
-	rows := len(lanes)
-	if hidden := len(m.laneOrd) - rows; hidden > 0 {
-		var buf [40]byte
+	if hidden > 0 {
+		var buf [64]byte
 		more := append(strconv.AppendInt(append(buf[:0], '+'), int64(hidden), 10), " more agents"...)
+		if busy > 0 {
+			more = append(strconv.AppendInt(append(more, ", "...), int64(busy), 10), " running"...)
+		}
 		out.WriteString(f.left)
 		pal.text[paletteFaint].writeBytes(out, more)
 		f.endRow(out, innerW-len(more))
-		rows++
 	}
-	writeBlankFrameRows(out, f, innerW, innerH-rows)
+	writeBlankFrameRows(out, f, innerW, room)
 }
 
 // writeLaneStats writes the counters that fit w, whole, most important first.
