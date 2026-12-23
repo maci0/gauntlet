@@ -564,6 +564,25 @@ func laneColumns(w, dirs int) (nameW, revW, meterW, elapsedW, statsW int) {
 	return nameW, revW, meterW, elapsedW, statsW
 }
 
+// runningName names the longest-running review on an agent's row in at most w
+// cells, marked with its retry and with how many more the agent has in
+// flight. The name is cut before a mark is: a retry looks like a restart
+// without one (same review, same lane, clock back to zero), and a row that hid
+// its other reviews would read as an agent running one.
+func (l *laneState) runningName(w int) string {
+	marks := ""
+	if l.attempt > 1 {
+		marks = " ↻" + itoa(l.attempt)
+	}
+	if l.more > 0 {
+		marks += " +" + itoa(l.more)
+	}
+	if marks == "" {
+		return reviewShort(l.review)
+	}
+	return trim(reviewShort(l.review), w-cellWidth(marks)) + marks
+}
+
 func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel string, hueEntry *styledEntry, pal *[paletteStyleCount]plainFormat, nameW, revW, meterW, elapsedW, prefixW, statW, statCol, w int, timeoutSecs float64, still bool, durBuf, doneBuf []byte) int {
 	if l.labelASCII && len(cleanLabel) <= nameW {
 		writeStyledEntryPlain(out, hueEntry, cleanLabel)
@@ -584,12 +603,7 @@ func (m *model) writeLaneBody(out *strings.Builder, l *laneState, cleanLabel str
 		if m.cfg.Timeout > 0 {
 			frac = elapsed.Seconds() / timeoutSecs
 		}
-		name := reviewShort(l.review)
-		if l.attempt > 1 {
-			// A retry looks like a restart otherwise: same review, same
-			// lane, clock back to zero.
-			name = name + " ↻" + itoa(l.attempt)
-		}
+		name := l.runningName(revW)
 		if visibleASCII(name) && len(name) <= revW {
 			writePalettePlain(out, pal, paletteValue, name)
 			writeSpaces(out, revW-len(name))
@@ -2069,7 +2083,7 @@ func (m *model) renderMinimal() string {
 		if l := m.lanes[label]; l != nil && l.review != "" {
 			// Same lane label and same reason as the lane row above: the base
 			// of a directory the reviewed repository named.
-			active = append(active, normalize.Sanitize(label)+": "+reviewShort(l.review))
+			active = append(active, normalize.Sanitize(label)+": "+l.runningName(m.w))
 		}
 	}
 	if len(active) > 0 {

@@ -31,7 +31,7 @@ func TestSampleRateInexactDivisionMatchesScalarByBits(t *testing.T) {
 		{"delta 1000 over 5.432s", 100, 1000, 5432 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := &laneState{tokenRate: tc.prev, lastTokens: 0, lastAt: base}
+			l := &laneRun{tokenRate: tc.prev, lastTokens: 0, lastAt: base}
 			l.sampleRate(tc.d, base.Add(tc.dur))
 			rate := float64(tc.d) / tc.dur.Seconds()
 			a, b := 0.6*tc.prev, 0.4*rate
@@ -83,7 +83,7 @@ func TestSampleActivityInexactDivisionMatchesScalarByBits(t *testing.T) {
 func TestSampleRateReseedsPoisonedRate(t *testing.T) {
 	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
 	for _, seed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -5} {
-		l := &laneState{tokenRate: seed, lastTokens: 0, lastAt: base}
+		l := &laneRun{tokenRate: seed, lastTokens: 0, lastAt: base}
 		l.sampleRate(1000, base.Add(time.Second))
 		if l.tokenRate != 1000 {
 			t.Errorf("seed %v: tokenRate = %v, want reseeded 1000", seed, l.tokenRate)
@@ -103,12 +103,12 @@ func TestSampleRateReseedsPoisonedRate(t *testing.T) {
 func TestSampleRateClearsPoisonedSeedOnAnyReport(t *testing.T) {
 	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
 	for _, seed := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -5} {
-		l := &laneState{tokenRate: seed}
+		l := &laneRun{tokenRate: seed}
 		l.sampleRate(1000, base)
 		if l.tokenRate != 0 {
 			t.Errorf("seed %v baseline: tokenRate = %v, want 0 (no measurement)", seed, l.tokenRate)
 		}
-		l = &laneState{tokenRate: seed, lastTokens: 500, lastAt: base}
+		l = &laneRun{tokenRate: seed, lastTokens: 500, lastAt: base}
 		l.sampleRate(1000, base.Add(100*time.Millisecond))
 		if l.tokenRate != 0 {
 			t.Errorf("seed %v inside window: tokenRate = %v, want 0", seed, l.tokenRate)
@@ -116,18 +116,18 @@ func TestSampleRateClearsPoisonedSeedOnAnyReport(t *testing.T) {
 		if l.lastTokens != 500 || !l.lastAt.Equal(base) {
 			t.Errorf("seed %v inside window: baseline moved to %d/%v, want 500/%v", seed, l.lastTokens, l.lastAt, base)
 		}
-		l = &laneState{tokenRate: seed, lastTokens: 1000, lastAt: base}
+		l = &laneRun{tokenRate: seed, lastTokens: 1000, lastAt: base}
 		l.sampleRate(1000, base.Add(time.Second))
 		if l.tokenRate != 0 {
 			t.Errorf("seed %v flat: tokenRate = %v, want 0", seed, l.tokenRate)
 		}
-		l = &laneState{tokenRate: seed, lastTokens: 1000, lastAt: base.Add(time.Second)}
+		l = &laneRun{tokenRate: seed, lastTokens: 1000, lastAt: base.Add(time.Second)}
 		l.sampleRate(2000, base)
 		if l.tokenRate != 0 {
 			t.Errorf("seed %v backwards: tokenRate = %v, want 0", seed, l.tokenRate)
 		}
 	}
-	l := &laneState{tokenRate: 250, lastTokens: 1000, lastAt: base}
+	l := &laneRun{tokenRate: 250, lastTokens: 1000, lastAt: base}
 	l.sampleRate(1000, base.Add(time.Second))
 	if l.tokenRate != 250 {
 		t.Errorf("healthy flat: tokenRate = %v, want 250 kept", l.tokenRate)
@@ -140,7 +140,7 @@ func TestSampleRateClearsPoisonedSeedOnAnyReport(t *testing.T) {
 // no-measurement arm it is.
 func TestSampleRateDeltaDoesNotWrapInt(t *testing.T) {
 	base := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
-	l := &laneState{tokenRate: 250, lastTokens: math.MaxInt, lastAt: base}
+	l := &laneRun{tokenRate: 250, lastTokens: math.MaxInt, lastAt: base}
 	l.sampleRate(-5, base.Add(time.Second))
 	if l.tokenRate != 250 {
 		t.Fatalf("wrapped delta: tokenRate = %v, want 250 kept", l.tokenRate)
@@ -148,7 +148,7 @@ func TestSampleRateDeltaDoesNotWrapInt(t *testing.T) {
 	if l.lastTokens != -5 {
 		t.Fatalf("wrapped delta: lastTokens = %d, want -5 baseline", l.lastTokens)
 	}
-	l = &laneState{lastTokens: 0, lastAt: base}
+	l = &laneRun{lastTokens: 0, lastAt: base}
 	l.sampleRate(1<<40, base.Add(time.Second))
 	if l.tokenRate != float64(int64(1)<<40) {
 		t.Fatalf("bound delta: tokenRate = %v, want %v", l.tokenRate, float64(int64(1)<<40))

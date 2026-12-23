@@ -223,7 +223,7 @@ func TestSampleRateSmoothsByBits(t *testing.T) {
 		{"fma witness 1729", 1729.413, 504},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := &laneState{tokenRate: tc.prev, lastTokens: int(tc.prev), lastAt: base}
+			l := &laneRun{tokenRate: tc.prev, lastTokens: int(tc.prev), lastAt: base}
 			l.sampleRate(int(tc.prev)+int(tc.rate), base.Add(time.Second))
 			a, b := 0.6*tc.prev, 0.4*tc.rate
 			want := a + b
@@ -2598,8 +2598,59 @@ func TestLaneRateRunsOnTheModelClock(t *testing.T) {
 	if l.tokenRate != 1000 {
 		t.Fatalf("lane rate = %v, want 1000 over the model second", l.tokenRate)
 	}
-	if !l.lastAt.Equal(m.now) {
-		t.Fatalf("lane baseline is %v, want the model clock %v", l.lastAt, m.now)
+	if at := l.runs[0].lastAt; !at.Equal(m.now) {
+		t.Fatalf("lane baseline is %v, want the model clock %v", at, m.now)
+	}
+}
+
+// --jobs hands one agent several reviews at once, all on its one row. Each
+// reports its own cumulative count, so a shared baseline reads the gap between
+// two reviews' totals as growth, and the first review to end blanks the ones
+// still running.
+func TestOneAgentOnParallelWorkersKeepsEveryReview(t *testing.T) {
+	m := newModel(demoConfig())
+	m.w, m.h, m.ready = 140, 40, true
+	m.now = m.cfg.Started
+	send := func(kind runner.Kind, lane int, review string, tokens int) {
+		m.apply(runner.Event{Kind: kind, Agent: "claude", Lane: lane, Review: review, Tokens: tokens, Attempt: 1})
+	}
+	row := func() string {
+		t.Helper()
+		for line := range strings.SplitSeq(stripANSI(m.renderLanes(130, 8)), "\n") {
+			if strings.HasPrefix(line, "claude ") {
+				return line
+			}
+		}
+		t.Fatal("no row for claude")
+		return ""
+	}
+	send(runner.EvReviewStart, 1, "sec-review", 0)
+	m.now = m.now.Add(time.Second)
+	send(runner.EvReviewStart, 2, "perf-review", 0)
+	for i := range 3 {
+		m.now = m.now.Add(time.Second)
+		send(runner.EvUsage, 1, "sec-review", 200_000+100*i)
+		send(runner.EvUsage, 2, "perf-review", 50*(i+1))
+	}
+	l := m.lane("claude")
+	if want := 200_200 + 150; l.liveTokens != want {
+		t.Fatalf("live tokens = %d, want %d across both reviews", l.liveTokens, want)
+	}
+	m.now = m.now.Add(time.Second)
+	send(runner.EvUsage, 2, "perf-review", 200)
+	if rate := l.runs[1].tokenRate; rate < 25 || rate > 50 {
+		t.Fatalf("second review's rate = %v tok/s, want its own 25 to 50, not the gap to the first review's total", rate)
+	}
+	if got := row(); !strings.Contains(got, "sec +1 ") {
+		t.Fatalf("row = %q, want the longest-running review and one more", got)
+	}
+	send(runner.EvReviewEnd, 1, "sec-review", 200_200)
+	if got := row(); !strings.Contains(got, "perf ") || strings.Contains(got, "idle") {
+		t.Fatalf("row = %q after the first review ended, want the one still running", got)
+	}
+	send(runner.EvReviewEnd, 2, "perf-review", 200)
+	if got := row(); !strings.Contains(got, "idle") {
+		t.Fatalf("row = %q after both ended, want idle", got)
 	}
 }
 

@@ -188,8 +188,6 @@ type laneState struct {
 	labelRaw   string
 	label      string
 	labelASCII bool
-	review     string
-	start      time.Time
 	done       int
 	failed     int
 	tokens     int       // finished reviews only
@@ -202,19 +200,78 @@ type laneState struct {
 	// samples yet shows neither.
 	lineRate float64
 
-	// liveTokens is what the running review has reported so far, and
+	thinkTokens int       // finished reviews' reasoning share
+	lastThinkAt time.Time // when the reasoning share last grew
+
+	// runs are the reviews in flight, longest-running first: --jobs gives one
+	// agent one per worker. fold derives the figures below from them.
+	runs []laneRun
+
+	// review, start and attempt are the longest-running review's, and more
+	// counts the others beside it.
+	review  string
+	start   time.Time
+	attempt int // 1, or which retry of this review is running
+	more    int
+	// liveTokens is what the running reviews have reported so far, and
 	// tokenRate is the measured throughput. Both are zero for agents that
 	// only report usage when they exit: no rate is shown rather than a
 	// made-up one.
 	liveTokens   int
-	liveReported bool // the running review has reported usage; until then a count is not a reading
+	liveReported bool // a running review has reported usage; until then a count is not a reading
 	liveThinking int
-	thinkTokens  int // finished reviews' reasoning share
+	tokenRate    float64
+}
+
+// laneRun is one review in flight on an agent's row. Its counts are the
+// review's own running totals, so two of them must never share a baseline: the
+// difference between two reviews' totals is not a rate.
+type laneRun struct {
+	worker       int // runner.Event.Lane
+	review       string
+	start        time.Time
+	attempt      int
+	liveTokens   int
+	liveReported bool
+	liveThinking int
 	lastTokens   int
 	lastAt       time.Time
-	lastThinkAt  time.Time // when the reasoning share last grew
 	tokenRate    float64
-	attempt      int // 1, or which retry of this review is running
+}
+
+// run returns the worker's review in flight, opening one for a worker that
+// has none.
+func (l *laneState) run(worker int) *laneRun {
+	i := slices.IndexFunc(l.runs, func(r laneRun) bool { return r.worker == worker })
+	if i < 0 {
+		i = len(l.runs)
+		l.runs = append(l.runs, laneRun{worker: worker})
+	}
+	return &l.runs[i]
+}
+
+// endRun forgets the worker's review in flight, if it has one.
+func (l *laneState) endRun(worker int) {
+	l.runs = slices.DeleteFunc(l.runs, func(r laneRun) bool { return r.worker == worker })
+}
+
+// fold derives the row's live figures from the reviews in flight.
+func (l *laneState) fold() {
+	l.review, l.start, l.attempt, l.more = "", time.Time{}, 0, 0
+	l.liveTokens, l.liveReported, l.liveThinking, l.tokenRate = 0, false, 0, 0
+	for _, r := range l.runs {
+		switch {
+		case r.review == "": // usage reported ahead of its review_start
+		case l.review == "":
+			l.review, l.start, l.attempt = r.review, r.start, r.attempt
+		default:
+			l.more++
+		}
+		l.liveTokens = boundedToken(l.liveTokens, r.liveTokens)
+		l.liveReported = l.liveReported || r.liveReported
+		l.liveThinking = boundedToken(l.liveThinking, r.liveThinking)
+		l.tokenRate += r.tokenRate
+	}
 }
 
 // feedFilter is how much of the feed is worth the screen right now. Four
@@ -890,14 +947,17 @@ func (m *model) apply(ev runner.Event) {
 			// reading, so an NTP step during a review empties the meter and
 			// rewinds the elapsed column on a run the timer has not touched.
 			// The tick that last refreshed m.now bounds the error at one redraw.
-			l.review, l.start, l.attempt = ev.Review, m.now, ev.Attempt
-			l.liveTokens, l.liveThinking, l.lastTokens, l.tokenRate = 0, 0, 0, 0
-			l.liveReported = false
+			//
 			// lastAt seeds on the same clock sampleRate reads (m.now in
 			// EvUsage), not ev.Time, so the first window is not measured
 			// across two clocks. Zero when m.now is unset: sampleRate
-			// treats a zero baseline as no measurement, as before.
-			l.lastAt, l.lastThinkAt = m.now, time.Time{}
+			// treats a zero baseline as no measurement.
+			l.endRun(ev.Lane)
+			if len(l.runs) == 0 {
+				l.lastThinkAt = time.Time{}
+			}
+			*l.run(ev.Lane) = laneRun{worker: ev.Lane, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now}
+			l.fold()
 			m.liveRate = m.aggregateRate()
 		}
 
@@ -914,19 +974,21 @@ func (m *model) apply(ev runner.Event) {
 			if at.IsZero() {
 				at = ev.Time
 			}
+			r := l.run(ev.Lane)
 			// A figure past the parser bound is no measurement: storing it
 			// would make the next delta overflow into a phantom rate.
-			if ev.Thinking > l.liveThinking && boundedToken(0, ev.Thinking) == ev.Thinking {
-				l.liveThinking = ev.Thinking
+			if ev.Thinking > r.liveThinking && boundedToken(0, ev.Thinking) == ev.Thinking {
+				r.liveThinking = ev.Thinking
 				l.lastThinkAt = at
 			}
 			tokens := ev.Tokens
 			if boundedToken(0, tokens) != tokens {
-				tokens = l.lastTokens
+				tokens = r.lastTokens
 			}
-			l.liveTokens = tokens
-			l.liveReported = true
-			l.sampleRate(tokens, at)
+			r.liveTokens = tokens
+			r.liveReported = true
+			r.sampleRate(tokens, at)
+			l.fold()
 			m.liveRate = m.aggregateRate()
 		}
 	case runner.EvReviewEnd:
@@ -973,14 +1035,13 @@ func (m *model) apply(ev runner.Event) {
 			m.timedTokens = boundedToken(m.timedTokens, ev.Tokens)
 		}
 		if l := m.lane(m.laneKey(ev)); l != nil {
-			l.review = ""
+			l.endRun(ev.Lane)
+			l.fold()
 			if ev.Status != "" {
 				l.done++
 			}
 			l.tokens = boundedToken(l.tokens, ev.Tokens)
 			l.thinkTokens = boundedToken(l.thinkTokens, ev.Thinking)
-			l.liveTokens, l.liveThinking, l.tokenRate = 0, 0, 0
-			l.liveReported = false
 			if ev.Status.Failed() {
 				l.failed++
 			}
@@ -1030,23 +1091,23 @@ const (
 	rateWeightNew  = 0.4
 )
 
-// sampleRate folds one usage report into the lane's measured throughput. The
+// sampleRate folds one usage report into the review's measured throughput. The
 // first report, and any report whose clock runs backwards, only moves the
 // baseline: there is nothing to measure a rate against. A poisoned seed is
 // also cleared on that baseline move, not only on the next positive delta:
-// view and aggregateRate read tokenRate between reports, so a NaN or +Inf
+// fold and aggregateRate read tokenRate between reports, so a NaN or +Inf
 // left standing renders "n/a tok/s live" (or suppresses every other lane's
 // live rate) for a lane with nothing to measure.
-func (l *laneState) sampleRate(tokens int, at time.Time) {
-	poisoned := l.tokenRate <= 0 || math.IsNaN(l.tokenRate) || math.IsInf(l.tokenRate, 0)
+func (r *laneRun) sampleRate(tokens int, at time.Time) {
+	poisoned := r.tokenRate <= 0 || math.IsNaN(r.tokenRate) || math.IsInf(r.tokenRate, 0)
 	if poisoned {
-		l.tokenRate = 0
+		r.tokenRate = 0
 	}
-	if l.lastAt.IsZero() || at.Before(l.lastAt) {
-		l.lastTokens, l.lastAt = tokens, at
+	if r.lastAt.IsZero() || at.Before(r.lastAt) {
+		r.lastTokens, r.lastAt = tokens, at
 		return
 	}
-	dt := at.Sub(l.lastAt).Seconds()
+	dt := at.Sub(r.lastAt).Seconds()
 	if dt < rateWindow.Seconds() {
 		return
 	}
@@ -1055,16 +1116,16 @@ func (l *laneState) sampleRate(tokens int, at time.Time) {
 	// growth, and int64 widening wraps at the same corner (MaxInt64+5).
 	// The growth arm below then only sees a delta in [1, MaxInt64],
 	// whose float conversion cannot overflow.
-	if tokens <= l.lastTokens {
+	if tokens <= r.lastTokens {
 		// No growth is no measurement, not a zero: keep the last measured
 		// rate standing. A poisoned seed was already cleared above.
-		l.lastTokens, l.lastAt = tokens, at
+		r.lastTokens, r.lastAt = tokens, at
 		return
 	}
 	// Smooth just enough that the number is readable without hiding a
 	// real change. The weights say how much of the new reading the
 	// number carries.
-	rate := float64(int64(tokens)-int64(l.lastTokens)) / dt
+	rate := float64(int64(tokens)-int64(r.lastTokens)) / dt
 	// Reseed rather than smooth on any reading no measurement yields:
 	// a non-finite or negative seed would otherwise carry through
 	// every later blend, since none of the weights is zero, and the
@@ -1072,11 +1133,11 @@ func (l *laneState) sampleRate(tokens int, at time.Time) {
 	// here: dt >= rateWindow and the guarded delta is at most
 	// MaxInt64, so the quotient stays far below +Inf.
 	if poisoned {
-		l.tokenRate = rate
+		r.tokenRate = rate
 	} else {
-		l.tokenRate = rateWeightPrev*l.tokenRate + rateWeightNew*rate
+		r.tokenRate = rateWeightPrev*r.tokenRate + rateWeightNew*rate
 	}
-	l.lastTokens, l.lastAt = tokens, at
+	r.lastTokens, r.lastAt = tokens, at
 }
 
 // aggregateRate sums the measured throughput of every lane that reports it.
