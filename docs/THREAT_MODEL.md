@@ -612,8 +612,8 @@ depends on the mode, and each is a real privilege transition:
   or asks the runner to resolve the starting one. The runner validates the name
   and uses a full ref. Squash merges and their cleanup run in a detached scratch
   checkout with the same git overlay as the lanes. The landed tip is recorded on
-  `refs/gauntlet/jobs-target/<branch>`. The branch itself moves only when the
-  launch checkout is not on it and its tip is an ancestor of the landed commit,
+  `refs/gauntlet/jobs-target/<branch>`. The branch itself moves only when no
+  worktree of the repository is on it and its tip is an ancestor of the landed commit,
   so a checkout sitting on the target keeps its HEAD. `--push` uses an explicit
   refspec to the target's configured upstream, with the remote separated from
   options.

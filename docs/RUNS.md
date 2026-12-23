@@ -285,10 +285,11 @@ choices:
   The lanes start from the target's tip and squash merges run in a detached
   checkout. Switching branches or editing files in the launch checkout does
   not retarget the merge or the push, and does not get its branch, HEAD,
-  index, or files changed. While that checkout is on the target branch, the
-  branch ref itself stays put (moving it would move HEAD) and the commits
-  wait on `refs/gauntlet/jobs-target/<branch>`. The runner checks whether it
-  can fast-forward the branch after each landing and at run exit. If you switch
+  index, or files changed. While that checkout, or another worktree of the
+  repository, is on the target branch, the branch ref itself stays put (moving
+  it would move HEAD) and the commits wait on
+  `refs/gauntlet/jobs-target/<branch>`. The runner checks whether it can
+  fast-forward the branch after each landing and at run exit. If you switch
   away after the run exits, the next run targeting that branch can attach the
   parked commits. `--push` publishes each landing to the target's configured
   upstream, including when the remote branch has a different name.
@@ -771,7 +772,7 @@ earlier the ref is a stash commit, which `stash apply gauntlet/wip` restores.
 Cloning normally leaves the review branches under `refs/remotes/origin/`; the
 fetch restores them as local branches, where
 `gauntlet doctor` can find the `gauntlet/` namespace. It also restores each
-`refs/gauntlet/jobs-target/<branch>`: while the launch checkout still has the
+`refs/gauntlet/jobs-target/<branch>`: while a checkout still has the
 target branch checked out, landed commits sit only on that ref, so without it
 a restore returns the branch to its pre-run tip and the landed reviews exist
 nowhere. The mappings are fast-forward-only and safe to repeat.

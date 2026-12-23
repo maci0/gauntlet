@@ -700,6 +700,49 @@ func TestBranchUpstreamNamesTheConfiguredRemote(t *testing.T) {
 	}
 }
 
+// A run can start in one worktree and land on the branch another is on. Moving
+// that branch would show what landed as staged for removal over there.
+func TestJobsTargetWaitsWhileAnotherWorktreeIsOnIt(t *testing.T) {
+	home := newRepo(t)
+	ctx := t.Context()
+	base := gitOut(t, home.Dir, "rev-parse", "HEAD")
+	dir := filepath.Join(t.TempDir(), "feature")
+	gitIn(t, home.Dir, "worktree", "add", "-q", "-b", "feature", dir)
+	r := Open(dir)
+	w, err := r.AddWorktree(ctx, "a-review", "t1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Remove(context.WithoutCancel(ctx)) }()
+	if err := os.WriteFile(filepath.Join(w.Dir, "landed.txt"), []byte("landed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.CommitAll(ctx, "review"); err != nil {
+		t.Fatal(err)
+	}
+
+	if mr := r.MergePinned(ctx, "main", w.Branch, "land"); !mr.Merged || mr.Detail != "" {
+		t.Fatalf("MergePinned = %+v, want a landing", mr)
+	}
+	if err := r.AttachJobsTarget(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	if head, status := gitOut(t, home.Dir, "rev-parse", "HEAD"), gitOut(t, home.Dir, "status", "--porcelain"); head != base || status != "" {
+		t.Errorf("the checkout on main has HEAD %s and status %q, want %s and nothing changed", head, status, base)
+	}
+	landed := gitOut(t, home.Dir, "rev-parse", JobsTargetRef("main"))
+	gitIn(t, home.Dir, "cat-file", "-e", landed+":landed.txt")
+
+	gitIn(t, home.Dir, "switch", "-q", "--detach")
+	if err := r.AttachJobsTarget(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, home.Dir, "rev-parse", "main"); got != landed {
+		t.Errorf("main = %s once no checkout is on it, want the landing %s", got, landed)
+	}
+}
+
 func TestAttachJobsTargetRefusesToLoseTheParkedTip(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
