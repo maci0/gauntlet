@@ -1864,6 +1864,33 @@ func TestFastSuggestWeighsHowMuchOfATreeAThingIs(t *testing.T) {
 	}
 }
 
+// Every default spelling of a file counts, a directory counts as one, and a
+// name two tools share needs a second sign.
+func TestFastSuggestKnowsTheFilesOfEachTool(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		files         []string
+		review, wants string // wants is part of the reason; empty when nothing proposes review
+	}{
+		{"Spring configuration", []string{"pom.xml", "src/main/java/App.java", "src/main/resources/application.yaml"}, "gitops-review", ""},
+		{"Argo CD beside a chart", []string{"apps/web/application.yaml", "apps/web/Chart.yaml"}, "gitops-review", "GitOps"},
+		{"Argo CD beside an overlay", []string{"application.yaml", "overlays/prod/kustomization.yaml"}, "gitops-review", "GitOps"},
+		{"Argo CD application set", []string{"applicationset.yaml"}, "gitops-review", "GitOps"},
+		{"Debian packaging", []string{"main.c", "debian/control", "debian/rules"}, "release-review", "packaged or released"},
+		{"long compose name", []string{"docker-compose.yaml"}, "infra-review", "compose file"},
+		{"OpenAPI yml", []string{"openapi.yml"}, "api-review", "API description"},
+		{"Swagger json", []string{"docs/swagger.json"}, "api-review", "API description"},
+		{"Swagger yml", []string{"docs/swagger.yml"}, "api-review", "API description"},
+		{"C++ by its third extension", []string{"a.cxx"}, "perf-review", "compiled code"},
+		{"GNU make runner", []string{"README.md", "sum.py\x00def add(a,b): return a+b\n", "GNUmakefile\x00test:\n\tpytest\n"}, "tdd-review", "test runner"},
+	} {
+		got := reasonOf(reviews(t, tree(t, c.files...), []string{c.review}, prompt.Set{}), c.review)
+		if c.wants == "" && got != "" || !strings.Contains(got, c.wants) {
+			t.Errorf("%s: %s's evidence was %q, want %q", c.name, c.review, got, c.wants)
+		}
+	}
+}
+
 // Missing docs and source-tree tests justify coverage work. Missing tests or
 // CI do not imply input parsing, release contracts, or specifications.
 func TestFastSuggestReadsWhatIsMissing(t *testing.T) {

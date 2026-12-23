@@ -919,7 +919,7 @@ var fastRules = []rule{
 		[]string{"doc-review"}},
 	{"CI workflows", weightNormal, present(hasCI), []string{"infra-review", "build-review"}},
 	{"a linter configuration", weightNormal, present(hasLinter), []string{"lint-review"}},
-	{"a Dockerfile or compose file", weightStrong, hasName("dockerfile", "containerfile", "docker-compose.yml", "compose.yaml", "compose.yml"),
+	{"a Dockerfile or compose file", weightStrong, hasName("dockerfile", "containerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yaml", "compose.yml"),
 		[]string{"infra-review", "pkg-review", "threat-review", "build-review"}},
 	{"infrastructure as code", weightStrong, present(func(s signals) bool {
 		return s.count(".tf", ".tfvars") > 0 || s.anyName("ansible.cfg", "playbook.yml") ||
@@ -930,8 +930,12 @@ var fastRules = []rule{
 			s.anyPath("manifests", "overlays")
 	}), []string{"k8s-review", "container-review"}},
 	{"a GitOps delivery layer", weightStrong, present(func(s signals) bool {
+		// application.yaml is an Argo CD resource, and also Spring Boot's own
+		// configuration file.
 		return s.anyPath("flux-system", "argocd") ||
-			s.anyName("gotk-components.yaml", "gotk-sync.yaml", "application.yaml", "applicationset.yaml", "helmrelease.yaml")
+			s.anyName("gotk-components.yaml", "gotk-sync.yaml", "applicationset.yaml", "helmrelease.yaml") ||
+			s.anyName("application.yaml") && (s.anyName("kustomization.yaml", "kustomization.yml", "chart.yaml") ||
+				s.anyPath("manifests", "overlays", "charts"))
 	}), []string{"gitops-review", "k8s-review", "dr-review"}},
 	{"a Helm chart", weightStrong, present(func(s signals) bool {
 		return s.anyName("chart.yaml") || s.anyPath("charts")
@@ -960,7 +964,7 @@ var fastRules = []rule{
 	{"DDD model building blocks in source", weightStrong, hasMark("ddd_model"), []string{"ddd-review"}},
 	{"guarded domain operations in source", weightStrong, hasMark("ddd_behavior"), []string{"ddd-review"}},
 	{"an API description", weightStrong, present(func(s signals) bool {
-		return s.anyName("openapi.yaml", "openapi.json", "swagger.yaml", "schema.graphql") ||
+		return s.anyName("openapi.yaml", "openapi.yml", "openapi.json", "swagger.yaml", "swagger.yml", "swagger.json", "schema.graphql") ||
 			s.count(".proto") > 0
 	}), []string{"api-review", "compat-review"}},
 	{"configuration files", weightWeak, present(func(s signals) bool {
@@ -980,7 +984,7 @@ var fastRules = []rule{
 		return s.anyName("skill.md") || s.anyPath(".claude/skills", ".agents/skills", ".claude/commands")
 	}), []string{"skills-review"}},
 	{"a packaged or released artifact", weightNormal, present(func(s signals) bool {
-		return s.anyName("changelog.md", "pkgbuild", "debian") || s.count(".spec") > 0 || s.anyMark("release")
+		return s.anyName("changelog.md", "pkgbuild") || s.anyPath("debian") || s.count(".spec") > 0 || s.anyMark("release")
 	}), []string{"release-review"}},
 	{"packaging definitions", weightStrong, present(func(s signals) bool {
 		return s.anyName("pkgbuild", "setup.py", "manifest.in", "control", "flatpak.json", "snapcraft.yaml") || s.count(".spec") > 0 || s.anyPath("debian") || s.anyMark("package")
@@ -999,7 +1003,7 @@ var fastRules = []rule{
 		return s.anyPath("docs/adr", "docs/decisions", "docs/rfcs", "docs/specs") ||
 			s.anyNameFunc(func(r *ruleCache) *memoBool { return &r.specsName }, isSpecFileName)
 	}), []string{"specs-review"}},
-	{"compiled code where speed is visible", weightNormal, lang(".c", ".cc", ".cpp", ".rs", ".go", ".zig"),
+	{"compiled code where speed is visible", weightNormal, lang(".c", ".cc", ".cpp", ".cxx", ".rs", ".go", ".zig"),
 		[]string{"perf-review"}},
 	{"benchmarks", weightStrong, present(hasBenchmarks), []string{"perf-review", "bench-review"}},
 	{"secrets or credentials handling", weightStrong, present(func(s signals) bool {

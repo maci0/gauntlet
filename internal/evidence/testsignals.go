@@ -50,7 +50,7 @@ func testCommand(command string) bool {
 
 func testConfig(name string) bool {
 	switch name {
-	case "makefile", "justfile", "pytest.ini", "tox.ini", "deno.json":
+	case "makefile", "gnumakefile", "justfile", "pytest.ini", "tox.ini", "deno.json":
 		return true
 	}
 	return false
