@@ -796,8 +796,10 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	}
 	sub := w.subRepo()
 	addErr := sub.stageAll(ctx)
-	if addErr != nil && !exitsWith(sub.stageAll(ctx, "--ignore-errors"), 1) {
-		return false, addErr
+	if addErr != nil {
+		if addErr = sub.stageAll(ctx, "--ignore-errors"); addErr != nil && !exitsWith(addErr, 1) {
+			return false, addErr
+		}
 	}
 	// The commit has one parent, whatever merge the agent left open.
 	if err := os.Remove(filepath.Join(w.gitDir, "MERGE_HEAD")); err != nil && !os.IsNotExist(err) {
@@ -1066,13 +1068,13 @@ func (w *Worktree) ResetToBase(ctx context.Context) error {
 }
 
 // cleanAt puts the checkout on branch at commit, detached there for "", without
-// uncommitted changes or untracked files. One that an agent deleted is cut
-// again. Callers hold wtMu.
+// uncommitted changes or untracked files. One that an agent deleted, or whose
+// git directory it did, is cut again. Callers hold wtMu.
 func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	w.dirty = true
 	err := w.subRepo().cleanHere(ctx, branch, commit)
 	if err != nil {
-		if _, statErr := os.Lstat(w.Dir); !os.IsNotExist(statErr) {
+		if !gone(w.Dir) && !gone(filepath.Join(w.gitDir, "HEAD")) {
 			openDirs(w.Dir)
 		} else if cutErr := w.cutAgain(ctx, commit); cutErr != nil {
 			return errors.Join(err, cutErr)
@@ -1081,6 +1083,11 @@ func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	}
 	w.dirty = err != nil
 	return err
+}
+
+func gone(path string) bool {
+	_, err := os.Lstat(path)
+	return os.IsNotExist(err)
 }
 
 func (w *Worktree) cutAgain(ctx context.Context, commit string) error {
