@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,29 +44,29 @@ func TestDirMakesRelativeGauntletHomeAbsolute(t *testing.T) {
 	}
 }
 
-// Dir is memoized on its env inputs: a repeated read answers from the memo,
-// and a GAUNTLET_HOME naming another variable bypasses the memo so the named
-// variable's change is never answered stale.
-func TestDirMemoTracksEnvInputs(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("GAUNTLET_HOME", "")
-	want := filepath.Join(home, ".local", "state", "gauntlet")
-	for i := range 2 {
-		if got, ok := Dir(); !ok || got != want {
-			t.Fatalf("Dir call %d = %q, %v, want %q", i, got, ok, want)
-		}
+// Every read resolves again, so a variable GAUNTLET_HOME names, and a tree
+// another process moves while this one runs, are both followed.
+func TestDirFollowsItsInputs(t *testing.T) {
+	_, legacy, root := legacyTree(t)
+	if got, ok := Dir(); !ok || got != legacy {
+		t.Fatalf("Dir = %q, %v, want the legacy tree %q", got, ok, legacy)
 	}
-	base := t.TempDir()
-	t.Setenv("GAUNTLET_TEST_BASE", base)
+	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(legacy, root); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := Dir(); !ok || got != root {
+		t.Fatalf("Dir after another process moved the tree = %q, %v, want %q", got, ok, root)
+	}
 	t.Setenv("GAUNTLET_HOME", "$GAUNTLET_TEST_BASE/root")
-	if got, ok := Dir(); !ok || got != filepath.Join(base, "root") {
-		t.Fatalf("Dir with $VAR GAUNTLET_HOME = %q, %v", got, ok)
-	}
-	other := t.TempDir()
-	t.Setenv("GAUNTLET_TEST_BASE", other)
-	if got, _ := Dir(); got != filepath.Join(other, "root") {
-		t.Fatalf("Dir after the named variable changed = %q, want the re-resolved root", got)
+	for range 2 {
+		base := t.TempDir()
+		t.Setenv("GAUNTLET_TEST_BASE", base)
+		if got, ok := Dir(); !ok || got != filepath.Join(base, "root") {
+			t.Fatalf("Dir = %q, %v, want the root under %q", got, ok, base)
+		}
 	}
 }
 
@@ -842,108 +843,61 @@ func TestNewTempFileSweepsItsOwnPrefixThenCreates(t *testing.T) {
 	}
 }
 
-// The state root degrades to ".gauntlet" beside the working directory when
-// GAUNTLET_HOME names nothing usable and there is no usable HOME, which puts
-// it inside the reviewed tree. A repository that ships one of these as a
-// symlink would otherwise decide where the journal's renames land, so every
-// existing component has to be a real directory and the mode is 0700.
-func TestMkdirAllPrivateOnlyRefusesASymlinkedComponent(t *testing.T) {
-	root := t.TempDir()
-	outside := filepath.Join(root, "outside")
-	if err := os.Mkdir(outside, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "state")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
-	if err := mkdirAllPrivateOnly(filepath.Join(link, "runs", "2026-08-25")); err == nil {
-		t.Fatal("mkdirAllPrivateOnly created through a symlinked component")
-	}
-	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Fatalf("directory was created outside the state root: %v entries, %v", entries, err)
-	}
-
-	// The real path still works, and the components it makes are private.
-	made := filepath.Join(root, "ok", "runs")
-	if err := mkdirAllPrivateOnly(made); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Stat(made)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o700 {
-		t.Fatalf("made directory mode is %o, want 700", fi.Mode().Perm())
-	}
-
-	// A plain file where a directory belongs is refused too, not just a link.
-	if err := os.WriteFile(filepath.Join(root, "file"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := mkdirAllPrivateOnly(filepath.Join(root, "file", "under")); err == nil {
-		t.Fatal("mkdirAllPrivateOnly created under a regular file")
-	}
-}
-
-// The durable variant exists for the directories a first run creates: a synced
-// journal inside runs/<shard>/ whose ancestors the filesystem has never been
-// told about is a journal a power cut loses even though every file in it was
-// synced. What can be asserted here is the chain it builds, the refusal it
-// keeps, and that a tree already on disk reports nothing made. The last is
-// what keeps a long-lived state root from paying a sync per existing
-// directory on every append.
-func TestMkdirAllPrivateDurableBuildsTheChainAndKeepsTheRefusal(t *testing.T) {
+// The state root can sit inside the reviewed tree, so a chain is built only
+// out of real directories, private ones, and a tree already on disk costs no
+// sync.
+func TestMkdirAllPrivateDurable(t *testing.T) {
 	root := t.TempDir()
 	chain := filepath.Join(root, "state", "runs", "2026-08-25")
 	if err := MkdirAllPrivateDurable(chain); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{
-		filepath.Join(root, "state"),
-		filepath.Join(root, "state", "runs"),
-		chain,
-	} {
-		fi, err := os.Stat(p)
+	for p := chain; p != root; p = filepath.Dir(p) {
+		fi, err := os.Lstat(p)
 		if err != nil {
-			t.Fatalf("%s was not created: %v", p, err)
+			t.Fatal(err)
 		}
-		if fi.Mode().Perm() != 0o700 {
-			t.Errorf("%s mode is %o, want 700", p, fi.Mode().Perm())
+		if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s is %v, want a directory at 0700", p, fi.Mode())
 		}
 	}
-	// The leaf is synced, so the directory that would hold a journal cut
-	// short by a power cut is syncable at least.
-	if err := SyncDir(chain); err != nil {
-		t.Fatalf("SyncDir on a directory this process created: %v", err)
+	if made, err := walkChain(chain, true); err != nil || len(made) != 0 {
+		t.Errorf("a second walk made %v, %v, want nothing", made, err)
 	}
 
-	// The refusal mkdirAllPrivateOnly makes is still made, and nothing outside
-	// the tree is touched by the attempt.
 	outside := filepath.Join(root, "outside")
 	if err := os.Mkdir(outside, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(root, "linked")
-	if err := os.Symlink(outside, link); err != nil {
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := MkdirAllPrivateDurable(filepath.Join(link, "runs")); err == nil {
-		t.Fatal("MkdirAllPrivateDurable created through a symlinked component")
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, planted := range []string{"link", "file"} {
+		if err := MkdirAllPrivateDurable(filepath.Join(root, planted, "runs")); err == nil {
+			t.Errorf("created below a component that is a %s", planted)
+		}
 	}
 	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Fatalf("directory was created outside the state root: %v entries, %v", entries, err)
+		t.Fatalf("created outside the state root: %v, %v", entries, err)
 	}
+}
 
-	// A tree that already exists is the steady state of every run after the
-	// first: nothing is made, so nothing is synced, and the call is the plain
-	// creation mkdirAllPrivateOnly already was.
-	made, err := mkdirAllPrivate(chain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(made) != 0 {
-		t.Errorf("mkdirAllPrivate reported creating %v on a tree that exists", made)
+// A new directory survives a power cut once the directory naming it is synced,
+// and the outermost new one is named by a directory the call did not make.
+// Another run can make a component in between, which leaves a gap.
+func TestUnrecordedNamesTheParentOfEveryNewEntry(t *testing.T) {
+	for _, tc := range []struct{ made, want []string }{
+		{nil, nil},
+		{[]string{"/s/runs"}, []string{"/s", "/s/runs"}},
+		{[]string{"/s", "/s/runs", "/s/runs/day"}, []string{"/", "/s", "/s/runs", "/s/runs/day"}},
+		{[]string{"/s", "/s/runs/day"}, []string{"/", "/s", "/s/runs", "/s/runs/day"}},
+	} {
+		if got := unrecorded(tc.made); !slices.Equal(got, tc.want) {
+			t.Errorf("unrecorded(%q) = %q, want %q", tc.made, got, tc.want)
+		}
 	}
 }
 
