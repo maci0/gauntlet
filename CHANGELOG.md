@@ -69,6 +69,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Fixed
 
+- A review that conflicts or is refused while it lands during a `--jobs` run no
+  longer discards edits you made in the checkout meanwhile, or a merge of your
+  own that is still open.
+- Reviews land, and their branches are kept until they have, under
+  `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
+  `core.ignoreStat`, and `commit.cleanup=strip`, which could drop a review's
+  work and report it as landed or unchanged.
+- `--resolve-conflicts` sees a conflict that `rerere.autoUpdate` had staged.
 - `--bin` and `--agent-cmd` keep commas inside a path or argv; a comma ends an
   entry only before another `NAME=`. The web launcher reads them the same way.
 - A shorthand with a glued value containing `=`, such as `-C/tmp/a=b`, is
@@ -218,6 +226,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   keeps its size and its date is set back.
 - A review marker in a repository's own prompt is escaped in any letter case or
   spacing, and when characters that show as nothing split it.
+- `rebase.instructionFormat` in a reviewed repository can no longer run a
+  command when a rejected push is recovered under `--yolo`.
 - A `core.worktree` that names another directory is refused.
 - `GIT_DIR`, `GIT_INDEX_FILE`, and related variables no longer redirect git,
   `gh`, or agents to another repository.
