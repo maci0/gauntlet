@@ -1494,7 +1494,7 @@ func record(s *signals, rel string) {
 		s.goTests = s.goTests || f.name == "go.mod"
 		s.rustTests = s.rustTests || f.name == "cargo.toml"
 	}
-	s.tests = s.tests || f.named
+	s.tests = s.tests || f.named || f.testFile && sourceExts[f.ext]
 	s.name[f.name] = true
 	s.path[f.lower] = true
 	// Every ancestor path and its base, up to the first one already recorded:

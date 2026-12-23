@@ -1888,6 +1888,25 @@ func TestFastSuggestReadsWhatIsMissing(t *testing.T) {
 	}
 }
 
+// A test class beside no test directory is still a test suite, and a document
+// under specs/ is none.
+func TestFastSuggestKnowsTestsByTheirClassName(t *testing.T) {
+	for _, c := range []struct {
+		files  []string
+		reason string
+	}{
+		{[]string{"MyApp/Calculator.cs", "MyApp.Tests/CalculatorTests.cs"}, "a test suite"},
+		{[]string{"src/Cart.scala", "src/CartSpec.scala"}, "a test suite"},
+		{[]string{"src/Cart.java", "docs/specs/cart.md"}, "no tests"},
+		{[]string{"src/Cart.java", "docs/CartTest.md"}, "no tests"},
+	} {
+		got := reasonOf(reviews(t, tree(t, c.files...), []string{"test-review"}, prompt.Set{}), "test-review")
+		if !strings.Contains(got, c.reason) {
+			t.Errorf("%v: test-review's evidence was %q, want %q", c.files, got, c.reason)
+		}
+	}
+}
+
 // TDD needs a production path, contract evidence, and an existing way to run
 // its regression test. Test-shaped names and dependency mentions are not enough.
 func TestFastSuggestTDDNeedsRunnableProduction(t *testing.T) {
