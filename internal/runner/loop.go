@@ -141,27 +141,13 @@ func (r *Runner) checkLaunchTree(ctx context.Context) error {
 	return nil
 }
 
-// schedule returns loop loopNo's review order and arms the pending queue. The
-// first call consumes a resume queue handed over by a previous process.
+// orderLocked returns loop loopNo's review order. The first call consumes a
+// resume queue handed over by a previous process.
 //
 // The shuffle is a keyed draw per Fisher-Yates step, not a random stream: loop
 // 3's order is the same pure function of the seed whether this process has
 // scheduled two loops before it or inherited the run from a hot reload, which
 // is what lets the successor continue the interrupted schedule exactly.
-func (r *Runner) schedule(loopNo int) []string {
-	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-	order := r.orderLocked(loopNo)
-	r.setPendingLocked(order, 0)
-	return order
-}
-
-func (r *Runner) order(loopNo int) []string {
-	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-	return r.orderLocked(loopNo)
-}
-
 func (r *Runner) orderLocked(loopNo int) []string {
 	resume := r.resume
 	r.resume = nil
@@ -255,10 +241,14 @@ func (r *Runner) takeQueuedLocked(i int) queued {
 	return next
 }
 
-func (r *Runner) setPending(names []string) {
+// returnTaken puts a review that never started back at the head of the queue.
+func (r *Runner) returnTaken(q queued) {
 	r.pendingMu.Lock()
 	defer r.pendingMu.Unlock()
-	r.setPendingLocked(names, 0)
+	if i := slices.Index(r.taken, q); i >= 0 {
+		r.taken = slices.Delete(r.taken, i, i+1)
+		r.pending = slices.Insert(r.pending, 0, q)
+	}
 }
 
 func (r *Runner) setPendingLocked(names []string, start int) {
@@ -491,19 +481,10 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			return false
 		}
 		r.checkUsageLimit(ctx)
-		if r.finish.Load() {
+		if r.finish.Load() || r.stopForBudget() {
 			// No new review starts, and what was never started is dropped:
 			// there is no successor to hand it to. What this loop did still
 			// commits and merges below.
-			r.dropPending()
-			break
-		}
-		if why := r.budgetExhausted(); why != "" {
-			// What this loop already ran still commits and merges below, the
-			// same as the graceful quit: the budget stops what starts next, not
-			// what has already run.
-			r.log("%s budget exhausted, finishing up", why)
-			r.budgetStop.Store(true)
 			r.dropPending()
 			break
 		}
@@ -519,6 +500,10 @@ func (r *Runner) runLoopSequential(ctx context.Context, loopNo int) bool {
 			continue // recheck the queue and finish conditions under their guards
 		}
 		res := r.runReview(ctx, q.review, loopNo, noLane, nil)
+		if res.unstarted {
+			r.returnTaken(q)
+			continue
+		}
 		r.recordTaken(res, q)
 		if ctx.Err() != nil {
 			// The cancel landed while this review ran or right after it; the
@@ -565,8 +550,8 @@ func (r *Runner) abandonQueue(loopNo int) {
 			return
 		}
 		res := r.interrupted(q.review)
-		r.recordTaken(res, q)
 		r.publishReviewEnd(res, loopNo, noLane, "", "", 1)
+		r.recordTaken(res, q)
 	}
 }
 
@@ -591,15 +576,15 @@ func (r *Runner) mergeReview(ctx context.Context, branch, message string) gitx.M
 // lock, so the caller publishes the lines once that lock is free. A remote
 // that moved is recovered under --yolo the way the commit step recovers it;
 // the lock keeps the rebase or upstream merge from racing a merge into this
-// checkout.
+// checkout. A cancel lets the push finish and stops only a conflict agent.
 func (r *Runner) pushLanded(ctx context.Context, review string) []string {
-	ctx = context.WithoutCancel(ctx)
+	pushCtx := context.WithoutCancel(ctx)
 	var notes []string
 	var err error
 	if r.cfg.JobsTarget != "" {
-		err = r.repo.PushRef(ctx, r.jobsPushRemote, r.jobsBase(ctx), r.jobsPushRef)
+		err = r.repo.PushRef(pushCtx, r.jobsPushRemote, r.jobsBase(pushCtx), r.jobsPushRef)
 	} else {
-		err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(func(format string, args ...any) {
+		err = pushAfterCommit(pushCtx, r.repo, r.cfg.Yolo, r.upstreamMerger(ctx, func(format string, args ...any) {
 			notes = append(notes, fmt.Sprintf(format, args...))
 		}))
 	}
@@ -692,54 +677,14 @@ func (r *Runner) sample(ctx context.Context) (gitx.Stats, bool) {
 	return r.repo.Sample(ctx, r.cfg.OwnArtifacts)
 }
 
-// delta converts two cumulative samples into this review's contribution.
-// Removing lines a previous review added shows as negative insertions, which
-// is this review deleting them (and the reverse for restorations).
-//
-// Both samples are diffs against the same baseline, so a removal of a
-// previously added line moves Ins down and Del up by the same count: those
-// two readings are one event. Additions and restorations are independent
-// (adding lines and restoring deleted ones both raise Ins), so those add.
-// A drop in Ins pairs with at most an equal rise in Del, and a drop in Del
-// pairs with at most an equal rise in Ins: the excess either way is a fresh
-// deletion or insertion. Each side therefore takes the larger of its own
-// movement and the unpaired excess on the other, so a review that reverts
-// prior additions and deletes baseline lines reports both.
+// delta converts two cumulative samples into this review's contribution. Both
+// are diffs against the same baseline, so every line changed moves one count:
+// adding a line raises Ins and removing it again lowers Ins, deleting a
+// baseline line raises Del and restoring it lowers Del. Fresh lines and
+// restored ones are both insertions, and the reverse for deletions. A negative
+// field is no count and reads as zero.
 func delta(before, after gitx.Stats) (ins, del int) {
-	// A negative sample field is no count: Sample never produces one
-	// (parseCount and addLinesSaturating hold at zero-below), but a
-	// corrupt or hand-built Stats reaching here would otherwise read as
-	// phantom insertions/deletions subSat faithfully preserves.
-	before.Ins, before.Del = max(before.Ins, 0), max(before.Del, 0)
-	after.Ins, after.Del = max(after.Ins, 0), max(after.Del, 0)
-	dIns := subSat(after.Ins, before.Ins)
-	dDel := subSat(after.Del, before.Del)
-	ins = saturatingAdd(max(dIns, 0), max(negSat(dDel), 0))
-	// Saturating subtraction for the same reason subSat exists: a plain
-	// negSat(dIns)-paired wraps if negSat returns MaxInt at MinInt and
-	// the paired part is negative in some future Stats shape, which
-	// would read as no unpaired deletion instead of a saturated one.
-	del = saturatingAdd(max(dDel, 0), max(subSat(negSat(dIns), max(dDel, 0)), 0))
-	return ins, del
-}
-
-// subSat is a-b saturated at the int bounds. Samples saturate at MaxInt
-// (gitx addLinesSaturating), so a plain subtraction of two saturated
-// samples is exact; saturating here keeps a corrupt or future Stats
-// value from wrapping the difference into a sign worth of phantom lines.
-func subSat(a, b int) int {
-	if b < 0 && a > math.MaxInt+b {
-		return math.MaxInt
-	}
-	if b > 0 && a < math.MinInt+b {
-		return math.MinInt
-	}
-	return a - b
-}
-
-func negSat(a int) int {
-	if a == math.MinInt {
-		return math.MaxInt
-	}
-	return -a
+	dIns := max(after.Ins, 0) - max(before.Ins, 0)
+	dDel := max(after.Del, 0) - max(before.Del, 0)
+	return saturatingAdd(max(dIns, 0), max(-dDel, 0)), saturatingAdd(max(dDel, 0), max(-dIns, 0))
 }

@@ -308,15 +308,15 @@ func TestLaneExitWidthCoversEverySplitLoop(t *testing.T) {
 	r.cfg.MaxReviews, r.cfg.Split = 1, split
 	// The widest single-review loop the cap can leave is 11 items.
 	for range 50 {
-		if got := r.laneExitWidth(); got != 11 {
-			t.Fatalf("laneExitWidth = %d, want 11 (widest split loop)", got)
+		if got := r.laneExitWidthLocked(); got != 11 {
+			t.Fatalf("laneExitWidthLocked = %d, want 11 (widest split loop)", got)
 		}
 	}
 	// The resume remainder expands by parts too: two copies of the 11-wide
 	// review are 22 items, as lane 21's slot in that loop is real.
 	r.resume = []string{"ab-review", "ab-review"}
-	if got := r.laneExitWidth(); got != 22 {
-		t.Fatalf("laneExitWidth with split resume = %d, want 22", got)
+	if got := r.laneExitWidthLocked(); got != 22 {
+		t.Fatalf("laneExitWidthLocked with split resume = %d, want 22", got)
 	}
 }
 

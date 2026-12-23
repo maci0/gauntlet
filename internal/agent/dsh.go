@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +20,7 @@ import (
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/runx"
+	"github.com/maci0/gauntlet/internal/safefile"
 )
 
 // DshNpmPackage is the package the bunx fallback fetches and runs when no dsh
@@ -57,12 +58,11 @@ const DshNpmRegistry = "https://registry.npmjs.org/"
 
 // DshFetchEnv returns the environment overlay that pins a bunx fetch to
 // DshNpmRegistry. It is applied wherever the fallback launches (runProcOnce,
-// defaultDumpDshConfig, probeHelp)
-// only for an argv that is the bunx fallback fetch, never for a launcher the
-// operator installed: the pin governs code this tree fetches, not binaries
-// the operator chose. Both the Bun and the npm spellings are set, because
-// which one a given Bun reads is version-dependent, and an ambient second
-// spelling winning over a pinned first would reopen the gap.
+// defaultDumpDshConfig, probeHelp), and only to an argv that is the bunx
+// fetch: the pin governs code this tree fetches, not a launcher the operator
+// installed. Both the Bun and the npm spellings are set, because which one a
+// given Bun reads is version-dependent, and an ambient second spelling winning
+// over a pinned first would reopen the gap.
 func DshFetchEnv() []string {
 	return []string{
 		"BUN_CONFIG_REGISTRY=" + DshNpmRegistry,
@@ -72,15 +72,10 @@ func DshFetchEnv() []string {
 
 // IsDshFetch reports whether argv is the bunx fallback fetch (bunx, the
 // pinned package next), as opposed to an installed dsh launcher. The test
-// is positional and exact: an operator command that happens to contain the
-// package string elsewhere is not the fetch.
+// is on the executable too: an operator command that only mentions the package
+// is not the fetch.
 func IsDshFetch(argv []string) bool {
-	for i, arg := range argv {
-		if arg == DshNpmPackage {
-			return i > 0 && filepath.Base(argv[0]) == "bunx"
-		}
-	}
-	return false
+	return slices.Index(argv, DshNpmPackage) > 0 && filepath.Base(argv[0]) == "bunx"
 }
 
 // dsh has no model flag: the headless profile's agent-default-model plugin
@@ -123,7 +118,7 @@ const dshPatchMapMax = 256
 // startup, long before an overlay written this old is swept.
 const dshPatchAge = 90 * 24 * time.Hour
 
-var dshProviderRe = regexp.MustCompile(`^\s+provider:\s*['"]?([\w.-]+)['"]?\s*$`)
+var dshProviderRe = lazyRegexp(`^\s+provider:\s*['"]?([\w.-]+)['"]?\s*$`)
 
 // parseDshProvider reads the provider of the agent-default-model entry from a
 // `dsh --dump-config` listing.
@@ -136,7 +131,7 @@ func parseDshProvider(dump string) string {
 			continue
 		}
 		if inEntry {
-			if m := dshProviderRe.FindStringSubmatch(line); m != nil {
+			if m := dshProviderRe().FindStringSubmatch(line); m != nil {
 				return m[1]
 			}
 		}
@@ -218,7 +213,7 @@ func init() {
 func defaultDumpDshConfig(base []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dshProbeTimeout)
 	defer cancel()
-	argv := append(append([]string{}, base...), "--profile", "headless", "--dump-config")
+	argv := append(slices.Clone(base), "--profile", "headless", "--dump-config")
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = os.TempDir()
 	cmd.Env = runx.EnvIn(cmd.Dir)
@@ -226,7 +221,6 @@ func defaultDumpDshConfig(base []string) (string, error) {
 	if IsDshFetch(argv) {
 		cmd.Env = runx.OverlayOn(cmd.Env, DshFetchEnv())
 	}
-	cmd.Stdin = nil
 	out, errOut := runx.Bound(cmd, dshDumpMaxBytes, runx.WaitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	if err := runx.Outcome(ctx, cmd.Run()); err != nil {
@@ -361,23 +355,13 @@ func dshKeyPart(s string) string {
 	return b.String()
 }
 
-// dshPatchHolds reports whether path already holds exactly body.
-//
-// Existence is not the question, contents are: the key names a provider and a
-// model and nothing about the version or the shape of the overlay under it,
-// and the directory outlives any one build. A file that is the wrong length, or
-// is not a regular file at all, fails on the stat and is never read, so a
-// planted symlink or FIFO in the cache directory is rewritten over rather than
-// read through. The size check bounds the read on the common path: body is
-// the overlay this package formats, under a hundred bytes. The LimitReader
-// covers a file swapped between the stat and the read, which os.ReadFile
-// would otherwise size the heap from.
+// dshPatchHolds reports whether path already holds exactly body. Existence is
+// not the question: the key names a provider and a model and nothing about the
+// version or the shape of the overlay under it, and the directory outlives any
+// one build. The guarded open refuses a planted symlink or FIFO, which is then
+// written over rather than read through.
 func dshPatchHolds(path, body string) bool {
-	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() != int64(len(body)) {
-		return false
-	}
-	f, err := os.Open(path)
+	f, _, err := safefile.OpenRead(path)
 	if err != nil {
 		return false
 	}
@@ -390,7 +374,7 @@ func dshPatchHolds(path, body string) bool {
 // pins dsh's model, and returns its path. It lives in the user cache dir, not
 // a temp filesystem: it is small, reusable across runs, and never secret.
 func dshModelPatch(provider, model string, now func() time.Time) (string, error) {
-	if !dshModelRe.MatchString(provider) || !dshModelRe.MatchString(model) {
+	if !dshModelRe().MatchString(provider) || !dshModelRe().MatchString(model) {
 		return "", fmt.Errorf("invalid provider %q or model %q", provider, model)
 	}
 	body := fmt.Sprintf("- id: agent-default-model\n  config:\n    provider: '%s'\n    model: '%s'\n",

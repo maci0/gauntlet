@@ -65,3 +65,47 @@ func TestSandboxSupportAgreesWithTheLaunch(t *testing.T) {
 		t.Fatalf("launch did not go through the sandbox re-exec: %v", child.Args)
 	}
 }
+
+// An upgrade replaces the binary under a run, which goes on launching agents
+// until it reloads or, with hot reload off, until it ends. Re-executing the
+// path started the new file, which refused every launch.
+func TestSandboxLaunchSurvivesAReplacedBinary(t *testing.T) {
+	const env = "GAUNTLET_TEST_REPLACED_BINARY"
+	if old := os.Getenv(env); old != "" {
+		next := old + ".next"
+		if err := os.WriteFile(next, []byte("#!/bin/sh\necho the new file ran\nexit 9\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, old); err != nil {
+			t.Fatal(err)
+		}
+		child, err := sandboxCommand(exec.Command("/bin/sh", "-c", "echo agent ran"), procOpts{Dir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := child.CombinedOutput(); err != nil || string(out) != "agent ran\n" {
+			t.Fatalf("launch after the replacement: %v, %s", err, out)
+		}
+		return
+	}
+	if _, ok, err := SandboxSupport(); !ok {
+		t.Skipf("no Landlock: %v", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(t.TempDir(), "old")
+	if err := os.WriteFile(old, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), old, "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), env+"="+old)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -98,7 +99,6 @@ type options struct {
 	usageCmd         string
 	usageArgv        []string
 	usageLimit       float64
-	usageLimitSet    bool
 	jobs             int
 	retries          int
 	mergeInto        string
@@ -182,23 +182,18 @@ func printHelpScreen(o *options, fs *flag.FlagSet) error {
 	if err := validateLog(o, fs); err != nil {
 		return err
 	}
+	command := helpCommand(o, fs)
 	pal := report.Palette{On: report.ColorEnabled(os.Stdout) && !o.noColor}
 	if o.logFile == "" {
-		return printHelp(os.Stdout, pal, o.width, helpCommand(o, fs))
+		return printHelp(os.Stdout, pal, o.width, command)
 	}
 	f, err := openLogFile(o.logFile)
 	if err != nil {
 		return fmt.Errorf("cannot write the help screen: %w", err)
 	}
-	tee := &teeWriter{first: os.Stdout, second: f}
-	werr := printHelp(tee, pal, o.width, helpCommand(o, fs))
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if tee.err != nil && werr == nil {
-		werr = tee.err
-	}
-	return werr
+	// Both writes run: a closed pipe must not starve the log.
+	return cmp.Or(printHelp(os.Stdout, pal, o.width, command),
+		printHelp(f, report.Palette{}, o.width, command), f.Close())
 }
 
 // reportUsage writes a usage error and a pointer to command's --help to stderr
@@ -228,6 +223,27 @@ type listFlag []string
 func (l *listFlag) String() string { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error {
 	*l = append(*l, splitNames(v)...)
+	return nil
+}
+
+// pairList collects a repeatable NAME=VALUE flag. A comma ends an entry only
+// when another NAME= follows it, so a path or an argv may hold commas.
+type pairList []string
+
+func (l *pairList) String() string { return strings.Join(*l, ",") }
+func (l *pairList) Set(v string) error {
+	start := len(*l)
+	for part := range strings.SplitSeq(v, ",") {
+		name, _, named := strings.Cut(strings.TrimSpace(part), "=")
+		if len(*l) > start && (!named || name == "" || name[0] == '-' || strings.ContainsAny(name, " \t:@")) {
+			(*l)[len(*l)-1] += "," + part
+		} else if part = strings.TrimSpace(part); part != "" {
+			*l = append(*l, part)
+		}
+	}
+	for i := start; i < len(*l); i++ {
+		(*l)[i] = strings.TrimRight((*l)[i], ", ")
+	}
 	return nil
 }
 
@@ -321,8 +337,7 @@ func parseSeed(v string) (uint64, error) {
 	// would come back as a syntax error; stripping them keeps 1_000 working
 	// and leaves a malformed placement to the same message.
 	if !strings.HasPrefix(digits, "_") && !strings.HasSuffix(digits, "_") &&
-		!strings.Contains(digits, "__") && !strings.Contains(digits, "_x") &&
-		!strings.Contains(digits, "_X") {
+		!strings.Contains(digits, "__") {
 		digits = strings.ReplaceAll(digits, "_", "")
 	}
 	return strconv.ParseUint(digits, base, 64)
@@ -339,11 +354,8 @@ func parseSeed(v string) (uint64, error) {
 // float is 0, so an explicit 0 stays paired and means unlimited at the
 // runner, exactly as the help states.
 func parseUsageLimit(v string) (float64, error) {
-	trimmed := strings.TrimSpace(v)
-	lowered := strings.ToLower(trimmed)
-	if !strings.Contains(v, "_") &&
-		!strings.HasPrefix(lowered, "0x") && !strings.HasPrefix(lowered, "+0x") && !strings.HasPrefix(lowered, "-0x") {
-		n, err := strconv.ParseFloat(trimmed, 64)
+	if !strings.ContainsAny(v, "_xX") {
+		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		// A range error still yields a value (0 or ±Inf); the range check
 		// in resolveUsage judges it, so only a syntax error is refused here.
 		if err == nil || errors.Is(err, strconv.ErrRange) {
@@ -390,41 +402,16 @@ const (
 	defaultTerminalWidth = 100
 )
 
-// errUsageCmdBlank is returned for both ways --usage-cmd can come out empty:
-// a blank value, and a value that is all whitespace and so splits into no
-// argv at all.
-var errUsageCmdBlank = errors.New("--usage-cmd is blank: it is split on whitespace " +
-	"and executed directly, so it needs a command to run")
-
-// maxTokenBudgetValue is the tally's saturation bound as a value
-// (internal/runner maxPlausibleTotal, 1<<40): the run tally folds saturating
-// there, so a budget above it can never trip and reads as unlimited while
-// the operator believes a ceiling is in force. Compared as an int64 value,
-// never an int constant, so it compiles on every word size; where int never
-// reaches it the cap is MaxInt instead, which is the same refusal.
-var maxTokenBudgetValue int64 = 1 << 40
-
-// maxInt64Value is math.MaxInt widened once, for the budget comparison
-// above on a 32-bit target.
-var maxInt64Value int64 = math.MaxInt
-
-// maxTokenBudget is the largest --token-budget that can still trip: the
-// saturation bound where int reaches it, MaxInt where it does not.
-func maxTokenBudget() int {
-	if maxInt64Value >= maxTokenBudgetValue {
-		return int(maxTokenBudgetValue)
-	}
-	return math.MaxInt
-}
+// maxTokenBudget is the largest --token-budget that can still trip. The run
+// tally saturates at 1<<40 (internal/runner maxPlausibleTotal), so a budget
+// above it reads as unlimited while the operator believes a ceiling is in
+// force. The min keeps it an int on a 32-bit target.
+const maxTokenBudget = min(math.MaxInt, 1<<40)
 
 func parseFlags(argv []string) (*options, error) {
 	return parseFlagsMode(argv, true)
 }
 
-// parseFlagsMode is parseFlags with the agent-registry side effect under
-// the caller's control: configure=false validates everything else (the
-// same errors a launch would refuse on) without loading or redefining
-// any agent definition.
 func defaultOptions() *options {
 	return &options{
 		bin:            map[string]string{},
@@ -440,12 +427,17 @@ func defaultOptions() *options {
 	}
 }
 
+// parseFlagsMode is parseFlags with the agent-registry side effect under
+// the caller's control: configureAgents false validates everything else (the
+// same errors a launch would refuse on) without loading or redefining
+// any agent definition.
 func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	o := defaultOptions()
 	o.skipAgentConfigure = !configureAgents
 	o.width = terminalWidth()
 
-	cmd, argv := peelSubcommand(argv)
+	fs, raw := buildFlagSet(o)
+	cmd, argv := peelSubcommand(fs, argv)
 	switch {
 	case cmd == "":
 		// the default run
@@ -455,7 +447,6 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 		o.command = canonicalCommand(cmd)
 	}
 
-	fs, raw := buildFlagSet(o)
 	// help, schema, show, and resume peel their one optional/required bare
 	// word from either side of the flags (`show --no-color RUN` and `show RUN
 	// --no-color` mean the same thing; `help runs --no-color` honors
@@ -463,7 +454,7 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 	// before --help or --version wins.
 	switch o.command {
 	case "help", "schema", "show", "resume":
-		id, rest, extra := peelShowRunExtra(fs, argv)
+		id, rest, extra := peelShowRun(fs, argv)
 		switch o.command {
 		case "schema":
 			if id != "" {
@@ -489,12 +480,6 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 		return nil, reportUsage(o.command, err)
 	}
 	if err := fs.Parse(expanded); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			if werr := printHelpScreen(o, fs); werr != nil {
-				return nil, errHelpWrite{werr}
-			}
-			return nil, errHelp
-		}
 		return nil, reportUsage(o.command, enhanceFlagError(err, o, fs, argv))
 	}
 	if isFlagSet(fs, "preset") && !raw.help && !raw.showVersion && (o.command == "" || o.command == "review") {
@@ -524,11 +509,12 @@ func parseFlagsMode(argv []string, configureAgents bool) (*options, error) {
 // raw holds the flag values that need post-processing before they become
 // options: repeatable lists, and the shorthands that rewrite other fields.
 type rawFlags struct {
-	reviews, exclude, agents, bins, dirs listFlag
-	agentCmds, paths, fields, split      listFlag
-	suggestAgent                         string
-	restore                              countedString
-	suggest, once, showVersion, help     bool
+	reviews, exclude, agents, dirs   listFlag
+	paths, fields, split             listFlag
+	bins, agentCmds                  pairList
+	suggestAgent                     string
+	restores                         int // how many times --restore was given
+	suggest, once, showVersion, help bool
 }
 
 // buildFlagSet registers every flag. It is separate from parsing so a test can
@@ -591,7 +577,6 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 			return err
 		}
 		o.usageLimit = n
-		o.usageLimitSet = true
 		return nil
 	})
 	alias("j", "jobs", func(n string) {
@@ -669,8 +654,11 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 	fs.BoolVar(&o.json, "json", false, "alias of --output json")
 	intVar(fs, &o.runsLimit, "limit", defaultRunsLimit, "runs: how many entries to list")
 	intVar(fs, &o.runsOffset, "offset", 0, "runs: skip this many newest entries before the page")
-	raw.restore.dst = &o.restoreRun
-	fs.Var(&raw.restore, "restore", "runs: put a pruned run back in the listing by run id")
+	fs.Func("restore", "runs: put a pruned run back in the listing by run id", func(v string) error {
+		raw.restores++
+		o.restoreRun = v
+		return nil
+	})
 	fs.Var(&raw.fields, "fields", "runs: keep these fields of each run when the output is JSON")
 	intVar(fs, &o.webPort, "port", 0, "web: listen port (0 = pick a free port)")
 	fs.StringVar(&o.webHost, "host", "127.0.0.1", "web: bind address, one concrete IP")
@@ -681,7 +669,7 @@ func buildFlagSet(o *options) (*flag.FlagSet, *rawFlags) {
 
 // configureAgents loads the agent definitions for a run: the user's file
 // first, then the --agent-cmd definitions on the command line, which win.
-func configureAgents(o *options, fs *flag.FlagSet, agentCmds listFlag) error {
+func configureAgents(o *options, fs *flag.FlagSet, agentCmds []string) error {
 	if path := agent.CustomFilePath(); path != "" {
 		if err := agent.LoadCustomFile(path); err != nil {
 			return err
@@ -755,17 +743,18 @@ func configureAgents(o *options, fs *flag.FlagSet, agentCmds listFlag) error {
 // resolveUsage checks the --usage-cmd/--usage-limit pair and splits the
 // command into the argv the probe runs.
 func resolveUsage(o *options, fs *flag.FlagSet) error {
+	// The command is split on whitespace and executed directly, so a value
+	// made only of whitespace is no probe: the limit beside it could never trip.
 	if isFlagSet(fs, "usage-cmd") && strings.TrimSpace(o.usageCmd) == "" {
-		return errUsageCmdBlank
+		return errors.New("--usage-cmd is blank: it is split on whitespace " +
+			"and executed directly, so it needs a command to run")
 	}
-	// ParseFloat accepts "NaN" and the infinities as valid floats. Every
-	// comparison against NaN is false, so the range check below cannot see
-	// it, and neither can the runner's `pct < limit`: a NaN limit reads as
-	// "at or past" on the first check and ends the run. The probe already
-	// rejects these; the flag has to as well. Checked before the pairing rule
-	// so an out-of-range value is reported on its own.
-	if o.usageLimitSet && (math.IsNaN(o.usageLimit) || math.IsInf(o.usageLimit, 0) ||
-		o.usageLimit < 0 || o.usageLimit > maxUsageLimit) {
+	// ParseFloat accepts "NaN". Every comparison against it is false, so the
+	// range check cannot see it, and neither can the runner's `pct < limit`: a
+	// NaN limit reads as "at or past" on the first check and ends the run. The
+	// probe already rejects it; the flag has to as well. Checked before the
+	// pairing rule so an out-of-range value is reported on its own.
+	if math.IsNaN(o.usageLimit) || o.usageLimit < 0 || o.usageLimit > maxUsageLimit {
 		return fmt.Errorf("--usage-limit %g: want a percentage between 0 and %d", o.usageLimit, maxUsageLimit)
 	}
 	// Either flag alone is a misconfiguration worth refusing rather than
@@ -775,23 +764,14 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 	// --usage-limit 0 is paired and unlimited at the runner, as the help
 	// states, and a value that underflows to 0 in float64 (2e-324) is still
 	// the limit the operator wrote.
-	if (o.usageCmd == "") != !o.usageLimitSet {
-		if o.usageCmd == "" {
-			return errors.New("--usage-limit requires --usage-cmd: the two are used together")
-		}
+	switch limited := isFlagSet(fs, "usage-limit"); {
+	case limited && o.usageCmd == "":
+		return errors.New("--usage-limit requires --usage-cmd: the two are used together")
+	case !limited && o.usageCmd != "":
 		return errors.New("--usage-cmd requires --usage-limit: the two are used together")
 	}
 	if o.usageCmd != "" {
-		// The command is split on whitespace and executed directly, so a
-		// value made only of whitespace splits into no argv at all. The
-		// pairing check above compares the raw string and cannot see that:
-		// `--usage-cmd " " --usage-limit 80` passed it and left the run with
-		// a limit that could never trip, because there was no probe to run,
-		// the exact half-configured state that check exists to refuse.
 		o.usageArgv = strings.Fields(o.usageCmd)
-		if len(o.usageArgv) == 0 {
-			return errUsageCmdBlank
-		}
 		// The probe's first word has to name something runnable, checked here
 		// with the same resolution the probe itself gets at run time
 		// (runx.LookPath over the absolute-only PATH), so this cannot disagree
@@ -810,7 +790,7 @@ func resolveUsage(o *options, fs *flag.FlagSet) error {
 
 // validateOutput resolves --output and --json. An explicit format wins.
 // auto stays text, including when the output is a pipe. --json is the json
-// value of --output, and the two disagree only when both name a format.
+// value of --output, so an --output beside it has to say json too.
 func validateOutput(o *options, fs *flag.FlagSet) error {
 	switch o.output {
 	case "auto", "text", "json":
@@ -820,9 +800,8 @@ func validateOutput(o *options, fs *flag.FlagSet) error {
 	if o.json && isFlagSet(fs, "output", "o") && o.output != "json" {
 		return fmt.Errorf("--json conflicts with --output %s", o.output)
 	}
-	if o.json || o.output == "json" {
+	if o.json {
 		o.output = "json"
-		o.json = true
 	}
 	return nil
 }
@@ -847,13 +826,10 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// `gauntlet helo runs` as a plain `gauntlet help` exits 0 over a page of
 	// flags and reports success for a request it never answered.
 	//
-	// The leftovers are walked as flags, not read as topic words. The flag
-	// package stops at the first positional, so `help runs --limit 5` leaves
-	// ["--limit" "5"] behind it, and both the flag and its value were parsed
-	// and honored before the screen was asked for. Reading them as topics
-	// refused a request the screen answers -- "no help topic: \"--limit\"",
-	// then "no help topic: \"5\"" -- and made --help the one flag whose
-	// presence turned a trailing flag into an error.
+	// The leftovers are walked as flags, not read as topic words: the flag
+	// package stops at the first positional, so `--help runs --limit 5` leaves
+	// ["runs" "--limit" "5"] behind it, and a trailing flag must not turn a
+	// request the screen answers into "no help topic".
 	//
 	// show, resume, and schema peel their one word before Parse, so a word
 	// typed before --help (the run id) is not in those leftovers, and an
@@ -914,16 +890,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// not be swallowed silently by another: `gauntlet --limit 5` would
 	// otherwise start an unlimited run while pretending to honor it.
 	if o.command != "version" && o.command != "schema" {
-		for _, req := range []struct{ flag, cmd string }{
-			{"check", "update"},
-			{"limit", "runs"},
-			{"offset", "runs"},
-			{"restore", "runs"},
-			{"fields", "runs"},
-			{"port", "web"},
-			{"host", "web"},
-			{"no-open", "web"},
-		} {
+		for _, req := range ownedFlags {
 			if isFlagSet(fs, req.flag) && o.command != req.cmd {
 				return nil, fmt.Errorf("--%s requires 'gauntlet %s'", req.flag, req.cmd)
 			}
@@ -932,7 +899,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 			// A second --restore is a mistake, not a choice: the last one would win
 			// and the id the first named would be restored by nobody. The rule
 			// --bin and --agent-cmd hold themselves to, for the same reason.
-			if raw.restore.n > 1 {
+			if raw.restores > 1 {
 				return nil, errors.New("--restore given more than once: want one run id")
 			}
 			// An empty --restore is a named restore of nothing: cmdRuns dispatches
@@ -962,7 +929,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 				if err := checkSummaryFields(raw.fields); err != nil {
 					return nil, err
 				}
-				o.fields = append([]string(nil), raw.fields...)
+				o.fields = raw.fields
 			}
 		}
 	}
@@ -1034,7 +1001,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	if fuzzy.FoldKey(suggestAgent) == evidence.AgentName {
 		// Not an agent: gauntlet itself, reading the tree for signals.
 		o.suggestAgent = &agent.Spec{Tool: evidence.AgentName}
-	} else if suggestAgent != "" {
+	} else {
 		specs, err := agent.ParseSpecs(suggestAgent)
 		if unknown, ok := errors.AsType[agent.UnknownToolError](err); ok {
 			return nil, fmt.Errorf("--suggest-agent: %s", unknown.Describe(evidence.AgentName+" for file signals with no agent"))
@@ -1052,7 +1019,6 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// must not silently expand to everything: that is how a script wipes a
 	// repo by accident.
 	o.reviewsSet = isFlagSet(fs, "reviews", "r")
-	o.reviews = strings.Join(reviews, ",")
 	if isFlagSet(fs, "exclude", "x") && len(exclude) == 0 {
 		return nil, errors.New("--exclude is empty")
 	}
@@ -1095,20 +1061,15 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	// inside --reviews, and either way the rest of the list survives it.
 	o.suggest = suggest
 	declined := isFlagSet(fs, "suggest", "s") && !suggest
-	if named := splitNames(o.reviews); slices.Contains(named, prompt.Suggest) {
+	if slices.Contains(reviews, prompt.Suggest) {
 		if declined {
 			return nil, errors.New("--reviews suggest conflicts with --suggest=false")
 		}
 		o.suggest = true
-		kept := make([]string, 0, len(named))
-		for _, n := range named {
-			if n != prompt.Suggest {
-				kept = append(kept, n)
-			}
-		}
-		o.reviews = strings.Join(kept, ",")
-		o.reviewsSet = len(kept) > 0
+		reviews = slices.DeleteFunc(reviews, func(n string) bool { return n == prompt.Suggest })
+		o.reviewsSet = len(reviews) > 0
 	}
+	o.reviews = strings.Join(reviews, ",")
 	// Naming who suggests also asks for a suggestion: alone it did nothing, and a run silently kept the full schedule.
 	if isFlagSet(fs, "suggest-agent") {
 		if declined {
@@ -1119,7 +1080,7 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	if isFlagSet(fs, "suggest-timeout") && !o.suggest {
 		return nil, errors.New("--suggest-timeout requires --suggest")
 	}
-	if slices.Contains(splitNames(o.exclude), prompt.Suggest) {
+	if slices.Contains(exclude, prompt.Suggest) {
 		return nil, fmt.Errorf("%q is not a review name; it cannot be excluded", prompt.Suggest)
 	}
 
@@ -1153,9 +1114,9 @@ func finishFlags(o *options, fs *flag.FlagSet, raw *rawFlags, expanded []string)
 	if o.noSandbox && len(o.sandboxWrite) > 0 {
 		return nil, errors.New("--sandbox-write conflicts with --no-sandbox")
 	}
-	if cap := maxTokenBudget(); o.tokenBudget > cap {
-		fmt.Fprintf(os.Stderr, "Warning: --token-budget %d is above the cap; using %d\n", o.tokenBudget, cap)
-		o.tokenBudget = cap
+	if o.tokenBudget > maxTokenBudget {
+		fmt.Fprintf(os.Stderr, "Warning: --token-budget %d is above the cap; using %d\n", o.tokenBudget, maxTokenBudget)
+		o.tokenBudget = maxTokenBudget
 	}
 	if o.push {
 		if isFlagSet(fs, "commit", "c") && !o.commit {
@@ -1510,6 +1471,21 @@ var subcommandFlags = map[string][]string{
 	"version": {},
 }
 
+// ownedFlags are the flags one subcommand reads and nothing else does, the
+// default run included.
+var ownedFlags = []struct{ flag, cmd string }{
+	{"check", "update"},
+	{"limit", "runs"}, {"offset", "runs"}, {"restore", "runs"}, {"fields", "runs"},
+	{"port", "web"}, {"host", "web"}, {"no-open", "web"},
+}
+
+// reviewFlag reports whether name is a flag of the review run: not one every
+// command honors, and not one another subcommand owns.
+func reviewFlag(name string) bool {
+	return !slices.Contains(globalFlags, name) &&
+		!slices.ContainsFunc(ownedFlags, func(f struct{ flag, cmd string }) bool { return f.flag == name })
+}
+
 // globalFlags are honored no matter the command: help, version, color, the
 // output format, and the output tee, which run() wires up before dispatching.
 var globalFlags = []string{"h", "help", "V", "version", "log", "no-color", "o", "output", "json"}
@@ -1564,7 +1540,7 @@ func trimFlag(fs *flag.FlagSet, dst *string, names ...string) error {
 	return nil
 }
 
-// resolveSandboxWrites validates a --sandbox-write grant and expands it.
+// validateSandboxWrite validates a --sandbox-write grant and expands it.
 //
 // The runner resolves a relative grant against each reviewed worktree, so only
 // a path that is already absolute once ~ and $VARIABLES expand can be checked
@@ -1615,6 +1591,30 @@ func resolveSandboxWrites(o *options) error {
 	return nil
 }
 
+// flagToken reads arg the way the flag package does: the flag's name, whether
+// "=" attaches a value to it, and whether arg is a flag at all rather than a
+// bare word or the "--" that ends the flags.
+func flagToken(arg string) (name string, attached, ok bool) {
+	if len(arg) < 2 || arg[0] != '-' || arg == "--" {
+		return "", false, false
+	}
+	name, _, attached = strings.Cut(strings.TrimLeft(arg, "-"), "=")
+	return name, attached, true
+}
+
+// gluedValue splits -j3 into the single-letter flag and the value stuck to it.
+// Booleans do not split, so -json is -j with the value son. Neither does a
+// lower-case name with an "=": -json=1 is that long flag, or a mistyped one for
+// the parser to report, where -C/tmp/a=b is a value.
+func gluedValue(fs *flag.FlagSet, arg string) (short, value string, ok bool) {
+	name, attached, ok := flagToken(arg)
+	if !ok || arg[1] == '-' || len(name) < 2 || name[0] >= utf8.RuneSelf ||
+		attached && name == strings.ToLower(name) || !takesNextArg(fs, name[:1], false) {
+		return "", "", false
+	}
+	return arg[1:2], arg[2:], true
+}
+
 // takesNextArg reports whether the flag called name consumes the following
 // argument as its value. An attached value (-j3, --log=FILE) owns nothing
 // after it, and so does a boolean.
@@ -1628,40 +1628,8 @@ func takesNextArg(fs *flag.FlagSet, name string, attached bool) bool {
 
 func isFlagSet(fs *flag.FlagSet, names ...string) bool {
 	set := false
-	fs.Visit(func(f *flag.Flag) {
-		if set {
-			return
-		}
-		if slices.Contains(names, f.Name) {
-			set = true
-		}
-	})
+	fs.Visit(func(f *flag.Flag) { set = set || slices.Contains(names, f.Name) })
 	return set
-}
-
-// countedString is a string flag that remembers how many times it was given.
-// The flag package records the last value of a repeated flag and forgets the
-// rest, so a flag whose repetition is a mistake rather than a choice needs its
-// own count: the value is still the last one, so nothing else changes.
-type countedString struct {
-	dst *string
-	n   int
-}
-
-func (c *countedString) String() string {
-	if c.dst == nil {
-		return ""
-	}
-	return *c.dst
-}
-
-func (c *countedString) Set(v string) error {
-	// Saturate: a wrapped count would read as "given once" again.
-	if c.n < math.MaxInt {
-		c.n++
-	}
-	*c.dst = v
-	return nil
 }
 
 func splitNames(s string) []string {
@@ -1684,30 +1652,23 @@ func terminalWidth() int {
 // expandAttachedValues rewrites `-j3` into `-j 3`. The flag package takes only
 // `-j 3` and `-j=3`, but every tool that has ever had a `-j` also takes it glued
 // on, so the habit carried in from make or tar reads as an unknown flag here.
-// Only single-letter flags that want a value are split; booleans, long forms,
-// and anything past `--` or the first positional arrive as they were typed.
+// Anything past `--` or the first positional arrives as it was typed.
 func expandAttachedValues(fs *flag.FlagSet, argv []string) []string {
 	out := make([]string, 0, len(argv))
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
-		if arg == "--" || len(arg) < 2 || arg[0] != '-' {
+		name, attached, ok := flagToken(arg)
+		if !ok {
 			return append(out, argv[i:]...)
 		}
-		name := strings.TrimLeft(arg, "-")
-		if strings.ContainsRune(name, '=') {
-			out = append(out, arg)
+		if short, value, ok := gluedValue(fs, arg); ok {
+			out = append(out, "-"+short, value)
 			continue
-		}
-		if arg[1] != '-' && len(name) > 1 && name[0] < utf8.RuneSelf {
-			if f := fs.Lookup(name[:1]); f != nil && !isBoolFlag(f) {
-				out = append(out, arg[:2], arg[2:])
-				continue
-			}
 		}
 		out = append(out, arg)
 		// A flag that takes a value owns the next argument, whatever it
 		// looks like: it is not the positional that ends the flags.
-		if takesNextArg(fs, name, false) && i+1 < len(argv) {
+		if takesNextArg(fs, name, attached) && i+1 < len(argv) {
 			i++
 			out = append(out, argv[i])
 		}
@@ -1724,37 +1685,21 @@ func isBoolFlag(f *flag.Flag) bool {
 // only global flags, so `gauntlet --no-color doctor` is the same command as
 // `gauntlet doctor --no-color`. A non-global flag stops the scan: then this
 // is the default run, and a later word is an unexpected argument.
-func peelSubcommand(argv []string) (cmd string, rest []string) {
-	if len(argv) == 0 {
-		return "", nil
-	}
-	if argv[0] != "" && !strings.HasPrefix(argv[0], "-") {
-		return argv[0], argv[1:]
-	}
-	dummy := schemaFlagSet()
-	argv = expandAttachedValues(dummy, argv)
+func peelSubcommand(fs *flag.FlagSet, argv []string) (cmd string, rest []string) {
+	argv = expandAttachedValues(fs, argv)
 	i := 0
 	for i < len(argv) {
-		a := argv[i]
-		if a == "--" || len(a) < 2 || a[0] != '-' {
-			break
-		}
-		name := strings.TrimLeft(a, "-")
-		name, _, attached := strings.Cut(name, "=")
-		if !slices.Contains(globalFlags, name) {
+		name, attached, ok := flagToken(argv[i])
+		if !ok || !slices.Contains(globalFlags, name) {
 			break
 		}
 		i++
-		if takesNextArg(dummy, name, attached) && i < len(argv) {
+		if takesNextArg(fs, name, attached) && i < len(argv) {
 			i++
 		}
 	}
 	if i < len(argv) && argv[i] != "" && !strings.HasPrefix(argv[i], "-") {
-		cmd = argv[i]
-		rest = make([]string, 0, len(argv)-1)
-		rest = append(rest, argv[:i]...)
-		rest = append(rest, argv[i+1:]...)
-		return cmd, rest
+		return argv[i], slices.Concat(argv[:i], argv[i+1:])
 	}
 	return "", argv
 }
@@ -1764,18 +1709,12 @@ func peelSubcommand(argv []string) (cmd string, rest []string) {
 // `gauntlet show RUN --no-color` then mean the same thing. A `--` ends flag
 // scanning; the word after it is the id, so `show -- RUN` works the way the
 // flag package reads it.
-func peelShowRun(fs *flag.FlagSet, argv []string) (id string, rest []string) {
-	id, rest, _ = peelShowRunExtra(fs, argv)
-	return id, rest
-}
-
-// peelShowRunExtra is peelShowRun plus the second bare word, if any. The
-// id is still removed and every flag is kept, but an extra word is held
-// aside (and dropped from rest) so finishFlags can refuse it before help
-// or --version wins: left in rest it is a positional the flag package
-// stops at, and the checks past the help screen never see the words
+//
+// Any further bare word is held aside in extra, so finishFlags can refuse it
+// before help or --version wins: left in rest it is a positional the flag
+// package stops at, and the checks past the help screen never see the words
 // behind it.
-func peelShowRunExtra(fs *flag.FlagSet, argv []string) (id string, rest, extra []string) {
+func peelShowRun(fs *flag.FlagSet, argv []string) (id string, rest, extra []string) {
 	argv = expandAttachedValues(fs, argv)
 	rest = make([]string, 0, len(argv))
 	for i := 0; i < len(argv); i++ {
@@ -1797,10 +1736,8 @@ func peelShowRunExtra(fs *flag.FlagSet, argv []string) (id string, rest, extra [
 			rest = append(rest, argv[i:]...)
 			break
 		}
-		if len(a) > 1 && a[0] == '-' {
+		if name, attached, ok := flagToken(a); ok {
 			rest = append(rest, a)
-			name := strings.TrimLeft(a, "-")
-			name, _, attached := strings.Cut(name, "=")
 			if takesNextArg(fs, name, attached) && i+1 < len(argv) {
 				i++
 				rest = append(rest, argv[i])
@@ -1843,7 +1780,7 @@ func runWordHint(word string) string {
 		slices.Contains(prompt.BundledNames(), strings.TrimSuffix(word, "-review")+"-review") {
 		return " (to choose reviews, use --reviews with a comma-separated list)"
 	}
-	if utf8.RuneCountInString(word) > 1 && !schemaSkip[word] && schemaFlagSet().Lookup(word) != nil {
+	if utf8.RuneCountInString(word) > 1 && reviewFlag(word) && schemaFlagSet().Lookup(word) != nil {
 		return fmt.Sprintf(" (did you mean --%s?)", word)
 	}
 	return ""
@@ -1860,16 +1797,12 @@ func runWordHint(word string) string {
 func checkHelpTopics(fs *flag.FlagSet) error {
 	args := fs.Args()
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" || len(arg) < 2 || arg[0] != '-' {
-			if err := helpTopic(arg); err != nil {
+		name, attached, ok := flagToken(args[i])
+		if !ok {
+			if err := helpTopic(args[i]); err != nil {
 				return err
 			}
-			continue
-		}
-		name := strings.TrimLeft(arg, "-")
-		name, _, attached := strings.Cut(name, "=")
-		if takesNextArg(fs, name, attached) {
+		} else if takesNextArg(fs, name, attached) {
 			i++
 		}
 	}
@@ -1927,16 +1860,14 @@ func spellFlag(name string) string {
 	return "--" + name
 }
 
-// flagLongForms maps each shorthand in the help table to its "/--long"
-// suffix, built once at package init. spellFlags used to rebuild it (plus
-// two membership maps) on every call — once per subcommand row on the help
-// screen and once per stray-flag refusal — for a table that never changes.
+// flagLongForms maps each shorthand in the help table to its long name. A test
+// holds the table against the registered flags.
 var flagLongForms = func() map[string]string {
 	longForms := map[string]string{}
 	for _, g := range helpGroups {
 		for _, f := range g.Flags {
 			if f.Short != "" {
-				longForms[f.Short] = "/--" + f.Long
+				longForms[f.Short] = f.Long
 			}
 		}
 	}
@@ -1950,35 +1881,15 @@ var flagLongForms = func() map[string]string {
 func spellFlags(names []string) string {
 	// A shorthand and the long name it is registered beside are one flag, so
 	// the pair is written as `-C/--dir` and the long name is not repeated.
-	// Membership scans names directly: it holds a handful of flags, so a
-	// linear slices.Contains beats building a set map per call.
-	paired := map[string]bool{}
-	for _, g := range helpGroups {
-		for _, f := range g.Flags {
-			if f.Short != "" && slices.Contains(names, f.Short) && slices.Contains(names, f.Long) {
-				paired[f.Long] = true
-			}
-		}
-	}
 	spelled := make([]string, 0, len(names))
 	for _, n := range names {
-		if paired[n] {
-			continue
+		if long := flagLongForms[n]; long != "" {
+			spelled = append(spelled, "-"+n+"/--"+long)
+		} else if !slices.ContainsFunc(names, func(short string) bool { return flagLongForms[short] == n }) {
+			spelled = append(spelled, "--"+n)
 		}
-		spelled = append(spelled, spellFlag(n)+longFormOf(flagLongForms, n))
 	}
 	return strings.Join(spelled, ", ")
-}
-
-// longFormOf is the "/--dir" beside a shorthand, empty for a flag registered
-// under its long name only. The pairs are the help table's, which a test holds
-// against the registered flags, so neither this nor the screen can fall behind
-// the parser.
-func longFormOf(longForms map[string]string, short string) string {
-	if utf8.RuneCountInString(short) != 1 {
-		return ""
-	}
-	return longForms[short]
 }
 
 // enhanceFlagError rewrites the flag package's own failure messages. The
@@ -2052,11 +1963,10 @@ func clusteredSwitches(fs *flag.FlagSet, token string) string {
 // (--log=--once) says it on purpose.
 func swallowedFlag(fs *flag.FlagSet, argv []string) error {
 	for i := 0; i+1 < len(argv); i++ {
-		arg := argv[i]
-		if arg == "--" || len(arg) < 2 || arg[0] != '-' {
+		name, attached, ok := flagToken(argv[i])
+		if !ok {
 			return nil
 		}
-		name, _, attached := strings.Cut(strings.TrimLeft(arg, "-"), "=")
 		if !takesNextArg(fs, name, attached) {
 			continue
 		}
@@ -2088,15 +1998,11 @@ func typedFlagSpelling(name string, argv []string) string {
 // an attached value, or "" otherwise.
 func precedingBoolFlag(fs *flag.FlagSet, expanded []string) string {
 	idx := len(expanded) - fs.NArg() - 1
-	if idx < 0 || idx >= len(expanded) {
+	if idx < 0 {
 		return ""
 	}
-	prev := expanded[idx]
-	if len(prev) < 2 || prev[0] != '-' || strings.ContainsRune(prev, '=') {
-		return ""
-	}
-	name := strings.TrimLeft(prev, "-")
-	if f := fs.Lookup(name); f != nil && isBoolFlag(f) {
+	name, attached, _ := flagToken(expanded[idx])
+	if f := fs.Lookup(name); f != nil && isBoolFlag(f) && !attached {
 		return spellFlag(name)
 	}
 	return ""
@@ -2140,13 +2046,7 @@ func readableFlags(o *options, fs *flag.FlagSet) []string {
 		fs.VisitAll(func(f *flag.Flag) { names = append(names, f.Name) })
 		return names
 	}
-	names := slices.Clone(globalFlags)
-	for _, n := range allowed {
-		if fs.Lookup(n) != nil {
-			names = append(names, n)
-		}
-	}
-	return names
+	return slices.Concat(globalFlags, allowed)
 }
 
 // parseSplit reads --split REVIEW=N entries. The copies run side by side in

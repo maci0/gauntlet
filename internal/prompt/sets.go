@@ -117,29 +117,16 @@ var DynamicSets = map[string]string{
 // an agent run plus confirmation before the loop starts.
 const Suggest = "suggest"
 
-// setNamesOnce computes SetNames once for the process. Sets and
-// DynamicSets are compile-time constants no caller mutates (the map
-// reads in Expand and pickGroups only look), so the sorted name list is
-// immutable for the process life, like bundledNamesOnce. Without this
-// every call rebuilt the list and paid a collation sort: pickGroups
-// calls it once per launch, unknownError twice, and the catalog once
-// per report, each for the same 16 names.
-var setNamesOnce = sync.OnceValues(computeSetNames)
+var setNames = sync.OnceValue(func() []string {
+	names := slices.Collect(maps.Keys(Sets))
+	names = slices.AppendSeq(names, maps.Keys(DynamicSets))
+	fuzzy.Sort(names)
+	return names
+})
 
 // SetNames lists every named set, sorted. The result is a copy;
 // mutating it does not affect later calls.
-func SetNames() []string {
-	names, _ := setNamesOnce()
-	return append([]string(nil), names...)
-}
-
-func computeSetNames() ([]string, error) {
-	out := make([]string, 0, len(Sets)+len(DynamicSets))
-	out = slices.AppendSeq(out, maps.Keys(Sets))
-	out = slices.AppendSeq(out, maps.Keys(DynamicSets))
-	fuzzy.Sort(out)
-	return out, nil
-}
+func SetNames() []string { return slices.Clone(setNames()) }
 
 // Expand turns a comma-separated list of review names and set names into
 // review names, keeping order and repeats. Repeats are weight: naming a review
@@ -215,11 +202,7 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 	for _, n := range s.names {
 		candidates = append(candidates, strings.TrimSuffix(n, "-review"))
 	}
-	// SetNames is immutable for the process life (see setNamesOnce), so one
-	// copy serves both uses below verbatim: the second call rebuilt and
-	// copied the same 16 names only to join them.
-	setNames := SetNames()
-	candidates = append(candidates, setNames...)
+	candidates = append(candidates, setNames()...)
 
 	names := slices.Collect(maps.Keys(unknown))
 	fuzzy.Sort(names)
@@ -234,5 +217,5 @@ func (s Set) unknownError(unknown map[string]bool, flag string) error {
 	}
 	return fmt.Errorf("unknown review(s) in %s: %s (Sets: %s; Reviews: %s)",
 		flag, strings.Join(described, ", "),
-		strings.Join(setNames, ", "), strings.Join(s.names, ", "))
+		strings.Join(setNames(), ", "), strings.Join(s.names, ", "))
 }

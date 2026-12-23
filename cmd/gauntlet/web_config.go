@@ -118,7 +118,7 @@ func (s *webServer) buildWebConfig(ctx context.Context, dir, promptDir string) (
 		return webConfigDoc{}, webBuildCtx{}, prompt.Set{}, err
 	}
 	// Outside a git repository, Discover falls back to walking the whole
-	// filesystem tree — minutes on a directory like $HOME, which is
+	// filesystem tree: minutes on a directory like $HOME, which is
 	// exactly where a bare `gauntlet web` may have been started. Preview
 	// the bundled set there instead of walking; a launch from such a
 	// directory still runs the full Discover. Repo dirs take the

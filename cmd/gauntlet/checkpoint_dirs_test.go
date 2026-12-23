@@ -55,8 +55,8 @@ func TestListCheckpointsOrdersDirsByCollation(t *testing.T) {
 	}
 
 	var sb strings.Builder
-	if code := listCheckpoints(&sb, report.Palette{}); code != exitOK {
-		t.Fatalf("listCheckpoints = %d:\n%s", code, sb.String())
+	if code := listCheckpointsAt(&sb, report.Palette{}, false); code != exitOK {
+		t.Fatalf("listCheckpointsAt = %d:\n%s", code, sb.String())
 	}
 
 	displayRoot := normalize.RedactHome(root)

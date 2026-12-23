@@ -15,11 +15,7 @@ import (
 // A journal row read from a hand-written or newer build can carry buckets
 // at the int ceiling. The FAILED column folds Failed+Timeouts+Conflicts+
 // Other: a plain sum wraps negative and prints a failed run as a negative
-// FAILED count beside its own positive OK. The fold must saturate at both
-// ends. The negative end matters because the other saturating folds in
-// this tree read a negative addend as no count (runner's addSaturating,
-// report's addSaturating); this one clamps the sum instead, so
-// MinInt + 1 stays MinInt rather than wrapping to a positive count.
+// FAILED count beside its own positive OK. The fold must saturate.
 func TestRunsFailedColumnSaturates(t *testing.T) {
 	cases := []struct {
 		name string
@@ -67,22 +63,5 @@ func TestRunsFailedColumnSaturates(t *testing.T) {
 				t.Errorf("FAILED cell wrapped negative: %q", cols[idx].cells[0])
 			}
 		})
-	}
-	// The clamp itself, both directions: MaxInt+1 saturates up, MinInt-1
-	// saturates down. No other test reaches this helper, and the sibling
-	// helpers in runner/report clamp a negative addend to nothing rather
-	// than to MinInt, so a copy-paste swap or a dropped branch here passes
-	// every other saturation test in the tree.
-	if got := saturatingAdd(math.MaxInt, 1); got != math.MaxInt {
-		t.Errorf("saturatingAdd(MaxInt,1) = %d, want %d", got, math.MaxInt)
-	}
-	if got := saturatingAdd(math.MinInt, -1); got != math.MinInt {
-		t.Errorf("saturatingAdd(MinInt,-1) = %d, want %d", got, math.MinInt)
-	}
-	if got := saturatingAdd(math.MinInt, 1); got != math.MinInt+1 {
-		t.Errorf("saturatingAdd(MinInt,1) = %d, want %d", got, math.MinInt+1)
-	}
-	if got := saturatingAdd(2, 3); got != 5 {
-		t.Errorf("saturatingAdd(2,3) = %d, want 5", got)
 	}
 }

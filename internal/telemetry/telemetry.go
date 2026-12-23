@@ -116,8 +116,10 @@ type Telemetry struct {
 
 	open map[openKey]*openReview // touched by Consume only
 
-	mu      sync.Mutex
-	spans   []span
+	mu    sync.Mutex
+	spans []span
+	// queued tells the loop the span queue is no longer empty.
+	queued  chan struct{}
 	dropped bool
 	// failingSpans and failingMetrics each track one export signal's
 	// failure streak: a shared flag let a succeeding signal clear the
@@ -142,17 +144,14 @@ type reviewKey struct {
 
 type openKey struct {
 	base    reviewKey
-	spanID  string
+	spanID  string // empty when spans are off, and on replay
 	attempt int
-	hasSpan bool
 }
 
 type openReview struct {
 	start            time.Time
 	spanID           string
-	agent            string
-	review           string
-	labelsSet        bool
+	agent, review    string // as exported, see newOpenReview
 	tokens, thinking int
 }
 
@@ -193,41 +192,18 @@ func (t *Telemetry) snapshotSeries() (tokens, reviews map[point]int64, durations
 }
 
 // FromEnv reads the OTel environment once. It returns nil when everything is
-// off: OTEL_SDK_DISABLED=true, or no loopback endpoint and nothing to push. Misconfiguration is an error naming the
-// variable, never a header value.
-//
-// OTEL_SDK_DISABLED follows the OTel spec's boolean parsing: only "true"
-// (any case) disables. Any other non-empty value that is not a recognised
-// false (false/0/no/off) is a startup error rather than a silent no-op:
-// an operator who typed 1 or yes meant to turn telemetry off, and pushing
-// spans anyway — or serving /metrics on loopback — is the opposite of
-// what was asked. Empty and whitespace defer to the rest of the config,
-// as for every other variable here.
+// off: OTEL_SDK_DISABLED=true, or no loopback endpoint and nothing to push.
+// Misconfiguration is an error naming the variable, never a header value. An
+// empty or whitespace-only variable is unset.
 func FromEnv(version string) (*Telemetry, error) {
 	if disabled, err := sdkDisabled(); err != nil {
 		return nil, err
 	} else if disabled {
 		return nil, nil
 	}
-	// Only settings that would change this export are refused. The logs
-	// variables are for the agents, which inherit every OTEL_* variable.
-	// An empty (or whitespace-only) value states nothing and is treated
-	// as unset, as for every other variable here: a template copied from
-	// .env.example leaves such names present-but-empty, and refusing
-	// presence alone made the template itself a startup error.
-	//
-	// The signal-specific knobs are refused for the same reason: a
-	// collector deployment that sets, say, OTEL_TRACES_SAMPLER or
-	// OTEL_BSP_SCHEDULE_DELAY means to change the span export gauntlet
-	// makes, and counting the fixed defaults instead would take spans on
-	// a schedule the operator never asked for, with nothing said. The
-	// logs family keeps its exemption, as above: gauntlet exports no
-	// logs, so OTEL_LOGS_* and OTEL_EXPORTER_OTLP_LOGS_* change nothing
-	// of its own and reach the agents, which may read them for their own
-	// telemetry. OTEL_PROPAGATORS likewise only names how a traceparent
-	// is read, and every OTEL_* variable in any case reaches the agents
-	// unchanged, so a refusal here must never name a variable an agent
-	// may legitimately be handed for its own export.
+	// Only settings that would change this export are refused, so none is
+	// ignored without a word. The agents inherit every OTEL_* variable, and
+	// what only they can act on (logs, propagators) passes.
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
 		if strings.TrimSpace(value) == "" {
@@ -345,6 +321,7 @@ func FromEnv(version string) (*Telemetry, error) {
 		open:   map[openKey]*openReview{},
 		tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{},
 		lastSpan: map[point]exemplar{},
+		queued:   make(chan struct{}, 1),
 	}
 	for _, k := range slices.Sorted(maps.Keys(attrs)) {
 		// Resource attributes leave the machine on the OTLP push and the
@@ -367,27 +344,18 @@ func FromEnv(version string) (*Telemetry, error) {
 // collector deployment from silently doing nothing while spans or metrics
 // go out on the fixed defaults.
 //
-// The variables read here (endpoint, headers, protocol, exporters,
-// interval, service name, resource attributes, the Prometheus host and
-// port) are named in docs/CLI.md's environment table and never match, and
-// the logs family (OTEL_LOGS_EXPORTER, OTEL_BLRP_*, OTEL_EXPORTER_OTLP_LOGS_*)
-// is exempt because gauntlet exports no logs and agents inherit every
-// OTEL_* variable for their own telemetry. OTEL_PROPAGATORS is exempt for
-// the same reason: it names how context is read, not how this export
-// behaves, and an agent handed it for its own propagation must not be
-// refused on the operator's behalf.
+// The variables read here never match. The logs family (OTEL_LOGS_EXPORTER,
+// OTEL_BLRP_*, OTEL_EXPORTER_OTLP_LOGS_*) and OTEL_PROPAGATORS do not either:
+// they change nothing this package exports, and the agents, which inherit
+// every OTEL_* variable, may read them.
 func unsupportedSignalVar(name string) bool {
 	switch {
 	case strings.HasPrefix(name, "OTEL_BSP_"), // span batch processor tuning
 		strings.HasPrefix(name, "OTEL_EXPORTER_PROMETHEUS_") && name != envPromHost && name != envPromPort && name != envPromToken,
 		name == "OTEL_TRACES_SAMPLER", name == "OTEL_TRACES_SAMPLER_ARG",
 		name == "OTEL_METRICS_EXPORT_INTERVAL", // plural: the read name is OTEL_METRIC_EXPORT_INTERVAL (singular)
-		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_METRICS_"),
-		strings.HasPrefix(name, "OTEL_EXPORTER_OTLP_TRACES_"),
 		strings.HasPrefix(name, "OTEL_SPAN_"),
-		name == "OTEL_METRIC_TEMPORALITY_PREFERENCE",
-		name == "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
-		name == "OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_BOUNDARIES":
+		name == "OTEL_METRIC_TEMPORALITY_PREFERENCE":
 		return true
 	}
 	return false
@@ -395,7 +363,8 @@ func unsupportedSignalVar(name string) bool {
 
 // sdkDisabled reads OTEL_SDK_DISABLED. Only "true" (any case, trimmed)
 // disables, per the OTel spec; "false"/"0"/"no"/"off" name the enabled
-// answer explicitly. Any other non-empty value is refused (see FromEnv).
+// answer. Anything else is refused: whoever typed 1 or yes meant to turn
+// telemetry off, and exporting anyway is the opposite of what was asked.
 func sdkDisabled() (bool, error) {
 	v := strings.TrimSpace(os.Getenv(envDisabled))
 	if v == "" {
@@ -465,22 +434,17 @@ func keyValues(s string) (map[string]string, error) {
 	return out, nil
 }
 
-// validHeaderKeyValues reports whether every key is a valid HTTP header
-// name and every value carries no control byte. OTEL_EXPORTER_OTLP_HEADERS
-// reaches net/http Header.Set verbatim: an invalid name is silently
-// dropped on the wire (the credential never arrives, with no error), and
-// a CR/LF in a decoded value is stripped by the transport into a folded
-// header instead of reaching the collector. Refusing both at startup
-// keeps a misconfigured credential from failing open silently. The key
-// is named in the error, never the value: values are credentials.
-// Resource attributes share the parser but are never headers, so they
-// are not held to this rule.
+// validHeaderKeyValues reports whether every key is a valid HTTP header name
+// and no value carries a control character. net/http refuses such a request, so
+// without this a bad OTEL_EXPORTER_OTLP_HEADERS would start the run and then
+// fail every export. The error names the key, never the value: values are
+// credentials. Resource attributes share the parser but are never headers.
 func validHeaderKeyValues(headers map[string]string) error {
 	for k, v := range headers {
 		if !validHeaderName(k) {
 			return fmt.Errorf("invalid header name %q: want token characters only", k)
 		}
-		if strings.ContainsAny(v, "\r\n") || strings.ContainsRune(v, 0) {
+		if strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
 			return fmt.Errorf("header %q: value holds a control character; percent-encode or remove it", k)
 		}
 	}
@@ -663,96 +627,48 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 		base := reviewKey{ev.Dir, ev.Review, ev.Agent, ev.Loop}
 		switch ev.Kind {
 		case runner.EvReviewStart:
-			k := openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: ev.SpanID != ""}
-			if _, dup := t.open[k]; dup {
-				// A second start for a key already open is a replayed
-				// attempt sharing the first's identity: overwriting the
-				// entry would strand the first span (its end decrements
-				// once for two increments) and leak inFlight forever, so
-				// the gauge reads 1 with nothing running. Keep the first
-				// entry, whose start and token baseline the end pairs with.
-				continue
+			// A second start for an open key is a replayed attempt. The first
+			// entry stays: the end pairs with its start and token baseline.
+			k := openKey{base, ev.SpanID, ev.Attempt}
+			if _, dup := t.open[k]; !dup {
+				t.open[k] = newOpenReview(ev.SpanID, ev)
 			}
-			t.migrateUsageBase(base)
-			t.open[k] = newOpenReview(ev.Time, ev.SpanID, ev)
-			t.adjustInFlight(1)
 		case runner.EvUsage:
-			if o := t.findOpen(base, ev); o != nil {
+			if _, o, ok := t.findOpen(base, ev); ok {
 				t.addTokens(o, ev)
 			}
 		case runner.EvReviewEnd:
-			_, o, found := t.takeOpen(base, ev)
-			if !found {
-				spanID := ev.SpanID
-				if spanID == "" {
-					spanID = newID(8)
-				}
-				o = newOpenReview(ev.Time, spanID, ev)
+			k, o, found := t.findOpen(base, ev)
+			if found {
+				delete(t.open, k)
 			} else {
-				if ev.SpanID != "" {
-					o.spanID = ev.SpanID
-				}
-				t.adjustInFlight(-1)
+				o = newOpenReview(newID(8), ev)
+			}
+			if ev.SpanID != "" {
+				o.spanID = ev.SpanID
 			}
 			t.endReview(o, ev)
 		case runner.EvMerge, runner.EvPullRequest, runner.EvCommit:
 			t.downstream(ev)
 		case runner.EvLoopEnd:
-			// A loop's reviews have all ended by its loop_end; any open
-			// entry left for that loop is an attempt whose end never
-			// arrived (a panic unwinding past publishReviewEnd, a
-			// cancelled launch). Drop it and settle inFlight, or one
-			// orphan pins the gauge and the map entry for the life of
-			// the process, accumulating one per orphaned attempt.
-			var dropped int64
-			for k := range t.open {
-				if k.base.loop == ev.Loop {
-					delete(t.open, k)
-					dropped++
-				}
-			}
-			t.dropInFlight(dropped)
+			// A loop's reviews have all ended by its loop_end: an entry left
+			// for it is an attempt whose end never arrived (a panic past
+			// publishReviewEnd, a cancelled launch).
+			maps.DeleteFunc(t.open, func(k openKey, _ *openReview) bool { return k.base.loop == ev.Loop })
 		case runner.EvRunEnd:
-			// The run is over: nothing remains in flight, whatever end
-			// events were lost on the way. Clear the registry so a
-			// reused Telemetry (web server, hot reload) starts clean.
-			dropped := int64(len(t.open))
 			clear(t.open)
-			t.dropInFlight(dropped)
+		}
+		// Only this goroutine writes inFlight, so it may read it unlocked.
+		if n := int64(len(t.open)); n != t.inFlight {
+			t.mu.Lock()
+			t.inFlight = n
+			t.mu.Unlock()
 		}
 	}
 }
 
-func newOpenReview(start time.Time, spanID string, ev runner.Event) *openReview {
-	return &openReview{
-		start:     start,
-		spanID:    spanID,
-		agent:     agentLabel(ev.Agent),
-		review:    reviewName(ev.Review),
-		labelsSet: true,
-	}
-}
-
-func ensureOpenLabels(o *openReview, ev runner.Event) {
-	if !o.labelsSet {
-		o.agent = agentLabel(ev.Agent)
-		o.review = reviewName(ev.Review)
-		o.labelsSet = true
-	}
-}
-
-func (t *Telemetry) adjustInFlight(delta int64) {
-	t.mu.Lock()
-	t.inFlight = saturatingAdd64(t.inFlight, delta)
-	t.mu.Unlock()
-}
-
-func (t *Telemetry) dropInFlight(dropped int64) {
-	if dropped > 0 {
-		t.mu.Lock()
-		t.inFlight = max(t.inFlight-dropped, 0)
-		t.mu.Unlock()
-	}
+func newOpenReview(spanID string, ev runner.Event) *openReview {
+	return &openReview{start: ev.Time, spanID: spanID, agent: agentLabel(ev.Agent), review: reviewName(ev.Review)}
 }
 
 func (t *Telemetry) setLastSpanLocked(p point, ex exemplar) {
@@ -762,37 +678,14 @@ func (t *Telemetry) setLastSpanLocked(p point, ex exemplar) {
 	t.lastSpan[p] = ex
 }
 
-// migrateUsageBase drops the no-span/no-attempt usage fallback entry left
-// by an earlier start for the same base, so a live span-keyed start does
-// not double-count inFlight beside it.
-func (t *Telemetry) migrateUsageBase(base reviewKey) {
-	for k := range t.open {
-		if k.base == base && !k.hasSpan && k.attempt == 0 {
-			delete(t.open, k)
-		}
-	}
-}
-
-func (t *Telemetry) lookupOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
-	if ev.SpanID != "" {
-		k := openKey{base: base, spanID: ev.SpanID, attempt: ev.Attempt, hasSpan: true}
-		if o, ok := t.open[k]; ok {
-			return k, o, true
-		}
-		if ev.Attempt != 0 {
-			k = openKey{base: base, spanID: ev.SpanID, hasSpan: true}
-			if o, ok := t.open[k]; ok {
-				return k, o, true
-			}
-		}
-	}
-	if ev.Attempt != 0 {
-		k := openKey{base: base, attempt: ev.Attempt}
+// findOpen finds the attempt ev belongs to: by span and attempt, by either
+// alone, then the latest start for the same review.
+func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
+	for _, k := range [...]openKey{{base, ev.SpanID, ev.Attempt}, {base, ev.SpanID, 0}, {base, "", ev.Attempt}} {
 		if o, ok := t.open[k]; ok {
 			return k, o, true
 		}
 	}
-	// Fall back to the most recent open for the base.
 	var bestKey openKey
 	var best *openReview
 	for k, o := range t.open {
@@ -806,19 +699,6 @@ func (t *Telemetry) lookupOpen(base reviewKey, ev runner.Event) (openKey, *openR
 	return bestKey, best, best != nil
 }
 
-func (t *Telemetry) findOpen(base reviewKey, ev runner.Event) *openReview {
-	_, o, _ := t.lookupOpen(base, ev)
-	return o
-}
-
-func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openReview, bool) {
-	k, o, ok := t.lookupOpen(base, ev)
-	if ok {
-		delete(t.open, k)
-	}
-	return k, o, ok
-}
-
 // downstream emits one span for a post-review step the journal records but
 // the trace otherwise never sees: a merge that conflicts or fails, a PR
 // that could not open, a commit step that failed. Each is instantaneous on
@@ -826,10 +706,9 @@ func (t *Telemetry) takeOpen(base reviewKey, ev runner.Event) (openKey, *openRev
 // answers "which dependency failed after the agent succeeded" without
 // inventing a duration the event does not carry. Success steps emit no
 // span: the review span already proves agent success, and a span per
-// routine merge would bury the failures that matter. A failure therefore
-// also increments the reviews counter under its own status is not done (the
-// attempt already counted there); downstream failures get their own point
-// so the failure is visible to alerting, keyed by the step.
+// routine merge would bury the failures that matter. The attempt already
+// counts in the reviews counter under its own status, so the failure gets a
+// point of its own there, labelled step:status, for alerting.
 func (t *Telemetry) downstream(ev runner.Event) {
 	if !ev.Status.Failed() {
 		return
@@ -865,39 +744,23 @@ func (t *Telemetry) downstream(ev runner.Event) {
 	}
 	p := point{agentLabel(ev.Agent), reviewName(ev.Review), step + ":" + string(ev.Status)}
 	t.mu.Lock()
-	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, at: ev.Time})
+	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: 1, at: ev.Time})
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
 	t.queue(s)
 	t.mu.Unlock()
 }
 
-// addTokens adds what a cumulative usage reading grew by since the last one.
-// The subtraction is widened to int64 first: ev.Tokens comes from the bus
-// and, on replay, from a journal a corrupt or planted file can carry, so
-// it can hold any int. Subtracting in int would wrap (2e9 - MinInt) before
-// the widening cast ever saw it. A delta past int64 range (MinInt to
-// MaxInt on 64-bit) saturates instead of wrapping negative, and the
-// cumulative map points saturate too: a monotonic counter must never
-// read negative or go backwards.
-
-// agentLabel is the agent string this exporter may name. The label is
-// tool:model@effort, and a model or tool name can carry a home path or an
-// address (a custom agent name, a model id pinned to a gateway): the
-// journal shortens those before disk, and the OTLP push and the scrape are
-// the copies that leave the machine, so the same shortening happens here,
-// once, before any series or span keys on the value.
+// agentLabel is an agent label as this exporter may name it. Its tool or model
+// can carry a home path or an address. The journal shortens those before disk;
+// the OTLP push and the scrape leave the machine too, so every series and span
+// keys on the shortened form.
 func agentLabel(label string) string {
 	return normalize.RedactEmails(normalize.RedactHome(label))
 }
 
-// reviewName is the review stem this exporter may name, shortened the
-// same way as agentLabel: a stem is a file name in the reviewed tree,
-// and nothing in discovery keeps an address-shaped stem out, so one
-// named alice@myhost-review.md would otherwise carry the address into
-// every OTLP span and scrape series.
-func reviewName(name string) string {
-	return normalize.RedactEmails(normalize.RedactHome(name))
-}
+// reviewName is a review name shortened the same way: it is a file name in the
+// reviewed tree, so it can be an address too.
+func reviewName(name string) string { return agentLabel(name) }
 
 // spanErrorMessage bounds a failed review's detail for a span status: one
 // line, sanitized and home/email-shortened as agentLabel is, clipped so a
@@ -914,6 +777,10 @@ func spanErrorMessage(text string) string {
 	return normalize.Clip(agentLabel(text), 200)
 }
 
+// addTokens adds what a cumulative usage reading grew by since the last one.
+// ev.Tokens can come from a corrupt or planted journal, so it can hold any
+// int: the delta is widened to int64 before the subtraction and saturates, as
+// the totals do, because a monotonic counter must never go backwards.
 func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	// Unchanged readings are the repeated-tick case: usageWatch only
 	// republishes on growth, but a review-end replays the last reading, and
@@ -923,7 +790,6 @@ func (t *Telemetry) addTokens(o *openReview, ev runner.Event) {
 	if ev.Tokens <= o.tokens && ev.Thinking <= o.thinking {
 		return
 	}
-	ensureOpenLabels(o, ev)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// Register the growing attempt's span under each token point it feeds:
@@ -966,7 +832,6 @@ func saturatingAdd64(a, b int64) int64 {
 }
 
 func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
-	ensureOpenLabels(o, ev)
 	t.addTokens(o, ev)
 	attrs := []kv{
 		str("gen_ai.operation.name", "invoke_agent"),
@@ -1010,30 +875,10 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
 	// Kept before the measurableElapsed guard: an untimed attempt still
 	// counts in reviews above, and its span is the pivot an operator needs.
-	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time})
-	// Zero is no measurement (an unlaunched review, a folded summary with
-	// no timed sample): recording it would land a false 0s sample in the
-	// le="0" bucket and drag every percentile this series feeds toward
-	// zero, so a regression in real durations reads as unchanged. The
-	// attempt still counts in t.reviews above; only the duration series
-	// skips it, so its count stays the timed-review count. Non-finite
-	// values are no measurement on the same terms: ev.Elapsed <= 0 is
-	// false for NaN, and recording one would poison the sum (NaN, or
-	// +Inf in the overflow bucket) for every later scrape.
-	// A sub-nanosecond elapsed is no measurement on the same terms: it is
-	// below the resolution every producer rounds to (a time.Duration),
-	// and humanize.Seconds refuses it as missing because it truncates to
-	// a zero duration a reader would take for measured. Recording it
-	// here would land it in the le="0" bucket this guard exists to keep
-	// empty, dragging percentiles toward zero for a review that did
-	// measured work too fast to resolve. The bus already maps a
-	// below-resolution round-trip to missing; this is the same refusal
-	// at the histogram, for an event that reaches a Telemetry which is
-	// not that bus's subscriber.
-	// measurableElapsed spells the same refusal for a float64-seconds
-	// value: non-positive, non-finite, or below one nanosecond (the
-	// +0.5 round landing under 1.5, matching humanize.Seconds) records
-	// no sample.
+	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: 1, at: ev.Time})
+	// An unmeasured attempt (an unlaunched review, a folded summary) is
+	// counted above and left out of the durations, whose count is the number
+	// of timed reviews.
 	if !measurableElapsed(ev.Elapsed) {
 		return
 	}
@@ -1044,38 +889,21 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 		t.durations[p] = h
 	}
 	h.count = saturatingAdd64(h.count, 1)
-	// Saturate the sum at MaxFloat64: each sample may pass
-	// measurableElapsed (just under the MaxInt64-ns ceiling, ~9.2e9s)
-	// yet ~2e299 of them sum past MaxFloat64 to +Inf, which the
-	// journal JSON cannot marshal and a percentile reader reads as
-	// infinite. Count and buckets keep counting; the sum holds at the
-	// largest finite float instead of going non-finite.
-	if h.sum <= math.MaxFloat64-ev.Elapsed {
-		h.sum += ev.Elapsed
-	} else {
-		h.sum = math.MaxFloat64
-	}
+	h.sum += ev.Elapsed
 	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
 	h.buckets[i] = saturatingAdd64(h.buckets[i], 1)
 	h.exemplar = exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time}
 }
 
 // measurableElapsed reports whether a float64-seconds elapsed is a
-// measurement the duration histogram may record: positive, finite, at
-// least one nanosecond after the +0.5 round humanize.Seconds applies
-// before converting, and below the same ceiling that reader refuses
-// (float64(MaxInt64)/1e9 seconds). A value under the floor rounds to a
-// zero duration every other reader treats as missing, so recording it
-// would put a sample in the le="0" bucket for work no reader can
-// distinguish from an unmeasured attempt. A value at or past the
-// ceiling is corrupt (a journaled or replayed event no time.Duration
-// producer emits): every reader refuses it as missing, while recording
-// it here would land it in the +Inf bucket and poison the histogram
-// sum (two near-MaxFloat64 samples sum to +Inf for every later scrape),
-// so a percentile verdict over this series would read corruption as an
-// infinitely slow review. The import graph forbids the non-test files
-// here reaching humanize for the one predicate, so the floor and ceiling
-// are spelled here and pinned against humanize.Seconds in the tests.
+// measurement the duration histogram may record: finite, at least one
+// nanosecond after the +0.5 round humanize.Seconds applies, and below the
+// ceiling it refuses (float64(MaxInt64)/1e9 seconds). Every other reader
+// takes a value outside that for missing. Here a zero would fill the le="0"
+// bucket and drag percentiles down, and a NaN or a corrupt journal value
+// would poison the sum for every later scrape. The import graph keeps
+// non-test files here from reaching humanize for the one predicate, so the
+// tests pin the two against each other.
 func measurableElapsed(s float64) bool {
 	return s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) && s < float64(math.MaxInt64)/float64(time.Second) &&
 		s*float64(time.Second)+0.5 >= 1.5
@@ -1104,19 +932,35 @@ func (t *Telemetry) queue(s span) {
 		return
 	}
 	t.spans = append(t.spans, s)
+	if len(t.spans) == 1 {
+		select {
+		case t.queued <- struct{}{}:
+		default: // the loop has not taken the last one yet, or has stopped
+		}
+	}
 }
 
+// loop exports metrics every interval and spans spanInterval after the first
+// one queues. A signal with no destination arms no timer, and an idle run
+// wakes for nothing: a span tick with an empty queue would also end a failure
+// streak no export had ended.
 func (t *Telemetry) loop(stop <-chan struct{}, stopCtx context.Context) {
-	spans, metrics := time.NewTicker(spanInterval), time.NewTicker(t.interval)
-	defer spans.Stop()
-	defer metrics.Stop()
+	var metrics, flush <-chan time.Time
+	if t.metricsURL != "" {
+		tick := time.NewTicker(t.interval)
+		defer tick.Stop()
+		metrics = tick.C
+	}
 	for {
 		select {
 		case <-stop:
 			return
-		case <-spans.C:
+		case <-t.queued:
+			flush = time.After(spanInterval)
+		case <-flush:
+			flush = nil
 			t.report(true, t.exportSpans(stopCtx))
-		case <-metrics.C:
+		case <-metrics:
 			t.report(false, t.exportMetrics(stopCtx))
 		}
 	}
@@ -1475,9 +1319,9 @@ func (t *Telemetry) post(ctx context.Context, url string, body any) error {
 
 // refuseRedirect stops an OTLP export from following a redirect: the
 // redirect target is chosen by whoever answered the configured endpoint,
-// and following it would carry the configured headers -- usually a bearer
-// token -- to a host the operator never named. A collector that wants a
-// redirect can name the final URL as the endpoint instead.
+// and following it would carry the configured headers, usually a bearer
+// token, to a host the operator never named. Name the final URL as the
+// endpoint instead.
 func refuseRedirect(req *http.Request, via []*http.Request) error {
 	return fmt.Errorf("redirect to %s refused", req.URL.Redacted())
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -352,36 +353,60 @@ func TestSweepStaleTempsRemovesOnlyAbandonedDownloads(t *testing.T) {
 	}
 }
 
-// Rollback installs <binary>.previous by name, so the copy keepPrevious
-// leaves must carry the digest of the bytes it copied: a copy changed
-// after the update (or planted before one) then fails the verification
-// VerifyPrevious makes before the documented mv, instead of installing
-// whatever a writer of the install directory put there.
-func TestPreviousDigestDetectsTampering(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "gauntlet")
-	if err := os.WriteFile(target, []byte("old binary"), 0o755); err != nil {
+// The rollback in docs/CLI.md installs <binary>.previous by name, so it has to
+// refuse a copy that is not the one an update kept: one changed since, or one
+// with no digest beside it. The commands run here are the ones on that page.
+func TestDocumentedRollbackChecksTheCopy(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "CLI.md"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := keepPrevious(target); err != nil {
-		t.Fatal(err)
+	const fence = "```"
+	_, rest, found := strings.Cut(string(page), fence+"sh\nbinary_path=")
+	recipe, _, closed := strings.Cut(rest, fence)
+	if !found || !closed {
+		t.Fatal("docs/CLI.md has no rollback commands")
 	}
-	if err := VerifyPrevious(target); err != nil {
-		t.Fatalf("fresh rollback copy refused: %v", err)
-	}
-	prev := target + PreviousSuffix
-	if err := os.WriteFile(prev, []byte("planted binary"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyPrevious(target); err == nil {
-		t.Fatal("tampered rollback copy verified")
-	}
-	// A copy with no recorded digest (planted before any update, or left
-	// by an older build) is unverifiable and refused the same way.
-	if err := os.Remove(target + PreviousDigestSuffix); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyPrevious(target); err == nil {
-		t.Fatal("rollback copy without a recorded digest verified")
+	for name, c := range map[string]struct {
+		tamper func(target string) error
+		want   string
+	}{
+		"kept copy": {func(string) error { return nil }, "old binary"},
+		"changed copy": {func(target string) error {
+			return os.WriteFile(target+PreviousSuffix, []byte("planted binary"), 0o755)
+		}, "new binary"},
+		"no digest": {func(target string) error { return os.Remove(target + PreviousDigestSuffix) }, "new binary"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "gauntlet")
+			if err := os.WriteFile(target, []byte("old binary"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := keepPrevious(target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte("new binary"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.tamper(target); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "sh", "-c", "binary_path="+recipe)
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if restored := c.want == "old binary"; (err == nil) != restored {
+				t.Errorf("the rollback ended with %v\n%s", err, out)
+			}
+			got, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != c.want {
+				t.Errorf("the installed binary is %q, want %q", got, c.want)
+			}
+		})
 	}
 }

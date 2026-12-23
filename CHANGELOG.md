@@ -38,6 +38,165 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Changed
+
+- Every command starts faster and uses less memory: search tables and
+  patterns are built when a run first needs them.
+- The dashboard and `gauntlet pick` wake the terminal renderer 20 times a
+  second instead of 60, and a burst of agent output is drawn once.
+- The web dashboard shows the whole run in every tab, however late it was
+  opened. It no longer polls, and a background tab draws only its title.
+- `gauntlet --list` and prompt discovery no longer slow down sharply in
+  repositories with thousands of prompt files.
+- `gauntlet runs` inspects the run history once when its index is whole, and
+  indexes every run the index misses.
+- Commits an agent makes itself, or leaves on another branch, are kept on a
+  `gauntlet/` branch instead of being landed. The review fails and names the
+  branch and the command that lands it.
+- Tokens of failed attempts, commit steps, and conflict steps count toward
+  `--token-budget`, also after a reload.
+- A review whose agent reports that nothing applied counts as a no-change
+  result for the adaptive policies.
+- Memory pressure is read every 5 seconds instead of four times a second.
+- ACP messages may be up to 64 MiB.
+- The Prometheus endpoint serves OpenMetrics, with exemplars, only to a
+  scraper that accepts it.
+- `OTEL_EXPORTER_OTLP_HEADERS` values holding a control character are refused
+  at startup instead of failing every export.
+- `--dirs` refuses two directories of one git checkout, whose agents shared a
+  working tree and could undo or commit each other's work. Pass the checkout
+  with `--dir`, and `--paths` for the parts of it.
+
+### Fixed
+
+- `--bin` and `--agent-cmd` keep commas inside a path or argv; a comma ends an
+  entry only before another `NAME=`. The web launcher reads them the same way.
+- A shorthand with a glued value containing `=`, such as `-C/tmp/a=b`, is
+  accepted.
+- `--help --log FILE` writes the file without color codes.
+- `gauntlet resume` no longer fails when a run ends while the list is read.
+- Runs started from a preset, `gauntlet pick`, or the web dashboard are
+  recorded under their own command line.
+- A crash checkpoint is saved only after the journal holds the results it
+  cites, and a progress report with no event can no longer hang the end of a
+  run.
+- `gauntlet update` retries a download whose connection timed out.
+- Ctrl-C and SIGTERM end `show`, `runs`, `doctor`, `schema`, and `version` while
+  they print, with exit code 130 and, with JSON output, the `interrupted` error.
+- A confirmation prompt ends when the run is interrupted, and with `--json` it
+  is shown before the answer is read.
+- An interrupted `gauntlet pick` exits 130 instead of reporting a git failure.
+- Closing the terminal stops the running agents and keeps the run for
+  `gauntlet resume`. Under `nohup` the run goes on.
+- Agents no longer start with SIGPIPE ignored, which kept some shell pipelines
+  from ending.
+- A resumed run killed before its first result can be resumed again without a
+  branch name conflict.
+- `gauntlet resume --json` leaves no handoff file behind when its output cannot
+  be written.
+- The CLI starts normally in commands an agent runs after a hot reload or a
+  resume.
+- `--semcode` output goes to `--log` and the `--json` records, and the indexer
+  ignores an inherited `GIT_DIR`.
+- `gauntlet pick` and `gauntlet resume` print the run's command quoted for the
+  shell.
+- Text from an agent or a prompt shows as plain text in a pull request body: no
+  link, mention, issue reference, math, or formatting in it takes effect.
+- A stacked run no longer publishes commits an agent made before an earlier run
+  was killed. They are kept on a `gauntlet/` branch the log names.
+- The commit step no longer rewrites the last commit of a branch its agent
+  switched to, or a commit the remote already holds.
+- `runs --json` writes control and bidirectional characters in directory names
+  as `\u` escapes.
+- An ACP launch whose agent exits before it reads its prompt ends instead of
+  hanging past its timeout.
+- ACP tool calls that carry content show their title in the feed.
+- A review waiting for an agent goes back to the queue when a reload or stop
+  reaches it.
+- Nothing is launched after a pause that outlasts the run budget, and
+  `--suggest` starts no agent once its token budget is spent.
+- Edits made while an in-place review waits to launch survive a failed first
+  attempt.
+- Undoing a failed attempt no longer resets a branch the agent switched to,
+  or uncommitted work in submodules.
+- A stacked pass that runs out of budget closes its loop and removes its
+  checkout, and a layer whose review name starts with a number is found again
+  on a repeated run.
+- Reviews keep launching after the binary is replaced on disk.
+- A split pass logs how many files it leaves to no copy.
+- A review that removes lines an earlier one added reports every deleted line.
+- An upstream merge that a cancel overtakes keeps its branch.
+- A missing session transcript is named in the run log once for each agent
+  instead of being printed over the dashboard.
+- A cancel stops the agent resolving a push conflict, and a cancel during a
+  stacked push is recorded as interrupted, not failed.
+- A review that lands during a cancel keeps its line counts, and a loop's count
+  includes what its last commit step edited.
+- A resumed stacked run keeps its remaining reviews queued when it cannot look
+  up its layers.
+- A run paused past its budget says which budget ended it.
+- Log lines of a `--jobs` run name the review and worker they belong to.
+- A sandboxed launch no longer fails after an agent cleared its own state
+  directory, without git, or in a tree whose `.git` is not a repository.
+- A conflict resolver that commits or switches branches keeps the review's
+  branch.
+- A run that ends without an end record is counted from its journal after a
+  listing indexed it.
+- An unreadable index no longer empties `gauntlet runs`.
+- Events after a hot reload that carried a journal loss are recorded.
+- A resumed run no longer loses its first event when the journal was cut
+  mid-line.
+- Pruning works in a history with more runs than the process may open files.
+- State directories are created below a parent that can be passed through but
+  not read.
+- A run started in a subdirectory ignores its own lock and log, and counts and
+  restores the whole tree.
+- Reviews land when `merge.ff=false`, `column.ui=always`,
+  `i18n.commitEncoding`, or an ignored submodule is configured.
+- An untracked symlink no longer makes line counts unavailable.
+- The dashboards track every review that one agent runs in parallel, and keep
+  a review running until its last worker ends. A retry on another agent ends
+  the first agent's row.
+- The feed title counts every unmerged branch.
+- `m` resumes the animation at once.
+- Commands shown for copying are quoted for the shell.
+- The web dashboard says when the connection is lost, shows `n/a` for tokens
+  nobody reported, and follows a scheduled resume.
+- The web live controls show the server's answer instead of staying on
+  "Applying".
+- A dry run in the web launcher no longer blocks the live controls.
+- Closing a web dialog with Escape returns the focus to a run control.
+- Two web servers on one host no longer sign each other out.
+- Ctrl-C no longer waits for open web pages.
+- Flags for a custom agent go before the option that takes the prompt, so a
+  pinned model or effort works with copilot and feynman.
+- A changed `agents.json` takes effect as a whole.
+- Escape sequences with private or colon-separated parameters no longer leave
+  text in the feed.
+- A dead trace collector is reported once for each failure streak, and the
+  in-flight gauge returns to zero after a lost end.
+- `--suggest-agent gauntlet` ignores vendored and built directories when it
+  counts churn, and test trees when it reads Meson, Ninja, and Gradle flags.
+
+### Security
+
+- `gauntlet doctor` redacts credentials inside environment values.
+- Failure messages, replayed event kinds, and unlanded branch names are
+  stripped of terminal control characters.
+- More keys in a reviewed repository's git configuration are disarmed: filters
+  with `=` in their name, configured hooks, `gpg.ssh.defaultKeyCommand`,
+  `core.alternateRefsCommand`, and the filters and pack programs of
+  submodules.
+- A `core.worktree` that names another directory is refused.
+- `GIT_DIR`, `GIT_INDEX_FILE`, and related variables no longer redirect git,
+  `gh`, or agents to another repository.
+- The operator's credential helper stays off git's command line.
+- The commit step strips attribution trailers however it ends.
+- The web token stays out of the browser opener's command line.
+- Remotes with control or bidirectional characters are refused.
+- The credentials of a URL written behind a second scheme, as in
+  `https://https://user:token@host/`, are redacted.
+
 ## 1.69.0
 
 ### Added

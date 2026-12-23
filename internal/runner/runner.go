@@ -33,7 +33,7 @@ type Config struct {
 	ExcludedReviews map[string]bool
 
 	// Timeout bounds one review attempt. Zero or negative means the
-	// default (30m, defaultReviewTimeout): New substitutes it, so a
+	// default (30m, DefaultReviewTimeout): New substitutes it, so a
 	// Config built in code cannot launch unbounded by omission. The
 	// CLI refuses --timeout 0 outright; there is no unlimited review.
 	Timeout  time.Duration
@@ -54,10 +54,7 @@ type Config struct {
 	// an agent that stalls can spend a full timeout's worth of tokens in
 	// seconds. Zero means unlimited.
 	//
-	// It counts the tokens the reviews report. The commit and conflict steps
-	// launch agents too and are not counted, so the ceiling is on the review
-	// schedule, which is where the multiplier (--jobs, --max-loops, a repeated
-	// review) lives.
+	// Reviews, retries, and the commit and conflict launches all count.
 	//
 	// The ceiling is one for the whole run. A process running several
 	// directories builds one Runner per directory, each with its own Stats, so
@@ -80,7 +77,7 @@ type Config struct {
 	// launch failure or a nonzero exit, with a growing delay between tries.
 	// The failures worth waiting out are transient: a rate limit, a dropped
 	// connection, a CLI that died before it started. Zero keeps only the
-	// fallback to a different agent. New clamps it to maxRetriesReruns,
+	// fallback to a different agent. New clamps it to MaxRetriesReruns,
 	// so a programmatic caller cannot turn the count into a spend
 	// multiplier either: each rerun is a whole agent launch on the same
 	// model.
@@ -195,10 +192,7 @@ type Config struct {
 	// the review from the unfinished queue: publishReviewEnd (or publishPullRequest
 	// for a stack layer) runs before the record at every site, so a
 	// consumer that waits for the journal to drain after this signal
-	// holds a checkpoint whose cited results are already journaled. The
-	// one call that records without a preceding publish is the lanes'
-	// hard-cancel sweep in runLanes, which publishes each interrupted
-	// result before its single progress call.
+	// holds a checkpoint whose cited results are already journaled.
 	OnProgress func()
 
 	// Gate, when set, holds scheduling while paused (the web UI's
@@ -229,8 +223,6 @@ var ErrDirtyTree = errors.New("--jobs > 1 needs a clean working tree")
 // accepted (or the reverse).
 const MaxRetriesReruns = 5
 
-const maxRetriesReruns = MaxRetriesReruns
-
 // DefaultReviewTimeout bounds one review when a Config built in code
 // leaves Timeout unset. It is the CLI's --timeout default (30m): long
 // enough for a real review of a large tree, short enough that a wedged
@@ -240,11 +232,6 @@ const maxRetriesReruns = MaxRetriesReruns
 // usage. Exported so the CLI flag default derives from the same
 // constant instead of restating 30m.
 const DefaultReviewTimeout = 30 * time.Minute
-
-const defaultReviewTimeout = DefaultReviewTimeout
-
-// pendingMu guards the queues, live schedule, and dispatch decisions.
-type pendingMu = sync.Mutex
 
 // Runner executes Config until it is stopped, the loop limit is reached, or
 // the runtime budget runs out.
@@ -284,11 +271,12 @@ type Runner struct {
 	// Only the stack loop writes it, on the goroutine that owns the run.
 	holdStackCheckout bool
 
-	mu sync.Mutex // guards sessionStarted, stackHead, stackPublished
-	// splits caches each split pass's shards per loop, so every copy reads the
-	// same cut, and laneScope is the scope a lane's current copy runs under.
-	// Both guarded by mu.
-	splits         map[splitKey][][]string
+	// mu guards cfg.JobsTarget, the stack head fields above, and the maps below
+	// it up to acpSessions.
+	mu sync.Mutex
+	// splits holds each split pass's cut per loop, so every copy reads the
+	// same one, and laneScope is the scope a lane's current copy runs under.
+	splits         map[splitKey]*splitCut
 	laneScope      map[int][]string
 	seed           uint64 // effective seed: cfg.Seed, or clock-derived when zero
 	sessionStarted map[agent.Spec]bool
@@ -311,9 +299,9 @@ type Runner struct {
 	// can appear twice (a weighted review) and only one occurrence retires
 	// when its result is recorded.
 	taken     []queued
-	pendingMu pendingMu
+	pendingMu sync.Mutex
 	pending   []queued
-	// queueSeq mints queued identities. It never resets: setPending arms a
+	// queueSeq mints queued identities. It never resets: setPendingLocked arms a
 	// new loop over the same taken list, and an identity reused across
 	// loops would let a stale record retire a later loop's occurrence.
 	queueSeq int
@@ -332,8 +320,8 @@ type Runner struct {
 	resumeStackSkips      []int
 	resumeWorkers         *workersHandoff
 
-	// soft is set when the run should end at the next quiescent point: a hot
-	// reload waiting for in-flight reviews, or a runtime budget that expired.
+	// soft ends the run once the reviews in flight are done and leaves the rest
+	// of the queue to a successor: a hot reload is waiting to exec.
 	soft atomic.Bool
 	// finish is the graceful quit: like soft, no new review starts, but what
 	// is in flight is drained and its work is committed, published, or merged
@@ -344,6 +332,9 @@ type Runner struct {
 	// usageProbeFailed keeps a broken usage probe from narrating once per
 	// review. The first failure is worth a line; the rest are the same line.
 	usageProbeFailed atomic.Bool
+	// noTranscriptLogged keeps an agent without a readable transcript from
+	// being named once per launch. Keyed by noTranscript.why.
+	noTranscriptLogged sync.Map
 	// budgetStop is set when a run budget stopped the loop from starting
 	// another review. Like finish it ends the run once the loop's commit and
 	// merge steps have run, which is what a review that ran to completion owes
@@ -367,14 +358,14 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 	// could read as a budget of attempts: attempt starts at 0, so
 	// attempt < Retries is already false, but the log line would name
 	// Retries+1 as its total.
-	cfg.Retries = min(max(cfg.Retries, 0), maxRetriesReruns)
+	cfg.Retries = min(max(cfg.Retries, 0), MaxRetriesReruns)
 	// A zero or negative Timeout is no bound at the launch layer, so a
 	// programmatic caller that omits it would run every review to
 	// completion however long a wedged agent thinks. The flag parser
 	// already refuses --timeout 0 for the same reason; New carries
 	// the refusal for a Config built in code: the CLI's 30 minutes.
 	if cfg.Timeout <= 0 {
-		cfg.Timeout = defaultReviewTimeout
+		cfg.Timeout = DefaultReviewTimeout
 	}
 	if len(cfg.Split) > 0 && (cfg.Jobs < 2 || cfg.StackedPRs) {
 		return nil, errors.New("--split needs --jobs 2 or more and no --stacked-prs: its copies run side by side in lanes")
@@ -501,11 +492,7 @@ func (r *Runner) Run(ctx context.Context) {
 
 	firstLoop := true
 	for {
-		if ctx.Err() != nil || r.soft.Load() {
-			return
-		}
-		if why := r.budgetExhausted(); why != "" {
-			r.log("%s budget exhausted, finishing up", why)
+		if ctx.Err() != nil || r.soft.Load() || r.stopForBudget() {
 			return
 		}
 		if jobs := r.workerJobs(); !r.cfg.StackedPRs && (jobs > 1 || firstLoop && (r.cfg.Jobs > 1 || r.hasResumeWorkerSlots())) {
@@ -517,6 +504,7 @@ func (r *Runner) Run(ctx context.Context) {
 		firstLoop = false
 		loopNo := nextLoopNo(r.Loops())
 		if !r.waitOpenSequential(ctx, loopNo) {
+			r.stopForBudget() // says so when a budget ended a paused wait
 			return
 		}
 		r.bus.Publish(Event{Kind: EvLoopStart, Dir: r.cfg.Dir, Loop: loopNo, Total: r.perLoop()})
@@ -663,26 +651,10 @@ func (ro *rolling) oldestLocked() (running, queued []string) {
 	return running, queued
 }
 
-// pendingQueue is what the current loop had not started when the runner stopped.
-// Handing it to a successor lets a hot reload finish the loop rather than
-// starting it over.
-func (r *Runner) pendingQueue() []string { return r.queueSnapshot(false) }
-
-// unfinished is what a crash at this moment would leave undone in the current
-// loop: the reviews running now, whose agents may survive a crash, then the
-// ones not started, in scheduled order. A review whose result is recorded is
-// never in it. Read it before the stats when the two must agree: a review
-// that finishes between the two reads then shows in both and runs again on
-// resume, rather than in neither and being lost.
-func (r *Runner) unfinished() []string { return r.queueSnapshot(true) }
-
-func (r *Runner) queueSnapshot(includeRunning bool) []string {
-	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-	queue, _ := r.queueSnapshotLocked(includeRunning)
-	return queue
-}
-
+// queueSnapshotLocked is what the current loop has not started, in scheduled
+// order. includeRunning puts the reviews running now in front of them: what a
+// crash at this moment would leave undone. A review whose result is recorded
+// is in neither.
 func (r *Runner) queueSnapshotLocked(includeRunning bool) (queue []string, stackSkips []int) {
 	if r.roll != nil {
 		running, queued := r.roll.oldestLocked()
@@ -726,11 +698,9 @@ func (r *Runner) queueSnapshotLocked(includeRunning bool) (queue []string, stack
 // still running.
 //
 // The fold runs with pendingMu held, after the delete: a concurrent
-// unfinished-then-results read takes pendingMu in unfinished, so it either
-// ran before this record (and sees the review unfinished) or waits until
-// both the retire and the fold are done (and sees it in the stats). The
-// review is visible at least once, as before, and exactly once in the
-// totals.
+// ControlHandoff either ran before this record (and lists the review) or waits
+// until both the retire and the fold are done, so a stats read after it counts
+// the review.
 func (r *Runner) recordTaken(res Result, q queued) {
 	r.pendingMu.Lock()
 	i := slices.Index(r.taken, q)
@@ -801,15 +771,7 @@ func (r *Runner) cleanWorktreeRoot() {
 	}
 }
 
-// nextLoopNo is the loop about to run, or the count after one completes:
-// completed+1, held at math.MaxInt rather than wrapping negative. loopCount
-// starts at zero and only this package increments it, so the ceiling needs
-// MaxInt completed loops no run reaches; the guard matches queueSeq in
-// loop.go and stackPass, whose inputs arrive from a handoff on disk. A
-// wrapped loop number would publish a negative Loop and collide lane tags.
-func nextLoopNo(completed int) int {
-	if completed < math.MaxInt {
-		return completed + 1
-	}
-	return math.MaxInt
-}
+// nextLoopNo is the loop about to run, or the count after one completes, held
+// at math.MaxInt: a wrapped number would publish a negative Loop and collide
+// lane tags.
+func nextLoopNo(completed int) int { return saturatingAdd(completed, 1) }

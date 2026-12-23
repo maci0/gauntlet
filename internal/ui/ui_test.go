@@ -223,7 +223,7 @@ func TestSampleRateSmoothsByBits(t *testing.T) {
 		{"fma witness 1729", 1729.413, 504},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := &laneState{tokenRate: tc.prev, lastTokens: int(tc.prev), lastAt: base}
+			l := &laneRun{tokenRate: tc.prev, lastTokens: int(tc.prev), lastAt: base}
 			l.sampleRate(int(tc.prev)+int(tc.rate), base.Add(time.Second))
 			a, b := 0.6*tc.prev, 0.4*tc.rate
 			want := a + b
@@ -646,7 +646,8 @@ func TestFooterAvgRateUsesTimedTokensOnly(t *testing.T) {
 	if m.timedTokens != 100 {
 		t.Fatalf("timedTokens = %d, want 100", m.timedTokens)
 	}
-	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	m.w = 200
+	footer := stripANSI(m.renderFooter())
 	if !strings.Contains(footer, "~5.0 tok/s avg") {
 		t.Fatalf("footer avg rate = %q, want timed share only (~5.0 tok/s avg)", footer)
 	}
@@ -988,7 +989,9 @@ func chartCellByCell(vals []float64, w, h int) string {
 	for cy := range h {
 		for cx := range w {
 			frac := clamp01(cols[cx] / peak)
-			level := frac * float64(dotH)
+			// The conversion rounds here: arm64 would fold the multiply into the
+			// subtraction below, and a level on a whole number would miss it.
+			level := float64(frac * float64(dotH))
 			lit := 4 - clampi(int(math.Ceil(float64(dotH-cy*4)-level)), 0, 4)
 			pattern := brailleSuffix[lit]
 			var step int
@@ -1022,10 +1025,8 @@ func TestChartMatchesTheCellByCellForm(t *testing.T) {
 	prev := r.ColorProfile()
 	t.Cleanup(func() {
 		r.SetColorProfile(prev)
-		chartGlyphs.Store(nil)
 	})
 	r.SetColorProfile(termenv.TrueColor)
-	chartGlyphs.Store(nil)
 
 	sine := make([]float64, 90)
 	for i := range sine {
@@ -1136,16 +1137,14 @@ func TestChartGlyphsMatchARenderedGlyph(t *testing.T) {
 	prev := r.ColorProfile()
 	t.Cleanup(func() {
 		r.SetColorProfile(prev)
-		chartGlyphs.Store(nil)
 	})
 	r.SetColorProfile(termenv.ANSI256)
-	chartGlyphs.Store(nil)
 
 	table := chartGlyphTable()
 	for i, c := range heatSteps {
 		for lit, pattern := range brailleSuffix {
 			glyph := string(rune(0x2800 + pattern))
-			if got, want := table[i][lit], styled(c, glyph); got != want {
+			if got, want := table[i][lit], fg(c).render(glyph); got != want {
 				t.Fatalf("chart glyph for step %d is %q, want %q", i, got, want)
 			}
 		}
@@ -1159,10 +1158,8 @@ func TestSetMonochromeRebuildsChartGlyphs(t *testing.T) {
 	prev := r.ColorProfile()
 	t.Cleanup(func() {
 		r.SetColorProfile(prev)
-		chartGlyphs.Store(nil)
 	})
 	r.SetColorProfile(termenv.TrueColor)
-	chartGlyphs.Store(nil)
 
 	chartGlyphTable() // the table a frame would have drawn with
 	SetMonochrome()
@@ -1193,7 +1190,7 @@ func TestMeterRoundsByBitsAtEveryBoundary(t *testing.T) {
 				math.Nextafter(x, math.Inf(-1)), x, math.Nextafter(x, math.Inf(1)),
 			} {
 				want := min(max(int(v*float64(w)+0.5), 0), w)
-				got := strings.Count(stripANSI(meter(v, w, cGreen)), "▰")
+				got := strings.Count(stripANSI(meter(v, w, fg(cGreen))), "▰")
 				if got != want {
 					t.Errorf("w=%d k=%d frac bits=%#x: meter filled %d, want %d (int(frac*w+0.5))", w, k, math.Float64bits(v), got, want)
 				}
@@ -1210,7 +1207,7 @@ func TestMeterRoundsByBitsAtEveryBoundary(t *testing.T) {
 		{math.Inf(1), 10}, {math.Inf(-1), 0}, {math.SmallestNonzeroFloat64, 0},
 		{math.Copysign(0, -1), 0}, {1 - math.Ldexp(1, -53), 10},
 	} {
-		if got := strings.Count(stripANSI(meter(tc.frac, 10, cGreen)), "▰"); got != tc.want {
+		if got := strings.Count(stripANSI(meter(tc.frac, 10, fg(cGreen))), "▰"); got != tc.want {
 			t.Errorf("meter(%v, 10) filled %d, want %d", tc.frac, got, tc.want)
 		}
 	}
@@ -1273,10 +1270,8 @@ func TestChartLevelByBitsAtIntegerLevels(t *testing.T) {
 	prev := r.ColorProfile()
 	t.Cleanup(func() {
 		r.SetColorProfile(prev)
-		chartGlyphs.Store(nil)
 	})
 	r.SetColorProfile(termenv.TrueColor)
-	chartGlyphs.Store(nil)
 
 	vals := []float64{20, 17, 19, 14, 0.02 * 20, 19}
 	for _, tc := range []struct {
@@ -1297,20 +1292,20 @@ func TestChartLevelByBitsAtIntegerLevels(t *testing.T) {
 }
 
 func TestMeterShowsUnlitRemainder(t *testing.T) {
-	got := stripANSI(meter(0.5, 10, cGreen))
+	got := stripANSI(meter(0.5, 10, fg(cGreen)))
 	if strings.Count(got, "▰") != 5 || strings.Count(got, "▱") != 5 {
 		t.Fatalf("meter should show both halves: %q", got)
 	}
-	if got := stripANSI(meter(0, 10, cGreen)); strings.Count(got, "▱") != 10 {
+	if got := stripANSI(meter(0, 10, fg(cGreen))); strings.Count(got, "▱") != 10 {
 		t.Fatalf("empty meter should still draw its track: %q", got)
 	}
-	if got := stripANSI(meter(math.NaN(), 10, cGreen)); strings.Count(got, "▱") != 10 {
+	if got := stripANSI(meter(math.NaN(), 10, fg(cGreen))); strings.Count(got, "▱") != 10 {
 		t.Fatalf("NaN meter should render as empty track: %q", got)
 	}
-	if got := stripANSI(meter(-1, 10, cGreen)); strings.Count(got, "▱") != 10 {
+	if got := stripANSI(meter(-1, 10, fg(cGreen))); strings.Count(got, "▱") != 10 {
 		t.Fatalf("negative meter should render as empty track: %q", got)
 	}
-	if got := stripANSI(meter(2, 10, cGreen)); strings.Count(got, "▰") != 10 {
+	if got := stripANSI(meter(2, 10, fg(cGreen))); strings.Count(got, "▰") != 10 {
 		t.Fatalf("overflow meter should cap at full track: %q", got)
 	}
 }
@@ -1491,10 +1486,10 @@ func TestSampleActivityFoldsPendingRatesOnce(t *testing.T) {
 // first tick, so a dead Init branch would freeze every dashboard at its
 // opening frame while each View test still passed.
 func TestTickAndInitArmTheRedrawLoop(t *testing.T) {
-	if tick() == nil {
+	m := newModel(demoConfig())
+	if m.tick() == nil {
 		t.Fatal("tick() returned no command: the dashboard would never redraw")
 	}
-	m := newModel(demoConfig())
 	if m.Init() == nil {
 		t.Fatal("Init returned no command: no first tick is ever armed")
 	}
@@ -1692,7 +1687,7 @@ func TestPadBlockStripsCarriageReturns(t *testing.T) {
 // identifiable before its name is read. Two models of one vendor must still
 // be distinguishable, so the second takes the rotation.
 func TestAgentHuesPreferTheVendorColor(t *testing.T) {
-	h := newHueMap()
+	h := &hueMap{}
 	if got := h.get("claude"); got != brandHues["claude"] {
 		t.Fatalf("claude got %v, want the vendor color", got)
 	}
@@ -1717,7 +1712,7 @@ func TestAgentHuesPreferTheVendorColor(t *testing.T) {
 	// The vendor row folds case too: "CLAUDE" is the agent whose labels
 	// ParseSpecs folds to "claude", so it takes claude's brand hue rather
 	// than a rotation slot.
-	h2 := newHueMap()
+	h2 := &hueMap{}
 	if got := h2.get("CLAUDE"); got != brandHues["claude"] {
 		t.Fatalf("CLAUDE got %v, want the vendor color", got)
 	}
@@ -2000,10 +1995,10 @@ func TestBudgetMeterUsesHeatNotReasoning(t *testing.T) {
 	m.cfg.Budget = time.Hour
 	m.now = m.cfg.Started.Add(30 * time.Minute)
 	footer := lastLine(m.View())
-	if strings.Contains(footer, meter(0.5, 10, cLavender)) {
+	if strings.Contains(footer, meter(0.5, 10, fg(cLavender))) {
 		t.Fatal("budget meter used the reasoning hue")
 	}
-	if !strings.Contains(footer, meter(0.5, 10, heatColor(0.5))) {
+	if !strings.Contains(footer, meter(0.5, 10, fg(heatColor(0.5)))) {
 		t.Fatal("budget meter is not on the heat ramp")
 	}
 }
@@ -2030,7 +2025,8 @@ func TestMetersCarryTheirFigureInText(t *testing.T) {
 	// the bar instead of printing that sentinel as a percent.
 	m.cfg.Budget = time.Nanosecond
 	m.now = m.cfg.Started.Add(time.Duration(math.MaxInt64 / 2))
-	if footer := stripANSI(strings.Join(m.footerReadings(), "|")); !strings.Contains(footer, "budget 100000000000000000% over") {
+	m.w = 200
+	if footer := stripANSI(m.renderFooter()); !strings.Contains(footer, "budget 100000000000000000% over") {
 		t.Errorf("a run past int range does not saturate its figure:\n%s", footer)
 	}
 }
@@ -2324,25 +2320,40 @@ func TestFooterKeepsReadingsAtCommonWidths(t *testing.T) {
 	}
 }
 
-// A line too narrow even for the first reading says so. Silence there is
-// indistinguishable from a run that has changed nothing yet, and so is a line
-// that ends where the budget meter would have been.
+// A line too narrow for a reading says so. Silence there is indistinguishable
+// from a run that has changed nothing yet, and so is a line that ends where the
+// budget meter would have been. The mark is left out only where it has no room
+// of its own.
 func TestFooterMarksReadingsThatCannotFit(t *testing.T) {
-	segs := []string{styleValue.Render("1,234 tok"), styleDim.Render(" budget")}
-	if got := fitRight(segs, 3); !strings.Contains(stripANSI(got), "…") {
-		t.Fatalf("narrow footer readings %q, want a marked absence", stripANSI(got))
+	m := newModel(demoConfig())
+	m.haveLines = true
+	m.ins, m.del = 1234567, 234567
+	m.tokens, m.thinking = 98765432, 43210987
+	m.cfg.Budget = 4 * time.Hour
+	m.now = m.cfg.Started.Add(time.Hour)
+	var whole, marked int
+	for w := minDashboardW; w <= 240; w++ {
+		m.w = w
+		footer := stripANSI(m.renderFooter())
+		cut := strings.Contains(footer, "…")
+		switch complete := strings.Contains(footer, "+1234567/-234567 lines") && strings.Contains(footer, "budget 25%"); {
+		case complete && cut:
+			t.Fatalf("at %d columns readings that fit are marked as cut:\n%s", w, footer)
+		case complete:
+			whole++
+		case cut:
+			marked++
+		case strings.Contains(footer, strings.Repeat(" ", 5)):
+			t.Fatalf("at %d columns a dropped reading is not marked:\n%s", w, footer)
+		}
 	}
-	if got := fitRight(segs, 0); got != "" {
-		t.Fatalf("a footer with no room drew %q", got)
+	if whole == 0 || marked == 0 {
+		t.Fatalf("%d footers held every reading and %d marked a cut, want both", whole, marked)
 	}
-	if got := fitRight(nil, 40); got != "" {
-		t.Fatalf("a run with nothing measured drew %q", got)
-	}
-	if got := fitRight(segs, 13); !strings.Contains(stripANSI(got), "…") {
-		t.Fatalf("a dropped reading drew %q, want a marked absence", stripANSI(got))
-	}
-	if got := stripANSI(fitRight(segs, 40)); strings.Contains(got, "…") || !strings.Contains(got, "budget") {
-		t.Fatalf("readings that fit were marked as cut: %q", got)
+	m = newModel(demoConfig())
+	m.w = 200
+	if footer := stripANSI(m.renderFooter()); strings.Contains(footer, "…") {
+		t.Fatalf("a run with nothing measured marks a cut:\n%s", footer)
 	}
 }
 
@@ -2598,8 +2609,113 @@ func TestLaneRateRunsOnTheModelClock(t *testing.T) {
 	if l.tokenRate != 1000 {
 		t.Fatalf("lane rate = %v, want 1000 over the model second", l.tokenRate)
 	}
-	if !l.lastAt.Equal(m.now) {
-		t.Fatalf("lane baseline is %v, want the model clock %v", l.lastAt, m.now)
+	if at := l.runs[0].lastAt; !at.Equal(m.now) {
+		t.Fatalf("lane baseline is %v, want the model clock %v", at, m.now)
+	}
+}
+
+// Two directories run the same review side by side: the first to end does not
+// make the other one look finished.
+func TestReviewStaysRunningWhileAnotherDirectoryRunsIt(t *testing.T) {
+	cfg := demoConfig()
+	cfg.Dirs = []string{"/src/left", "/src/right"}
+	m := newModel(cfg)
+	send := func(kind runner.Kind, dir, agent string, status runner.Status) {
+		m.apply(runner.Event{Kind: kind, Dir: dir, Agent: agent, Review: "sec-review", Status: status, Attempt: 1})
+	}
+	send(runner.EvReviewStart, "/src/left", "claude", "")
+	send(runner.EvReviewStart, "/src/right", "codex", "")
+	send(runner.EvReviewEnd, "/src/right", "codex", runner.StatusOK)
+	r := m.reviews["sec-review"]
+	if got := r.gridStatus(); got != statusRunning || r.agentLbl != "claude" {
+		t.Fatalf("grid shows %q on %q while claude still runs the review", got, r.agentLbl)
+	}
+	send(runner.EvReviewEnd, "/src/left", "claude", runner.StatusTimeout)
+	if got := r.gridStatus(); got != runner.StatusTimeout || r.runs != 2 {
+		t.Fatalf("grid shows %q after %d runs, want the last outcome after 2", got, r.runs)
+	}
+}
+
+// A review that fails on one agent and is retried on another starts there with
+// no end for the first. The first agent's run used to stay in flight: the retry's
+// pass left the review running for good, and the first agent's row busy.
+func TestRetryOnAnotherAgentEndsTheFirstRun(t *testing.T) {
+	for _, dirs := range [][]string{{"/src/one"}, {"/src/one", "/src/two"}} {
+		cfg := demoConfig()
+		cfg.Dirs = dirs
+		m := newModel(cfg)
+		send := func(kind runner.Kind, agent string, attempt int, status runner.Status) {
+			m.apply(runner.Event{Kind: kind, Dir: "/src/one", Lane: 2, Agent: agent, Review: "sec-review", Status: status, Attempt: attempt})
+		}
+		send(runner.EvReviewStart, "claude", 1, "")
+		send(runner.EvUsage, "claude", 1, "")
+		send(runner.EvReviewStart, "codex", 2, "")
+		first := m.lane(m.laneKey(runner.Event{Dir: "/src/one", Agent: "claude"}))
+		if len(first.runs) != 0 || first.review != "" {
+			t.Fatalf("%d dirs: claude's row still runs %q after the retry moved to codex", len(dirs), first.review)
+		}
+		send(runner.EvReviewEnd, "codex", 2, runner.StatusOK)
+		if r := m.reviews["sec-review"]; r.gridStatus() != runner.StatusOK || r.agentLbl != "codex" {
+			t.Fatalf("%d dirs: grid shows %q on %q after codex passed the review", len(dirs), r.gridStatus(), r.agentLbl)
+		}
+
+		// A retry that cannot launch ends without a start of its own.
+		send(runner.EvReviewStart, "claude", 1, "")
+		send(runner.EvReviewEnd, "codex", 2, runner.StatusFail)
+		if r := m.reviews["sec-review"]; r.gridStatus() != runner.StatusFail || len(first.runs) != 0 {
+			t.Fatalf("%d dirs: grid shows %q with %d runs on claude after codex never launched", len(dirs), r.gridStatus(), len(first.runs))
+		}
+	}
+}
+
+// --jobs hands one agent several reviews at once, all on its one row. Each
+// reports its own cumulative count, so a shared baseline reads the gap between
+// two reviews' totals as growth, and the first review to end blanks the ones
+// still running.
+func TestOneAgentOnParallelWorkersKeepsEveryReview(t *testing.T) {
+	m := newModel(demoConfig())
+	m.w, m.h, m.ready = 140, 40, true
+	m.now = m.cfg.Started
+	send := func(kind runner.Kind, lane int, review string, tokens int) {
+		m.apply(runner.Event{Kind: kind, Agent: "claude", Lane: lane, Review: review, Tokens: tokens, Attempt: 1})
+	}
+	row := func() string {
+		t.Helper()
+		for line := range strings.SplitSeq(stripANSI(m.renderLanes(130, 8)), "\n") {
+			if strings.HasPrefix(line, "claude ") {
+				return line
+			}
+		}
+		t.Fatal("no row for claude")
+		return ""
+	}
+	send(runner.EvReviewStart, 1, "sec-review", 0)
+	m.now = m.now.Add(time.Second)
+	send(runner.EvReviewStart, 2, "perf-review", 0)
+	for i := range 3 {
+		m.now = m.now.Add(time.Second)
+		send(runner.EvUsage, 1, "sec-review", 200_000+100*i)
+		send(runner.EvUsage, 2, "perf-review", 50*(i+1))
+	}
+	l := m.lane("claude")
+	if want := 200_200 + 150; l.liveTokens != want {
+		t.Fatalf("live tokens = %d, want %d across both reviews", l.liveTokens, want)
+	}
+	m.now = m.now.Add(time.Second)
+	send(runner.EvUsage, 2, "perf-review", 200)
+	if rate := l.runs[1].tokenRate; rate < 25 || rate > 50 {
+		t.Fatalf("second review's rate = %v tok/s, want its own 25 to 50, not the gap to the first review's total", rate)
+	}
+	if got := row(); !strings.Contains(got, "sec +1 ") {
+		t.Fatalf("row = %q, want the longest-running review and one more", got)
+	}
+	send(runner.EvReviewEnd, 1, "sec-review", 200_200)
+	if got := row(); !strings.Contains(got, "perf ") || strings.Contains(got, "idle") {
+		t.Fatalf("row = %q after the first review ended, want the one still running", got)
+	}
+	send(runner.EvReviewEnd, 2, "perf-review", 200)
+	if got := row(); !strings.Contains(got, "idle") {
+		t.Fatalf("row = %q after both ended, want idle", got)
 	}
 }
 
@@ -3053,7 +3169,7 @@ func TestFeedFilterLabelNamesWhatItKeeps(t *testing.T) {
 		Text: "+ added a line", LineKind: normalize.DiffAdd})
 	m.filter = feedSignal
 	m.feedDirty = true
-	if !m.filter.keep(m.feed[0]) {
+	if !m.filter.keep(m.feed[0].kind) {
 		t.Fatal("a diff line does not survive the narrowed feed")
 	}
 	for _, want := range []string{"results", "errors", "diffs"} {
@@ -3193,6 +3309,10 @@ func TestConflictListIsBoundedAndCountsWhatItDropped(t *testing.T) {
 	m.apply(runner.Event{Kind: runner.EvMerge, Review: "review-06", Branch: "gauntlet/x/review-06", Status: runner.StatusConflict})
 	if len(m.conflicts) != maxConflicts || m.conflicts[0] != again {
 		t.Fatalf("a repeated conflict grew the list: %d kept, first %q", len(m.conflicts), m.conflicts[0])
+	}
+
+	if title := stripANSI(m.feedTitle(m.w)); !strings.Contains(title, fmt.Sprintf("%d unmerged", total)) {
+		t.Fatalf("feed title %q does not count all %d unmerged branches", title, total)
 	}
 
 	minimal := stripANSI(m.renderMinimal())
@@ -3562,14 +3682,14 @@ func TestHelpOverlaySaysWhichPageItIs(t *testing.T) {
 		lines[i] = fmt.Sprintf("line %d", i)
 	}
 	const w, h = 100, 10 // a viewport of nine rows under the legend
-	first := stripANSI(lastLine(renderHelpPage(lines, 0, w, h)))
+	first := stripANSI(lastLine(renderHelpPage(lines, 0, w, h, true)))
 	if !strings.Contains(first, "page 1/5") {
 		t.Fatalf("the first page does not say where it is: %q", first)
 	}
 	// A pane too narrow for the whole row keeps the keys and drops the
 	// position: the keys are how the reader reaches the next page, and the
 	// position is only how they know they have arrived.
-	narrow := stripANSI(lastLine(renderHelpPage(lines, 0, 40, h)))
+	narrow := stripANSI(lastLine(renderHelpPage(lines, 0, 40, h, true)))
 	if strings.Contains(narrow, "page") {
 		t.Fatalf("the page position crowded out a key name: %q", narrow)
 	}
@@ -3580,14 +3700,14 @@ func TestHelpOverlaySaysWhichPageItIs(t *testing.T) {
 	if end == 0 {
 		t.Fatal("G did not scroll the overlay")
 	}
-	last := stripANSI(lastLine(renderHelpPage(lines, end, w, h)))
+	last := stripANSI(lastLine(renderHelpPage(lines, end, w, h, true)))
 	if strings.Contains(last, "page 1/") {
 		t.Fatalf("the bottom of the overlay still reads as the first page: %q", last)
 	}
 	if !strings.Contains(last, "/5") {
 		t.Fatalf("the last page does not name the count of pages: %q", last)
 	}
-	if short := stripANSI(lastLine(renderHelpPage(lines[:4], 0, w, h))); strings.Contains(short, "page") {
+	if short := stripANSI(lastLine(renderHelpPage(lines[:4], 0, w, h, true))); strings.Contains(short, "page") {
 		t.Fatalf("a help page that fits whole still claims a position: %q", short)
 	}
 }
@@ -3597,7 +3717,7 @@ func TestHelpOverlaySaysWhichPageItIs(t *testing.T) {
 // What it lost is marked, so a row that kept two of four reads as two.
 func TestHelpLegendDropsWholeSegmentsNotHalfNames(t *testing.T) {
 	for _, w := range []int{20, 30, 45, 60, 80, 200} {
-		legend := stripANSI(helpLegend(w, ""))
+		legend := stripANSI(helpLegend(w, "", true))
 		if got := lipgloss.Width(legend); w >= len("q/esc close") && got > w {
 			t.Errorf("at %d columns the legend is %d wide: %q", w, got, legend)
 		}
@@ -3619,7 +3739,7 @@ func TestHelpLegendDropsWholeSegmentsNotHalfNames(t *testing.T) {
 				t.Errorf("at %d columns the legend carries a cut segment %q: %q", w, seg, legend)
 			}
 		}
-		if len(segs)-dropped != len(helpLegendKeys) && dropped != 1 &&
+		if len(segs)-dropped != len(helpLegendKeys)+1 && dropped != 1 &&
 			lipgloss.Width(strings.Join(segs[:len(segs)-dropped], "  "))+3 <= w {
 			t.Errorf("at %d columns keys were dropped and there was room to say so: %q", w, legend)
 		}
@@ -3893,7 +4013,8 @@ func TestBudgetPercentHandlesNaNFraction(t *testing.T) {
 	m.cfg.Budget = time.Hour
 	m.cfg.Started = time.Time{}
 	m.now = time.Time{}
-	footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+	m.w = 200
+	footer := stripANSI(m.renderFooter())
 	if strings.Contains(footer, "9223372036854775808") {
 		t.Fatalf("NaN budget fraction printed MinInt magnitude: %q", footer)
 	}

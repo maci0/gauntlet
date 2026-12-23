@@ -151,12 +151,6 @@ func ReviewNameColumn(names []string) int {
 	for _, n := range names {
 		w = max(w, Cells(n))
 	}
-	// Saturate: Cells is bounded by len(s), so w+1 cannot wrap for a
-	// real string; the ceiling keeps a hand-built maximum from wrapping
-	// to a negative column.
-	if w == int(^uint(0)>>1) {
-		return w
-	}
 	return w + 1
 }
 

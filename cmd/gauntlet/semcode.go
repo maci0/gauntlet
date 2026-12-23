@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,64 +23,19 @@ import (
 	"github.com/maci0/gauntlet/internal/runx"
 )
 
-// semcodeIndexTimeout bounds one directory's index build. The indexer walks
-// the whole tree before the first review starts; without a cap a wedged build
-// would hang the run indefinitely. It is a var so tests can shrink it;
-// production always sees 30 minutes. Concurrent builds read it, so tests
-// write it through setSemcodeIndexTimeout.
-var semcodeIndexTimeout = 30 * time.Minute
-
-var semcodeIndexTimeoutMu sync.RWMutex
-
-func getSemcodeIndexTimeout() time.Duration {
-	semcodeIndexTimeoutMu.RLock()
-	defer semcodeIndexTimeoutMu.RUnlock()
-	return semcodeIndexTimeout
-}
-
-func setSemcodeIndexTimeout(d time.Duration) {
-	semcodeIndexTimeoutMu.Lock()
-	defer semcodeIndexTimeoutMu.Unlock()
-	semcodeIndexTimeout = d
-}
-
-// indexerWait is how long Run may outlive the indexer before its pipes are
-// closed. It is runx.WaitGrace; a var only so tests can shrink it, through
-// setIndexerWait for the same reason.
-var indexerWait = runx.WaitGrace
-
-var indexerWaitMu sync.RWMutex
-
-func getIndexerWait() time.Duration {
-	indexerWaitMu.RLock()
-	defer indexerWaitMu.RUnlock()
-	return indexerWait
-}
-
-func setIndexerWait(d time.Duration) {
-	indexerWaitMu.Lock()
-	defer indexerWaitMu.Unlock()
-	indexerWait = d
-}
-
-// semcodeIndexLanes caps how many indexer processes run at once. It defaults
-// to availableCPUs (pick.go): the live GOMAXPROCS reading capped by the
-// affinity-mask NumCPU, so a process pinned to few CPUs spawns few indexers
-// rather than one per --dirs entry. Atomic because buildSemcodeIndex calls
-// it on its launching goroutine while a test may swap it, the same swap
-// dumpDshConfig guards in internal/agent.
-type semcodeLanesFunc func() int
-
-var semcodeIndexLanes atomic.Pointer[semcodeLanesFunc]
-
-func init() {
-	f := semcodeLanesFunc(func() int { return availableCPUs() })
-	semcodeIndexLanes.Store(&f)
-}
-
-func getSemcodeIndexLanes() int { return (*semcodeIndexLanes.Load())() }
-
-func setSemcodeIndexLanes(f semcodeLanesFunc) { semcodeIndexLanes.Store(&f) }
+// Vars so a test can shrink them before it starts a build and restore them
+// once the build has returned.
+var (
+	// semcodeIndexTimeout bounds one directory's index build. The indexer
+	// walks the whole tree before the first review starts; without a cap a
+	// wedged build would hang the run indefinitely.
+	semcodeIndexTimeout = 30 * time.Minute
+	// indexerWait is how long Run may outlive the indexer before its pipes
+	// are closed.
+	indexerWait = runx.WaitGrace
+	// semcodeIndexLanes caps how many indexer processes run at once.
+	semcodeIndexLanes = availableCPUs
+)
 
 // semcodeIndexer is the helper --semcode builds the index with. Named once so
 // the check run() makes before taking the locks, the one buildSemcodeIndex
@@ -118,7 +72,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 		timedOut bool
 	}
 	results := make([]result, len(runs))
-	lanes := min(max(getSemcodeIndexLanes(), 1), len(runs))
+	lanes := min(semcodeIndexLanes(), len(runs))
 	sem := make(chan struct{}, lanes)
 	var wg sync.WaitGroup
 	for i, d := range runs {
@@ -130,8 +84,8 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 				results[i] = result{code: 1}
 				return
 			}
-			ictx, cancel := context.WithTimeout(ctx, getSemcodeIndexTimeout())
-			code := runIndexer(ictx, idx, []string{"-s", "."}, d.dir)
+			ictx, cancel := context.WithTimeout(ctx, semcodeIndexTimeout)
+			code := runIndexer(ictx, out, idx, []string{"-s", "."}, d.dir)
 			// The deadline is latched by the context that fired it, so reading it
 			// after the cancel below still answers DeadlineExceeded for a build
 			// that ran out of budget; a deadline that had not fired yet is not a
@@ -153,7 +107,7 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 		var msg string
 		switch {
 		case r.timedOut:
-			msg = fmt.Sprintf("semcode-index timed out after %v in %s", getSemcodeIndexTimeout(), d.dir)
+			msg = fmt.Sprintf("semcode-index timed out after %v in %s", semcodeIndexTimeout, d.dir)
 		case r.code < 0:
 			msg = fmt.Sprintf("semcode-index failed in %s (interrupted or killed)", d.dir)
 		default:
@@ -164,28 +118,9 @@ func buildSemcodeIndex(ctx context.Context, out io.Writer, runs []*dirRun) int {
 	return exitOK
 }
 
-// runIndexer runs a helper binary to completion. Its output is not parsed or
-// stored, only filtered on its way to the terminal.
-//
-// Both streams pass through the same display filter as every other child
-// output, because the indexer reports what it walked and the reviewed tree
-// names the files: a repository that ships a file name carrying an escape
-// sequence or a bidi override would otherwise drive the operator's terminal
-// through the one child whose output nobody filters.
-//
-// The child gets its own process group and the deadline kill takes down the
-// whole group: semcode-index is an external binary that may have children of
-// its own, and killing only its pid would orphan them (see runProc for the
-// same rule applied to agents).
-//
-// Concurrent indexer runs share the terminal handles, and DisplayWriter
-// writes a clean line as two dst writes (text, then newline) under only its
-// own per-stream lock: without a lock shared across every writer on a
-// handle, two directories' lines interleave mid-line. stdoutLock and
-// stderrLock are held for one whole DisplayWriter Write or Flush call —
-// one line's worth of output from one copy goroutine — so lines from
-// different runs never split. (A lock per dst Write would not cover the
-// text/newline pair.)
+// stdoutLock and stderrLock are held for one whole DisplayWriter Write or
+// Flush, so what one indexer writes at a time is not split by the lines of the
+// others.
 var stdoutLock, stderrLock sync.Mutex
 
 type lockedStream struct {
@@ -205,17 +140,27 @@ func (s lockedStream) Flush() error {
 	return s.w.Flush()
 }
 
-func runIndexer(ctx context.Context, bin string, args []string, dir string) int {
+// runIndexer runs a helper binary to completion, its stdout on out. The output
+// is not parsed, only filtered on its way to the terminal: the indexer reports
+// what it walked, and the reviewed tree names the files, so an escape sequence
+// or a bidi override in a file name would otherwise reach the operator's
+// terminal.
+//
+// The child gets its own process group and the deadline kill takes down the
+// whole group: semcode-index is an external binary that may have children of
+// its own, and killing only its pid would orphan them (see runProc for the
+// same rule applied to agents).
+func runIndexer(ctx context.Context, out io.Writer, bin string, args []string, dir string) int {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	cmd.Env = runx.AbsPATHEnv()
+	cmd.Env = runx.EnvIn(dir)
 	// One writer per stream: DisplayWriter is per-stream state, and the copy
 	// goroutines for stdout and stderr run concurrently. The stream locks
 	// serialize each handle across every concurrent run.
-	stdout := lockedStream{&stdoutLock, normalize.NewDisplayWriter(os.Stdout)}
+	stdout := lockedStream{&stdoutLock, normalize.NewDisplayWriter(out)}
 	stderr := lockedStream{&stderrLock, normalize.NewDisplayWriter(os.Stderr)}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	runx.Guard(cmd, getIndexerWait())
+	runx.Guard(cmd, indexerWait)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	err := cmd.Run()
 	// Run has joined both copy goroutines, so whatever each held is final.

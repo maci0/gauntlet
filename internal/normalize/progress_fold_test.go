@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-// TestProgressPrefilterDeferToFoldedVerbs pins maybeProgress, the ASCII
+// TestProgressPrefilterDeferToFoldedVerbs pins matchProgress, whose ASCII
 // bucket prefilter in front of progressRe, to the regex: progressRe is
 // (?i) and Go folds ſ (U+017F) to s and K (U+212A) to k, so a verb
 // spelled with either matches the regex while no ASCII bucket compares
@@ -38,7 +38,7 @@ func TestProgressPrefilterDeferToFoldedVerbs(t *testing.T) {
 			cp := append([]rune(nil), runes...)
 			cp[i] = alt
 			in := string(cp) + " files"
-			if !progressRe.MatchString(in) {
+			if !progressRe().MatchString(in) {
 				continue
 			}
 			checked++
@@ -55,8 +55,8 @@ func TestProgressPrefilterDeferToFoldedVerbs(t *testing.T) {
 			// The prefilter must trip: a folded spelling the ASCII
 			// bucket admits only through the regex gate.
 			start := anchoredStart(in, "")
-			if !maybeProgress(in, start) {
-				t.Errorf("maybeProgress(%q) = false, progressRe matches", in)
+			if _, ok := matchProgress(in, start); !ok {
+				t.Errorf("matchProgress(%q) = false, progressRe matches", in)
 			}
 			// Leading spaces and an upper-case fold partner defer too.
 			if kind, _ := New(Config{}).classify("  " + in); kind != Progress {
@@ -73,19 +73,19 @@ func TestProgressPrefilterDeferToFoldedVerbs(t *testing.T) {
 	// Plain unless progressRe matches it.
 	for _, in := range []string{"café résumé, no verbs here", "résumé reading files", "reaſding files"} {
 		want := Plain
-		if progressRe.MatchString(in) {
+		if progressRe().MatchString(in) {
 			want = Progress
 		}
 		if kind, _ := New(Config{}).classify(in); kind != want {
-			t.Errorf("classify(%q) = %v, want %v (progressRe match=%v)", in, kind, want, progressRe.MatchString(in))
+			t.Errorf("classify(%q) = %v, want %v (progressRe match=%v)", in, kind, want, progressRe().MatchString(in))
 		}
 	}
 	// A folded rune beyond the verb window does not trip the prefilter:
 	// the anchor is the long word itself, whose rune count exceeds the
 	// longest progress word, so the scan never reaches the ſ.
 	long := strings.Repeat("a", maxProgressRunes+2) + "ſearching files"
-	if maybeProgress(long, anchoredStart(long, "")) {
-		t.Errorf("maybeProgress(%q) = true, folded rune sits past the verb window", long)
+	if hasNonASCIIPrefix(long, maxProgressRunes) {
+		t.Errorf("hasNonASCIIPrefix(%q) = true, folded rune sits past the verb window", long)
 	}
 	if utf8.RuneCountInString(long) <= maxProgressRunes {
 		t.Fatal("long probe no longer exceeds the verb window")

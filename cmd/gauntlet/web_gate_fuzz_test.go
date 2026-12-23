@@ -168,7 +168,7 @@ func FuzzAuthorized(f *testing.F) {
 					// bytes a cookie value may not carry, which
 					// would mutate the presented credential before
 					// the check could see it.
-					req.Header.Set("Cookie", webCookieName+"="+presented)
+					req.Header.Set("Cookie", s.cookieName()+"="+presented)
 				} else {
 					req.Header.Set("Authorization", "Bearer "+presented)
 				}
@@ -181,7 +181,7 @@ func FuzzAuthorized(f *testing.F) {
 				extracted := presented
 				if carrier == 0 {
 					extracted = ""
-					if c, err := req.Cookie(webCookieName); err == nil {
+					if c, err := req.Cookie(s.cookieName()); err == nil {
 						extracted = c.Value
 					}
 				}

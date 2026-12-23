@@ -214,6 +214,23 @@ func TestLiveAdaptivePoliciesUseRecordedTreeChanges(t *testing.T) {
 	}
 }
 
+// A skip the agent reports is a no-change result: forgetting it launched the
+// same agent on the same tree in every loop.
+func TestLivePoliciesRememberAReportedSkip(t *testing.T) {
+	dir := testRepo(t)
+	set, _ := promptSet(t, "a-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", "echo 'RESULT: skipped (no charts)'")
+	cfg := baseConfig(t, dir, set, []string{"a-review"}, bin)
+	cfg.NoSandbox = true
+	r := settingsRunner(t, cfg, NewBus())
+	setLive(t, r, "reduce-frequency", "on")
+	for i, want := range []string{"no charts", "every other loop", "no charts"} {
+		if res := r.runReview(t.Context(), "a-review", i+1, noLane, nil); res.Status != StatusSkipped || !strings.Contains(res.Detail, want) {
+			t.Fatalf("loop %d = %+v, want a skip saying %q", i+1, res, want)
+		}
+	}
+}
+
 func TestLiveUnchangedLoopStopSequentialAndParallel(t *testing.T) {
 	for _, jobs := range []int{1, 2} {
 		t.Run(map[int]string{1: "sequential", 2: "parallel"}[jobs], func(t *testing.T) {

@@ -60,7 +60,7 @@ func FuzzACPSession(f *testing.F) {
 					errStr = "panic"
 				}
 			}()
-			e := acpSession(strings.NewReader(input), &buf, "/work", "review", "m", "e", "", "mode", true, false,
+			e := acpExchange(strings.NewReader(input), &buf, "/work", "review", "m", "e", "", "mode", true, false,
 				func(s string) { texts = append(texts, s) },
 				func(s string) { texts = append(texts, s) },
 				func(u agent.Usage) { usages = append(usages, u) },

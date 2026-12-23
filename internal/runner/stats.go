@@ -49,9 +49,16 @@ type Result struct {
 	// carried so review_end closes the same span instead of the consumer
 	// re-deriving it from a key that collides across retries.
 	SpanID string
+	// unstarted marks a review a stop reached before its first launch. It
+	// has no result: nothing was published, and the caller puts it back on
+	// the queue the stop hands over, drops, or records as interrupted.
+	unstarted bool
+	// tallied marks tokens already in the run tally: an attempt's join it when
+	// its launch ends, whether or not its result is the one recorded.
+	tallied bool
 }
 
-// maxDetailResults bounds the per-result detail a Stats keeps. A run with
+// MaxDetailResults bounds the per-result detail a Stats keeps. A run with
 // --max-loops 0 records a result per review per loop for as long as it is left
 // going, so the detail has no bound the run itself imposes: it grew for the
 // life of the process, and every tally walked it, so a stacked run paid
@@ -63,11 +70,7 @@ type Result struct {
 // result arrives and stays exact for all of them. Past the cap, rows are
 // dropped oldest-first and detailDropped records how many, so a summary
 // listing fewer rows than the run produced says so.
-const maxDetailResults = 2000
-
-// MaxDetailResults is the bound maxDetailResults names above, exported so
-// the summary can print it next to the number of rows it left out.
-const MaxDetailResults = maxDetailResults
+const MaxDetailResults = 2000
 
 // Stats accumulates results across a run. Safe for concurrent use: parallel
 // review lanes Add results while the commit step records its runs, and a
@@ -84,24 +87,17 @@ type Stats struct {
 	// each one arrives so the readers below cost the same on loop 2 and on
 	// loop 2000. They cover every result, including the ones the detail slice
 	// has already dropped.
-	tokens int
-	// helperStart is the run tally when a helper sequence (suggest,
-	// standalone commit) began, so its cap reads only what the helpers
-	// since spent, not reviews other directories already folded in.
-	helperStart int
-	counts      Counts
-	byAgent     map[string]*AgentSummary
-	byReview    map[string]reviewSummary
-	ins, del    int
-	thinking    int
+	tokens   int
+	counts   Counts
+	byAgent  map[string]*AgentSummary
+	byReview map[string]reviewSummary
+	ins, del int
+	thinking int
 	// agentTime and timed are summed only over results with a positive
 	// Elapsed, and haveLines only over results that reported lines.
 	agentTime time.Duration
-	// timedTokens is the tokens folded from the same results as agentTime,
-	// so a rate divides tokens by the time those tokens were produced in.
-	timedTokens int
-	timed       int
-	haveLines   bool
+	timed     int
+	haveLines bool
 
 	// detailDropped is how many results the detail ring has discarded.
 	detailDropped int
@@ -161,15 +157,9 @@ type Tokens struct {
 // many plausible figures reaches it.
 const maxPlausibleTotal int64 = 1 << 40
 
-// maxInt64Value is math.MaxInt widened once, so the bound comparison stays a
-// value comparison on a 32-bit target (see agent.maxInt64).
-var maxInt64Value int64 = math.MaxInt
-
-// maxPlausibleTotalValue is the bound as a value: int(constant) is a
-// constant conversion the compiler rejects on a 32-bit target even in a
-// dead branch, where converting the variable is a defined conversion
-// (see streamjson.maxPlausibleValue).
-var maxPlausibleTotalValue int64 = maxPlausibleTotal
+// plausibleTotalValue is maxPlausibleTotal as an int, or MaxInt where int never
+// reaches the bound.
+const plausibleTotalValue = int(min(maxPlausibleTotal, math.MaxInt))
 
 // boundedCount reads one figure as a measurement or as zero: negative, and
 // past the parser bound, are not counts. It mirrors journal.count so the
@@ -180,17 +170,6 @@ func boundedCount(v int) int {
 	}
 	return v
 }
-
-// plausibleTotalValue is maxPlausibleTotal as an int: MaxInt where int never
-// reaches the bound, which is the same refusal on that word size. Computed
-// once, at init: maxInt64Value never changes, and addBounded folds it per
-// added figure.
-var plausibleTotalValue = func() int {
-	if maxInt64Value >= maxPlausibleTotal {
-		return int(maxPlausibleTotalValue)
-	}
-	return math.MaxInt
-}()
 
 // maxDuration is the largest representable elapsed time. Summed elapsed times
 // saturate here rather than wrapping: an unwrapped sum goes negative past
@@ -216,8 +195,8 @@ func satAdd[T ~int | ~int64](a, b, limit T) T {
 
 // addElapsed saturates total+d at maxDuration. d is assumed positive; a
 // non-positive d leaves total unchanged. A negative total is no duration
-// either — it reads as zero and takes d, as report's
-// addSaturatingDuration reads the same pair — rather than staying
+// either: it reads as zero and takes d, as report's
+// addSaturatingDuration reads the same pair, rather than staying
 // negative on the first timed result folded into a hand-seeded Stats.
 func addElapsed(total, d time.Duration) time.Duration {
 	return satAdd(total, d, maxDuration)
@@ -227,7 +206,7 @@ func addElapsed(total, d time.Duration) time.Duration {
 // the sum at MaxInt rather than wrapping negative. For counters (commit
 // runs, dropped rows) whose plausible magnitude is a count of events, not
 // the 1<<40 token bound addBounded enforces. A negative accumulator is no
-// count either — Counts has exported buckets a caller can seed negative —
+// count either (Counts has exported buckets a caller can seed negative),
 // so it reads as zero and takes the addend: the reading report's
 // addSaturating gives the same pair, and Counts.Total already ignores a
 // negative bucket rather than subtracting it.
@@ -294,11 +273,10 @@ func (s *Stats) addCommitFail() {
 	s.mu.Unlock()
 }
 
-// addTokens records one non-review launch's spend (a commit step, a
-// conflict resolution) in the run tally the token budget reads. It is the
-// tally half of Add without the result: those launches have no review row,
-// so nothing joins Counts or ByAgent, but the ceiling is one for the run
-// and their tokens spend against it exactly as a review's do.
+// addTokens records one launch's spend in the run tally the token budget
+// reads. It is the tally half of Add without the result: a commit step, a
+// conflict resolution, and an attempt that a retry replaces have no row, so
+// nothing joins Counts or ByAgent, but their tokens spend against the ceiling.
 func (s *Stats) addTokens(tokens, thinking int) {
 	if tokens <= 0 && thinking <= 0 {
 		return
@@ -312,8 +290,10 @@ func (s *Stats) addTokens(tokens, thinking int) {
 
 // fold adds one result to the running aggregates. The caller holds s.mu.
 func (s *Stats) fold(r Result) {
-	addBounded(&s.tokens, r.Tokens)
-	addBounded(&s.thinking, r.Thinking)
+	if !r.tallied {
+		addBounded(&s.tokens, r.Tokens)
+		addBounded(&s.thinking, r.Thinking)
+	}
 	if r.HaveLines {
 		addBounded(&s.ins, r.Ins)
 		addBounded(&s.del, r.Del)
@@ -321,7 +301,6 @@ func (s *Stats) fold(r Result) {
 	}
 	if r.Elapsed > 0 {
 		s.agentTime = addElapsed(s.agentTime, r.Elapsed)
-		addBounded(&s.timedTokens, r.Tokens)
 		addSaturating(&s.timed, 1)
 	}
 	// An empty status is publication metadata recovered without launching an
@@ -366,10 +345,10 @@ func (s *Stats) detail() []Result { return s.results[s.resultsStart:] }
 
 // detailReclaim is how many dropped rows have to pile up at the front of the
 // ring before they are moved out of the way. Reclaiming on every drop would
-// shift maxDetailResults wide Results per Add, under the mutex every lane
+// shift MaxDetailResults wide Results per Add, under the mutex every lane
 // contends for; waiting for a fraction of the cap makes the cost amortized
 // constant, at the price of a buffer up to 1.5x the cap.
-const detailReclaim = maxDetailResults / 2
+const detailReclaim = MaxDetailResults / 2
 
 // keepDetail appends to the capped detail ring, dropping the oldest result
 // once it is full. The caller holds s.mu.
@@ -382,22 +361,18 @@ func (s *Stats) keepDetail(r Result) {
 		s.resultsStart = 0
 	}
 	s.results = append(s.results, r)
-	if n := len(s.results) - s.resultsStart; n > maxDetailResults {
-		drop := n - maxDetailResults
+	if n := len(s.results) - s.resultsStart; n > MaxDetailResults {
+		drop := n - MaxDetailResults
 		clear(s.results[s.resultsStart : s.resultsStart+drop])
 		s.resultsStart += drop
 		addSaturating(&s.detailDropped, drop)
 	}
 }
 
-// cloneResult copies the one slice a Result carries, so a kept row never
-// aliases the caller's backing array. Exec fills FileNotes after Add returns
-// (a late parse of the agent's final block), so without the copy that fill
-// raced with every reader of the stored row.
+// cloneResult copies the one slice a Result carries, so a kept row and the
+// caller's never alias each other.
 func cloneResult(r Result) Result {
-	if r.FileNotes != nil {
-		r.FileNotes = append([]agent.FileNote(nil), r.FileNotes...)
-	}
+	r.FileNotes = slices.Clone(r.FileNotes)
 	return r
 }
 
@@ -405,9 +380,13 @@ func cloneResult(r Result) Result {
 func (s *Stats) Add(r Result) {
 	s.mu.Lock()
 	s.fold(r)
-	s.keepDetail(cloneResult(r))
+	kept := cloneResult(r)
+	kept.tallied = false // this tally's, not one the row is seeded into
+	s.keepDetail(kept)
 	s.mu.Unlock()
-	s.run.Add(r.Tokens)
+	if !r.tallied {
+		s.run.Add(r.Tokens)
+	}
 }
 
 // Seed pre-loads results carried over from an earlier process. A hot reload
@@ -424,7 +403,7 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 	s.seeded = true
 	carried := 0
 	previous := maps.Clone(s.byReview)
-	kept := make([]Result, 0, min(len(results), maxDetailResults))
+	kept := make([]Result, 0, min(len(results), MaxDetailResults))
 	// Oldest first, so the detail kept is the most recent work, the same end
 	// of the run the cap keeps when results arrive one at a time.
 	for i, r := range results {
@@ -433,7 +412,7 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 		// Clone only a row the cap can keep (see the trim below): cloning
 		// every carried row first allocates a FileNotes copy for each row
 		// the trim then discards unseen.
-		if i >= len(results)-maxDetailResults {
+		if i >= len(results)-MaxDetailResults {
 			kept = append(kept, cloneResult(r))
 		}
 	}
@@ -448,8 +427,8 @@ func (s *Stats) Seed(results []Result, commitRuns, commitFails int) {
 		addSaturating(&s.detailDropped, dropped)
 	}
 	merged := append(kept, s.detail()...)
-	if n := len(merged) - maxDetailResults; n > 0 {
-		merged = append([]Result(nil), merged[len(merged)-maxDetailResults:]...)
+	if n := len(merged) - MaxDetailResults; n > 0 {
+		merged = append([]Result(nil), merged[len(merged)-MaxDetailResults:]...)
 		addSaturating(&s.detailDropped, n)
 	}
 	s.results = merged
@@ -478,7 +457,7 @@ func (s *Stats) DetailDropped() int {
 }
 
 // Results returns a copy of the results still held, in review-name order. The
-// slice is bounded at maxDetailResults; a result older than the bound is
+// slice is bounded at MaxDetailResults; a result older than the bound is
 // counted everywhere but not listed here, and DetailDropped reports how many.
 //
 // Lanes finish in whatever order the OS scheduler picks, so insertion order
@@ -493,14 +472,26 @@ func (s *Stats) DetailDropped() int {
 // an accent reads in the letter a reader looks for it under instead of at the
 // end of the list.
 func (s *Stats) Results() []Result {
+	rows, _, _ := s.handoff()
+	return rows
+}
+
+// handoff is Results and the part of the run tally none of its rows accounts
+// for: the launches addTokens recorded alone, and the rows past the detail
+// bound. One lock covers both, so no spend is in neither or in both.
+func (s *Stats) handoff() (rows []Result, otherTokens, otherThinking int) {
+	var tokens, thinking int
 	s.mu.Lock()
-	out := append([]Result(nil), s.detail()...)
-	for i := range out {
-		out[i] = cloneResult(out[i])
+	rows = append([]Result(nil), s.detail()...)
+	for i := range rows {
+		rows[i] = cloneResult(rows[i])
+		addBounded(&tokens, rows[i].Tokens)
+		addBounded(&thinking, rows[i].Thinking)
 	}
+	otherTokens, otherThinking = max(s.tokens-tokens, 0), max(s.thinking-thinking, 0)
 	s.mu.Unlock()
-	slices.SortStableFunc(out, reviewNameComparator)
-	return out
+	slices.SortStableFunc(rows, reviewNameComparator)
+	return rows, otherTokens, otherThinking
 }
 
 // reviewNameComparator is the one collation every result sort shares, built
@@ -646,28 +637,6 @@ func (s *Stats) Totals() (ins, del, tokens int, agentTime time.Duration, timed i
 	return s.ins, s.del, s.tokens, s.agentTime, s.timed, s.haveLines
 }
 
-// TimedTokens is the share of Tokens() recorded by results with positive
-// Elapsed, the same results agentTime sums. A rate over agentTime divides
-// this, never the run total: untimed results (a commit step's tokens, folded
-// without a result) have no seconds behind them, and counting them against
-// timed seconds alone inflates the rate.
-func (s *Stats) TimedTokens() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.timedTokens
-}
-
-// TokensPerSec is the run's timed throughput, or 0 under a second of agent
-// time. It shares AgentSummary.TokensPerSec's floor and numerator rule.
-func (s *Stats) TokensPerSec() float64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.timedTokens <= 0 || s.agentTime < time.Second {
-		return 0
-	}
-	return float64(s.timedTokens) / s.agentTime.Seconds()
-}
-
 // AgentSummary is one agent's slice of the run.
 type AgentSummary struct {
 	Label  string
@@ -727,7 +696,7 @@ func (s *Stats) ByAgent() []AgentSummary {
 // order on every replay of a seeded parallel run.
 //
 // The list covers the results the detail slice still holds, so a run longer
-// than maxDetailResults lists only its recent failures. Every failure is
+// than MaxDetailResults lists only its recent failures. Every failure is
 // still counted in Counts and Failures(), and DetailDropped says how many rows
 // the list left out.
 //

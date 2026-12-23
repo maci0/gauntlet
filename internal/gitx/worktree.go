@@ -630,8 +630,8 @@ func (w *Worktree) StartBranch(ctx context.Context, branch, base string) error {
 	return nil
 }
 
-// DiscardCurrent resets an unpublished layer, detaches the checkout at its
-// base, and deletes only that empty gauntlet branch. The next review can then
+// DiscardCurrent drops an unpublished layer: it detaches the clean checkout at
+// its base and deletes only that empty gauntlet branch. The next review can then
 // start another child without any failed or no-change branch in the stack.
 //
 // A branch git refuses to delete is reported rather than dropped: the caller
@@ -641,22 +641,11 @@ func (w *Worktree) DiscardCurrent(ctx context.Context) error {
 	if w == nil || w.repo == nil || w.Branch == "" || w.Dir == "" {
 		return nil
 	}
-	branch, base := w.Branch, w.base
-	if !commitIshUsable(base) {
-		return errOptionRefused(base)
-	}
-	if err := w.ResetToBase(ctx); err != nil {
+	branch := w.Branch
+	if err := w.Advance(ctx, w.base); err != nil {
 		return err
 	}
-	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "switch", "--quiet", "--detach", base, "--"); err != nil {
-		return fmt.Errorf("git switch --detach: %w", err)
-	}
-	delErr := w.repo.DeleteBranch(ctx, branch)
-	// Cleared either way: the layer is gone from the stack's point of view,
-	// and the name has to stay available so the next child can take it.
-	w.Branch = ""
-	return delErr
+	return w.repo.DeleteBranch(ctx, branch)
 }
 
 // CommitAll stages everything in the worktree and commits it. It reports
@@ -667,7 +656,8 @@ func (w *Worktree) DiscardCurrent(ctx context.Context) error {
 //
 // The agent is forbidden to run git itself, so this is the only writer: a
 // single commit per review, authored by the runner, with no AI attribution in
-// the message (the same rule the commit-step prompt enforces).
+// the message (the same rule the commit-step prompt enforces). The branch's
+// reflog records it as such for CommittedHere.
 func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) {
 	if w == nil || w.repo == nil || w.Dir == "" {
 		return false, errors.New("nil worktree")
@@ -686,11 +676,24 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	if clean {
 		return false, nil
 	}
-	if _, err := sub.run(ctx, gitNormal,
-		"commit", "--no-verify", "--quiet", "-m", message); err != nil {
+	if _, err := sub.runEnv(ctx, nil, []string{"GIT_REFLOG_ACTION=" + commitAllReason}, gitNormal,
+		"-c", "core.logAllRefUpdates=true", "commit", "--no-verify", "--quiet", "-m", message); err != nil {
 		return false, fmt.Errorf("git commit: %w", err)
 	}
 	return true, nil
+}
+
+// commitAllReason is the reflog reason of a CommitAll commit, where git itself
+// writes "commit".
+const commitAllReason = "commit (review)"
+
+// CommittedHere reports whether the local branch holds a CommitAll commit,
+// made under this name or one it was renamed from. The answer comes from this
+// repository's reflog, so a commit somebody else made does not count, nor does
+// one whose entry has expired.
+func (r *Repo) CommittedHere(ctx context.Context, branch string) (bool, error) {
+	out, err := r.run(ctx, gitQuick, "log", "-g", "--format=%gs", "refs/heads/"+branch, "--")
+	return strings.Contains("\n"+string(out), "\n"+commitAllReason+": "), err
 }
 
 // SquashIn stages another branch's work in this checkout without committing
@@ -943,12 +946,35 @@ func (w *Worktree) ResetToBase(ctx context.Context) error {
 	if w == nil || w.repo == nil || w.Dir == "" {
 		return nil
 	}
+	return w.cleanAt(ctx, w.Branch, w.base)
+}
+
+// cleanAt puts the checkout on branch at commit, detached there for "", without
+// uncommitted changes or untracked files.
+func (w *Worktree) cleanAt(ctx context.Context, branch, commit string) error {
 	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "reset", "--hard", w.base, "--"); err != nil {
-		return fmt.Errorf("git reset --hard: %w", err)
+	if err := sub.forceCheckout(ctx, branch, commit); err != nil {
+		return err
 	}
 	if _, err := sub.run(ctx, gitNormal, "clean", "-fd"); err != nil {
 		return fmt.Errorf("git clean -fd: %w", err)
+	}
+	return nil
+}
+
+// forceCheckout puts branch at commit and checks it out, or detaches there for
+// "", and drops every uncommitted change to a tracked file. `reset --hard`
+// would move the branch HEAD is on, and an agent may have switched to one that
+// is the user's.
+func (r *Repo) forceCheckout(ctx context.Context, branch, commit string) error {
+	args := []string{"checkout", "--quiet", "--force"}
+	if branch == "" {
+		args = append(args, "--detach")
+	} else {
+		args = append(args, "-B", branch)
+	}
+	if _, err := r.run(ctx, gitNormal, append(args, commit, "--")...); err != nil {
+		return fmt.Errorf("git checkout: %w", err)
 	}
 	return nil
 }
@@ -967,12 +993,8 @@ func (w *Worktree) Advance(ctx context.Context, newBase string) error {
 	if !commitIshUsable(newBase) {
 		return errOptionRefused(newBase)
 	}
-	sub := w.subRepo()
-	if _, err := sub.run(ctx, gitNormal, "checkout", "--quiet", "--force", "--detach", newBase, "--"); err != nil {
-		return fmt.Errorf("git checkout --detach: %w", err)
-	}
-	if _, err := sub.run(ctx, gitNormal, "clean", "-fd"); err != nil {
-		return fmt.Errorf("git clean -fd: %w", err)
+	if err := w.cleanAt(ctx, "", newBase); err != nil {
+		return err
 	}
 	w.Branch = ""
 	w.base = newBase

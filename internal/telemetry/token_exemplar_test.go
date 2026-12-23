@@ -34,7 +34,7 @@ func TestTokenSeriesCarriesExemplar(t *testing.T) {
 	events <- runner.Event{Kind: runner.EvReviewEnd, Dir: "/r", Review: "sec-review", Agent: "claude", Loop: 1, Attempt: 1, SpanID: "aaaaaaaaaaaaaaaa", Status: runner.StatusOK, Tokens: 120, Thinking: 30, Elapsed: 2, Time: t0.Add(2 * time.Second)}
 	close(events)
 	tel.Consume(events)
-	body := tel.exposition()
+	body := tel.exposition(true)
 	for line := range strings.SplitSeq(body, "\n") {
 		if strings.HasPrefix(line, "gauntlet_tokens_total{") {
 			if !strings.Contains(line, `# {trace_id="4bf92f3577b34da6a3ce929d0e0e4736",span_id="aaaaaaaaaaaaaaaa"}`) {

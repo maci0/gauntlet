@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/report"
 	"github.com/maci0/gauntlet/internal/runner"
 	"github.com/maci0/gauntlet/internal/selfupdate"
@@ -25,21 +26,17 @@ const autoUpdateDelay = 30 * time.Second
 // autoUpdateLoop replaces the binary in the background. The reload watcher
 // notices the new file and schedules the swap, so nothing here touches the run.
 func autoUpdateLoop(ctx context.Context, opts *options, bus *runner.Bus) {
-	t := time.NewTicker(autoUpdateEvery)
-	defer t.Stop()
 	// A first check shortly after start, so a run shorter than the interval
 	// still benefits; then on the interval. Never on the startup path itself.
-	first := time.NewTimer(autoUpdateDelay)
-	defer first.Stop()
-	firstC := first.C
+	next := time.NewTimer(autoUpdateDelay)
+	defer next.Stop()
 	applied := ""
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-firstC:
-			firstC = nil
-		case <-t.C:
+		case <-next.C:
+			next.Reset(autoUpdateEvery)
 		}
 		rel, err := selfupdate.Check(ctx, opts.updateRepo)
 		if err != nil {
@@ -72,35 +69,28 @@ func cmdUpdate(ctx context.Context, out io.Writer, pal report.Palette, opts *opt
 		}
 		return failExit("failed", fmt.Sprintf("cannot check for updates: %v", err))
 	}
-	if !rel.NewerThan(version) {
-		if opts.wantsJSON() {
+	// The release names itself, and these lines go straight to a terminal.
+	tag, page := normalize.Sanitize(rel.TagName), normalize.Sanitize(rel.HTMLURL)
+	newer := rel.NewerThan(version)
+	switch {
+	case opts.wantsJSON():
+		if !newer || opts.checkOnly {
 			return writeUpdateJSON(out, version, rel.TagName, false, rel.HTMLURL, "")
 		}
-		return writeStatus(out, "gauntlet %s is current (latest release: %s)\n", version, rel.TagName)
-	}
-	if opts.wantsJSON() {
+	case !newer:
+		return writeStatus(out, "gauntlet %s is current (latest release: %s)\n", version, tag)
+	default:
+		if code := writeStatus(out, "New release: %s (running %s)\n", pal.Bold(tag), version); code != exitOK {
+			return code
+		}
 		if opts.checkOnly {
-			return writeUpdateJSON(out, version, rel.TagName, false, rel.HTMLURL, "")
+			return writeStatus(out, "%s\n", page)
 		}
-		path, err := selfupdate.Apply(ctx, rel)
-		if err != nil {
-			if interrupted(ctx, err) {
-				return exitInterrupted
-			}
-			return failExit("failed", fmt.Sprintf("update failed: %v", err))
+		// The download and checksum check take a while on a slow link; say so
+		// rather than sit silent.
+		if code := writeStatus(out, "Downloading and verifying %s...\n", tag); code != exitOK {
+			return code
 		}
-		return writeUpdateJSON(out, version, rel.TagName, true, rel.HTMLURL, path)
-	}
-	if code := writeStatus(out, "New release: %s (running %s)\n", pal.Bold(rel.TagName), version); code != exitOK {
-		return code
-	}
-	if opts.checkOnly {
-		return writeStatus(out, "%s\n", rel.HTMLURL)
-	}
-	// The download and checksum check take a while on a slow link; say so
-	// rather than sit silent.
-	if code := writeStatus(out, "Downloading and verifying %s...\n", rel.TagName); code != exitOK {
-		return code
 	}
 	path, err := selfupdate.Apply(ctx, rel)
 	if err != nil {
@@ -109,7 +99,10 @@ func cmdUpdate(ctx context.Context, out io.Writer, pal report.Palette, opts *opt
 		}
 		return failExit("failed", fmt.Sprintf("update failed: %v", err))
 	}
-	return writeStatus(out, "Installed %s to %s\n", rel.TagName, path)
+	if opts.wantsJSON() {
+		return writeUpdateJSON(out, version, rel.TagName, true, rel.HTMLURL, path)
+	}
+	return writeStatus(out, "Installed %s to %s\n", tag, path)
 }
 
 // writeUpdateJSON prints what an update found. changed is false when the
@@ -128,12 +121,8 @@ func writeUpdateJSON(out io.Writer, current, latest string, changed bool, url, i
 	return exitOK
 }
 
-// writeStatus writes one line of what the update found and returns the exit
-// code the command ends with: exitFail once a failed write has been reported,
-// exitOK otherwise. Human-readable branches of cmdUpdate end in such a line
-// (the newer-release branch writes two), and a failed write reads the same
-// whichever branch it came from. JSON and error branches return through
-// writeUpdateJSON and failExit instead.
+// writeStatus writes one line of what the update found and returns exitFail
+// once a failed write has been reported, exitOK otherwise.
 func writeStatus(out io.Writer, format string, args ...any) int {
 	if _, err := fmt.Fprintf(out, format, args...); err != nil {
 		return failExit("failed", fmt.Sprintf("cannot write update status: %v", err))

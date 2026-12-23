@@ -7,8 +7,6 @@ package runner
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"time"
 
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -22,15 +20,7 @@ import (
 func newTranscriptReader(tool, dir string, since time.Time) transcriptReader {
 	w := agentusage.Watch(tool, dir, since)
 	if w == nil {
-		// Print the fallback: silently returning zeros reads as a measured
-		// zero wherever the stdout half reports nothing either.
-		fmt.Fprintf(os.Stderr, "Warning: no readable transcript for %s; token readings rest on stdout alone and decide nothing about this agent's token use\n", normalize.Sanitize(tool))
-		// Deliberate, but it decides nothing about token use: the review-cap
-		// provider readings and the token budget then rest on stdout alone,
-		// and a launch this reported no transcript may run past a token
-		// budget only its wall-clock timeout bounds. The no-transcript
-		// build in usage_off.go says the same of itself.
-		return unreadableReader{} // this agent keeps nothing readable
+		return noTranscript{"no readable session transcript for " + normalize.Sanitize(tool)}
 	}
 	return watcher{w}
 }

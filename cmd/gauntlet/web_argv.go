@@ -290,6 +290,14 @@ func webReviewArgs(st webState, ctx webBuildCtx) string {
 	return strings.Join(parts, ",")
 }
 
+// webPairs splits the form's NAME=VALUE entries as --bin and --agent-cmd do.
+func webPairs(entries []string) (pairs pairList) {
+	for _, e := range entries {
+		_ = pairs.Set(e) // never fails
+	}
+	return pairs
+}
+
 // webAbbreviate is pick's abbreviate(): the stem without "-review",
 // unless it has no suffix to drop or the stem is itself a reserved word.
 func webAbbreviate(name string, reserved []string) string {
@@ -302,7 +310,7 @@ func webAbbreviate(name string, reserved []string) string {
 
 // webAgentArgs transcribes pick's pickedAgents() + emission: the ticked
 // installed agents in Installed() order, omitted when all or none are
-// ticked (all means auto-detect) — unless a ticked agent carries a
+// ticked (all means auto-detect), unless a ticked agent carries a
 // model/effort pin, which auto-detect cannot express, so the pin forces
 // an explicit -a naming every ticked agent.
 func webAgentArgs(st webState, ctx webBuildCtx) string {
@@ -410,26 +418,18 @@ func webComboBlocked(st webState, jobs int) string {
 			return "--usage-cmd: not an executable: " + fields[0]
 		}
 	}
-	for _, b := range st.BinOverrides {
-		if b == "" {
-			continue
-		}
+	for _, b := range webPairs(st.BinOverrides) {
 		if _, _, err := agent.ParseBin(b); err != nil {
 			return "--bin " + b + ": " + err.Error()
 		}
 	}
-	// One copy for the loop: AllNames rebuilds and re-sorts the registry
-	// per call, and this preview runs per form change.
-	allNames := agent.AllNames()
-	for _, c := range st.AgentCmds {
-		if c == "" {
-			continue
-		}
+	for _, c := range webPairs(st.AgentCmds) {
 		name, _, err := agent.ParseAgentCmd(c)
 		if err != nil {
 			return "--agent-cmd " + c + ": " + err.Error()
 		}
-		if slices.Contains(allNames, name) {
+		// Only a built-in is refused: a definition here replaces the file's.
+		if slices.ContainsFunc(agent.Valid, func(tool string) bool { return strings.EqualFold(tool, name) }) {
 			return "--agent-cmd " + c + ": " + name + " is a built-in agent and cannot be redefined"
 		}
 	}

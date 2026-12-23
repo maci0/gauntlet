@@ -703,7 +703,7 @@ func TestStatsParallelLanesMatchSequentialTally(t *testing.T) {
 // the dropped count must name every discarded row.
 func TestSeedClonesOnlyKeptRows(t *testing.T) {
 	const sentinel = "sentinel-note"
-	total := maxDetailResults + 3
+	total := MaxDetailResults + 3
 	rows := make([]Result, total)
 	for i := range rows {
 		rows[i] = Result{
@@ -717,8 +717,8 @@ func TestSeedClonesOnlyKeptRows(t *testing.T) {
 		t.Fatalf("DetailDropped = %d, want 3", got)
 	}
 	kept := st.Results()
-	if len(kept) != maxDetailResults {
-		t.Fatalf("kept %d rows, want %d", len(kept), maxDetailResults)
+	if len(kept) != MaxDetailResults {
+		t.Fatalf("kept %d rows, want %d", len(kept), MaxDetailResults)
 	}
 	for i := range rows {
 		rows[i].FileNotes[0].Note = sentinel

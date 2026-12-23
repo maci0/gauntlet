@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Seconds decodes the elapsed seconds a journal and an event stream persist as
@@ -50,7 +51,7 @@ func Seconds(secs float64) (time.Duration, bool) {
 	}
 	// Round, do not truncate: secs is a float64 that a nanosecond-exact
 	// Duration produced via Seconds() (see Event.Elapsed), and the float
-	// multiply can land just below the integer the writer measured —
+	// multiply can land just below the integer the writer measured:
 	// 1.001s * 1e9 is 1000999999.9999999, which truncates to 999999999ns,
 	// a nanosecond short of the 1001ms the writer held. Adding 0.5 before
 	// the conversion restores it; at the top of the range the bound above
@@ -152,22 +153,16 @@ func Clock(t time.Time) string {
 	return string(AppendClock(buf[:0], t))
 }
 
-// AppendClock appends Clock(t) to dst without allocating when dst has capacity.
+// AppendClock is Clock, appended to dst.
 func AppendClock(dst []byte, t time.Time) []byte {
 	lt := t.Local()
 	h, m, s := lt.Clock()
 	_, offset := lt.Zone()
-	sign := byte('+')
+	// Unsigned magnitude: a FixedZone can carry MinInt, which negates back
+	// onto itself as a signed int.
+	sign, mag := byte('+'), uint(offset)
 	if offset < 0 {
-		sign = '-'
-	}
-	// Magnitude in unsigned arithmetic: negating MinInt as a signed int
-	// overflows back onto itself, and the divisions below would then emit
-	// non-digit bytes. A zone offset is seconds east of UTC, bounded by
-	// tzdata in practice, but a FixedZone can carry any int.
-	mag := uint(offset)
-	if offset < 0 {
-		mag = uint(-(offset + 1)) + 1
+		sign, mag = '-', -mag
 	}
 	oh, om := mag/3600, (mag%3600)/60
 	if oh > 99 {
@@ -179,76 +174,35 @@ func AppendClock(dst []byte, t time.Time) []byte {
 		byte('0'+s/10), byte('0'+s%10),
 		sign,
 		byte('0'+oh/10), byte('0'+oh%10),
-		byte('0'+om/10), byte('0'+om%10),
-	)
-}
-
-// formatCount writes n with thousands separators into the tail of buf and
-// returns the populated slice.
-func formatCount(buf *[26]byte, n int) []byte {
-	if n == 0 {
-		buf[25] = '0'
-		return buf[25:]
-	}
-	pos := len(buf)
-	neg := n < 0
-	// Unsigned magnitude: -MinInt negates back onto itself as a signed int.
-	u := uint64(n)
-	if neg {
-		u = uint64(-(n + 1)) + 1
-	}
-	if u < 1000 {
-		if u < 10 {
-			pos--
-			buf[pos] = byte('0' + u)
-		} else if u < 100 {
-			pos -= 2
-			buf[pos] = byte('0' + u/10)
-			buf[pos+1] = byte('0' + u%10)
-		} else {
-			pos -= 3
-			buf[pos] = byte('0' + u/100)
-			buf[pos+1] = byte('0' + (u/10)%10)
-			buf[pos+2] = byte('0' + u%10)
-		}
-		if neg {
-			pos--
-			buf[pos] = '-'
-		}
-		return buf[pos:]
-	}
-	for i := 0; u > 0; i++ {
-		if i > 0 && i%3 == 0 {
-			pos--
-			buf[pos] = ','
-		}
-		d := byte('0' + u%10)
-		u /= 10
-		pos--
-		buf[pos] = d
-	}
-	if neg {
-		pos--
-		buf[pos] = '-'
-	}
-	return buf[pos:]
+		byte('0'+om/10), byte('0'+om%10))
 }
 
 // Count renders an integer with thousands separators.
 func Count(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	// The loop runs every dashboard frame on magnitudes that fit one word,
-	// so digits are bytes: '-' and '0'..'9' are the only bytes Itoa emits.
-	var buf [26]byte // sign + 19 digits of a 64-bit int + 6 separators
-	return string(formatCount(&buf, n))
+	var buf [26]byte
+	return string(AppendCount(buf[:0], n))
 }
 
 // AppendCount appends Count(n) to dst without allocating when dst has capacity.
 func AppendCount(dst []byte, n int) []byte {
-	var buf [26]byte
-	return append(dst, formatCount(&buf, n)...)
+	// Unsigned magnitude: -MinInt negates back onto itself as a signed int.
+	u := uint64(n)
+	if n < 0 {
+		dst = append(dst, '-')
+		u = -u
+	}
+	var buf [26]byte // 19 digits of a 64-bit int and 6 separators, with room
+	pos := len(buf)
+	for ; u >= 1000; u /= 1000 {
+		group := u % 1000
+		pos -= 4
+		buf[pos] = ','
+		buf[pos+1] = byte('0' + group/100)
+		buf[pos+2] = byte('0' + group/10%10)
+		buf[pos+3] = byte('0' + group%10)
+	}
+	dst = strconv.AppendUint(dst, u, 10)
+	return append(dst, buf[pos:]...)
 }
 
 // Plural renders n with the noun spelling for that count (one for 1,
@@ -258,14 +212,7 @@ func Plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
 	}
-	var numBuf [26]byte
-	num := formatCount(&numBuf, n)
-	var b strings.Builder
-	b.Grow(len(num) + 1 + len(many))
-	b.Write(num)
-	b.WriteByte(' ')
-	b.WriteString(many)
-	return b.String()
+	return Count(n) + " " + many
 }
 
 // Share is part as a whole-number percentage of whole, truncated, and held
@@ -279,10 +226,7 @@ func Plural(n int, one, many string) string {
 // wraps to 0, which is how a run that disclosed more thinking than it
 // reported in total printed as 0% rather than as full.
 func Share(part, whole int) int {
-	if whole <= 0 {
-		return 0
-	}
-	if part <= 0 {
+	if whole <= 0 || part <= 0 {
 		return 0
 	}
 	if part >= whole {
@@ -300,45 +244,22 @@ func Share(part, whole int) int {
 // holding only the names it prints passes that shorter slice with the
 // full total.
 func ListOf(items []string, limit, total int) string {
-	switch {
-	case len(items) == 0:
-		return ""
-	case limit < 1:
-		limit = 1
+	shown := items[:min(len(items), max(limit, 1))]
+	list := strings.Join(shown, ", ")
+	if len(shown) > 0 && total > len(shown) {
+		list += " and " + strconv.Itoa(total-len(shown)) + " more"
 	}
-	shown := items
-	if len(items) > limit {
-		shown = items[:limit]
+	return list
+}
+
+// ShellWord is s as one word of a command line: quoted where a POSIX shell would
+// split or expand it, so a command shown to a reader pastes back as it ran.
+func ShellWord(s string) string {
+	special := func(r rune) bool {
+		return !unicode.In(r, unicode.L, unicode.M, unicode.N) && !strings.ContainsRune("@%_+=:,./-", r)
 	}
-	// total is a caller's count, not always len(items): guard the
-	// subtraction so a total below len(shown) (or MinInt) cannot wrap to a
-	// huge positive "and N more". len(shown) is a slice length, never
-	// negative, so total > len(shown) is the wrap-free form of rest > 0.
-	// When a suffix follows, one builder holds the join and the suffix
-	// together, sized exactly so it is built in a single allocation.
-	if total > len(shown) {
-		rest := total - len(shown)
-		var numBuf [20]byte
-		num := strconv.AppendInt(numBuf[:0], int64(rest), 10)
-		joined := len(" and ") + len(num) + len(" more")
-		if len(shown) > 1 {
-			joined += 2 * (len(shown) - 1)
-		}
-		for _, s := range shown {
-			joined += len(s)
-		}
-		var b strings.Builder
-		b.Grow(joined)
-		for i, s := range shown {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			b.WriteString(s)
-		}
-		b.WriteString(" and ")
-		b.Write(num)
-		b.WriteString(" more")
-		return b.String()
+	if s != "" && !strings.ContainsFunc(s, special) {
+		return s
 	}
-	return strings.Join(shown, ", ")
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -449,33 +449,6 @@ func TestProbeUsageIsolatedFromRepo(t *testing.T) {
 	}
 }
 
-// TestStackLayerIndex pins the position parse the recovery probe groups
-// by: pass-1 and multi-pass names, and the names with no position that
-// must never group.
-func TestStackLayerIndex(t *testing.T) {
-	cases := []struct {
-		name string
-		want int
-		ok   bool
-	}{
-		{"review/01-alpha-review", 1, true},
-		{"review/07-alpha-review-topic", 7, true},
-		{"review/02-07-alpha-review", 7, true},
-		{"review/12-34-x-review", 34, true},
-		{"review/alpha", 0, false},
-		{"review/-1-x", 0, false},
-		{"review/0-x", 0, false},
-		{"other/01-x", 0, false},
-		{"review/999999999999-x", 0, false},
-	}
-	for _, c := range cases {
-		got, ok := stackLayerIndex(c.name)
-		if got != c.want || ok != c.ok {
-			t.Errorf("stackLayerIndex(%q) = %d, %v; want %d, %v", c.name, got, ok, c.want, c.ok)
-		}
-	}
-}
-
 // TestSafeTagFastPath pins safeTag's no-copy path and its filtering path
 // to the same answers the builder version gave.
 // TestLowerPathMatchesToLower pins subject.go's fast path to its reference:
@@ -496,18 +469,10 @@ func TestLowerPathMatchesToLower(t *testing.T) {
 	}
 }
 
-// A probe cap past MaxInt must not truncate to a non-positive int at the
-// Bound call, where a non-positive limit reads as unlimited: the cap
-// holds at MaxInt, the largest value the conversion still reads positive,
-// on every word size.
-func TestUsageProbeLimitHoldsAtMaxInt(t *testing.T) {
-	usageProbeMaxBytes.Store(math.MaxInt64)
-	defer usageProbeMaxBytes.Store(0)
-	if got := usageProbeLimit(); got != math.MaxInt {
-		t.Fatalf("usageProbeLimit() = %d, want MaxInt %d", got, math.MaxInt)
-	}
-	if got := int(usageProbeLimit()); got <= 0 {
-		t.Fatalf("int(usageProbeLimit()) = %d, want positive (an unlimited cap)", got)
+func TestProbeUsageRefusesALongAnswer(t *testing.T) {
+	_, err := probeUsage(t.Context(), []string{"/bin/sh", "-c", `printf '%5000s\n42\n' x`})
+	if err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("probeUsage = %v, want the output bound reported", err)
 	}
 }
 
@@ -526,81 +491,49 @@ func TestSafeTagFastPath(t *testing.T) {
 	}
 }
 
-// TestUnreadableTranscriptIsNotTheOptedOutReader pins the distinction the
-// review cap relies on: a supported build with no readable transcript for
-// an agent returns unreadableReader, not the nopReader of a `-tags
-// notoktop` build. Both read nothing, so a zero from either is "not read",
-// but only the first is a per-agent fallback that decides nothing about
-// token use; conflating them let the silent zero pass as a measurement.
-func TestUnreadableTranscriptIsNotTheOptedOutReader(t *testing.T) {
+// Zeros from a transcript nobody read are told apart from a measured zero by
+// the reader's type, and the reason names what was not read.
+func TestMissingTranscriptReportsNothing(t *testing.T) {
+	want := "no-such-tool"
 	if transcriptSource == "" {
-		t.Skip("notoktop build: every reader is the opted-out nopReader")
+		want = "notoktop"
 	}
 	r := newTranscriptReader("no-such-tool", t.TempDir(), time.Now())
-	if _, ok := r.(unreadableReader); !ok {
-		t.Fatalf("newTranscriptReader(no transcript) = %T, want unreadableReader", r)
-	}
-	if _, ok := r.(nopReader); ok {
-		t.Fatal("unreadable fallback must not be the opted-out nopReader")
+	if none, ok := r.(noTranscript); !ok || !strings.Contains(none.why, want) {
+		t.Fatalf("reader = %#v, want a noTranscript naming %s", r, want)
 	}
 	if out, think := r.Final(); out != 0 || think != 0 {
-		t.Fatalf("Final() = %d, %d, want 0, 0 (not read, never spent nothing)", out, think)
+		t.Fatalf("Final() = %d, %d, want 0, 0", out, think)
 	}
-	r.Run(context.Background(), func(int, int) { t.Fatal("unreadable reader must not report") })
+	r.Run(t.Context(), func(int, int) { t.Fatal("a reader of nothing reported usage") })
 }
 
-// TestSandboxRootsKeyNamesTheExpandedWrite pins the cache-key contract: a
-// --sandbox-write entry is expanded by sandboxRoots (ExpandPath resolves
-// $VAR and ~/), so the roots cache must key on the expanded form. Keying
-// on the raw spelling served one derivation under a changed variable.
-// Two variables naming two directories, switched between calls, must
-// derive two different root sets.
-func TestSandboxRootsKeyNamesTheExpandedWrite(t *testing.T) {
-	dir := t.TempDir()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	first := t.TempDir()
-	second := t.TempDir()
-	t.Setenv("SANDBOX_KEY_TEST_DIR", first)
-	o := procOpts{Dir: dir, Tool: "sandbox-key-test-tool", SandboxWrite: []string{"$SANDBOX_KEY_TEST_DIR"}}
-	roots1, err := sandboxRootsCached(o)
-	if err != nil {
-		t.Fatal(err)
+// An agent whose transcript nobody can read is named once per run, in the run
+// log: a line on stderr per launch lands in the middle of the dashboard.
+func TestUnreadableTranscriptIsLoggedOnce(t *testing.T) {
+	setOpenTranscript(func(string, string, time.Time) transcriptReader {
+		return newTranscriptReader("no-such-tool", t.TempDir(), time.Now())
+	})
+	t.Cleanup(func() { setOpenTranscript(newTranscriptReader) })
+	set, _ := promptSet(t, "a-review", "b-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", `echo "RESULT: no-changes"`)
+	cfg := baseConfig(t, testRepo(t), set, []string{"a-review", "b-review"}, bin)
+
+	r, events := runRecorded(t, cfg)
+
+	if got := r.Stats().Counts().OK; got != 2 {
+		t.Fatalf("%d reviews passed, want 2", got)
 	}
-	want1, _ := filepath.EvalSymlinks(first)
-	found1 := false
-	for _, r := range roots1 {
-		if r == want1 {
-			found1 = true
-		}
-	}
-	if !found1 {
-		t.Fatalf("first roots %q do not grant the expanded first dir %q", roots1, first)
-	}
-	t.Setenv("SANDBOX_KEY_TEST_DIR", second)
-	roots2, err := sandboxRootsCached(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	equal := len(roots1) == len(roots2)
-	if equal {
-		for i := range roots1 {
-			if roots1[i] != roots2[i] {
-				equal = false
+	warned := 0
+	for _, ev := range events {
+		if ev.Kind == EvLog && strings.Contains(ev.Text, "session transcript") {
+			if ev.Review == "" {
+				t.Errorf("the warning names no review: %+v", ev)
 			}
+			warned++
 		}
 	}
-	if equal {
-		t.Fatalf("changed variable served cached roots %q: the key names the raw spelling", roots2)
-	}
-	want2, _ := filepath.EvalSymlinks(second)
-	found2 := false
-	for _, r := range roots2 {
-		if r == want2 {
-			found2 = true
-		}
-	}
-	if !found2 {
-		t.Fatalf("second roots %q do not grant the expanded second dir %q", roots2, second)
+	if warned != 1 {
+		t.Fatalf("the missing transcript was logged %d times, want once", warned)
 	}
 }

@@ -69,7 +69,7 @@ func FuzzDecodePromptText(f *testing.F) {
 				}
 			}
 		default:
-			if want := stripBOM(s); got != want {
+			if want := strings.TrimPrefix(s, "\xef\xbb\xbf"); got != want {
 				t.Fatalf("decodePromptText(%q) = %q, want untouched text %q", s, got, want)
 			}
 		}

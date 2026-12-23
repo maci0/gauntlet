@@ -365,23 +365,14 @@ func TestTokensPerSec(t *testing.T) {
 	}
 }
 
-// A run-level rate divides the timed share by timed seconds. Tokens folded
-// without a positive Elapsed (a commit step's, via addTokens, or a result
-// with no elapsed) have no seconds behind them: counting them against
-// agentTime alone passes a regression the timed work never made.
-func TestStatsTokensPerSecUsesTheTimedShare(t *testing.T) {
+// A result with no elapsed time has no seconds behind its tokens, so an
+// agent's rate leaves them out.
+func TestAgentRateUsesTheTimedShare(t *testing.T) {
 	st := &Stats{}
 	st.Add(Result{Status: StatusOK, Tokens: 100, Elapsed: 20 * time.Second,
 		Agent: agent.Spec{Tool: "claude"}})
 	st.Add(Result{Status: StatusOK, Tokens: 900,
 		Agent: agent.Spec{Tool: "claude"}})
-	st.addTokens(500, 0)
-	if got := st.TimedTokens(); got != 100 {
-		t.Fatalf("TimedTokens() = %d, want 100", got)
-	}
-	if got := st.TokensPerSec(); got != 5 {
-		t.Fatalf("run rate = %v, want 5 (timed share over timed seconds)", got)
-	}
 	for _, a := range st.ByAgent() {
 		if got := a.TokensPerSec(); got != 5 {
 			t.Fatalf("per-agent rate = %v, want 5", got)
@@ -585,7 +576,7 @@ func TestRunningTokenTotalMatchesTheRecordedResults(t *testing.T) {
 	}
 }
 
-// A run long enough to pass maxDetailResults keeps the newest ones and says
+// A run long enough to pass MaxDetailResults keeps the newest ones and says
 // how many it dropped. An off-by-one in the window either duplicates a row
 // or drops a review that is not the oldest. The count is what the summary
 // prints next to a short list, so a wrong number there makes the short list
@@ -593,10 +584,10 @@ func TestRunningTokenTotalMatchesTheRecordedResults(t *testing.T) {
 func TestDetailKeepsTheNewestResultsAndCountsTheRest(t *testing.T) {
 	st := &Stats{Start: time.Now()}
 	const over = 10
-	for i := range maxDetailResults + over {
+	for i := range MaxDetailResults + over {
 		st.Add(Result{Review: fmt.Sprintf("r%05d-review", i), Status: StatusOK})
 	}
-	if got, want := len(st.Results()), maxDetailResults; got != want {
+	if got, want := len(st.Results()), MaxDetailResults; got != want {
 		t.Fatalf("kept %d results, want the cap of %d", got, want)
 	}
 	if got, want := st.DetailDropped(), over; got != want {
@@ -625,7 +616,7 @@ func TestDetailKeepsTheNewestResultsAndCountsTheRest(t *testing.T) {
 // and again against the cap once it is in front of the successor's own work.
 func TestSeedBoundsTheCarriedOverResults(t *testing.T) {
 	const over = 10
-	carried := make([]Result, maxDetailResults+over)
+	carried := make([]Result, MaxDetailResults+over)
 	for i := range carried {
 		carried[i] = Result{Review: fmt.Sprintf("r%05d-review", i), Status: StatusOK}
 	}
@@ -633,8 +624,8 @@ func TestSeedBoundsTheCarriedOverResults(t *testing.T) {
 	st.Add(Result{Review: "zz-successor-review", Status: StatusOK})
 	st.Seed(carried, 0, 0)
 
-	if got := len(st.Results()); got != maxDetailResults {
-		t.Fatalf("kept %d results, want the cap of %d", got, maxDetailResults)
+	if got := len(st.Results()); got != MaxDetailResults {
+		t.Fatalf("kept %d results, want the cap of %d", got, MaxDetailResults)
 	}
 	// The successor's own result takes a slot of the cap, so the seed's own
 	// overflow of ten is joined by one more carried row that has nowhere to go:

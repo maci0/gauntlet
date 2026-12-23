@@ -6,7 +6,6 @@ package main
 import (
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/maci0/gauntlet/internal/runner"
 )
@@ -41,29 +40,5 @@ func TestWebTapCaptureUnderConcurrentSwap(t *testing.T) {
 		setWebTap(nil, nil)
 	}
 	close(stop)
-	wg.Wait()
-	setBrowserOpenTimeoutForTest(t)
-}
-
-func setBrowserOpenTimeoutForTest(t *testing.T) {
-	t.Helper()
-	old := getBrowserOpenTimeout()
-	done := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				_ = getBrowserOpenTimeout()
-			}
-		}
-	})
-	for range 200 {
-		setBrowserOpenTimeout(300 * time.Millisecond)
-		setBrowserOpenTimeout(old)
-	}
-	close(done)
 	wg.Wait()
 }

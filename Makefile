@@ -1245,6 +1245,7 @@ check-scripts: check-workflow-shell check-readme-shell site-check check-web ## r
 		echo "         node --check examples/zcode/macos/zcode-keyring.cjs" >&2; \
 		echo "         node --check cmd/gauntlet/webassets/app.js" >&2; \
 		echo "         node --check cmd/gauntlet/webassets/logos.js" >&2; \
+		echo "         node --check cmd/gauntlet/testdata/page_test.cjs" >&2; \
 		echo "         make site-check" >&2; \
 		exit 1; \
 	}
@@ -1278,6 +1279,7 @@ check-scripts: check-workflow-shell check-readme-shell site-check check-web ## r
 	node --check examples/zcode/macos/zcode-keyring.cjs
 	node --check cmd/gauntlet/webassets/app.js
 	node --check cmd/gauntlet/webassets/logos.js
+	node --check cmd/gauntlet/testdata/page_test.cjs
 
 # A `run:` body is shell too: the release path runs four of them on every tag,
 # and one of those bodies is what decides whether a release is published. The

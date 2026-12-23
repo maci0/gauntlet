@@ -196,13 +196,10 @@ var errArchivedKimi = errors.New("kimi-cli 1.52.0 no longer runs prompts; instal
 // would pass or fail a launch on a program that is no longer there.
 // Lanes probe concurrently, so one in-flight answer is shared
 // (singleflight) rather than exec'd once per lane.
-// TestACPProbesRunOncePerKey counts execs so a memoization regression fails
-// as a test, not as slower launches a benchmark without a budget would
-// pass. A probe a cancelled context cut short stores nothing: cancellation
-// is this caller's state,
-// not the binary's, and caching its false would misreport every later
-// launch. The cache is process-lifetime; runProbeCtx bounds each memo at
-// acpProbeMemoMax and drops it whole past the cap.
+// A probe a cancelled context cut short stores nothing: cancellation is this
+// caller's state, not the binary's, and caching its false would misreport
+// every later launch. runProbeCtx bounds each memo at acpProbeMemoMax and
+// drops it whole past the cap.
 type acpProbeKey struct {
 	binary string
 	// stamp is the resolved file's size and modification time, taken at
@@ -244,7 +241,7 @@ func probeStamp(size int64, mtime time.Time) string {
 // actually run, and a PATH change between probes keys anew. The resolved
 // file is fingerprinted by size and modification time, so the same path
 // naming a replaced binary keys anew as well; an unstattable binary keeps
-// an empty stamp and keys on its path alone, as before.
+// an empty stamp and keys on its path alone.
 func probeKey(binary, dir string, argv ...string) acpProbeKey {
 	resolved := binary
 	if !filepath.IsAbs(binary) && !strings.ContainsRune(binary, filepath.Separator) {
@@ -261,18 +258,11 @@ func probeKey(binary, dir string, argv ...string) acpProbeKey {
 	return acpProbeKey{binary: resolved, stamp: stamp, dir: dir, path: runx.AbsPATH(), argv: strings.Join(argv, "\x00")}
 }
 
-// runProbe executes fn once per key: a completed answer is served from
+// runProbeCtx executes fn once per key: a completed answer is served from
 // store, concurrent callers wait for the in-flight probe, and a probe fn
-// reports as aborted (a cancelled context) stores nothing.
-func runProbe[T any](store map[acpProbeKey]T, key acpProbeKey, fn func() (T, bool)) T {
-	return runProbeCtx(context.Background(), store, key, fn)
-}
-
-// runProbeCtx is runProbe for a caller whose context may cancel while a
-// lane-mate's probe is in flight: the waiter stops waiting with the zero
-// answer its own cancelled launch would get from fn, instead of parking
-// until the leader finishes (up to its probe timeout past this caller's
-// cancellation). The leader is unaffected: it still stores its answer.
+// reports as aborted (a cancelled context) stores nothing. A waiter whose own
+// ctx ends stops waiting with the zero answer; the probe it left still stores
+// its answer.
 func runProbeCtx[T any](ctx context.Context, store map[acpProbeKey]T, key acpProbeKey, fn func() (T, bool)) T {
 	for {
 		acpProbes.Lock()
@@ -355,14 +345,12 @@ func probeHelp(parent context.Context, binary, dir string, argv ...string) (help
 // launch. TestACPProbesRunOncePerKey reads it; no verdict reads it.
 var probeExecs atomic.Int64
 
-func probeExecCount() int64 { return probeExecs.Load() }
-
 // probeSettled reports whether a failed probe ran to a settled answer:
 // the probe's own deadline fired, or its parent ended first, and either
 // says the command did not finish rather than that it answered false.
 // Only a probe that ended on its own (exit error, parent alive, own
 // deadline unfired) settles false. A probe a cancelled context cut
-// short stores nothing (runProbe's rule), so the next caller probes
+// short stores nothing (runProbeCtx's rule), so the next caller probes
 // fresh instead of inheriting a timeout read as a verdict.
 func probeSettled(ctx, parent context.Context) bool {
 	return ctx.Err() == nil && parent.Err() == nil
@@ -418,10 +406,8 @@ func acpFlag(parent context.Context, binary, dir string) string {
 		if !ok {
 			return "", settled
 		}
-		// One pass: --acp wins wherever it appears, so an earlier
-		// --experimental-acp is only remembered, never returned ahead of a
-		// later --acp; the second scan this replaces re-tokenized the whole
-		// help text to learn whether the first flag was absent.
+		// --acp wins wherever it appears, so an earlier --experimental-acp is
+		// only remembered.
 		experimental := false
 		for field := range strings.FieldsSeq(help) {
 			switch strings.TrimRight(field, ",") {
@@ -438,16 +424,16 @@ func acpFlag(parent context.Context, binary, dir string) string {
 	})
 }
 
+// acpMessageMax bounds one ACP message. A message past it ends the session, and
+// an agent echoes whole files and images its tools read, so it is far above
+// what one needs to say.
+const acpMessageMax = 64 << 20
+
 // acpSession exchanges newline-delimited JSON-RPC with one agent process.
 // The caller owns the process, its deadline, and both streams.
-func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), rejectKimiCode ...bool) error {
-	return acpSessionWithBilling(in, out, dir, prompt, model, effort, resume, mode, allow, requireResume,
-		text, progress, usage, sessionID, nil, nil, rejectKimiCode...)
-}
-
-func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), billing *billingReport, admitCost func() error, rejectKimiCode ...bool) error {
+func acpSession(in io.Reader, out io.Writer, dir, prompt, model, effort, resume, mode string, allow, requireResume bool, text, progress func(string), usage func(agent.Usage), sessionID func(string), billing *billingReport, admitCost func() error, rejectKimiCode bool) error {
 	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 4096), 4<<20)
+	scanner.Buffer(make([]byte, 4096), acpMessageMax)
 	encoder := json.NewEncoder(out)
 	request := func(id int, method string, params any) error {
 		return encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
@@ -456,11 +442,8 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 		return err
 	}
 	stage := 1
-	// stageKey is strconv.Itoa(stage), kept beside it: the per-message id
-	// check below builds it once per streamed line, and a session/prompt
-	// turn streams many (text chunks, tool calls), so fmt.Sprint here was
-	// an allocation per streamed event on the hot path. Every stage
-	// assignment updates both (see setStage).
+	// stageKey is strconv.Itoa(stage), kept beside it so the id check below
+	// does not allocate for every streamed message. setStage updates both.
 	stageKey := "1"
 	setStage := func(n int) {
 		stage = n
@@ -560,10 +543,8 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 					CurrentModel string            `json:"currentModelId"`
 					CurrentMode  string            `json:"currentModeId"`
 					Options      []acpConfigOption `json:"configOptions"`
-					Content      struct {
-						Type string `json:"type"`
-						Text string `json:"text"`
-					} `json:"content"`
+					// An object in a message chunk, an array in a tool call.
+					Content json.RawMessage `json:"content"`
 				} `json:"update"`
 			}
 			if json.Unmarshal(msg.Params, &event) == nil && event.SessionID == session && session != "" {
@@ -579,8 +560,14 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 					}
 				}
 				child := len(event.Update.Meta.ChildSession) > 0
-				if event.Update.Kind == "agent_message_chunk" && event.Update.Content.Type == "text" && text != nil && !child {
-					text(event.Update.Content.Text)
+				if event.Update.Kind == "agent_message_chunk" && text != nil && !child {
+					var content struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					}
+					if json.Unmarshal(event.Update.Content, &content) == nil && content.Type == "text" {
+						text(content.Text)
+					}
 				} else if event.Update.Kind == "tool_call" && event.Update.Title != "" && progress != nil {
 					progress(event.Update.Title)
 				}
@@ -713,7 +700,7 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 			}
 			// shortcut: allow only verified Python releases until Kimi Code fixes failed-turn reporting.
 			pythonKimi := slices.Contains([]string{"1.49.0", "1.50.0", "1.51.0"}, result.AgentInfo.Version) && result.Capabilities.MCP.HTTP && (result.Capabilities.MCP.SSE == nil || !*result.Capabilities.MCP.SSE)
-			if len(rejectKimiCode) != 0 && rejectKimiCode[0] && result.AgentInfo.Name == "Kimi Code CLI" && !pythonKimi {
+			if rejectKimiCode && result.AgentInfo.Name == "Kimi Code CLI" && !pythonKimi {
 				return fmt.Errorf("%w: Kimi Code", errACPAgentUnsupported)
 			}
 			for _, method := range result.AuthMethods {
@@ -856,7 +843,7 @@ func acpSessionWithBilling(in io.Reader, out io.Writer, dir, prompt, model, effo
 				}
 				if json.Unmarshal(result.Usage, &raw) == nil {
 					count := func(n *int64) int {
-						if n == nil || *n < 0 || *n > 1<<40 || uint64(*n) > uint64(^uint(0)>>1) {
+						if n == nil || *n < 0 || *n > int64(plausibleTotalValue) {
 							return -1
 						}
 						return int(*n)

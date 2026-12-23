@@ -21,7 +21,7 @@ import (
 	"github.com/maci0/gauntlet/internal/selfupdate"
 )
 
-// documentedFlags is every flag name in the helpGroups table. printUsage
+// documentedFlags is every flag name in the helpGroups table. The screen
 // renders those rows, so this is the set the help screen shows.
 func documentedFlags() map[string]bool {
 	out := map[string]bool{}
@@ -63,7 +63,7 @@ func TestHelpMatchesTheRealFlags(t *testing.T) {
 
 func TestUsageRendersEverySection(t *testing.T) {
 	var b strings.Builder
-	printUsage(&b, report.Palette{}, 100)
+	printHelp(&b, report.Palette{}, 100, "")
 	got := b.String()
 	for _, want := range []string{
 		"USAGE", "SUBCOMMAND FLAGS", "REVIEWS", "AGENTS", "EXECUTION", "MODES", "OUTPUT",
@@ -92,7 +92,7 @@ func TestUsageRendersEverySection(t *testing.T) {
 // the screen ends with where the full reference and the issue tracker are.
 func TestUsageLeadsWithExamplesAndEndsWithLinks(t *testing.T) {
 	var b strings.Builder
-	printUsage(&b, report.Palette{}, 100)
+	printHelp(&b, report.Palette{}, 100, "")
 	got := b.String()
 	if ex, flags := strings.Index(got, "\nEXAMPLES\n"), strings.Index(got, "\nREVIEWS\n"); ex < 0 || ex > flags {
 		t.Errorf("EXAMPLES must precede the flag groups (at %d, REVIEWS at %d)", ex, flags)
@@ -109,7 +109,7 @@ func TestUsageLeadsWithExamplesAndEndsWithLinks(t *testing.T) {
 
 func TestUsageNarrowTerminal(t *testing.T) {
 	var b strings.Builder
-	printUsage(&b, report.Palette{}, 20) // clamped to a sane minimum, never panics
+	printHelp(&b, report.Palette{}, 20, "") // clamped to a sane minimum, never panics
 	if !strings.Contains(b.String(), "USAGE") {
 		t.Fatal("narrow help lost its sections")
 	}
@@ -120,10 +120,10 @@ func TestUsageNarrowTerminal(t *testing.T) {
 // for a refusal to find out spends an exit code to learn the flag list.
 func TestUsageNamesEachSubcommandFlags(t *testing.T) {
 	var b strings.Builder
-	printUsage(&b, report.Palette{}, 100)
+	printHelp(&b, report.Palette{}, 100, "")
 	got := b.String()
 	for name, flags := range subcommandFlags {
-		// `help` is not in the screen's subcommand column: printUsage lists
+		// `help` is not in the screen's subcommand column: the screen lists
 		// every other one, and a row the test could not find would read as a
 		// missing row. It takes no flags of its own, so there is no list to
 		// go stale.
@@ -1080,6 +1080,19 @@ func TestHelpWritesTheLogFile(t *testing.T) {
 		t.Fatalf("log file should carry the screen %q (log %d bytes, stdout %d bytes)", "verbatim", len(body), len(got))
 	}
 
+	// Color is for the terminal; a log never carries escape codes.
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm")
+	t.Setenv("CLICOLOR_FORCE", "1")
+	screen := captureStdout(t, func() { _, _ = parseFlags([]string{"--help", "--log", log}) })
+	if body, err = os.ReadFile(log); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(screen, "\x1b[") || strings.Contains(string(body), "\x1b[") {
+		t.Errorf("escape codes: on the colored screen %v, in the log %v; want them on the screen alone",
+			strings.Contains(screen, "\x1b["), strings.Contains(string(body), "\x1b["))
+	}
+
 	// An unwritable log is refused, not silently dropped: help is the
 	// one path that returns before the validation every other command
 	// reaches, and --version refuses the same value.
@@ -1352,6 +1365,37 @@ func TestValueErrorsNameTheFlag(t *testing.T) {
 	}
 }
 
+// A path or an argv may hold commas, so only a comma before another NAME= ends
+// a --bin or --agent-cmd entry.
+func TestPairFlagsKeepCommasInsideAValue(t *testing.T) {
+	for _, c := range []struct {
+		value string
+		want  []string
+	}{
+		{"x=x --tools read,write {prompt}", []string{"x=x --tools read,write {prompt}"}},
+		{"x=x --rw=a,b --opts k,v=1 {prompt}", []string{"x=x --rw=a,b --opts k", "v=1 {prompt}"}},
+		{"claude=/opt/a,b/claude", []string{"claude=/opt/a,b/claude"}},
+		{"claude=/a, codex=/b", []string{"claude=/a", "codex=/b"}},
+		{"claude=/a,,codex=/b,", []string{"claude=/a", "codex=/b"}},
+		{"x=x a,--k=v {prompt}", []string{"x=x a,--k=v {prompt}"}},
+		{" , ", nil},
+	} {
+		for _, name := range []string{"bin", "agent-cmd"} {
+			fs, raw := buildFlagSet(&options{})
+			if err := fs.Set(name, c.value); err != nil {
+				t.Fatal(err)
+			}
+			got := []string(raw.bins)
+			if name == "agent-cmd" {
+				got = raw.agentCmds
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("--%s %q = %q, want %q", name, c.value, got, c.want)
+			}
+		}
+	}
+}
+
 // A repeated --agent-cmd with a different definition must refuse the way
 // --bin refuses a repeated tool, rather than let the later one silently win.
 // Both cases here use a built-in name, which Register refuses anyway: the
@@ -1420,14 +1464,16 @@ func TestGluedExpansionLeavesTheRestAlone(t *testing.T) {
 		argv, want []string
 	}{
 		{[]string{"-j3"}, []string{"-j", "3"}},
-		{[]string{"-j=3"}, []string{"-j=3"}},               // the flag package's own form
-		{[]string{"-j", "3"}, []string{"-j", "3"}},         // already separate
-		{[]string{"-sy"}, []string{"-sy"}},                 // booleans do not cluster
-		{[]string{"-1"}, []string{"-1"}},                   // a boolean shorthand
-		{[]string{"-zz"}, []string{"-zz"}},                 // unknown: let the parser say so
-		{[]string{"--jobs3"}, []string{"--jobs3"}},         // long form, untouched
-		{[]string{"--", "-j3"}, []string{"--", "-j3"}},     // after the terminator
-		{[]string{"show", "-j3"}, []string{"show", "-j3"}}, // positional ends the flags
+		{[]string{"-C/tmp/a=b"}, []string{"-C", "/tmp/a=b"}}, // the "=" belongs to the path
+		{[]string{"-revews=x"}, []string{"-revews=x"}},       // a typo of a long name
+		{[]string{"-j=3"}, []string{"-j=3"}},                 // the flag package's own form
+		{[]string{"-j", "3"}, []string{"-j", "3"}},           // already separate
+		{[]string{"-sy"}, []string{"-sy"}},                   // booleans do not cluster
+		{[]string{"-1"}, []string{"-1"}},                     // a boolean shorthand
+		{[]string{"-zz"}, []string{"-zz"}},                   // unknown: let the parser say so
+		{[]string{"--jobs3"}, []string{"--jobs3"}},           // long form, untouched
+		{[]string{"--", "-j3"}, []string{"--", "-j3"}},       // after the terminator
+		{[]string{"show", "-j3"}, []string{"show", "-j3"}},   // positional ends the flags
 	}
 	for _, c := range cases {
 		got := expandAttachedValues(fs, c.argv)
@@ -1664,7 +1710,7 @@ func FuzzPeelArgs(f *testing.F) {
 		// and the words left over are a permutation of the words minus it.
 		// Comparison is over a sorted copy because the shaper reorders by
 		// moving the command to the end of the remainder.
-		cmd, rest := peelSubcommand(slices.Clone(argv))
+		cmd, rest := peelSubcommand(dummy, slices.Clone(argv))
 		if cmd == "" {
 			if !slices.Equal(rest, argv) {
 				t.Fatalf("peelSubcommand(%q) = %q with no command, want argv unchanged", argv, rest)
@@ -1686,7 +1732,7 @@ func FuzzPeelArgs(f *testing.F) {
 		// peelShowRun: a run id is a bare word and never a flag. It has to
 		// come from argv, or a `show` with no id would still find one.
 		fs, _ := buildFlagSet(&options{})
-		id, rest := peelShowRun(fs, slices.Clone(argv))
+		id, rest, extra := peelShowRun(fs, slices.Clone(argv))
 		if id == "" {
 			if len(rest) != len(argv) {
 				t.Fatalf("peelShowRun(%q) = %q with no run id, want argv unchanged", argv, rest)
@@ -1703,7 +1749,6 @@ func FuzzPeelArgs(f *testing.F) {
 		// are the ones it was handed, which is what the caller passed on.
 		// A second bare word is held aside for the stray-argument check
 		// instead of left in rest, so it accounts for itself beside the id.
-		_, _, extra := peelShowRunExtra(fs, slices.Clone(argv))
 		showBefore, showAfter := slices.Clone(argv), slices.Clone(rest)
 		slices.Sort(showBefore)
 		slices.Sort(showAfter)

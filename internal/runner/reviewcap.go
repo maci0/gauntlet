@@ -12,10 +12,11 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"sync"
-	"time"
 
 	"github.com/maci0/gauntlet/internal/agent"
+	"github.com/maci0/gauntlet/internal/normalize"
 )
 
 // reviewCap is the run's --token-budget applied to one launch. A launch that
@@ -90,27 +91,6 @@ func (c *reviewCap) spent() (tokens int, tripped bool) {
 	return c.tokens, c.tripped
 }
 
-// helperCapLimit is the most one helper launch, or one run of helper
-// launches, may report before it is stopped. A suggest triage or a
-// standalone commit is one short prompt, not a review: spending the run's
-// whole budget in it is a runaway by the same argument as a review, and
-// without a cap of its own the launch runs to its timeout on the same
-// loop a review would be stopped in seconds. The bound is the per-launch
-// ceiling, so the triage's tries share it through one cap: each try is
-// capped at what remains, and the caller stops when the cap trips. Zero,
-// unbounded, when the run has no token budget at all.
-const helperCapLimit = 250_000
-
-// helperBudget overrides a run's token budget for one helper step, lowered
-// to the helper ceiling and never raised, so a smaller run budget still
-// binds first. A nil RunTokens leaves the tally at the caller's own.
-func helperBudget(limit int, run *Tokens) (int, *Tokens) {
-	if limit <= 0 {
-		return 0, run
-	}
-	return min(limit, helperCapLimit), run
-}
-
 // boundedLaunch runs one non-review agent launch (a commit step, a conflict
 // resolution) under the same two bounds as a review: the run's token budget,
 // applied live to this launch alone, and the run tally, which the launch's
@@ -121,12 +101,11 @@ func helperBudget(limit int, run *Tokens) (int, *Tokens) {
 // the tally takes the launch's final usage, so a launch with neither counts
 // nothing toward either.
 //
-// start names the launch in the over-budget log line, the way a review is
-// named there. The boolean reports an over-budget stop, which the caller
-// reads as its launch having failed: the work it did not land, and counting
+// over says how a budget stopped the launch, "" when none did. The caller logs
+// it and reads its launch as failed: the work it did not land, and counting
 // it as landed would free a tree git still sees dirty or merge a resolution
 // nothing finished.
-func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start string, o procOpts) (procResult, bool) {
+func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, o procOpts) (pr procResult, over string) {
 	launchCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	cap := r.liveReviewCap(stop)
@@ -136,7 +115,7 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start str
 		poolCap.reading(u.Reported())
 	}
 	started := r.now()
-	pr := r.runBilledProc(launchCtx, lease.spec, o)
+	pr = r.runBilledProc(launchCtx, lease.spec, o)
 	lease.elapsed = max(r.now().Sub(started), 0)
 	spentTokens, overBudget := cap.spent()
 	poolSpent, overPoolBudget := poolCap.spent()
@@ -145,67 +124,64 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, start str
 	r.releaseAgent(lease, pr, tokens, overBudget || overPoolBudget)
 	r.wakeBudgetWaiters()
 	if overBudget {
-		r.log("OVER BUDGET: %s stopped after spending %d tokens, the run's whole budget", start, spentTokens)
+		over = fmt.Sprintf("stopped after spending %d tokens, the run's whole budget", spentTokens)
 	} else if overPoolBudget {
-		r.log("OVER BUDGET: %s stopped after spending %d tokens, reaching its agent budget", start, poolSpent)
+		over = fmt.Sprintf("stopped after spending %d tokens, reaching its agent budget", poolSpent)
 	}
-	return pr, overBudget || overPoolBudget
+	return pr, over
 }
 
-// cappedLaunch runs one helper agent launch (suggest triage, a standalone
-// commit) under a token cap on its own, outside a Runner: a fresh Stats
-// tally when the caller has none, or the passed run tally when it does, so
-// helper spend counts against the same ceiling reviews do. The cap is the
-// helper ceiling lowered over whatever the caller passed, applied live to
-// the machine-readable usage this launch reports. No transcript watcher
-// bills it, exactly as boundedLaunch: without envelope usage the launch
-// runs to its timeout, and its final usage still joins the tally when it
-// ends.
-//
-// The caller keeps one cap across its tries: pass the same cap and stats
-// to every try, and each try is capped at what remains of the shared
-// ceiling, so five agents in a triage cannot each spend the whole helper
-// budget. hold reports whether the launch was stopped for spending it.
-func cappedLaunch(ctx context.Context, o procOpts, cap *reviewCap, st *Stats) (procResult, bool) {
+// helperCapLimit is the most one helper launch, or one run of helper
+// launches, may report before it is stopped. A suggest triage or a
+// standalone commit is one short prompt, not a review: spending the run's
+// whole budget in it is a runaway by the same argument as a review, and
+// without a cap of its own the launch runs to its timeout on the same
+// loop a review would be stopped in seconds.
+const helperCapLimit = 250_000
+
+// helperCap is one token ceiling over a sequence of helper launches (the
+// suggest triage, a standalone commit) that run outside a Runner. Each launch
+// is capped at what the ones before it left, so five agents in a triage cannot
+// each spend the whole ceiling. The zero value has no ceiling.
+type helperCap struct {
+	limit, spent int
+	run          *Tokens
+}
+
+// newHelperCap lowers the run's token budget to the helper ceiling, so a
+// smaller budget still binds first. No budget is no ceiling.
+func newHelperCap(budget int, run *Tokens) *helperCap {
+	return &helperCap{limit: min(budget, helperCapLimit), run: run}
+}
+
+// launch runs one helper under what is left of the ceiling and adds its spend
+// to the run tally. No transcript watcher bills it, exactly as boundedLaunch:
+// without envelope usage the launch runs to its timeout. A ceiling already
+// spent launches nothing.
+func (h *helperCap) launch(ctx context.Context, o procOpts) procResult {
+	if h.limit > 0 && h.spent >= h.limit {
+		return procResult{ExitCode: -1, OverBudget: true}
+	}
 	launchCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	cap.stop = stop
+	cap := newReviewCap(h.limit-h.spent, stop)
 	o.Envelope = func(u agent.Usage) { cap.reading(u.Reported()) }
 	pr := runProc(launchCtx, o)
 	spentTokens, overBudget := cap.spent()
-	tokens := max(pr.Usage.Reported(), spentTokens, 0)
-	st.addTokens(tokens, max(pr.Usage.Thinking, 0))
-	return pr, overBudget
+	pr.OverBudget = overBudget
+	tokens := max(pr.Usage.Reported(), spentTokens)
+	addBounded(&h.spent, tokens)
+	h.run.Add(tokens)
+	return pr
 }
 
-// helperTally builds the shared tally and cap for a sequence of helper
-// launches under one ceiling: the caller's run tally when it has one, else
-// its own, with the helper ceiling lowered over the caller's limit. A zero
-// limit means no budget was configured and the cap never trips, so a
-// caller with no --token-budget behaves exactly as before.
-func helperTally(limit int, run *Tokens, now func() time.Time) (*Stats, *reviewCap) {
-	// Optional clock: callers on the run path pass theirs so a seeded
-	// replay stamps helper stats from the run clock, not wall time.
-	// A zero time leaves Start unset, as a test hand-built Stats does.
-	var start time.Time
-	if now != nil {
-		start = now()
-	}
-	st := NewStats(start, run)
-	st.helperStart = st.Tokens()
-	lim, _ := helperBudget(limit, run)
-	cap := newReviewCap(0, nil)
-	cap.limitNow = func() int {
-		if lim <= 0 {
-			return 0
-		}
-		// st.Tokens() with a shared run tally reads every directory's
-		// reviews too, so the helper spend the cap still has is the
-		// ceiling less the run total at helper start, less what this
-		// sequence has added since. st.tallyAtStart is that anchor when
-		// a shared tally exists; addTokens grows Tokens() by exactly
-		// what the helpers spent, so the difference is the spend.
-		return lim - (st.Tokens() - st.helperStart)
-	}
-	return st, cap
+// capture is launch with the output returned rather than streamed: the last
+// agent.TailBytes of both streams, in the order they arrived. A caller parses
+// the end of it, and memory stays flat however much the agent prints.
+func (h *helperCap) capture(ctx context.Context, o procOpts) (string, procResult) {
+	tail := agent.NewTail(agent.TailBytes)
+	o.Raw = true
+	o.Sink = func(l normalize.Line) { tail.WriteLine(l.Text) }
+	res := h.launch(ctx, o)
+	return string(tail.Bytes()), res
 }

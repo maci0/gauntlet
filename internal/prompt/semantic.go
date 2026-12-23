@@ -16,40 +16,19 @@ type semanticEntry struct {
 	Layman   string
 }
 
-// semanticTerms maps a bundled review's stem (without the "-review"
-// suffix) to its search vocabulary. Project and prompt-dir reviews have
-// no entry: their search falls back to name, summary, and goal text. The
-// table is curated from the prompt bodies in prompts/;
-// TestSemanticTermsCoverBundledReviews holds every bundled review present
-// with a non-empty vocabulary.
-func (r Review) semantic() (semanticEntry, bool) {
-	if e, ok := semanticTerms[r.Name]; ok {
-		return e, true
-	}
-	e, ok := semanticTerms[strings.TrimSuffix(r.Name, "-review")]
-	return e, ok
+// semantic is the review's entry in semanticTerms, which is keyed by stem
+// (no "-review" suffix) and curated from the prompt bodies in prompts/. A
+// review under any other name has none, and its search falls back to name,
+// summary, and goal text.
+func (r Review) semantic() semanticEntry {
+	return semanticTerms[strings.TrimSuffix(r.Name, "-review")]
 }
 
 // Keywords returns the search terms a person would type to find this review.
-func (r Review) Keywords() []string {
-	if e, ok := r.semantic(); ok {
-		return e.Keywords
-	}
-	return nil
-}
+func (r Review) Keywords() []string { return r.semantic().Keywords }
 
 // Phrases returns the natural-language requests that should find this review.
-func (r Review) Phrases() []string {
-	if e, ok := r.semantic(); ok {
-		return e.Phrases
-	}
-	return nil
-}
+func (r Review) Phrases() []string { return r.semantic().Phrases }
 
 // Layman is a one-sentence plain-English statement of what the review checks.
-func (r Review) Layman() string {
-	if e, ok := r.semantic(); ok {
-		return e.Layman
-	}
-	return ""
-}
+func (r Review) Layman() string { return r.semantic().Layman }

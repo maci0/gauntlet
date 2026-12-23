@@ -69,6 +69,45 @@ func TestStripAITrailersRewritesHEAD(t *testing.T) {
 
 // Clean commits must not move: amending without need rewrites the SHA for
 // nothing and breaks the no-op contract the runner relies on.
+// The amend rewrites the message alone: staged and unstaged edits stay as they
+// are, and a merge keeps its parents.
+func TestStripAITrailersAmendsOnlyTheMessage(t *testing.T) {
+	r := newRepo(t)
+	start := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "commit", "-q", "--allow-empty", "-m", "second parent")
+	second := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	gitIn(t, r.Dir, "reset", "-q", "--hard", start)
+	gitIn(t, r.Dir, "merge", "-q", "--no-ff", "-m", "fix: x\n\nGenerated-by: Cursor", second)
+	tree := gitOut(t, r.Dir, "rev-parse", "HEAD^{tree}")
+	for name, body := range map[string]string{"main.go": "package staged\n", "new.go": "package fresh\n"} {
+		if err := os.WriteFile(filepath.Join(r.Dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, r.Dir, "add", name)
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir, "main.go"), []byte("package unstaged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status := gitOut(t, r.Dir, "status", "--porcelain")
+
+	if stripped, err := r.StripAITrailers(context.Background(), start); err != nil || !stripped {
+		t.Fatalf("StripAITrailers = %v, %v, want a rewrite", stripped, err)
+	}
+
+	if got := gitOut(t, r.Dir, "log", "-1", "--format=%B"); got != "fix: x" {
+		t.Errorf("message = %q, want the trailer gone", got)
+	}
+	if got := gitOut(t, r.Dir, "rev-parse", "HEAD^{tree}"); got != tree {
+		t.Errorf("the commit's tree changed from %s to %s", tree, got)
+	}
+	if got := gitOut(t, r.Dir, "log", "-1", "--format=%P"); got != start+" "+second {
+		t.Errorf("parents = %q, want %s %s", got, start, second)
+	}
+	if got := gitOut(t, r.Dir, "status", "--porcelain"); got != status {
+		t.Errorf("status = %q, want the edits as they were: %q", got, status)
+	}
+}
+
 func TestStripAITrailersLeavesCleanCommitsAlone(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()
@@ -94,6 +133,52 @@ func TestStripAITrailersLeavesCleanCommitsAlone(t *testing.T) {
 	}
 	if after != tip {
 		t.Fatal("clean commit moved")
+	}
+}
+
+// A commit that HEAD was moved to is somebody's own, whatever its message says.
+// One made since is this step's, also when HEAD was reset in place afterwards.
+func TestStripAITrailersAmendsOnlyACommitMadeSince(t *testing.T) {
+	commit := []string{"commit", "-q", "--allow-empty", "-m", "fix: x\n\nGenerated-by: Cursor"}
+	toTheirs := []string{"switch", "-q", "theirs"}
+	for name, tc := range map[string]struct {
+		moves    [][]string
+		noReflog bool
+		strip    bool
+	}{
+		"switch":                     {moves: [][]string{toTheirs}},
+		"reset":                      {moves: [][]string{{"reset", "-q", "--hard", "theirs"}}},
+		"fast-forward":               {moves: [][]string{{"merge", "-q", "--ff-only", "theirs"}}},
+		"commit":                     {moves: [][]string{commit}, strip: true},
+		"commit, then reset":         {moves: [][]string{commit, {"reset", "-q"}}, strip: true},
+		"commit on another branch":   {moves: [][]string{toTheirs, commit}, strip: true},
+		"commit that keeps no trace": {moves: [][]string{commit}, noReflog: true, strip: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			gitIn(t, r.Dir, "switch", "-q", "-c", "theirs")
+			gitIn(t, r.Dir, commit...)
+			gitIn(t, r.Dir, "switch", "-q", "-")
+			if tc.noReflog {
+				gitIn(t, r.Dir, "config", "core.logAllRefUpdates", "false")
+				if err := os.RemoveAll(filepath.Join(r.Dir, ".git", "logs")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := gitOut(t, r.Dir, "rev-parse", "HEAD")
+			for _, args := range tc.moves {
+				gitIn(t, r.Dir, args...)
+			}
+			tip := gitOut(t, r.Dir, "rev-parse", "HEAD")
+
+			stripped, err := r.StripAITrailers(t.Context(), before)
+			if err != nil || stripped != tc.strip {
+				t.Fatalf("StripAITrailers = %v, %v, want %v", stripped, err, tc.strip)
+			}
+			if moved := gitOut(t, r.Dir, "rev-parse", "HEAD") != tip; moved != tc.strip {
+				t.Errorf("HEAD moved = %v, want %v", moved, tc.strip)
+			}
+		})
 	}
 }
 

@@ -28,6 +28,9 @@ type settingsHandoff struct {
 	Memory           bool                     `json:"memory,omitempty"`
 	StopUnchanged    int                      `json:"stop_unchanged,omitempty"`
 	Unchanged        int                      `json:"unchanged,omitempty"`
+	// The token spend that no row of ControlHandoff.Results accounts for.
+	OtherTokens   int `json:"other_tokens,omitempty"`
+	OtherThinking int `json:"other_thinking,omitempty"`
 }
 
 type limitsHandoff struct {
@@ -70,7 +73,7 @@ func (r *Runner) restoreSettings(ch ControlHandoff) {
 		if l.Runtime >= 0 {
 			limits.runtime = l.Runtime
 		}
-		if l.Retries >= 0 && l.Retries <= maxRetriesReruns {
+		if l.Retries >= 0 && l.Retries <= MaxRetriesReruns {
 			limits.retries = l.Retries
 		}
 		if l.Tokens >= 0 && int64(l.Tokens) <= maxPlausibleTotal {
@@ -108,17 +111,15 @@ func (r *Runner) restoreSettings(ch ControlHandoff) {
 	}
 	s.resumeAt = h.ResumeAt
 	workerControls := !r.cfg.StackedPRs && !r.cfg.ContinueSessions
-	if workerControls && h.JobsFor > 0 && h.JobsFor <= maxLiveJobs && !h.JobsEnd.IsZero() {
+	if workerControls && h.JobsFor > 0 && h.JobsFor <= MaxLiveJobs && !h.JobsEnd.IsZero() {
 		if jobsEnd := r.restoreDeadline(ch, h.JobsEnd); !jobsEnd.IsZero() {
 			s.jobsFor, s.jobsEnd = h.JobsFor, jobsEnd
 		}
 	}
-	if workerControls && h.LastJobs > 0 && h.LastJobs <= maxLiveJobs && h.BaseJobs > 0 && h.BaseJobs <= maxLiveJobs {
+	if workerControls && h.LastJobs > 0 && h.LastJobs <= MaxLiveJobs && h.BaseJobs > 0 && h.BaseJobs <= MaxLiveJobs {
 		s.baseJobs, s.lastJobs = h.BaseJobs, h.LastJobs
 	}
 	s.adaptive, s.frequency, s.skipPaths, s.memory = h.Adaptive, h.Frequency, h.SkipPaths, h.Memory
 	s.stopUnchanged, s.unchanged = max(h.StopUnchanged, 0), max(h.Unchanged, 0)
-	if !s.resumeAt.IsZero() || s.jobsFor > 0 || s.memory || s.lastJobs != 0 {
-		s.signalWakeLocked()
-	}
+	r.st.addTokens(h.OtherTokens, h.OtherThinking)
 }

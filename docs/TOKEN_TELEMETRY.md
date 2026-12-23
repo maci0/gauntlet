@@ -324,9 +324,10 @@ library: no OTel SDK, no new module. The variables are in
 [CLI.md](CLI.md#environment-variables).
 
 - **Prometheus, on by default.** `GET http://127.0.0.1:9464/metrics`, text
-  format 0.0.4, for a local scraper. It listens on loopback only; another run
-  holding the port costs a warning, not the run. `OTEL_METRICS_EXPORTER=none`
-  turns it off.
+  format 0.0.4, for a local scraper; OpenMetrics 1.0.0 when spans are exported
+  and the scraper accepts it, as Prometheus does. It listens on loopback only;
+  another run holding the port costs a warning, not the run.
+  `OTEL_METRICS_EXPORTER=none` turns it off.
 - **OTLP/HTTP JSON, with `OTEL_EXPORTER_OTLP_ENDPOINT` set.** Spans and the
   same metrics are pushed to a collector, for machines a scraper cannot reach;
   the collector can expose them to Prometheus under the names below.
@@ -370,7 +371,8 @@ bearer token from the scraper. A series exists once it has a
 measurement: no tokens series before an agent reports one, no review series
 before a review ends. When spans are exported, token, review, and duration
 series carry exemplars naming the span that produced the sample, so a latency
-or error spike pivots to its trace; a metrics-only run emits none.
+or error spike pivots to its trace; a metrics-only run emits none. The scrape
+carries them in OpenMetrics only: the text format cannot express one.
 
 `gauntlet.tokens` grows with each live `usage` reading, by what the review's
 cumulative count gained, and `review_end` adds any final remainder, so a
@@ -379,12 +381,12 @@ backend sees tokens per second during a review. `thinking` is part of
 agent's own `gen_ai.client.*` metrics.
 
 No prompt text, file contents, agent output, or header value is exported.
-Spans queue up to 2048 and go out every 5 seconds, metrics every
-`OTEL_METRIC_EXPORT_INTERVAL`; a full queue drops spans. A failed push is
-one log line per failure streak, naming the URL and error but never a header,
-and never fails or slows the run. On exit the endpoint closes, the run span
-ends, and everything pending is flushed, bounded by 10 seconds; a failure there
-is a `Warning:` on stderr.
+Spans queue up to 2048 and go out 5 seconds after the first one queues,
+metrics every `OTEL_METRIC_EXPORT_INTERVAL`; a full queue drops spans. A failed
+push is one log line per failure streak, naming the URL and error but never a
+header, and never fails or slows the run. On exit the endpoint closes, the run
+span ends, and everything pending is flushed, bounded by 10 seconds; a failure
+there is a `Warning:` on stderr.
 
 ## Where this code lives
 

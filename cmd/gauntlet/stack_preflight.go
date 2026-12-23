@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/maci0/gauntlet/internal/gitx"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -40,7 +41,7 @@ func stackPreflight(ctx context.Context, d *dirRun, opts *options, carried dirHa
 	}
 	prep, err := runner.PrepareStack(ctx, cfg)
 	if dirty, ok := errors.AsType[*runner.StackDirtyError](err); ok {
-		proceed, confirmErr := confirmStackIsolationWith(out, in, interactive, opts, dirty)
+		proceed, confirmErr := confirmStackIsolationWith(ctx, out, in, interactive, opts, dirty)
 		if confirmErr != nil {
 			return confirmErr
 		}
@@ -94,31 +95,18 @@ var errStackConfirm = errors.New("stacked PRs need confirmation to exclude uncom
 // run is safe beside a dirty checkout because it starts from a fetched remote
 // commit, but silently reviewing a different tree from the one on screen is
 // surprising. Unattended callers must opt in with --yes.
-func confirmStackIsolationWith(out io.Writer, in *bufio.Reader, interactive bool, opts *options,
+func confirmStackIsolationWith(ctx context.Context, out io.Writer, in *bufio.Reader, interactive bool, opts *options,
 	dirty *runner.StackDirtyError) (bool, error) {
-	// Only the first displayLimit names print and the total is a count of
-	// the two lists, so read PathList's shown prefix off the raw lists
-	// instead of sanitizing every path in a tree with thousands of
-	// untracked files to print twenty (DisplayPaths). Tracked-then-
-	// untracked order and sanitization match PathList and DisplayPaths.
+	// Only the paths shown are sanitized: a tree can hold thousands of
+	// untracked files.
 	const displayLimit = 20
-	total := len(dirty.Tracked) + len(dirty.Untracked)
-	fmt.Fprintf(out, "\nUNCOMMITTED FILES (%d)\n", total)
-	shown := 0
-	for _, group := range [...][]string{dirty.Tracked, dirty.Untracked} {
-		for _, path := range group {
-			if shown == displayLimit {
-				break
-			}
-			shown++
-			fmt.Fprintf(out, "  %s\n", normalize.Sanitize(path))
-		}
-		if shown == displayLimit {
-			break
-		}
+	paths := slices.Concat(dirty.Tracked, dirty.Untracked)
+	fmt.Fprintf(out, "\nUNCOMMITTED FILES (%d)\n", len(paths))
+	for _, path := range paths[:min(len(paths), displayLimit)] {
+		fmt.Fprintf(out, "  %s\n", normalize.Sanitize(path))
 	}
-	if total > displayLimit {
-		fmt.Fprintf(out, "  ... and %d more\n", total-displayLimit)
+	if len(paths) > displayLimit {
+		fmt.Fprintf(out, "  ... and %d more\n", len(paths)-displayLimit)
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "These files stay in the original checkout.")
@@ -136,10 +124,5 @@ func confirmStackIsolationWith(out io.Writer, in *bufio.Reader, interactive bool
 	if !interactive {
 		return false, errStackConfirm
 	}
-	fmt.Fprint(out, "Continue? [y/N] ")
-	yes, ok := answeredYes(in, false)
-	if !ok {
-		fmt.Fprintln(out)
-	}
-	return yes, nil
+	return ask(ctx, out, in, opts, "Continue? [y/N] ", false), ctx.Err()
 }

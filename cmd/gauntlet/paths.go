@@ -10,30 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/maci0/gauntlet/internal/gauntlethome"
 	"github.com/maci0/gauntlet/internal/gitx"
 )
-
-// fileID is the (device, inode) identity os.SameFile compares, keyed so
-// dedup in resolveDirs is a map lookup instead of a scan over every
-// accepted dir per candidate.
-type fileID struct {
-	dev uint64
-	ino uint64
-}
-
-// fileIDOf extracts the identity from a Stat result. ok is false when the
-// platform carries no syscall.Stat_t, where the caller falls back to
-// os.SameFile.
-func fileIDOf(fi os.FileInfo) (fileID, bool) {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fileID{}, false
-	}
-	return fileID{dev: uint64(st.Dev), ino: st.Ino}, true
-}
 
 // resolveDirs expands and validates the target directories.
 //
@@ -52,19 +32,7 @@ func resolveDirs(opts *options) ([]string, error) {
 		label = "--dirs"
 	}
 	out := make([]string, 0, len(list))
-	// seenReal and seenIDs parallel out: each accepted dir's RealPath and
-	// (device, inode) identity, computed once when it is accepted.
-	// Recomputing them per candidate re-ran EvalSymlinks (a stat per path
-	// component) and a Stat for every preceding dir on every new dir, so a
-	// glob matching N trees cost O(N^2) symlink walks; scanning the
-	// accepted dirs per candidate for a SameFile match was O(N^2) besides.
-	seenReal := map[string]struct{}{}
-	seenIDs := map[fileID]struct{}{}
-	// fallback holds accepted FileInfos whose Sys() carried no Stat_t, for
-	// the os.SameFile scans those entries still need; seenInfo holds every
-	// accepted FileInfo for a candidate that itself carries no Stat_t.
-	// Both are empty on Linux/macOS, where Stat always yields one.
-	var fallback, seenInfo []os.FileInfo
+	var accepted []os.FileInfo
 	for _, entry := range list {
 		expanded, err := gauntlethome.ExpandPath(entry)
 		if err != nil {
@@ -110,52 +78,67 @@ func resolveDirs(opts *options) ([]string, error) {
 				return nil, fmt.Errorf("%s %s: not a directory", label, abs)
 			}
 			added++
-			// Deduplicate by identity as well as by resolved text. Two
-			// spellings of one tree (NFC and NFD, a macOS checkout and a
-			// shell) resolve to two strings each: RealPath (Abs plus
-			// EvalSymlinks) keeps the handed-in spelling on Linux, and on
-			// macOS names the same entry under either form. SameFile
-			// (device and inode), from the stat above, merges them when
-			// the filesystem does and keeps two Linux directories that
-			// differ only by normalization form apart.
-			dup := false
-			id, hasID := fileIDOf(fi)
-			if hasID {
-				_, dup = seenIDs[id]
-			}
-			// The inode check first: it answers most duplicates (the same
-			// tree named twice, or through a symlink) from the stat above,
-			// so the EvalSymlinks walk RealPath pays is owed only for a
-			// candidate no accepted dir already matches by identity.
-			var realAbs string
-			if !dup {
-				realAbs = gitx.RealPath(abs)
-				_, dup = seenReal[realAbs]
-			}
-			if !dup {
-				check := fallback
-				if !hasID {
-					check = seenInfo
-				}
-				dup = slices.ContainsFunc(check, func(prev os.FileInfo) bool { return os.SameFile(fi, prev) })
-			}
-			if dup {
+			// Deduplicate by identity (device and inode), not by text: two
+			// spellings of one tree (a symlink, or NFC and NFD on macOS) are
+			// one tree, and two Linux directories that differ only by
+			// normalization form are two.
+			if slices.ContainsFunc(accepted, func(prev os.FileInfo) bool { return os.SameFile(fi, prev) }) {
 				continue // one tree twice would just block on its own lock
 			}
 			out = append(out, abs)
-			seenReal[realAbs] = struct{}{}
-			seenInfo = append(seenInfo, fi)
-			if hasID {
-				seenIDs[id] = struct{}{}
-			} else {
-				fallback = append(fallback, fi)
-			}
+			accepted = append(accepted, fi)
 		}
 		if globbed && added == 0 {
 			return nil, fmt.Errorf("%s: %q matched no directories", label, entry)
 		}
 	}
 	return out, nil
+}
+
+// refuseSharedCheckout is an error when two of dirs are in one git checkout.
+// Each directory gets agents of its own, and those two would share a working
+// tree: a failed review's retry resets all of it, and a commit step commits
+// all of it.
+func refuseSharedCheckout(dirs []string) error {
+	if len(dirs) < 2 {
+		return nil
+	}
+	first := make(map[string]string, len(dirs))
+	for _, dir := range dirs {
+		root := checkoutRoot(dir)
+		if root == "" {
+			continue
+		}
+		if other, taken := first[root]; taken {
+			return fmt.Errorf("--dirs: %s and %s are in one checkout, %s, where their agents would undo "+
+				"each other's work: pass --dir %s, and --paths to review only part of it", other, dir, root, root)
+		}
+		first[root] = dir
+	}
+	return nil
+}
+
+// checkoutRoot is the root of the git checkout that holds dir, or "" outside
+// one: the nearest directory with a repository in .git, or with the .git file
+// of a linked worktree or a submodule.
+func checkoutRoot(dir string) string {
+	dir = gitx.RealPath(dir)
+	for {
+		dotGit := filepath.Join(dir, ".git")
+		if fi, err := os.Stat(dotGit); err == nil {
+			if !fi.IsDir() {
+				return dir
+			}
+			if _, err := os.Lstat(filepath.Join(dotGit, "HEAD")); err == nil {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 // isGlob reports whether a path needs expansion. filepath.Match's

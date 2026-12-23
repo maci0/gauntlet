@@ -27,8 +27,10 @@ search), Mintlify/Plane (described option rows, danger zone), Snowflake
   concrete IP literal; wildcard binds are refused (dsh stance).
 - Startup prints the URL once:
   `gauntlet web: http://127.0.0.1:<port>/?token=<token>`, and opens the
-  browser there by default (`--no-open` suppresses it, as `--json` always
-  does; a failed opener prints the URL again and serving continues).
+  browser by default (`--no-open` suppresses it, as `--json` always
+  does; a failed opener prints the URL again and serving continues). The
+  opener gets `/?open=<nonce>`, which signs in once, because every local
+  user can read its arguments.
   `--json` instead prints one ready line
   `{"origin":…,"url":…,"token":…,"protocol_version":…}` and keeps
   serving (kimi). In `--json` mode stdout carries only that ready line:
@@ -54,9 +56,11 @@ execution by design if reachable, so the defaults are the product:
 
 - Loopback bind only in v1. No TLS, no token rotation, no remote shutdown
   route; widening the bind is a later, separately reviewed change.
-- The printed `?token=` is exchanged once: 303 to the clean URL plus an
-  HttpOnly, `SameSite=Strict` cookie scoped to the authority (dsh pattern),
-  refused (403, no cookie set) when the exchange arrives labelled
+- The printed `?token=` is exchanged for a cookie: 303 to the clean URL plus
+  an HttpOnly, `SameSite=Strict` cookie named for the port, since a browser
+  sends one host's cookies to every port. Signing in expires all but the 8
+  newest of these cookies. The exchange is
+  refused (403, no cookie set) when it arrives labelled
   cross-site (`Sec-Fetch-Site` other than `same-origin`/`none`), as every
   API handler refuses one.
   API routes require the cookie or bearer token; unauthenticated API calls
@@ -87,13 +91,11 @@ execution by design if reachable, so the defaults are the product:
 
 Layout follows the site palette: `--accent` teal and chevron slate
 neutrals from `site/public` (DESIGN.md, "Dashboard"), plus one warning red
-used only for failure and for options that remove a safeguard. Colour and
-motion beyond that belong to the agent marks, and only while an agent
-works. Missing data renders as missing (`n/a`, a hidden progress bar when
-the run reported no total). Counts and the progress bar animate to each
-reported value and land on it; `prefers-reduced-motion` sets them at once.
-Animation is the browser's own (Web Animations, `requestAnimationFrame`):
-no animation library is bundled.
+used only for failure and for options that remove a safeguard. Colour
+beyond that belongs to the agent marks. Missing data renders as missing
+(`n/a`, a hidden progress bar when the run reported no total). Nothing
+animates but the switches: counts and the progress bar take each reported
+value at once.
 
 Two modes in the header, **Configure** and **Run**; Configure has a left
 rail (Reviews, Agents, Options) and a pinned launch bar.
@@ -113,7 +115,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   diacritic-folded as pick's `/` folds.
   Selecting a row opens a detail column: the layman line, summary,
   membership, origin, full `Desc()` (the prompt's goal lines), an include
-  checkbox, and **Show the exact prompt** — the composed text
+  checkbox, and **Show the exact prompt**: the composed text
   `prompt.Compose` would send that agent (same composition as
   `--show-prompt`, including current timeout/yolo/fix-limit/paths/append settings),
   rendered escaped.
@@ -141,7 +143,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   `--pick` lacks vs `agent.Spec{Tool, Model, Effort}`); custom agents from
   `agents.json` listed with their argv templates; `--continue-sessions`
   toggle. "No agent CLI installed" is the blocked reason, as in pick.
-  Not yet built: a `--bin` override field and `--agent-cmd` entries.
+  Not yet built: a `--bin` override field and `--agent-cmd` entries. The API
+  takes both as `binOverrides` and `agentCmds`, split as the flags split them.
   A mark is the vendor's logo from `webassets/logos.js` (SVG text taken
   from `@lobehub/icons-static-svg` 1.107.0, MIT; each logo remains its
   owner's trademark), inlined so the page loads nothing for it, or two
@@ -149,8 +152,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
 - **Options**: every option is a row with a plain label, its flag, one
   sentence on what it does, and its control.
   - **Target branch**: gauntlet has no review-a-branch-ref mode. It
-    reviews the checked-out tree. `--jobs-target` only picks the landing
-    branch). Selecting another local branch shows the exact
+    reviews the checked-out tree, and `--jobs-target` only picks the landing
+    branch. Selecting another local branch shows the exact
     `git worktree add` + `gauntlet -C …` commands for it and blocks
     browser launch until switched back, rather than launching against the
     wrong checkout.
@@ -173,7 +176,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
 - **Launch bar**, pinned: a sentence built from the form (how many
   reviews, how many agents, pace, what happens to the changes, any
   safeguard that is off, in the warning colour), the live argv preview
-  (copyable; the same argv pick would print), the blocked-reason line,
+  (copyable, quoted for a shell; the same argv pick would print), the blocked-reason line,
   **Dry run** (emits `--dry-run` argv and shows the planned schedule pick
   and `--list` already produce), and **Start run**. Start run opens a
   confirmation naming the same facts when more than 30 reviews are
@@ -182,25 +185,25 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
 
 ### Run
 
-Fed by SSE (below): state pill (Running, Paused, Finishing, Finished,
-Finished with failures, Ended early, with the exit code), "N of M reviews
-finished" against `total` from `run_start`/`loop_start` times the pass
+Fed by SSE (below): state pill (Running, Paused, Finishing, Connection
+lost, Finished, Finished with failures, Ended early, with the exit code),
+"N of M reviews finished" against `total` from `run_start`/`loop_start` times the pass
 number, a progress bar split into finished-without-failure and failed,
 counts (finished, failed, running, elapsed, tokens), the argv, an Agents
-table with fixed columns (one row per lane: mark, agent, current review +
-attempt, time on it, done/failed, tokens, tok/s; the mark moves only
-while that lane works, and pops or shakes when its review ends), a
-Reviews list (Passed/Failed/Timed out/Skipped/Unmerged/Interrupted,
-×runs, filter chips with tallies, "N not started yet"), and the Feed
+table with fixed columns (one row per agent: mark, agent, oldest running
+review + attempt and `+N` for the others it runs in parallel, time on it,
+done/failed, tokens, tok/s), a Reviews list
+(Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started yet"), and the Feed
 (retained lines, `!` error mark, repeat counts; all / results-and-errors
 filter, pause button). The tab title carries progress and outcome.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
 (graceful), **Stop now** (two-step confirm, the `q`×2 rule); they leave
 when the run ends. Not yet at dashboard parity: timeout bar, lines/s,
 think share, sparkline, activity chart, budget meter, conflicts list.
-Every string (review names, branch names, agent output, dirs, argv) is
-sanitized and home-redacted before it leaves the process, as `show` and
-`runs --json` already do.
+A page opened, reloaded, or reconnected during a run shows the whole run so
+far, except feed lines from before it connected. Agent output is sanitized
+and stripped of secrets before it reaches the stream, and the page renders
+every string as text, never as HTML. Paths and argv are sent in full.
 
 ### Live controls
 
@@ -250,7 +253,8 @@ every verb the route serves (`GET, HEAD, POST` on controls). Every POST body str
 (single JSON value, unknown fields refused) before any run-state check,
 as the sibling handlers do. List fields are `[]` in every state, never
 `null`. `/meta`'s `protocol_version` and the `--json` ready line's keep
-the snake_case spelling that shipped; every other field is camelCase.
+the snake_case spelling that shipped, and stream frames share the journal's;
+every other field is camelCase.
 `/meta` is the first call the UI makes and advertises
 capabilities so the UI feature-detects instead of version-sniffing;
 Phase 3 routes stay unadvertised until they exist.
@@ -262,10 +266,10 @@ Phase 3 routes stay unadvertised until they exist.
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed or zero `timeout`, an unrecognized `yolo`, a bad `max_fixes` or `max_fix_lines` (or a non-default one with `yolo`), a bad `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the pool; a scan that cannot run is a 400 envelope error, a partial scan answers 200 with its error in `data.error` |
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
-| `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept) |
+| `POST /runs/dry-run` `{state}` | planned-schedule output for the built argv (buffer-replicated pipeline, never `run()`); answers `{argv, output, suggest_log}` (`suggestLog` alias kept). One runs at a time, and a launch waits for it. `409` when a run is live and an agent suggester is combined with `--agent-cmd`, which would change the agents that run launches |
 | `POST /runs` `{state}` | build argv, validate with the flag parser (pure mode), launch via `run(argv)` in a goroutine; `202 {accepted, argv}`, `409` single-flight, `400` on any refusal. Optional `Idempotency-Key` header: a retry with the same key and argv replays the original `202` instead of launching twice (the ledger keeps the last 128 keys); the same key with a different argv is `409`. The page mints one key per Start click |
 | `GET /runs/current` | live state: running, finishing, paused, argv, run id, last exit code |
-| `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus `web_meta` (run id/paused) and `web_done` (exit code) control frames; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
+| `GET /runs/current/events` | SSE stream: raw `runner.Event` JSON, plus control frames: `web_state` (the run so far, below), `web_meta` (`run_id`, `running`, `finishing`, `paused`) and `web_done` (`exit_code`, `run_id`). It opens with `web_state`, once a run has been launched, and `web_meta`; both are sent again at each launch, and `web_meta` at each change; past the subscriber cap the connect is the JSON envelope `429` with `Retry-After`, never a stream begun and abandoned |
 | `POST /runs/current/pause`, `/resume` | pause or resume dispatch, letting active reviews finish. Body is strict-decoded `{}`: an unknown field, trailing JSON, or empty body is 400 before the run-state checks. Optional `Idempotency-Key` header: a retry with the same key and action replays the first `200` (the ledger keeps the last 128 keys); the same key with a different action is `409`. The page mints one key per click |
 | `GET /runs/current/controls?section=Reviews&row=memory-review` | runId, dir, finished, menu and history for the selected row. `section` (`Reviews`, `Review sets`, `Agents`, `Workers`, `Settings`) is required: a missing or unknown section is 400. |
 | `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. Missing `runId`, `dir`, or `command.action` is 400. A stale run or directory returns 409. A well-formed command the finished or starting run refuses is 409; a command the run itself rejects (unknown action, bad value) is 400. Copy returns the quoted command. Optional `Idempotency-Key` header: a retry with the same key and body replays the first `200` instead of applying the command twice (the ledger keeps the last 128 keys); the same key with a different body is `409`. The page mints one key per Apply click |
@@ -273,9 +277,18 @@ Phase 3 routes stay unadvertised until they exist.
 | `POST /runs/current/stop` | cancel the run context (hard stop). Body is strict-decoded `{}` as pause/resume. Same optional `Idempotency-Key` replay as pause/resume; the page mints one key per click |
 | `GET /runs` · `GET /runs/{id}` · resume · `/doctor` | *(Phase 3)* history list/detail, checkpoint resume, doctor probes |
 
-Live events reuse the bus with a bounded subscriber buffer per client:
-`output`/`usage` events drop for a slow client (the bus's existing
-`Droppable` rule) rather than stalling the scheduler. `run()` taps one
+A `web_state` frame replaces whatever a client has counted: `run_id` (empty
+while the run starts), `argv`, `exit_code` (`null` until the run ends),
+`elapsed_ms`, `total` (reviews per loop), `loop`, `agents`, `done`
+(`{agent, review, status, runs, tokens}` for each combination, latest last)
+and `running` (`{agent, lane, review, attempt, tokens, elapsed_ms}`, oldest
+first; `tokens` is 0 until the agent reports).
+
+Live events reuse the bus with a bounded buffer per client, and go out at
+most every 100 ms. `output`/`usage` events drop for a slow client (the bus's
+existing `Droppable` rule) rather than stalling the scheduler. A client too
+slow for the rest is disconnected, and gets `web_state` when it comes back.
+`run()` taps one
 subscription into the server at bus creation and registers the run id,
 finish, and cancel controls there; a paused gate is released by both
 finish and stop so neither can hang behind it.
@@ -291,8 +304,8 @@ finish and stop so neither can hang behind it.
 - Stdlib only: `net/http`, `go:embed` for assets under
   `cmd/gauntlet/webassets/`. No direct-module additions, so the
   `go.mod`/DESIGN external-dependency tables do not change. The assets are
-  hand-written except `logos.js` (see Agents above); each served file is a
-  case in `handleWebRoot`. One bundled
+  hand-written except `logos.js` (see Agents above); each served file is an
+  entry in `webAssetContents`. One bundled
   app, served as static files. This is explicitly not dsh's serve-time plugin
   composition.
 - New subcommand goes through the contract process: `goldenCommands` +

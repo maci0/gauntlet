@@ -152,12 +152,12 @@ var semanticTerms = map[string]semanticEntry{
 	"fuzz": {
 		Keywords: []string{"fuzzing", "fuzzer", "malformed input", "untrusted input", "parser crashes", "corpus", "sanitizers", "libfuzzer", "deserialization", "crash artifacts", "continuous fuzzing", "redos"},
 		Phrases:  []string{"check which of our parsers and endpoints have no fuzz tests", "find untrusted input surfaces that could crash on malformed data", "our JSON and XML parsers need fuzz harnesses, where do we start", "add fuzz targets for file upload and deserialization code", "are our fuzz tests running in CI with sanitizers", "help fuzz our API against garbage and truncated inputs", "we have a fuzzer but no corpus or crash triage, review it", "check for redos and stack overflow from deeply nested input"},
-		Layman:   "This review checks whether code that takes outside data — parsers, APIs and file readers — is automatically bombarded with broken inputs to prove it won't crash.",
+		Layman:   "This review checks whether code that takes outside data (parsers, APIs and file readers) is automatically bombarded with broken inputs to prove it won't crash.",
 	},
 	"gamearch": {
 		Keywords: []string{"game architecture", "save games", "save slots", "mod loading", "headless playtest", "per-player state", "dedicated server", "game rules", "content loading", "save version", "multiplayer", "playtest"},
 		Phrases:  []string{"check that our game rules are separate from drawing code", "our save files break when we update the game, review save versioning", "second player sees the first player's state, check per-player state", "mods crash the game or leave effects behind after disabling", "review how our game saves, loads content and handles mods", "we have no headless playtests, how do we test gameplay without a window", "new game starts with leftover state from the last run", "dedicated server needs a window and audio to start"},
-		Layman:   "This review checks how a game is put together — keeping rules separate from graphics, saving progress safely, and loading content and mods without leaking state between runs or players.",
+		Layman:   "This review checks how a game is put together: keeping rules separate from graphics, saving progress safely, and loading content and mods without leaking state between runs or players.",
 	},
 	"gameloop": {
 		Keywords: []string{"game loop", "frame rate", "delta time", "fixed timestep", "frame pacing", "catch-up", "vsync", "spiral of death", "input timing", "pause timers", "accumulator", "frame cap"},
@@ -177,7 +177,7 @@ var semanticTerms = map[string]semanticEntry{
 	"gpubench": {
 		Keywords: []string{"gpu benchmarking", "gpu timing", "pinned clocks", "clock level", "a/a runs", "noise floor", "timestamp queries", "hardware counters", "gpu profiling", "regression gate", "false pass", "counter calibration", "gpu measurements"},
 		Phrases:  []string{"our GPU benchmark passes a real regression, clocks not pinned", "GPU timing numbers change run to run, check A/A noise floor", "we gate on frame time but call it GPU time", "calibrate hardware counters before using them in a verdict", "benchmark results from a different GPU driver being compared", "other programs on the GPU pollute our benchmark results", "inconclusive GPU benchmark exits as pass in CI", "check if our GPU timestamps and baselines are trustworthy"},
-		Layman:   "This review checks whether GPU speed numbers are trustworthy — same pinned clocks, same device, and noise checks — so a benchmark gate doesn't pass a real slowdown or fail a fair change.",
+		Layman:   "This review checks whether GPU speed numbers are trustworthy (same pinned clocks, same device, and noise checks), so a benchmark gate doesn't pass a real slowdown or fail a fair change.",
 	},
 	"gpuperf": {
 		Keywords: []string{"gpu performance", "compute kernels", "coalescing", "device memory", "render passes", "shaders", "fragment shader", "draw calls", "uploads", "staging buffer", "overdraw", "full-screen pass", "shader registers", "divergence", "occupancy", "pixels shaded", "command buffers"},

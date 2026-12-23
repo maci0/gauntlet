@@ -28,7 +28,7 @@ func renderModel(b *testing.B) *model {
 		reviews:    map[string]*reviewState{},
 		counts:     map[string]int{},
 		filter:     feedAll,
-		hues:       newHueMap(),
+		hues:       &hueMap{},
 		cfg: Config{
 			Version: "0.1.0", RunID: "20260825T130000Z-abcd", Dirs: dirs,
 			Started: time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC),
@@ -39,15 +39,15 @@ func renderModel(b *testing.B) *model {
 	agents := []string{"claude", "codex", "gemini", "copilot", "opencode", "crush", "aider", "kilo"}
 	for i, a := range agents {
 		l := &laneState{
-			review: "security-review", start: m.now.Add(-90 * time.Second),
+			label: a, review: "security-review", start: m.now.Add(-90 * time.Second),
 			done: 4 + i, failed: i % 3, tokens: 120000 * (i + 1),
 			thinkTokens: 30000 * (i + 1), liveTokens: 4000, liveThinking: 900,
-			tokenRate: 12.5 + float64(i), lastAt: m.now, lastThinkAt: m.now,
+			tokenRate: 12.5 + float64(i), lastThinkAt: m.now,
 			lineRate: 2 + float64(i%3),
 		}
 		m.lanes[a] = l
 		m.laneOrd = append(m.laneOrd, a)
-		m.hues.get(a)
+		m.hues.slot(a)
 		for k := range laneSamples {
 			l.lines = append(l.lines, 8+math.Sin(float64(k)/3)*6)
 		}

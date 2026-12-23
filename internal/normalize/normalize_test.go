@@ -285,7 +285,7 @@ func TestMaybeErrorCoversErrorWords(t *testing.T) {
 			cp := append([]rune(nil), runes...)
 			cp[i] = alt
 			s := string(cp)
-			if errorRe.MatchString("msg " + s) {
+			if errorRe().MatchString("msg " + s) {
 				if !maybeError(s) {
 					t.Errorf("maybeError(%q) = false, errorRe matches %q", s, w)
 				}
@@ -827,7 +827,7 @@ func FuzzDisplay(f *testing.F) {
 
 // FuzzDisplayWriter drives the writer a child process's raw output goes
 // through. FuzzDisplay covers the text transform; this covers the buffering
-// around it, which is where the arithmetic lives: drain cuts the held line at
+// around it, which is where the arithmetic lives: Write cuts the held line at
 // maxPendingBytes and walks back to a rune boundary, and a byte at a time is
 // the worst case for that, since no write boundary may be assumed to line up
 // with a newline or with the cut.
@@ -890,8 +890,8 @@ func FuzzDisplayWriter(f *testing.F) {
 				}
 			}
 			// Every newline the input carried is a line the writer owes the
-			// reader, and a final unterminated line owes none: drain appends
-			// the terminator, so the counts have to match exactly.
+			// reader, and a final unterminated line owes none, so the counts
+			// have to match exactly.
 			if n, want := strings.Count(got, "\n"), strings.Count(s, "\n"); n != want {
 				t.Fatalf("writer emitted %d newlines for %d in the input", n, want)
 			}
@@ -967,9 +967,8 @@ func TestDisplayWriterPassesPlainTextThrough(t *testing.T) {
 	}
 }
 
-// A blank line is a line. drain used to return early whenever it held
-// nothing, so the terminator of an empty line went out with it and every
-// blank line a child wrote vanished.
+// A blank line is a line. Its terminator goes out even when nothing else is
+// held.
 func TestDisplayWriterKeepsBlankLines(t *testing.T) {
 	for _, text := range []string{"\n", "\n\n\n", "a\n\nb\n", "\n\n\n\n\n", "a\n\n\n"} {
 		var got bytes.Buffer
@@ -994,7 +993,7 @@ func TestDisplayWriterKeepsBlankLines(t *testing.T) {
 // which loses the character rather than deferring it.
 func TestDisplayWriterCutsOnRuneBoundary(t *testing.T) {
 	// maxPendingBytes is not a multiple of three, so the cut lands mid-rune on
-	// some drains and between runes on others. Both must come out whole.
+	// some writes and between runes on others. Both must come out whole.
 	for _, pad := range []int{0, 1, 2} {
 		line := strings.Repeat("中", pad) + strings.Repeat("x", maxPendingBytes) + strings.Repeat("中", 64)
 		var got bytes.Buffer
@@ -1147,10 +1146,9 @@ func TestRedactHome(t *testing.T) {
 	}
 }
 
-// TestRedactHomeMemoFollowsChangedHome pins the homePrefix memo: its
-// key is the resolved home, so a changed $HOME must not answer stale,
-// and an unresolved or root home must not redact. TestRedactHome above
-// exercises one home only, so a memo that ignored the key would pass it.
+// A changed $HOME must not answer stale, and an unresolved or root home must
+// not redact. TestRedactHome exercises one home only, so a memo that ignored
+// the change would pass it.
 func TestRedactHomeMemoFollowsChangedHome(t *testing.T) {
 	homeA := filepath.Join(t.TempDir(), "alice")
 	homeB := filepath.Join(t.TempDir(), "bob")

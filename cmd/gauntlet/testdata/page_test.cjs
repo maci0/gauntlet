@@ -1,0 +1,548 @@
+// Runs the web page's script outside a browser. TestWebPage starts it with a
+// directory holding index.html and app.js as the server sends them and
+// frames.json, the event frames of one scripted run by step; PAGE_BASE and
+// PAGE_TOKEN name the server that answers the page's requests.
+//
+// The classes below are the parts of a DOM the page uses. Nothing is laid out:
+// an element shows unless it, or something around it, is hidden.
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const read = (name) => readFileSync(join(process.argv[2], name), "utf8");
+const html = read("index.html");
+const script = new vm.Script(`"use strict";${read("app.js")}`, { filename: "app.js" });
+const frames = JSON.parse(read("frames.json"));
+
+const VOID = new Set(["br", "hr", "img", "input", "link", "meta"]);
+const FLAGS = new Set(["checked", "disabled", "hidden", "open"]);
+
+class Text {
+  parentElement = null;
+  constructor(text) {
+    this.textContent = text;
+  }
+  cloneNode() {
+    return new Text(this.textContent);
+  }
+}
+
+class Element {
+  attrs = new Map();
+  childNodes = [];
+  parentElement = null;
+  listeners = new Map();
+  style = {};
+  className = "";
+  title = "";
+  checked = false;
+  disabled = false;
+  hidden = false;
+  open = false;
+  scrollTop = 0;
+  scrollHeight = 0;
+  clientHeight = 0;
+  typed = null; // what was put in value
+  picked = 0; // a select's option: the element, null for none, 0 for the first
+
+  constructor(page, tag) {
+    this.page = page;
+    this.tag = tag;
+  }
+
+  getAttribute(name) {
+    return this.attrs.get(name) ?? null;
+  }
+  setAttribute(name, value) {
+    this.attrs.set(name, String(value));
+    if (FLAGS.has(name)) {
+      this[name] = true;
+    } else if (name === "class") {
+      this.className = String(value);
+    } else if (name === "title") {
+      this.title = String(value);
+    }
+  }
+  removeAttribute(name) {
+    this.attrs.delete(name);
+  }
+  get classList() {
+    const names = this.className.split(/\s+/).filter(Boolean);
+    const toggle = (name, on = !names.includes(name)) => {
+      this.className = [...names.filter((n) => n !== name), ...(on ? [name] : [])].join(" ");
+    };
+    return {
+      toggle,
+      add: (name) => toggle(name, true),
+      remove: (name) => toggle(name, false),
+      contains: (name) => names.includes(name),
+    };
+  }
+
+  get textContent() {
+    return this.childNodes.map((n) => n.textContent).join("");
+  }
+  set textContent(text) {
+    this.replaceChildren(...(String(text) === "" ? [] : [String(text)]));
+  }
+  get children() {
+    return this.childNodes.filter((n) => n instanceof Element);
+  }
+  get firstElementChild() {
+    return this.children[0] ?? null;
+  }
+  get nextElementSibling() {
+    const beside = this.parentElement.children;
+    return beside[beside.indexOf(this) + 1] ?? null;
+  }
+  insertBefore(node, ref) {
+    const child = typeof node === "string" ? new Text(node) : node;
+    child.parentElement?.removeChild(child);
+    this.childNodes.splice(ref ? this.childNodes.indexOf(ref) : this.childNodes.length, 0, child);
+    child.parentElement = this;
+    return child;
+  }
+  appendChild(node) {
+    return this.insertBefore(node, null);
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      this.insertBefore(node, null);
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const node of [...this.childNodes]) {
+      this.removeChild(node);
+    }
+    this.append(...nodes);
+  }
+  removeChild(node) {
+    this.childNodes.splice(this.childNodes.indexOf(node), 1);
+    node.parentElement = null;
+  }
+  remove() {
+    this.parentElement?.removeChild(this);
+  }
+  cloneNode(deep) {
+    const copy = new Element(this.page, this.tag);
+    for (const [name, value] of this.attrs) {
+      copy.setAttribute(name, value);
+    }
+    if (deep) {
+      copy.append(...this.childNodes.map((n) => n.cloneNode(true)));
+    }
+    return copy;
+  }
+
+  // The element and everything around it, innermost first.
+  get around() {
+    return [this, ...(this.parentElement?.around ?? [])];
+  }
+  // Every element inside, in document order.
+  get inside() {
+    return this.children.flatMap((el) => [el, ...el.inside]);
+  }
+  contains(node) {
+    return node.around.includes(this);
+  }
+  get isConnected() {
+    return this.around.at(-1) === this.page.root;
+  }
+  get offsetParent() {
+    const shown = this.around.every((el) => !el.hidden && (el.tag !== "dialog" || el.open));
+    return shown ? this.parentElement : null;
+  }
+  // A tag, classes and attributes, as in `input[role="switch"]`.
+  matches(simple) {
+    const [, tag, rest] = /^([\w-]*)(.*)$/.exec(simple);
+    const tests = rest.match(/\.[\w-]+|\[[^\]]+\]/g) ?? [];
+    return (
+      (!tag || tag === this.tag) &&
+      tests.every((part) => {
+        if (part[0] === ".") {
+          return this.classList.contains(part.slice(1));
+        }
+        const [, name, value] = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+        return value === undefined ? this.attrs.has(name) : this.attrs.get(name) === value;
+      })
+    );
+  }
+  querySelectorAll(selector) {
+    const [last, ...outer] = selector.split(" ").reverse();
+    return this.inside.filter((el) => {
+      let at = el;
+      return (
+        el.matches(last) &&
+        outer.every((simple) => {
+          at = at.parentElement?.around.find((up) => up.matches(simple));
+          return at;
+        })
+      );
+    });
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  get options() {
+    return this.inside.filter((el) => el.tag === "option");
+  }
+  get selectedIndex() {
+    const at = this.options.indexOf(this.picked);
+    return this.picked === null || !this.options.length ? -1 : Math.max(at, 0);
+  }
+  get value() {
+    if (this.tag === "select") {
+      return this.options[this.selectedIndex]?.value ?? "";
+    }
+    return this.typed ?? this.attrs.get("value") ?? (this.tag === "input" ? "" : this.textContent);
+  }
+  set value(value) {
+    if (this.tag === "select") {
+      this.picked = this.options.find((o) => o.value === String(value)) ?? null;
+    } else {
+      this.typed = String(value);
+    }
+  }
+  get text() {
+    return this.textContent;
+  }
+  set text(text) {
+    this.textContent = text;
+  }
+
+  addEventListener(type, listener) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  fire(type, more) {
+    const event = { type, target: this, preventDefault() {}, ...more };
+    for (const el of this.around) {
+      for (const listener of el.listeners.get(type) ?? []) {
+        listener(event);
+      }
+    }
+  }
+  focus() {
+    if (!this.disabled && this.offsetParent) {
+      this.page.focused = this;
+    }
+  }
+  click() {
+    this.focus();
+    if (!this.disabled) {
+      this.fire("click");
+    }
+  }
+  select() {}
+  showModal() {
+    this.open = true;
+  }
+  // Escape and the page's own buttons both end here.
+  close() {
+    if (this.open) {
+      this.open = false;
+      this.page.after(0, () => this.fire("close"));
+    }
+  }
+}
+
+const NAMED = { amp: "&", gt: ">", lt: "<", nbsp: "\u00a0", quot: '"' };
+const decode = (text) =>
+  text.replace(/&(?:#(\d+)|(\w+));/g, (_, code, name) => {
+    assert.ok(code || NAMED[name], `index.html uses &${name};, which this parser does not know`);
+    return code ? String.fromCodePoint(Number(code)) : NAMED[name];
+  });
+
+function parseInto(root, source) {
+  const token =
+    /<!--[\s\S]*?-->|<![^>]*>|<\/([\w-]+)\s*>|<([\w-]+)((?:\s+[^\s=>/]+(?:="[^"]*")?)*)\s*(\/?)>|[^<]+/g;
+  let at = root;
+  for (const [all, close, open, attrs, selfClosing] of source.matchAll(token)) {
+    if (close) {
+      assert.equal(close, at.tag, `index.html closes <${close}> inside <${at.tag}>`);
+      at = at.parentElement;
+    } else if (open) {
+      const el = at.appendChild(new Element(root.page, open));
+      for (const [, name, value] of attrs.matchAll(/([^\s=]+)(?:="([^"]*)")?/g)) {
+        el.setAttribute(name, decode(value ?? ""));
+      }
+      if (!selfClosing && !VOID.has(open)) {
+        at = el;
+      }
+    } else if (all[0] !== "<") {
+      at.append(decode(all));
+    }
+  }
+  assert.equal(at, root, `index.html leaves <${at.tag}> open`);
+}
+
+// Page is one tab: the document, and the clock, requests and event stream that
+// its tests drive.
+class Page {
+  now = 0;
+  timers = new Map();
+  lastTimer = 0;
+  requests = new Set();
+  answers = new Map(); // path to response data, in place of the server's
+  focused = null;
+
+  constructor() {
+    const page = this;
+    this.root = new Element(this, "#document");
+    parseInto(this.root, html);
+    const body = this.root.querySelector("body");
+    this.document = Object.assign(this.root, {
+      body,
+      readyState: "complete",
+      title: "",
+      getElementById: (id) => this.root.inside.find((el) => el.attrs.get("id") === id) ?? null,
+      createElement: (tag) => new Element(this, tag),
+      createElementNS: (_, tag) => new Element(this, tag),
+    });
+    Object.defineProperty(this.document, "activeElement", {
+      get: () => (this.focused?.offsetParent && !this.focused.disabled ? this.focused : body),
+    });
+    const view = new Element(this, "#window");
+    let hash = "";
+    const location = {
+      get hash() {
+        return hash;
+      },
+      set hash(name) {
+        hash = `#${name}`;
+        page.after(0, () => view.fire("hashchange"));
+      },
+    };
+    const window = {
+      document: this.document,
+      location,
+      navigator: {},
+      performance: { now: () => this.now },
+      crypto: globalThis.crypto,
+      URLSearchParams,
+      addEventListener: (type, listener) => view.addEventListener(type, listener),
+      fetch: (path, options) => this.fetch(path, options),
+      setTimeout: (run, ms) => this.after(ms, run),
+      setInterval: (run, ms) => this.after(ms, run, ms),
+      clearTimeout: (id) => this.timers.delete(id),
+      clearInterval: (id) => this.timers.delete(id),
+      Option: function Option(text, value) {
+        const el = new Element(page, "option");
+        el.textContent = text;
+        el.value = value;
+        return el;
+      },
+      EventSource: class EventSource {
+        static CLOSED = 2;
+        readyState = 0;
+        constructor() {
+          page.stream = this;
+        }
+      },
+    };
+    window.window = window;
+    script.runInNewContext(window);
+  }
+
+  $(id) {
+    const el = this.document.getElementById(id);
+    assert.ok(el, `index.html has no #${id}`);
+    return el;
+  }
+  text(id) {
+    return this.$(id).textContent;
+  }
+  // The rows of the live review list and agent table, as a reader sees them.
+  reviews() {
+    return this.$("liveReviewList").children.map((li) =>
+      li.children.map((el) => el.textContent).join("|"),
+    );
+  }
+  agents() {
+    return this.$("liveAgentsBody").children.map((tr) =>
+      tr.children.map((td) => td.textContent).join("|"),
+    );
+  }
+
+  after(ms, run, every) {
+    this.timers.set(++this.lastTimer, { at: this.now + (ms ?? 0), run, every });
+    return this.lastTimer;
+  }
+  fetch(path, options) {
+    const canned = this.answers.get(path);
+    const request = canned
+      ? Promise.resolve({ status: 200, json: async () => ({ code: 0, msg: "", data: canned }) })
+      : fetch(process.env.PAGE_BASE + path, {
+          ...options,
+          headers: { ...options.headers, Authorization: `Bearer ${process.env.PAGE_TOKEN}` },
+        }).then(async (res) => {
+          const body = await res.text();
+          return { status: res.status, json: async () => JSON.parse(body) };
+        });
+    this.requests.add(request);
+    return request.finally(() => this.requests.delete(request));
+  }
+  // Lets every request under way be answered and acted on.
+  async settle() {
+    do {
+      await Promise.allSettled(this.requests);
+      await new Promise((done) => {
+        setImmediate(done);
+      });
+    } while (this.requests.size);
+  }
+  async run(ms) {
+    const end = this.now + ms;
+    await this.settle();
+    for (;;) {
+      const [id, timer] = [...this.timers].sort((a, b) => a[1].at - b[1].at)[0] ?? [];
+      if (!timer || timer.at > end) {
+        break;
+      }
+      this.now = timer.at;
+      if (timer.every) {
+        timer.at += timer.every;
+      } else {
+        this.timers.delete(id);
+      }
+      timer.run();
+      await this.settle();
+    }
+    this.now = end;
+  }
+  // Delivers the frames the server sent for each step, and lets the page draw.
+  async send(...steps) {
+    if (this.stream.readyState !== 1) {
+      this.stream.readyState = 1;
+      this.stream.onopen();
+    }
+    for (const step of steps) {
+      for (const data of frames[step]) {
+        this.stream.onmessage({ data });
+      }
+    }
+    await this.run(200);
+  }
+}
+
+test("the page loads the server's configuration and previews its command", async () => {
+  const page = new Page();
+  await page.run(1000);
+  assert.equal(page.text("errorText"), "");
+  assert.match(page.text("argvPreview"), /^gauntlet -\S/);
+  assert.notEqual(page.$("reviewGroups").children.length, 0);
+});
+
+test("a page with no run holds no timer", async () => {
+  const page = new Page();
+  await page.send("connect");
+  await page.run(5000);
+  assert.equal(page.timers.size, 0);
+});
+
+test("a review is running until its last worker ends", async () => {
+  const page = new Page();
+  await page.send("start");
+  assert.deepEqual(page.reviews(), ["Running|doc-review|claude"]);
+  assert.deepEqual(page.agents(), [
+    "claude|doc-review +1|00:00|0|0|n/a|n/a",
+    "codex|—|—|0|0|n/a|n/a",
+  ]);
+  await page.send("first ends");
+  assert.deepEqual(page.reviews(), ["Running|doc-review|claude"]);
+  assert.equal(page.text("liveTitle"), "1 of 3 reviews finished");
+  await page.send("last ends");
+  assert.deepEqual(page.reviews(), ["Failed|doc-review|claude ×2"]);
+  await page.send("finish");
+  assert.equal(page.text("liveState"), "Finished with failures (exit 1)");
+  await page.run(5000);
+  assert.equal(page.timers.size, 0, "a finished run leaves a timer");
+});
+
+test("a retry on another agent ends the first agent's run", async () => {
+  const page = new Page();
+  await page.send("start", "first ends", "last ends", "another agent retries");
+  assert.deepEqual(page.reviews(), ["Running|doc-review|codex ×2"]);
+  assert.match(page.agents()[0], /^claude\|—\|—\|/);
+  await page.send("retry passes");
+  assert.deepEqual(page.reviews(), ["Passed|doc-review|codex ×3"]);
+});
+
+test("a page opened during a run draws the whole run", async () => {
+  const page = new Page();
+  await page.send("open late");
+  assert.equal(page.text("liveRunId"), "run run-1");
+  assert.equal(page.text("liveTitle"), "1 of 3 reviews finished");
+  assert.equal(page.text("liveElapsed"), "05:00");
+  assert.deepEqual(page.reviews(), ["Running|doc-review|claude"]);
+  assert.equal(page.agents()[0], "claude|doc-review|05:00|1|0|10|n/a");
+  assert.equal(page.text("liveFeedEmpty"), "Lines from before this page connected are not shown.");
+});
+
+test("a token rate blends what each report measures", async () => {
+  const page = new Page();
+  await page.send("open late");
+  await page.run(1800);
+  await page.send("usage"); // 1,000 tokens in the review's 302 seconds
+  await page.run(1800);
+  await page.send("more usage"); // 1,000 more in 2
+  const blend = Math.round(0.6 * (1000 / 302) + 0.4 * (1000 / 2));
+  assert.equal(page.agents()[0], `claude|doc-review|05:04|1|0|2,010|${blend}`);
+});
+
+test("a launch from another tab replaces the last run", async () => {
+  const page = new Page();
+  await page.send("start", "first ends", "last ends", "finish", "restart");
+  assert.equal(page.text("liveRunId"), "run run-2");
+  assert.equal(page.text("liveTitle"), "0 reviews finished");
+  assert.equal(page.text("liveState"), "Running");
+  assert.deepEqual([page.reviews(), page.agents()], [[], []]);
+});
+
+test("the run's command is quoted for a shell", async () => {
+  const page = new Page();
+  await page.send("start");
+  assert.equal(page.text("liveArgv"), "gauntlet --append 'don'\\''t stop' --once");
+});
+
+test("a page out of sight draws nothing until it is back", async () => {
+  const page = new Page();
+  await page.send("start");
+  page.document.hidden = true;
+  page.document.fire("visibilitychange");
+  await page.send("first ends");
+  await page.run(5000);
+  assert.equal(page.timers.size, 0);
+  assert.equal(page.text("statDone"), "0");
+  page.document.hidden = false;
+  page.document.fire("visibilitychange");
+  assert.equal(page.text("statDone"), "1");
+});
+
+test("a dropped stream says so and stops the clocks", async () => {
+  const page = new Page();
+  await page.send("start");
+  page.stream.readyState = 0;
+  page.stream.onerror();
+  await page.run(5000);
+  assert.equal(page.text("liveState"), "Connection lost");
+  assert.equal(page.timers.size, 0);
+  await page.send("open late");
+  assert.equal(page.text("liveState"), "Running");
+});
+
+test("closing a result returns focus to Start", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/argv", { argv: ["--once"], blocked: "", dirty: false });
+  page.answers.set("/api/v1/runs/dry-run", { argv: ["--once"], output: "Dry run" });
+  await page.run(1000);
+  page.$("dryRunBtn").click();
+  await page.settle();
+  assert.equal(page.text("resultOutput"), "Dry run");
+  assert.equal(page.document.activeElement, page.$("resultClose"));
+  page.$("resultPanel").close();
+  await page.run(0);
+  assert.equal(page.document.activeElement, page.$("launchBtn"));
+});

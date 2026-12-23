@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/lipgloss"
@@ -27,7 +28,7 @@ func TestRenderPaletteMatchesLipgloss(t *testing.T) {
 			r.SetColorProfile(prof)
 			r.SetHasDarkBackground(dark)
 			for i := range paletteStyleCount {
-				st := paletteStyleOf(i)
+				st := paletteStyles[i]
 				for _, s := range samples {
 					if got, want := renderPalette(i, s), st.Render(s); got != want {
 						t.Errorf("prof=%v dark=%v style=%d in=%q: fast=%q lipgloss=%q", prof, dark, i, s, got, want)
@@ -37,14 +38,17 @@ func TestRenderPaletteMatchesLipgloss(t *testing.T) {
 			for _, c := range []lipgloss.TerminalColor{cGreen, cCyan, lipgloss.Color("1"), lipgloss.Color("#123456")} {
 				st := lipgloss.NewStyle().Foreground(c)
 				for _, s := range samples {
-					if got, want := styled(c, s), st.Render(s); got != want {
+					if got, want := fg(c).render(s), st.Render(s); got != want {
 						t.Errorf("prof=%v dark=%v styled in=%q: fast=%q lipgloss=%q", prof, dark, s, got, want)
 					}
 				}
 			}
-			bold := lipgloss.NewStyle().Bold(true).Foreground(cGreen)
-			if got, want := renderPlain(bold, "x"), bold.Render("x"); got != want {
-				t.Errorf("prof=%v dark=%v bold: fast=%q lipgloss=%q", prof, dark, got, want)
+			for i, c := range heatSteps {
+				var bold strings.Builder
+				paletteNow().boldHeat[i].writeBytes(&bold, []byte("x"))
+				if got, want := bold.String(), lipgloss.NewStyle().Bold(true).Foreground(c).Render("x"); got != want {
+					t.Errorf("prof=%v dark=%v bold: fast=%q lipgloss=%q", prof, dark, got, want)
+				}
 			}
 		}
 	}

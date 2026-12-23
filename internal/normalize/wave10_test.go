@@ -10,7 +10,7 @@ import (
 	"unicode"
 )
 
-var refAnsiRe = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]" +
+var refAnsiRe = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]" +
 	"|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)" +
 	"|\x1b\\][^\x07\x1b]*$" +
 	"|\x1b[@-Z\\\\-_]")
@@ -25,6 +25,8 @@ func TestFusedANSIMatchesRegexReference(t *testing.T) {
 		"\x1b[31mred\x1b[0m",
 		"\x1b[?25lhidden\x1b[?25h",
 		"\x1b[0;1;38;5;196mcolor\x1b[m",
+		"\x1b[>4;2mkeys\x1b[<u\x1b[=1;1u",
+		"\x1b[38:2::255:0:0mcolor\x1b[m",
 		"\x1b[12;34 !\"#/@",
 		"\x1b[12;34",
 		"\x1b[12;34\x80",
@@ -52,13 +54,8 @@ func TestFusedANSIMatchesRegexReference(t *testing.T) {
 		if got := Display(s); got != wantDisplay {
 			t.Errorf("Display(%q) = %q, want %q", s, got, wantDisplay)
 		}
-		// Clean's fused sanitizeFrom(s, idx, "    ", true) vs ansiRe + stripControl.
-		idx := firstNonPrintableASCII(s)
-		gotClean := s
-		if idx < len(s) {
-			gotClean = sanitizeFrom(s, idx, "    ", true)
-		}
-		wantClean := stripControl(refAnsiRe.ReplaceAllString(s, ""))
+		gotClean := strip(s, firstNonPrintableASCII(s), "    ", true)
+		wantClean := strip(refAnsiRe.ReplaceAllString(s, ""), 0, "    ", false)
 		if gotClean != wantClean {
 			t.Errorf("fused clean(%q) = %q, want %q", s, gotClean, wantClean)
 		}

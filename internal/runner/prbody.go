@@ -91,10 +91,7 @@ func (b prBody) render() string {
 // paths worth printing, and the reverse holds too.
 func (b prBody) changes() string {
 	var lines []string
-	shown := b.Files
-	if len(shown) > prBodyFileMax {
-		shown = shown[:prBodyFileMax]
-	}
+	shown := b.Files[:min(len(b.Files), prBodyFileMax)]
 	for _, path := range shown {
 		lines = append(lines, "- "+mdCode(path, prBodyPathMax))
 	}
@@ -156,7 +153,8 @@ func (b prBody) stackNote() string {
 // one went out with the span still open before.
 func mdText(s string, limit int) string {
 	flat := strings.ReplaceAll(mdFlat(norm.NFC.String(s)), "`", "'")
-	return normalize.Truncate(escapeInline(flat), limit)
+	// Cut first: a cut through an escape would leave half of it in the text.
+	return escapeInline(normalize.Truncate(flat, limit))
 }
 
 // mdFlat collapses untrusted text to one sanitized line, without deciding what
@@ -171,36 +169,47 @@ func mdFlat(s string) string {
 	return strings.Join(strings.Fields(normalize.Sanitize(s)), " ")
 }
 
-// escapeInline escapes the inline constructs a Markdown renderer turns into
-// markup without needing a line break first, which is all mdFlat can defuse.
+// escapeInline makes GitHub render one line of text as that text.
 //
 // Every string rendered in prose here is model output (an agent's per-file
 // note, the subject it wrote) or repository content (a project's review
 // Summary line), and both reach it after a prompt that read the same
-// untrusted sources. A link, an image, or a raw tag is what survives: the
-// reader of a pull request is shown a tracking pixel, a look-alike host, or a
-// <details> block that hides the real diff, and nothing in the file list or
-// the commit history says where the markup came from. Escaping makes such a
-// construct render as the text it is, which is the honest reading of a note
-// that was never markup to begin with.
+// untrusted sources. Unescaped, it can show the reader of a pull request a
+// tracking pixel, a look-alike host, or a <details> block that hides the real
+// diff, notify a person, or close an issue on merge.
 func escapeInline(s string) string {
-	return inlineEscaper.Replace(s)
+	s = issueRefRe().ReplaceAllString(s, "$1\u200b$2")
+	return blockMarkerRe().ReplaceAllString(inlineEscaper.Replace(s), `$1\$2`)
 }
 
-// inlineEscaper escapes Markdown's inline delimiters. "[" and "]" close a
-// link or image label, "<" and ">" an autolink or a raw HTML tag, and "*" a
-// span of emphasis or strong text, which is a quieter version of the same
-// problem: a note that italicizes "reverted" says something the agent never
-// did. Every one of these renders as its own character once escaped, so the
-// reader still sees the note in full.
+// inlineEscaper covers what GitHub acts on inside a line. A backslash is enough
+// for the delimiters of links, tags, entities, emphasis and strikethrough, and
+// for the addresses it links on its own. Mentions, emails and math are matched
+// in the rendered text, where the backslash is gone: there a zero-width space
+// has to separate the sign from the name, or precede the dollar.
 var inlineEscaper = strings.NewReplacer(
 	`\`, `\\`,
 	`[`, `\[`,
 	`]`, `\]`,
 	`<`, `&lt;`,
 	`>`, `&gt;`,
+	`&`, `&amp;`,
 	`*`, `\*`,
+	`_`, `\_`,
+	`~`, `\~`,
+	`://`, `\://`,
+	`www.`, `www\.`,
+	`@`, "@\u200b",
+	`$`, "\u200b$",
 )
+
+// issueRefRe matches the start of an issue reference: #1, GH-1, or the path of
+// an issue's address, which GitHub links in the rendered text without a scheme.
+var issueRefRe = lazyRegexp(`(?i)(#|gh-|/(?:issues|pull|discussions)/)(\d)`)
+
+// blockMarkerRe matches what opens a heading, a list item or a rule at the
+// start of a line, where the title and the overview stand.
+var blockMarkerRe = lazyRegexp(`^(\d*)([-+#.)])`)
 
 // mdCode renders untrusted text as a Markdown code span. A backtick in a
 // repository path would close the span early and let whatever follows be read

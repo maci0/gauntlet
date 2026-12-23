@@ -629,7 +629,7 @@ func TestDownloadNamesTheAssetItCouldNotFinish(t *testing.T) {
 	defer ts.Close()
 
 	var buf bytes.Buffer
-	_, err := download(context.Background(), ts.URL, &buf)
+	_, err := download(context.Background(), ts.URL, maxAssetBytes, &buf)
 	if err == nil {
 		t.Fatal("download should fail on a truncated body")
 	}

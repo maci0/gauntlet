@@ -417,7 +417,7 @@ func TestSplitScopeConcurrentFirstArriversShareOneCut(t *testing.T) {
 			wg.Go(func() {
 				<-start
 				q := laneItem{review: "sec-review", loop: 1, part: part, parts: parts}
-				scopes[part-1], errs[part-1] = r.splitScope(context.Background(), wt, q)
+				scopes[part-1], errs[part-1] = r.splitScope(context.Background(), wt, q, 0)
 			})
 		}
 		close(start)
@@ -428,7 +428,7 @@ func TestSplitScopeConcurrentFirstArriversShareOneCut(t *testing.T) {
 				listing = append(listing, line)
 			}
 		}
-		want := splitShards(listing, parts)
+		want, _ := splitShards(listing, parts)
 		for part := 1; part <= parts; part++ {
 			if errs[part-1] != nil {
 				t.Fatalf("round %d part %d: %v", round, part, errs[part-1])
@@ -521,8 +521,8 @@ func TestConcurrentKeyedDrawsMatchSequential(t *testing.T) {
 	}
 }
 
-// TestDrawIndexMatchesReferenceDraw pins drawIndex64 folded fast path
-// (NUL state folded once, try 0 folded inline) to an independent
+// TestDrawIndexMatchesReferenceDraw pins drawIndex64, which folds the key and
+// its NUL once for every try, to an independent
 // reference that streams key, NUL, then try digits through FNV-1a exactly
 // as the spec states it. Concurrent-vs-sequential equality cannot catch a
 // fold that computes a different value on both paths: a seeded replay

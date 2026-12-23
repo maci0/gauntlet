@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -169,6 +170,20 @@ func isMSVCVersion[S ~string | ~[]byte](name S) bool {
 	return true
 }
 
+// underSkippedDir reports whether a slash path lies in a skipped directory.
+func underSkippedDir(rel string) bool {
+	for {
+		dir, rest, ok := strings.Cut(rel, "/")
+		if !ok {
+			return false
+		}
+		if skipDir(dir) {
+			return true
+		}
+		rel = rest
+	}
+}
+
 var manifestNames = map[string]bool{
 	"package.json": true, "pyproject.toml": true, "cargo.toml": true,
 	"plugin.json": true, "cmakelists.txt": true, "setup.cfg": true,
@@ -177,21 +192,12 @@ var manifestNames = map[string]bool{
 	// peek reads their heads for markFound alone, no import or domain scan. A Makefile
 	// with no level flag marks nothing (the needles above require the flag).
 	"makefile": true, "gnumakefile": true, "justfile": true, "config.toml": true,
+	"meson.build": true, "build.ninja": true, "build.gradle": true, "build.gradle.kts": true,
 	// CI workflows carry the shipped level too (`GOAMD64: v3` under env:), so
 	// their heads are peeked for that flag alone; the `.yml` name keeps them
 	// out of the source scan, and a workflow under .github/workflows ships a
 	// tree even when examples/ would not.
 	"ci.yml": true, "ci.yaml": true,
-}
-
-// buildFileNames are the build scripts peek reads a head of beside the sources
-// and manifests above, so an instruction-set flag spelled only there (`CFLAGS
-// += -march=native`, a Meson `buildtype` line) still records the marker it
-// carries. They stay out of manifestNames: their heads feed the marker scan
-// only, never the package-metadata scan that branch runs.
-var buildFileNames = map[string]bool{
-	"makefile": true, "gnumakefile": true, "meson.build": true, "build.ninja": true,
-	"justfile": true, "build.gradle": true, "build.gradle.kts": true,
 }
 
 // markEntry is a capability marker. Built-ins bound identifiers; a review's
@@ -556,18 +562,25 @@ var marks = []markEntry{
 	mark("hyperfine -", "benchmark"), mark("hyperfine '", "benchmark"), mark("hyperfine \"", "benchmark"),
 }
 
-// Built-in mark metadata and default Aho–Corasick automata computed once at
-// init: assigning each built-in says kind a dense ID (1..128) lets
-// markFoundBucketed track satisfied kinds in a persistent [2]uint64 bitset
-// instead of querying s.mark per needle or rebuilding the mask per file head.
+// Built-in mark metadata computed once at init: assigning each built-in says
+// kind a dense ID (1..128) lets markFoundBucketed track satisfied kinds in a
+// persistent [2]uint64 bitset instead of querying s.mark per needle or
+// rebuilding the mask per file head. clientKinds and programKindBits are the
+// kinds a head's path may tell the search to skip.
 var (
-	builtinKindID         map[string]uint8
-	builtinKindCounted    [2]uint64
-	clientKinds           [2]uint64
-	defaultWantedBuckets  markBuckets
-	defaultInTestsBuckets markBuckets
-	emptyMarkBuckets      markBuckets
+	builtinKindID      map[string]uint8
+	builtinKindCounted [2]uint64
+	clientKinds        [2]uint64
+	programKindBits    [2]uint64
+	emptyMarkBuckets   markBuckets
 )
+
+// builtinBuckets compiles the marks' automaton on first use: it takes
+// megabytes, and only a file-signal scan reads it. Safe for concurrent scans.
+var builtinBuckets = sync.OnceValue(func() *markBuckets {
+	b := compileMarkBuckets(marks)
+	return &b
+})
 
 func kindBit(id uint8) (word uint8, bit uint64) {
 	id--
@@ -591,6 +604,9 @@ func init() {
 			if countedKinds[says] {
 				builtinKindCounted[w] |= b
 			}
+			if programKinds[says] {
+				programKindBits[w] |= b
+			}
 			switch says {
 			case "appui", "uipath", "uidata", "prefetch", "powerapi", "timerloop":
 				clientKinds[w] |= b
@@ -598,8 +614,6 @@ func init() {
 		}
 		marks[i].kindID = id
 	}
-	defaultWantedBuckets = compileMarkBuckets(marks)
-	defaultInTestsBuckets = compileMarkBuckets(withoutProgramKinds(marks))
 }
 
 // signals is what one pass over a tree found. Counts, not booleans: how much
@@ -1613,6 +1627,10 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 	case len(changed) > 0:
 		s.churn = true
 		for _, rel := range changed {
+			// A vendored update says nothing about the files the listing kept.
+			if underSkippedDir(rel) {
+				continue
+			}
 			// Only the extension's bytes are read, off the tail: foldKey
 			// over the whole path (NFC+lower+NFC, or a copy when it holds
 			// an uppercase byte) per changed file bought nothing the tail
@@ -1729,22 +1747,7 @@ func listTree(ctx context.Context, root string) ([]string, *gitx.Repo, error) {
 	// listing is an answer (a tree with no files in it), not a failure to
 	// answer, and the walk below cannot tell the two apart.
 	if paths, err := repo.ListFilesAtMost(ctx, scanMaxFiles); err == nil {
-		// Segment scan in place of Split: the split allocated a slice
-		// and a copy of every path per file to test its directories.
-		paths = slices.DeleteFunc(paths, func(rel string) bool {
-			slash := filepath.ToSlash(rel)
-			for rest := slash; ; {
-				i := strings.IndexByte(rest, '/')
-				if i < 0 {
-					return false
-				}
-				if skipDir(rest[:i]) {
-					return true
-				}
-				rest = rest[i+1:]
-			}
-		})
-		return paths, repo, nil
+		return slices.DeleteFunc(paths, underSkippedDir), repo, nil
 	}
 	var out []string
 	// root is Clean (scan cleans it), so every walked path is root or
@@ -1855,7 +1858,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 	// paid UCA collation over up to scanMaxFiles entries only to skip them.
 	paths = slices.DeleteFunc(paths, func(rel string) bool {
 		name := foldKey(pathBaseOf(filepath.ToSlash(rel)))
-		return !sourceExts[fileExt(name)] && !manifestNames[name] && !testConfig(name) && !buildFileNames[name]
+		return !sourceExts[fileExt(name)] && !manifestNames[name] && !testConfig(name)
 	})
 	// One canonical order for the head budget: the git listing's order
 	// and a walk's order name different first files, and spending
@@ -1874,11 +1877,10 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		return fmt.Errorf("cannot open %s to read its files: %w", root, err)
 	}
 	defer dir.Close()
-	// Built-in marks always use the init-compiled Aho–Corasick automata;
-	// declared marks run through the small fallback bucket beside them so
-	// dynamic marks never disable the compiled automaton.
-	wantedBuckets := &defaultWantedBuckets
-	inTestsBuckets := &defaultInTestsBuckets
+	// Built-in marks always use the compiled Aho–Corasick automaton; declared
+	// marks run through the small fallback bucket beside it so dynamic marks
+	// never disable it.
+	wantedBuckets := builtinBuckets()
 	declaredOnlyBuckets := &emptyMarkBuckets
 	if len(declared) > 0 {
 		wanted := markSearch(declared)
@@ -1900,8 +1902,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		name := pathBaseOf(pathLower)
 		config := testConfig(name)
 		legacy := sourceExts[fileExt(name)] || manifestNames[name]
-		buildFile := buildFileNames[name]
-		if !legacy && !config && !buildFile {
+		if !legacy && !config {
 			continue
 		}
 		f, err := openPeek(dir, rel)
@@ -1946,29 +1947,21 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		needDomain := domEligible && !domainSettled(s, domPath)
 		code := testSignalsFolded(s, head, maskBuf, name, ext, isTest, kinds, needDomain)
 		scanMarks := func(program bool) {
-			search := wantedBuckets
-			if !program {
-				search = inTestsBuckets
-			}
 			// Named tests can demonstrate engine use, but their requests
 			// and mock routes say nothing about data loaded by the UI.
 			var skip [2]uint64
 			if !program || kinds.testFile || !sourceExts[ext] {
 				skip = clientKinds
 			}
+			if !program {
+				skip[0] |= programKindBits[0]
+				skip[1] |= programKindBits[1]
+			}
 			folded := asciiFold(scratch[:0], head)
-			markFoundBucketed(s, search, folded, skip)
+			markFoundBucketed(s, wantedBuckets, folded, skip)
 			if declaredOnlyBuckets.count > 0 {
 				markFoundBucketed(s, declaredOnlyBuckets, folded, [2]uint64{})
 			}
-		}
-		if buildFile && !legacy {
-			// A Make or Meson head is build configuration, not code: record the
-			// markers it spells (an instruction-set flag above all) without
-			// letting it establish a production test contract. testSignals
-			// above already read a Makefile test target into test_runner.
-			scanMarks(!(kinds.fixture || kinds.named))
-			continue
 		}
 		if !legacy {
 			continue
@@ -2005,11 +1998,6 @@ var programKinds = map[string]bool{
 	"gamesocket": true, "skeletal": true,
 }
 
-// withoutProgramKinds is the search a file under a test path gets.
-func withoutProgramKinds(wanted []markEntry) []markEntry {
-	return slices.DeleteFunc(slices.Clone(wanted), func(m markEntry) bool { return programKinds[m.says] })
-}
-
 func identifierByte(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
 }
@@ -2043,9 +2031,9 @@ func markBoundaryOK(head []byte, m markEntry, i, end int) bool {
 
 // markAC is an immutable ASCII Aho–Corasick automaton
 // (https://en.wikipedia.org/wiki/Aho%E2%80%93Corasick_algorithm) compiled once
-// at init for built-in ASCII marks. Invariant: alpha, stride, next, out,
-// outPats, and pats never change after compileMarkAC returns, so concurrent
-// scans read it without locking. Dynamic insertion is unsupported; non-ASCII
+// for built-in ASCII marks. Invariant: alpha, stride, next, out, outPats, and
+// pats never change after compileMarkAC returns, so concurrent scans read it
+// without locking. Dynamic insertion is unsupported; non-ASCII
 // and declared marks take markFoundBucketed's small fallback loop.
 type markAC struct {
 	alpha   [256]uint8  // byte -> 1..stride for bytes appearing in any needle; 0 resets to root
@@ -2070,6 +2058,7 @@ func compileMarkAC(entries []markEntry) *markAC {
 	var alpha [256]uint8
 	var stride int
 	var pats []markACPat
+	states := 1 // the root and at most one per needle byte
 	for _, m := range entries {
 		if m.needle == nil || m.kindID == 0 {
 			continue
@@ -2083,6 +2072,7 @@ func compileMarkAC(entries []markEntry) *markAC {
 			right:  m.right,
 			says:   m.says,
 		})
+		states += len(m.needle)
 		for _, ch := range m.needle {
 			if alpha[ch] == 0 {
 				stride++
@@ -2093,8 +2083,8 @@ func compileMarkAC(entries []markEntry) *markAC {
 	if len(pats) == 0 || stride == 0 {
 		return nil
 	}
-	next := make([]int32, stride)
-	nodeOut := make([][]int32, 1)
+	next := make([]int32, stride, states*stride)
+	nodeOut := make([][]int32, 1, states)
 	var pi int32
 	for _, m := range entries {
 		if m.needle == nil || m.kindID == 0 {
@@ -2239,7 +2229,7 @@ func (ac *markAC) scan(s *signals, head []byte, satisfied *[2]uint64) {
 	}
 }
 
-// markBuckets holds an optional init-compiled Aho–Corasick automaton for
+// markBuckets holds an optional compiled Aho–Corasick automaton for
 // built-in ASCII marks plus any entries searched by the small fallback loop
 // (non-ASCII needles, and all needles for declared/dynamic tables).
 type markBuckets struct {
@@ -2269,7 +2259,7 @@ func bucketMarks(wanted []markEntry) markBuckets {
 // unseen; a counted kind is recorded once per file until it reaches
 // langMinFiles files.
 //
-// Callers on the peek hot path pass init-compiled automata (markFoundBucketed)
+// Callers on the peek hot path pass the compiled automaton (markFoundBucketed)
 // and maintain s.satisfied incrementally; this wrapper syncs s.satisfied from
 // s.mark so tests and fuzz seeds can construct s.mark directly.
 func markFound(s *signals, wanted []markEntry, head []byte) {

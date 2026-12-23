@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"time"
 )
@@ -43,6 +44,39 @@ func (r *Runner) settingTick(jobs int) {
 	}
 }
 
+const (
+	// memoryPoll spaces the memory pressure readings. A reading only changes
+	// how many workers take another review, so seconds are soon enough.
+	memoryPoll = 5 * time.Second
+	// wallPoll bounds how late a scheduled resume notices a stepped clock or
+	// a suspended host: it names a wall instant, and timers count neither.
+	wallPoll = 10 * time.Second
+)
+
+// tickDelay is the wait until a timed setting is next due, 0 when none is.
+func (s *liveSettings) tickDelay(now, wallNow time.Time) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delay := time.Duration(math.MaxInt64)
+	if !s.resumeAt.IsZero() {
+		delay = min(s.resumeAt.Sub(wallNow), wallPoll)
+	}
+	if s.jobsFor > 0 {
+		delay = min(delay, s.jobsEnd.Sub(now))
+	}
+	if s.memory {
+		delay = min(delay, memoryPoll)
+	}
+	if delay == math.MaxInt64 {
+		return 0
+	}
+	return max(delay, time.Millisecond)
+}
+
+// startSettingTicks applies timed settings until the returned stop. It sleeps
+// until the next one is due or a live control changes, on the run bus's
+// timer: a temporary jobs limit expires on the bus clock, and a real timer
+// would fire on host speed while a replay holds that clock still.
 func (r *Runner) startSettingTicks(ctx context.Context) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	wake := r.settings.wakeChan()
@@ -50,32 +84,21 @@ func (r *Runner) startSettingTicks(ctx context.Context) func() {
 	go func() {
 		defer close(done)
 		for ctx.Err() == nil && !r.soft.Load() && !r.finish.Load() && !r.budgetStop.Load() {
+			// A spent budget ends the run unless a live control raises it.
+			var delay time.Duration
 			if r.budgetExhausted() == "" {
 				r.settingTick(r.workerJobs())
+				delay = r.settings.tickDelay(r.now(), r.wallNow())
 			}
-			if !r.settings.needsPolling() {
-				select {
-				case <-ctx.Done():
-					return
-				case <-wake:
-				}
-				continue
+			var due <-chan time.Time
+			stop := func() {}
+			if delay > 0 {
+				due, stop = r.bus.timer(delay)
 			}
-			// Poll on the run bus's timer, not a real ticker: timedActions
-			// decides jobs expiry from r.now() (the bus clock), so a
-			// real 250ms ticker would fire the decision on host speed while
-			// the clock it reads is frozen or stepped in a replay. Bus.timer
-			// is the same seam launch timeouts use; under a pinned clock the
-			// tick waits for simulated time, under wall time it is a timer.
-			// The resume-at half reads the wall clock instead: its instant
-			// is a wall schedule, so only the poll cadence follows the bus.
-			tick, stop := r.bus.timer(250 * time.Millisecond)
 			select {
 			case <-ctx.Done():
-				stop()
-				return
 			case <-wake:
-			case <-tick:
+			case <-due:
 			}
 			stop()
 		}

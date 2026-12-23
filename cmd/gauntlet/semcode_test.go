@@ -38,9 +38,9 @@ func semcodeIndex(t *testing.T, body string, budget time.Duration) (int, string)
 	}
 	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	restore := getSemcodeIndexTimeout()
-	setSemcodeIndexTimeout(budget)
-	t.Cleanup(func() { setSemcodeIndexTimeout(restore) })
+	restore := semcodeIndexTimeout
+	semcodeIndexTimeout = budget
+	t.Cleanup(func() { semcodeIndexTimeout = restore })
 
 	errFile, err := os.CreateTemp(t.TempDir(), "stderr")
 	if err != nil {
@@ -160,7 +160,7 @@ func TestRunIndexerSanitizesHostileFileNames(t *testing.T) {
 	}
 
 	code, got := captureTerminal(t, func() int {
-		return runIndexer(t.Context(), fake, []string{"-s", "."}, dir)
+		return runIndexer(t.Context(), os.Stdout, fake, []string{"-s", "."}, dir)
 	})
 	if code != exitOK {
 		t.Fatalf("runIndexer returned %d, want %d (stdout %q, stderr %q)",
@@ -179,5 +179,46 @@ func TestRunIndexerSanitizesHostileFileNames(t *testing.T) {
 		if strings.ContainsRune(stream, 0x202e) {
 			t.Fatalf("a bidi override reached the terminal: %q", stream)
 		}
+	}
+}
+
+// The run's stream is what --log keeps a copy of and what --json turns into
+// records, so the indexer's lines belong on it and not on the process's own
+// stdout, where they would break both.
+func TestSemcodeIndexOutputFollowsTheRunStream(t *testing.T) {
+	bindir := t.TempDir()
+	writeScript(t, filepath.Join(bindir, "semcode-index"), "#!/bin/sh\necho 'indexed 3 files'")
+	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var out bytes.Buffer
+	code, got := captureTerminal(t, func() int {
+		return buildSemcodeIndex(t.Context(), &out, []*dirRun{{dir: t.TempDir()}})
+	})
+	if code != exitOK {
+		t.Fatalf("exit code %d, want %d: %s", code, exitOK, got.stderr)
+	}
+	if !strings.Contains(out.String(), "indexed 3 files\n") {
+		t.Errorf("the run stream lacks the indexer's line: %q", out.String())
+	}
+	if got.stdout != "" {
+		t.Errorf("the indexer wrote past the run stream: %q", got.stdout)
+	}
+}
+
+// git exports GIT_DIR to a hook, and the indexer runs git. Left in place it
+// would index the repository the hook belongs to instead of the one it is
+// sent to.
+func TestSemcodeIndexReadsTheDirectoryItIsSentTo(t *testing.T) {
+	bindir := t.TempDir()
+	writeScript(t, filepath.Join(bindir, "semcode-index"), "#!/bin/sh\necho \"GIT_DIR=$GIT_DIR.\"")
+	t.Setenv("PATH", bindir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), ".git"))
+
+	var out bytes.Buffer
+	if code := buildSemcodeIndex(t.Context(), &out, []*dirRun{{dir: t.TempDir()}}); code != exitOK {
+		t.Fatalf("exit code %d, want %d", code, exitOK)
+	}
+	if !strings.Contains(out.String(), "GIT_DIR=.\n") {
+		t.Errorf("the indexer inherited GIT_DIR: %q", out.String())
 	}
 }

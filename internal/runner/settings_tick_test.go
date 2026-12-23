@@ -7,18 +7,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 // TestSettingsTickUsesBusTimer pins the determinism seam: timedActions
-// decides jobs-for expiry from the run bus clock (r.now()), so
-// the 250ms poll that calls it must be armed on the same bus timer. A real
-// time.Ticker here fired decisions on host speed while the clock they read
-// was frozen in a replay: two seeded runs could restore jobs at different
-// simulated instants depending on machine speed. The fake After records
-// every arm and fires only when the test advances simulated time. The
-// resume-at half reads the wall clock; only its poll cadence is pinned
-// here.
+// decides jobs-for expiry from the run bus clock (r.now()), so the wait for
+// it must be armed on the same bus timer. A real timer here fired decisions
+// on host speed while the clock they read was frozen in a replay: two seeded
+// runs could restore jobs at different simulated instants depending on
+// machine speed. The fake After records every arm and fires only when the
+// test advances simulated time.
 func TestSettingsTickUsesBusTimer(t *testing.T) {
 	var now atomic.Value
 	base := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
@@ -30,8 +29,8 @@ func TestSettingsTickUsesBusTimer(t *testing.T) {
 	var pending []chan time.Time
 	var armed atomic.Int64
 	bus.SetAfter(func(d time.Duration) (<-chan time.Time, func()) {
-		if d != 250*time.Millisecond {
-			t.Errorf("settings tick armed %v timer, want 250ms", d)
+		if d != time.Second {
+			t.Errorf("settings tick armed %v timer, want the second jobs-for has left", d)
 		}
 		ch := make(chan time.Time, 1)
 		mu.Lock()
@@ -65,15 +64,16 @@ func TestSettingsTickUsesBusTimer(t *testing.T) {
 	stop := r.startSettingTicks(t.Context())
 	defer stop()
 
-	// First poll runs immediately (loop body before wait): jobs capped.
-	waitArmed(1)
-	fire() // release first wait; next poll re-arms
+	// The first pass runs immediately and caps jobs, which wakes a second.
+	waitArmed(2)
+	fire() // a timer that beats the clock re-arms
+	waitArmed(3)
 	if got := r.workerJobs(); got != 2 {
 		t.Fatalf("temporary jobs = %d, want 2 before simulated expiry", got)
 	}
 
 	// Advance simulated clock past jobsEnd and fire the armed tick: the
-	// decision must follow simulated time, with no real 250ms wait. Once
+	// decision must follow simulated time, with no real wait. Once
 	// jobs-for expires and jobs restores, no further timer is armed.
 	now.Store(base.Add(2 * time.Second))
 	before := armed.Load()
@@ -135,5 +135,71 @@ func TestSettingsTickIdleDoesNotPoll(t *testing.T) {
 	}
 	if got := r.workerJobs(); got != 4 {
 		t.Fatalf("restored jobs after jobs-for 0 = %d, want 4", got)
+	}
+}
+
+// A timed setting costs one timer per deadline, not a poll. The wall poll is
+// what still catches a clock stepped past a scheduled resume.
+func TestSettingsTickSleepsUntilTheNextDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		value        func(now time.Time) string
+		arms         int
+	}{
+		{"jobs-for", "jobs-for", func(time.Time) string { return "2@1h" }, 2},
+		{"resume-at", "resume-at", func(now time.Time) string { return now.Add(time.Hour).Format(time.RFC3339) }, int(time.Hour/wallPoll) + 2},
+		{"memory-pressure", "memory-pressure", func(time.Time) string { return "on" }, int(time.Hour/memoryPoll) + 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var armed atomic.Int64
+				bus := NewBus()
+				bus.SetAfter(func(d time.Duration) (<-chan time.Time, func()) {
+					armed.Add(1)
+					return realTimer(d)
+				})
+				r := &Runner{cfg: Config{Jobs: 4}, bus: bus, st: NewStats(time.Now(), nil)}
+				applySetting(t, r, "pause", "")
+				applySetting(t, r, tc.action, tc.value(time.Now()))
+				stop := r.startSettingTicks(t.Context())
+				defer stop()
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				if got := armed.Load(); got > int64(tc.arms) {
+					t.Errorf("armed %d timers in an hour, want at most %d", got, tc.arms)
+				}
+				if r.live.paused == (tc.action == "resume-at") {
+					t.Errorf("paused = %v after %s", r.live.paused, tc.action)
+				}
+			})
+		})
+	}
+}
+
+func TestScheduledResumeNoticesASteppedWallClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var step atomic.Int64
+		r := &Runner{cfg: Config{Jobs: 4}, bus: NewBus(), st: NewStats(time.Now(), nil),
+			wallClock: func() time.Time { return time.Now().Add(time.Duration(step.Load())) }}
+		applySetting(t, r, "pause", "")
+		applySetting(t, r, "resume-at", time.Now().Add(8*time.Hour).Format(time.RFC3339))
+		stop := r.startSettingTicks(t.Context())
+		defer stop()
+		time.Sleep(time.Minute)
+		step.Store(int64(9 * time.Hour))
+		time.Sleep(wallPoll)
+		synctest.Wait()
+		if r.live.paused {
+			t.Fatal("the run is still paused after the wall clock passed its resume")
+		}
+	})
+}
+
+// A reset that lands on the job count a temporary limit had applied leaves
+// nothing to restore, so the controls can be exported again.
+func TestTimedJobsBaselineClearsAtTheSameCount(t *testing.T) {
+	s := &liveSettings{baseJobs: 2, lastJobs: 2}
+	if _, next := s.timedActions(time.Now(), time.Now(), 2, false, false); next != 2 || s.lastJobs != 0 {
+		t.Fatalf("next = %d with lastJobs %d, want 2 and nothing left to restore", next, s.lastJobs)
 	}
 }

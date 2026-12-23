@@ -200,8 +200,8 @@ func (c Custom) validateArgv(name string) error {
 	// `./agent` in agents.json (reachable through a GAUNTLET_HOME inside the
 	// tree) would run its own file with permissions bypassed. Bare names
 	// stay PATH-resolved (absolute-only there); path forms must be absolute
-	// once ~/$VAR expansion -- the same expansion the launch performs -- has
-	// run. An unset variable cannot be judged here: BuildCmd refuses it.
+	// once the launch has expanded ~ and $VAR. One that needs expanding cannot
+	// be judged here: BuildCmd refuses it.
 	if strings.ContainsRune(c.Argv[0], filepath.Separator) && !needsExpand(c.Argv[0]) && !filepath.IsAbs(c.Argv[0]) {
 		return fmt.Errorf("custom agent %q: argv executable %q is relative; use an absolute path or a bare name resolved on PATH", name, c.Argv[0])
 	}
@@ -306,26 +306,13 @@ func (u UsageSpec) validate(name string) error {
 // ResolvedRoots expands ~ and $VAR in every transcript root, so the caller
 // handing them to the session reader gives it a path it can open.
 //
-// The transcript reader expands a leading ~ itself and substitutes {dir} per
-// working directory, but it does not expand $VAR: a root written
-// "$AGENT_HOME/sessions" reached it verbatim and the walk then looked for a
-// directory literally named that, found nothing, and the agent's live token
-// counts stayed at zero with no error anywhere. Every other operator-supplied
-// path in this program -- --bin, --log, --dir, --prompt-dir,
-// --sandbox-write, GAUNTLET_HOME -- expands $VAR through ExpandPath, so this
-// is the same rule applied to the one path that had none.
+// The reader expands a leading ~ itself and substitutes {dir} on every poll,
+// but it does not expand $VAR, and a root it takes verbatim finds no
+// transcript and says nothing. ExpandPath leaves {dir} in place, so
+// "$AGENT_HOME/{dir}/sessions" keeps the placeholder.
 //
-// A root carrying {dir} still has its variables expanded: only the placeholder
-// itself is left alone, since the reader substitutes the working directory on
-// every poll and no expansion turns it into a path. ExpandPath already leaves
-// {dir} in place (it is neither a $VAR nor a leading ~), so the two can be
-// mixed freely: "$AGENT_HOME/{dir}/sessions" resolves the variable and keeps
-// the placeholder.
-//
-// An unset or empty $VAR is an error, the same answer ExpandPath gives every
-// other path: silently dropping the variable would turn "$AGENT_HOME/sessions"
-// into "/sessions", a directory that exists on many machines and belongs to
-// nobody.
+// An unset or empty $VAR is an error, as for every other path: dropping it
+// would turn "$AGENT_HOME/sessions" into "/sessions".
 func (u UsageSpec) ResolvedRoots() ([]string, error) {
 	out := make([]string, 0, len(u.Roots))
 	for _, r := range u.Roots {
@@ -341,10 +328,9 @@ func (u UsageSpec) ResolvedRoots() ([]string, error) {
 // builtinCustom are agents gauntlet ships a definition for rather than code.
 //
 // They are the pi family: one framework (github.com/earendil-works/pi) and the
-// CLIs built on it, which share its flags and its transcript layout. Defining
-// them instead of compiling them in is the point: a family grows faster than a
-// release cycle, and every entry here can be corrected or replaced from
-// agents.json in the state root without a new binary.
+// CLIs built on it, which share its flags and its transcript layout. A
+// definition is data, so --agent-cmd can correct one for a run without a new
+// binary. agents.json cannot: it may not reuse a shipped name.
 //
 // Flags marked verified were read from that CLI's own --help on a machine
 // where it is installed. Unverified entries are OptIn, so they never run
@@ -420,12 +406,8 @@ var (
 	// installed. Guarded by customMu.
 	loadedCustomFiles = map[string]loadedCustomFile{}
 	// customFold indexes custom by foldName, so a lookup is one map probe
-	// rather than a fold of every registered name: foldName normalizes and
-	// lowercases, and CustomDef runs per spec validation. Register refuses
-	// a second key for one fold, so the index stays one-to-one. It is
-	// rebuilt wholesale on Register/Unregister rather than trimmed: both
-	// are rare, and a partial edit that drifts from custom answers worse
-	// than a rebuild costs.
+	// rather than a fold of every registered name. Register refuses a second
+	// key for one fold, so the index stays one-to-one.
 	customFold = func() map[string]string {
 		m := make(map[string]string, len(builtinCustom))
 		for name := range builtinCustom {
@@ -471,9 +453,8 @@ type loadedCustomFile struct {
 	names []string
 }
 
-// checkedCustomName folds name and validates def for registration under
-// it, refusing a built-in tool name. Register and ReplaceCustom share it so
-// the two entry points cannot drift on what a registrable definition is.
+// checkedCustomName composes name and validates def for registration under
+// it, refusing a built-in tool name. Every way into the registry uses it.
 func checkedCustomName(name string, def Custom) (string, error) {
 	name = fuzzy.NFC(name)
 	if err := def.validate(name); err != nil {
@@ -496,20 +477,37 @@ func Register(name string, def Custom) error {
 	customMu.Lock()
 	defer customMu.Unlock()
 	if prev, clash := lookupCustom(name); clash {
-		return fmt.Errorf("%q is already defined as %q; agent names differ by case alone, so only one spelling is selectable", name, prev)
+		return clashError(name, prev)
 	}
 	custom[name] = cloneCustom(def)
 	rebuildCustomFold()
 	return nil
 }
 
+// clashError refuses name because prev, the same name by some spelling, is
+// already defined.
+func clashError(name, prev string) error {
+	if name == prev {
+		return fmt.Errorf("%q is already defined; only --agent-cmd replaces a definition, for one run", name)
+	}
+	return fmt.Errorf("%q is already defined as %q; agent names differ by case alone, so only one spelling is selectable", name, prev)
+}
+
 // Unregister removes a custom agent definition.
 func Unregister(name string) {
 	customMu.Lock()
 	defer customMu.Unlock()
-	if prev, ok := lookupCustom(fuzzy.NFC(name)); ok {
-		delete(custom, prev)
-		rebuildCustomFold()
+	removeCustom([]string{name})
+}
+
+// removeCustom drops the definitions the names select, by any spelling. The
+// caller holds customMu (write).
+func removeCustom(names []string) {
+	for _, name := range names {
+		if key, ok := lookupCustom(fuzzy.NFC(name)); ok {
+			delete(custom, key)
+			delete(customFold, foldName(key))
+		}
 	}
 }
 
@@ -526,9 +524,7 @@ func ReplaceCustom(name string, def Custom) error {
 	}
 	customMu.Lock()
 	defer customMu.Unlock()
-	if prev, ok := lookupCustom(name); ok {
-		delete(custom, prev)
-	}
+	removeCustom([]string{name})
 	custom[name] = cloneCustom(def)
 	rebuildCustomFold()
 	return nil
@@ -594,14 +590,13 @@ func CustomNames() []string {
 // correct it. A name foldName keeps apart is a different agent, and only this
 // check has to agree with the map it is asked about.
 func isBuiltinTool(name string) bool {
-	key := foldName(name)
-	return slices.ContainsFunc(Valid, func(v string) bool { return v == key })
+	return slices.Contains(Valid, foldName(name))
 }
 
 // ParseAgentCmd parses a NAME=ARGV... definition from the command line, where
 // ARGV is space separated and must contain {prompt}:
 //
-//	--agent-cmd pi='pi --agent reviewer -p {prompt}'
+//	--agent-cmd reviewer='pi --agent reviewer -p {prompt}'
 //
 // The value is split on spaces, not by a shell: gauntlet execs the agent
 // directly, so there is nothing to quote and nothing to inject into.
@@ -739,7 +734,7 @@ func readCustomFile(path string) ([]byte, error) {
 // LoadCustomFile reads agent definitions from a JSON file, if it exists. The
 // file maps a name to a definition:
 //
-//	{"pi": {"argv": ["pi","-p","{prompt}"], "stream": ["--json"]}}
+//	{"myagent": {"argv": ["myagent","-p","{prompt}"], "stream": ["--json"]}}
 //
 // A missing file is not an error; anything else wrong is, because silently
 // running with the wrong agent set is worse than refusing to start. Unknown
@@ -747,29 +742,22 @@ func readCustomFile(path string) ([]byte, error) {
 // "opt_in") would otherwise be dropped on the floor and quietly change what
 // the definition does.
 func LoadCustomFile(path string) error {
-	// Read once: the bytes hashed below are the bytes decoded, so a writer
-	// racing the load cannot make the cache describe content other than
-	// what the registry holds. Callers that validate repeatedly in one
-	// process (the web server) serialize their loads.
 	data, err := readCustomFile(path)
 	if err != nil {
 		return err
 	}
-	customMu.RLock()
+	// One lock over the whole swap: a run started by the web server looks
+	// agents up while the server revalidates, and finds the old definitions
+	// or the new ones, never a name missing in between.
+	customMu.Lock()
+	defer customMu.Unlock()
 	prev, loaded := loadedCustomFiles[path]
-	customMu.RUnlock()
 	if data == nil {
 		// Revocation by deletion: a long-lived process that validated
 		// argv against this file must not keep running its agents after
 		// the file is gone.
-		if loaded {
-			for _, name := range prev.names {
-				Unregister(name)
-			}
-			customMu.Lock()
-			delete(loadedCustomFiles, path)
-			customMu.Unlock()
-		}
+		removeCustom(prev.names)
+		delete(loadedCustomFiles, path)
 		return nil
 	}
 	sum := sha256.Sum256(data)
@@ -780,65 +768,32 @@ func LoadCustomFile(path string) error {
 	if err != nil {
 		return err
 	}
-	// Validate the complete file before changing the registry or the
-	// cache. Otherwise map iteration can install some definitions before a
-	// later invalid one makes startup fail, leaving callers that recover
-	// from the error half-configured -- and a changed-but-invalid file
-	// would unregister the definitions its last good load installed.
+	// The complete file is checked before the registry or the cache changes,
+	// or a caller that recovers from the error would run half-configured.
+	// taken holds every name defined elsewhere, then the file's own: two keys
+	// of one file can clash after folding, as "Alpha" and "alpha" do.
+	taken := maps.Clone(customFold)
+	for _, name := range prev.names {
+		delete(taken, foldName(name))
+	}
 	names := slices.Sorted(maps.Keys(defs))
 	for _, name := range names {
-		if err := defs[name].validate(name); err != nil {
+		composed, err := checkedCustomName(name, defs[name])
+		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		if isBuiltinTool(name) {
-			return fmt.Errorf("%s: %q is a built-in agent and cannot be redefined", path, name)
+		folded := foldName(composed)
+		if other, clash := taken[folded]; clash {
+			return fmt.Errorf("%s: %w", path, clashError(composed, other))
 		}
+		taken[folded] = composed
 	}
-	// Two keys in one file can still clash with each other after folding, as
-	// "Alpha" and "alpha" do, and a key can clash with a name an earlier load
-	// installed. Register refuses both, so catch them here, before the store
-	// loop: found only by Register, the clash refuses the later name after the
-	// earlier ones are installed, under an error that reads as though the load
-	// installed nothing. The refusal wording is Register's, so the error a
-	// caller sees does not change with where the clash was caught. This
-	// path's own previous names are excluded from the registry check: they
-	// are about to be replaced, so they are not a clash.
-	prevFolded := make(map[string]bool, len(prev.names))
-	for _, name := range prev.names {
-		prevFolded[foldName(name)] = true
-	}
-	seen := make(map[string]string, len(names))
-	customMu.RLock()
+	removeCustom(prev.names)
 	for _, name := range names {
-		folded := foldName(name)
-		var clashName string
-		if prevName, dup := seen[folded]; dup {
-			clashName = fuzzy.NFC(prevName)
-		} else if existing, clash := lookupCustom(folded); clash && !prevFolded[foldName(existing)] {
-			clashName = existing
-		}
-		if clashName != "" {
-			customMu.RUnlock()
-			return fmt.Errorf("%s: %q is already defined as %q; agent names differ by case alone, so only one spelling is selectable",
-				path, fuzzy.NFC(name), clashName)
-		}
-		seen[folded] = name
+		custom[fuzzy.NFC(name)] = defs[name]
 	}
-	customMu.RUnlock()
-	// The new content is valid in full; only now touch the registry.
-	if loaded {
-		for _, name := range prev.names {
-			Unregister(name)
-		}
-	}
-	for _, name := range names {
-		if err := Register(name, defs[name]); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-	}
-	customMu.Lock()
+	rebuildCustomFold()
 	loadedCustomFiles[path] = loadedCustomFile{sum: sum, names: names}
-	customMu.Unlock()
 	return nil
 }
 
@@ -864,6 +819,9 @@ func unmarshalStrict(data []byte, v any) error {
 	return rejectDuplicateKeys(json.NewDecoder(bytes.NewReader(data)), false)
 }
 
+// rejectDuplicateKeys refuses an object that repeats a key. foldCase is off
+// for the top level only: those keys are agent names, whose case-folded clash
+// LoadCustomFile reports with both spellings.
 func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 	token, err := dec.Token()
 	if err != nil {
@@ -873,17 +831,10 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 	if !ok {
 		return nil
 	}
+	// The fold is foldName's, not EqualFold's: EqualFold misses the pair
+	// lowercasing composes ("T" plus a combining diaeresis versus the composed
+	// lowercase "ẗ"), and it equates the long s with the s.
 	keys := make(map[string]bool)
-	// folded holds foldName(normKey) for every key seen, computed once per
-	// key: the scan this replaces re-folded every previous key for each new
-	// one. The fold is foldName's, not EqualFold's: EqualFold's orbit misses
-	// the pair lowercasing composes ("T" plus a combining diaeresis versus
-	// the composed lowercase "ẗ"), and it equates the long s with the s,
-	// which foldName keeps apart.
-	var folded map[string]bool
-	if foldCase {
-		folded = make(map[string]bool)
-	}
 	for dec.More() {
 		if delim == '{' {
 			token, err := dec.Token()
@@ -894,18 +845,14 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 			if !ok {
 				return fmt.Errorf("expected string key, got %T", token)
 			}
-			normKey := fuzzy.NFC(key)
-			if keys[normKey] {
+			norm := fuzzy.NFC(key)
+			if foldCase {
+				norm = foldName(norm)
+			}
+			if keys[norm] {
 				return fmt.Errorf("duplicate key %q", key)
 			}
-			if foldCase {
-				f := foldName(normKey)
-				if folded[f] {
-					return fmt.Errorf("duplicate key %q", key)
-				}
-				folded[f] = true
-			}
-			keys[normKey] = true
+			keys[norm] = true
 		}
 		if err := rejectDuplicateKeys(dec, true); err != nil {
 			return err
@@ -916,11 +863,10 @@ func rejectDuplicateKeys(dec *json.Decoder, foldCase bool) error {
 }
 
 // CustomFilePath is where agent definitions live by default: agents.json in
-// the state root gauntlethome.Dir resolves (GAUNTLET_HOME, else
-// the XDG state directory). Unlike the journal, a missing HOME yields "" instead of a
-// path in the working directory: definitions carry executable argv, and
-// picking one up from ./.gauntlet would let the reviewed tree define its own
-// agents.
+// the state root gauntlethome.Dir resolves (GAUNTLET_HOME, else the XDG state
+// directory). Unlike the journal, a missing HOME yields "" instead of a path in
+// the working directory: definitions carry executable argv, and picking one up
+// from ./.gauntlet would let the reviewed tree define its own agents.
 func CustomFilePath() string {
 	root, ok := gauntlethome.Dir()
 	if !ok {
@@ -970,21 +916,15 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 		effortPlaceholder, spec.Effort,
 	)
 	// An argument mentioning a placeholder the spec did not pin is dropped
-	// whole rather than expanded to nothing. That is what the Model and
-	// Effort blocks already do -- they are appended only when the value is
-	// there -- and the two spellings of "where the model goes" have to agree.
-	// They did not: a definition using the block ran as `myagent -p PROMPT`,
-	// while one writing {model} into its argv ran as `myagent --model= -p
-	// PROMPT`, handing the CLI an empty value to reject, or to take as one.
+	// whole rather than expanded to nothing, as the Model and Effort blocks are:
+	// `myagent --model= -p PROMPT` would hand the CLI an empty value to reject,
+	// or to take as one.
 	//
 	// The argument carrying the prompt is never dropped: it is the task, and
 	// validate guarantees exactly one argv entry holds it. A definition that
 	// packs a setting into that same argument keeps its unexpanded shape
 	// rather than losing the review; settings that vary independently belong
 	// in arguments of their own.
-	// expandArg applies the unset-drop rule to one definition argument and
-	// expands it. An argument carrying no placeholder is kept as is:
-	// Replacer.Replace would copy it into a fresh string for no change.
 	expandArg := func(a string) (string, bool) {
 		if !strings.Contains(a, "{") {
 			return a, true
@@ -1009,14 +949,13 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 		return dst
 	}
 
-	// Flags go before the prompt, which agents expect to come last.
+	// Flags go before the prompt, which agents expect to come last, and before
+	// the option that takes it: in "-p {prompt}" a flag between the two is read
+	// as the prompt itself.
 	head := def.Argv
-	promptAt := len(head)
-	for i, a := range head {
-		if strings.Contains(a, promptPlaceholder) {
-			promptAt = i
-			break
-		}
+	promptAt := slices.IndexFunc(head, func(a string) bool { return strings.Contains(a, promptPlaceholder) })
+	if promptAt > 1 && strings.HasPrefix(head[promptAt-1], "-") {
+		promptAt--
 	}
 	argv := make([]string, 0, len(head)+len(def.Stream)+len(def.Continue)+len(def.Model)+len(def.Effort))
 	argv = expandInto(argv, head[:promptAt])
@@ -1032,8 +971,7 @@ func buildCustom(def Custom, spec Spec, prompt string, opts BuildOpts) []string 
 	if spec.Effort != "" && len(def.Effort) > 0 {
 		argv = expandInto(argv, def.Effort)
 	}
-	argv = expandInto(argv, head[promptAt:])
-	return argv
+	return expandInto(argv, head[promptAt:])
 }
 
 // Shipped reports whether name's definition is the one this binary ships,

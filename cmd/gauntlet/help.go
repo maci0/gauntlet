@@ -6,10 +6,10 @@ package main
 // The help screen. Go's flag.PrintDefaults lists every alias as its own entry
 // and sorts them alphabetically, which turns the flag set into one unordered
 // wall of lines. This renders them grouped, aliased, aligned, and wrapped
-// instead. A test
-// keeps this table and the registered flags from drifting apart.
+// instead. A test keeps this table and the registered flags from drifting apart.
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"slices"
@@ -49,22 +49,6 @@ func (f flagDoc) left() string {
 		b.WriteString(" " + f.Arg)
 	}
 	return b.String()
-}
-
-// leftLen is left()'s length without building the string. It is the same
-// count the builder writes: the short column, the long name, and the
-// metavar when one is present.
-func (f flagDoc) leftLen() int {
-	n := 4 + 2 + len(f.Long)
-	if f.Short != "" {
-		// left writes "-<short>, ": the 4-wide column already holds
-		// one short byte, so only the rest is extra.
-		n += len(f.Short) - 1
-	}
-	if f.Arg != "" {
-		n += 1 + len(f.Arg)
-	}
-	return n
 }
 
 type flagGroup struct {
@@ -205,7 +189,7 @@ var helpExamples = []struct{ Cmd, Help string }{
 var helpExitCodes = []struct{ Code, Meaning string }{
 	{"0", "the command did what it was asked: every review ran and passed, or the listing, replay, or report was printed"},
 	{"1", "a review failed, timed out, never launched, would not merge, or ended in a status this build does not recognize; a commit step failed; doctor found no agent to launch or an unusable state root; update failed; the run listing could not be read in full; output to stdout could not be written (including a closed pipe, and a help screen nobody received)"},
-	{"2", "usage error; a run id that names no run; a restore of a run held in both the listing and the quarantine"},
+	{"2", "usage error; a run id that names no run; a restore of a run held in both the listing and the quarantine, or of one that has a crash checkpoint"},
 	{"75", "another instance holds the lock for that directory"},
 	{"130", "interrupted"},
 }
@@ -230,7 +214,7 @@ var helpEnvVars = []helpEnvVar{
 	{"XDG_CACHE_HOME", "absolute XDG cache root; its opencode subdirectory is writable by OpenCode in the sandbox", false},
 	{"XDG_CONFIG_HOME", "absolute OpenCode config root; its opencode directory is prepared before sandboxing (relative ignored)", false},
 	{"OPENCODE_CONFIG_DIR", "absolute OpenCode config directory override; prepared before sandboxing (relative ignored)", false},
-	{"GAUNTLET_HOME", "root of the state tree: journals, reload handoff, agents.json; ~ and $VAR expand, an empty value is the variable unset, and one naming something that is not a directory -- or a tilde left unexpanded -- is refused (default $XDG_STATE_HOME/gauntlet, else ~/.local/state/gauntlet; a tree left at ~/.gauntlet is moved there)", false},
+	{"GAUNTLET_HOME", "root of the state tree: journals, reload handoff, agents.json; ~ and $VAR expand, an empty value is the variable unset, and one naming something that is not a directory, or a tilde left unexpanded, is refused (default $XDG_STATE_HOME/gauntlet, else ~/.local/state/gauntlet; a tree left at ~/.gauntlet is moved there)", false},
 	{"GAUNTLET_NO_ANIMATION", "stop the dashboard moving (reduced motion): the reasoning glyph holds one frame and the screen stops redrawing ten times a second; read first, so set to 0 or false it outranks the two below", false},
 	{"NO_MOTION", "same as GAUNTLET_NO_ANIMATION; read in order, the first non-blank name decides: an explicit false here outranks REDUCED_MOTION, a blank one defers to it", false},
 	{"REDUCED_MOTION", "same as GAUNTLET_NO_ANIMATION; read in order, the first non-blank name decides: an explicit false in either name above outranks it, a blank one defers", false},
@@ -262,23 +246,20 @@ var helpEnvVars = []helpEnvVar{
 // spaces, the four-character code column, and the space after it.
 const exitCodeIndent = 2 + 4 + 1
 
-// printUsage renders the help screen. It returns the first write failure:
-// a caller that exits 0 over a help screen nobody received reports success
-// for a request it never answered.
-func printUsage(out io.Writer, pal report.Palette, width int) error {
-	w := &captureWriter{dst: out}
-	renderUsage(w, pal, width)
-	return w.err
-}
-
 // printHelp prints command's own screen, or the full one when command is "".
+// The screen goes out in one write, and its failure is returned: a caller that
+// exits 0 over a help screen nobody received reports success for a request it
+// never answered.
 func printHelp(out io.Writer, pal report.Palette, width int, command string) error {
+	var b bytes.Buffer
+	width = max(width, minTerminalWidth)
 	if command == "" {
-		return printUsage(out, pal, width)
+		renderUsage(&b, pal, width)
+	} else {
+		renderCommandHelp(&b, pal, width, command)
 	}
-	w := &captureWriter{dst: out}
-	renderCommandHelp(w, pal, max(width, minTerminalWidth), command)
-	return w.err
+	_, err := out.Write(b.Bytes())
+	return err
 }
 
 // renderCommandHelp prints one subcommand's usage line and the flags it reads,
@@ -304,7 +285,7 @@ func renderCommandHelp(out io.Writer, pal report.Palette, width int, command str
 			default:
 				continue
 			}
-			col = max(col, f.leftLen())
+			col = max(col, len(f.left()))
 		}
 	}
 	for _, section := range []struct {
@@ -322,23 +303,7 @@ func renderCommandHelp(out io.Writer, pal report.Palette, width int, command str
 	fmt.Fprintf(out, "\nRun 'gauntlet --help' for every command, exit code, and environment variable.\n")
 }
 
-type captureWriter struct {
-	dst io.Writer
-	err error
-}
-
-func (c *captureWriter) Write(p []byte) (int, error) {
-	n, err := c.dst.Write(p)
-	if err != nil && c.err == nil {
-		c.err = err
-	}
-	return n, err
-}
-
 func renderUsage(out io.Writer, pal report.Palette, width int) {
-	if width < minTerminalWidth {
-		width = minTerminalWidth
-	}
 	head := func(s string) { fmt.Fprintf(out, "\n%s\n", pal.Bold(strings.ToUpper(s))) }
 
 	fmt.Fprintf(out, "%s %s\n%s\n",
@@ -347,42 +312,33 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 			len(prompt.BundledNames()))))
 	fmt.Fprintln(out, pal.Dim("the AI coding agents you have installed. Fixes land in the working tree."))
 
+	commands := func(rows []struct{ Cmd, Help string }) {
+		col := 0
+		for _, r := range rows {
+			col = max(col, len(r.Cmd))
+		}
+		for _, r := range rows {
+			fmt.Fprintf(out, "  %-*s  %s\n", col, r.Cmd, pal.Dim(r.Help))
+		}
+	}
 	head("usage")
-	col := 0
-	for _, c := range helpCommands {
-		col = max(col, len(c.Cmd))
-	}
-	for _, c := range helpCommands {
-		fmt.Fprintf(out, "  %-*s  %s\n", col, c.Cmd, pal.Dim(c.Help))
-	}
-
+	commands(helpCommands)
 	head("examples")
-	col = 0
-	for _, e := range helpExamples {
-		col = max(col, len(e.Cmd))
-	}
-	for _, e := range helpExamples {
-		fmt.Fprintf(out, "  %-*s  %s\n", col, e.Cmd, pal.Dim(e.Help))
-	}
+	commands(helpExamples)
 
 	// A subcommand reads its own flags and refuses the rest, so the screen
 	// says which are its own. The list is the one rejectStrayFlags checks, so
 	// the screen and the refusal cannot name different flags.
 	head("subcommand flags")
 	subCol := 0
-	takes := make(map[string][]string, len(commandNames))
 	for _, name := range commandNames {
-		if name == "help" {
-			continue
-		}
-		takes[name] = subcommandFlags[canonicalCommand(name)]
 		subCol = max(subCol, len(name))
 	}
 	for _, name := range commandNames {
 		if name == "help" {
 			continue
 		}
-		own := spellFlags(takes[name])
+		own := spellFlags(subcommandFlags[canonicalCommand(name)])
 		if name == "review" {
 			own = "same flags as gauntlet with no subcommand"
 		} else if own == "" {
@@ -402,15 +358,14 @@ func renderUsage(out io.Writer, pal report.Palette, width int) {
 	flagCol := 0
 	for _, g := range helpGroups {
 		for _, f := range g.Flags {
-			flagCol = max(flagCol, f.leftLen())
+			flagCol = max(flagCol, len(f.left()))
 		}
 	}
 	indent := flagCol + 4
 	for _, g := range helpGroups {
 		head(g.Title)
 		for _, f := range g.Flags {
-			left := f.left()
-			fmt.Fprintf(out, "  %-*s  %s\n", flagCol, left,
+			fmt.Fprintf(out, "  %-*s  %s\n", flagCol, f.left(),
 				pal.Dim(report.WrapIndent(f.Help, width, indent)))
 		}
 	}
@@ -444,28 +399,3 @@ type errHelpWrite struct{ err error }
 
 func (e errHelpWrite) Error() string { return fmt.Sprintf("cannot write the help screen: %v", e.err) }
 func (e errHelpWrite) Unwrap() error { return e.err }
-
-// teeWriter mirrors each write to a second sink. The help screen uses it for
-// the log file: the screen renders once, to stdout and to the log --log
-// promises, and a failure on either sink is the printUsage error. Each sink
-// sees the same bytes; the second write runs even when the first failed, so
-// a broken pipe does not starve the log.
-type teeWriter struct {
-	first, second io.Writer
-	err           error
-}
-
-func (t *teeWriter) Write(p []byte) (int, error) {
-	n1, err1 := t.first.Write(p)
-	_, err2 := t.second.Write(p)
-	if err1 != nil && t.err == nil {
-		t.err = err1
-	}
-	if err2 != nil && t.err == nil {
-		t.err = err2
-	}
-	if err1 != nil {
-		return n1, err1
-	}
-	return n1, nil
-}

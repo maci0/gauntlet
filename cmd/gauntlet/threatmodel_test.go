@@ -89,16 +89,16 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		file, want string
 		at         int
 	}{
-		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 229},
-		{"release.yml", "actions/attest-build-provenance@", 324},
-		{"release.yml", "Every file named in checksums.txt is attested", 315},
-		{"release.yml", "dist/sbom.json", 372},
+		{"release.yml", "git merge-base --is-ancestor HEAD origin/main", 193},
+		{"release.yml", "actions/attest-build-provenance@", 288},
+		{"release.yml", "Every file named in checksums.txt is attested", 279},
+		{"release.yml", "dist/sbom.json", 336},
 		{"ci.yml", "UV_INDEX_URL", 239},
 		{"release.yml", "set +e", 82},
-		{"release.yml", "set +e", 343},
-		{"release.yml", "make smoke VERSION=", 286},
-		{"ci.yml", "make smoke VERSION=ci", 482},
-		{"ci.yml", "make smoke VERSION=ci", 555},
+		{"release.yml", "set +e", 307},
+		{"release.yml", "make smoke VERSION=", 250},
+		{"ci.yml", "make smoke VERSION=ci", 480},
+		{"ci.yml", "make smoke VERSION=ci", 553},
 		{"ci.yml", "GITHUB_TOKEN", 49},
 		{"ci.yml", "cache-dependency-path: go.sum", 72},
 		{"release.yml", "cache-dependency-path: go.sum", 64},
@@ -108,9 +108,9 @@ func TestThreatModelWorkflowPointersNameTheStep(t *testing.T) {
 		{"vulnscan.yml", "make vuln", 117},
 		{"ci.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 88},
 		{"ci.yml", "HOMEBREW_NO_AUTO_UPDATE=1 brew install", 118},
-		{"release.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 254},
-		{"release.yml", "already published", 367},
-		{"release.yml", "Draft first, assets second, publish last", 378},
+		{"release.yml", "DEBIAN_FRONTEND=noninteractive apt-get update", 218},
+		{"release.yml", "already published", 331},
+		{"release.yml", "Draft first, assets second, publish last", 342},
 	}
 	dir := filepath.Join(root, ".github", "workflows")
 	covered := map[string]bool{}

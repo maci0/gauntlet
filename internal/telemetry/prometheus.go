@@ -13,7 +13,13 @@ import (
 )
 
 // promContentType is the Prometheus text exposition format, version 0.0.4.
-const promContentType = "text/plain; version=0.0.4; charset=utf-8"
+// It has no exemplars: a parser reads one as a malformed timestamp and drops
+// the whole scrape, so they are written only in openMetricsContentType.
+const (
+	promContentType        = "text/plain; version=0.0.4; charset=utf-8"
+	openMetricsType        = "application/openmetrics-text"
+	openMetricsContentType = openMetricsType + "; version=1.0.0; charset=utf-8"
+)
 
 // durationBoundLabels is the exposition spelling of each duration bound, in
 // durationBounds order. The bounds are constants, so a scrape formats each
@@ -35,16 +41,6 @@ var durationBoundLabels = func() []string {
 func (t *Telemetry) serveMetricsHostFenced(w http.ResponseWriter, r *http.Request) {
 	if !loopbackAuthority(r.Host, t.promAddr) {
 		http.Error(w, "host not allowed", http.StatusForbidden)
-		return
-	}
-	// Only GET/HEAD scrape: a POST to /metrics is a 405 naming GET, HEAD,
-	// as every sibling read route answers, never the exposition under
-	// the wrong verb. The mux pattern already refuses other verbs; this
-	// guard keeps the fence (host, then auth) ahead of the method answer,
-	// as the web shell does.
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	if t.promToken != "" && !promTokenAuthorized(r, t.promToken) {
@@ -84,17 +80,23 @@ func loopbackAuthority(authority, listenAddr string) bool {
 
 // serveMetrics writes the instruments in the text exposition format, under
 // the names a collector derives from the OTLP push: dots become underscores,
-// counters gain _total, and the duration gains its unit.
+// counters gain _total, and the duration gains its unit. A scraper that
+// accepts OpenMetrics gets it once spans are exported, for the exemplars.
 func (t *Telemetry) serveMetrics(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", promContentType)
+	openMetrics := t.Tracing() && strings.Contains(r.Header.Get("Accept"), openMetricsType)
+	contentType := promContentType
+	if openMetrics {
+		contentType = openMetricsContentType
+	}
+	w.Header().Set("Content-Type", contentType)
 	// Metrics change under every scrape, so no cache may reuse one:
 	// no-store, as every API answer carries. HEAD is GET without a body.
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodHead {
-		w.Header().Set("Content-Length", strconv.Itoa(len(t.exposition())))
+		w.Header().Set("Content-Length", strconv.Itoa(len(t.exposition(openMetrics))))
 		return
 	}
-	_, _ = io.WriteString(w, t.exposition()) // a scraper that hung up has nothing to tell
+	_, _ = io.WriteString(w, t.exposition(openMetrics)) // a scraper that hung up has nothing to tell
 }
 
 func writeEscapedLabel(b *strings.Builder, s string) {
@@ -122,7 +124,10 @@ func writeEscapedLabel(b *strings.Builder, s string) {
 	}
 }
 
-func (t *Telemetry) exposition() string {
+// exposition renders every instrument. OpenMetrics differs from the text
+// format in three ways here: a counter family is named without _total, samples
+// may carry exemplars, and the document ends in # EOF.
+func (t *Telemetry) exposition(openMetrics bool) string {
 	// Formatted after snapshotSeries drops the lock, as exportMetrics
 	// does: a scrape otherwise holds the lock Consume takes per review
 	// for the whole exposition build.
@@ -139,6 +144,9 @@ func (t *Telemetry) exposition() string {
 		b.Write(strconv.AppendFloat(numBuf[:0], v, 'g', -1, 64))
 	}
 	family := func(name, kind, help string) {
+		if openMetrics && kind == "counter" {
+			name = strings.TrimSuffix(name, "_total")
+		}
 		b.WriteString("# HELP ")
 		b.WriteString(name)
 		b.WriteByte(' ')
@@ -187,11 +195,8 @@ func (t *Telemetry) exposition() string {
 	}
 	b.WriteString("} 1\n")
 
-	// Exemplars link a series to its trace when spans are exported; a
-	// metrics-only run names no span its backend holds, so none is emitted.
-	withExemplars := t.Tracing()
-	writeExemplar := func(ex exemplar, value int64) {
-		if !withExemplars || ex.traceID == "" {
+	writeExemplar := func(ex exemplar) {
+		if !openMetrics || ex.traceID == "" {
 			return
 		}
 		b.WriteString(` # {trace_id="`)
@@ -199,18 +204,17 @@ func (t *Telemetry) exposition() string {
 		b.WriteString(`",span_id="`)
 		b.WriteString(ex.spanID)
 		b.WriteString(`"} `)
-		writeInt(value)
+		writeFloat(ex.value)
 	}
 	writeCounter := func(name, help, label string, values map[point]int64) {
 		family(name, "counter", help)
 		for _, p := range sortedPoints(values) {
-			v := max(values[p], 0)
 			b.WriteString(name)
 			b.WriteByte('{')
 			writeSeries(p, label)
 			b.WriteString("} ")
-			writeInt(v)
-			writeExemplar(lastSpan[p], v)
+			writeInt(max(values[p], 0))
+			writeExemplar(lastSpan[p])
 			b.WriteByte('\n')
 		}
 	}
@@ -243,7 +247,7 @@ func (t *Telemetry) exposition() string {
 			writeSeries(p, "")
 			b.WriteString(`,le="+Inf"} `)
 			writeInt(h.count)
-			writeExemplar(h.exemplar, h.count)
+			writeExemplar(h.exemplar)
 			b.WriteString("\ngauntlet_review_duration_seconds_sum{")
 			writeSeries(p, "")
 			b.WriteString("} ")
@@ -259,6 +263,9 @@ func (t *Telemetry) exposition() string {
 	b.WriteString("gauntlet_reviews_in_flight ")
 	writeInt(inFlight)
 	b.WriteByte('\n')
+	if openMetrics {
+		b.WriteString("# EOF\n")
+	}
 	return b.String()
 }
 

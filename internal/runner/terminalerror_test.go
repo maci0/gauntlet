@@ -145,7 +145,7 @@ func TestLastNoteLineBoundaries(t *testing.T) {
 }
 
 // The runner clamps Retries however its Config was built (see the Retries
-// field): past maxRetriesReruns a programmatic caller would otherwise
+// field): past MaxRetriesReruns a programmatic caller would otherwise
 // multiply the launches one review gets without the flag's refusal.
 func TestRunnerClampsRetries(t *testing.T) {
 	repo := testRepo(t)
@@ -159,8 +159,8 @@ func TestRunnerClampsRetries(t *testing.T) {
 
 	_, events := runRecorded(t, cfg)
 	// First try plus the clamped reruns, no more.
-	if n := countKind(events, EvReviewStart); n != maxRetriesReruns+1 {
-		t.Fatalf("started %d attempts, want %d (first try plus the clamped reruns)", n, maxRetriesReruns+1)
+	if n := countKind(events, EvReviewStart); n != MaxRetriesReruns+1 {
+		t.Fatalf("started %d attempts, want %d (first try plus the clamped reruns)", n, MaxRetriesReruns+1)
 	}
 }
 
@@ -179,7 +179,7 @@ func TestRunnerDefaultsUnsetTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := defaultReviewTimeout
+		want := DefaultReviewTimeout
 		if timeout > 0 {
 			want = timeout
 		}

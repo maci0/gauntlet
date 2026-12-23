@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -140,7 +141,7 @@ func TestWebEmptyTokenAuthorizesNothing(t *testing.T) {
 	}
 	srv.port, _ = strconv.Atoi(u.Port())
 	for name, set := range map[string]func(*http.Request){
-		"empty cookie":  func(r *http.Request) { r.Header.Set("Cookie", webCookieName+"=") },
+		"empty cookie":  func(r *http.Request) { r.Header.Set("Cookie", srv.cookieName()+"=") },
 		"empty bearer":  func(r *http.Request) { r.Header.Set("Authorization", "Bearer ") },
 		"no credential": func(r *http.Request) {},
 	} {
@@ -177,7 +178,7 @@ func TestWebHostFence(t *testing.T) {
 }
 
 func TestWebTokenExchange(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 
 	status, _, header := webDo(t, http.MethodGet, base+"/?token="+token, "", nil)
 	if status != http.StatusSeeOther {
@@ -185,7 +186,7 @@ func TestWebTokenExchange(t *testing.T) {
 	}
 	cookie := ""
 	for _, c := range header.Values("Set-Cookie") {
-		if strings.HasPrefix(c, webCookieName+"=") {
+		if strings.HasPrefix(c, srv.cookieName()+"=") {
 			cookie = c
 		}
 	}
@@ -233,7 +234,7 @@ func TestWebTokenExchange(t *testing.T) {
 // no cookie or bearer, no asset, and no existence answer for a path the
 // caller has not authenticated to.
 func TestWebShellAndUnknownAPIRequireAuth(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 	get := func(path, cookie string) int {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, base+path, nil)
@@ -241,7 +242,7 @@ func TestWebShellAndUnknownAPIRequireAuth(t *testing.T) {
 			t.Fatal(err)
 		}
 		if cookie != "" {
-			req.Header.Set("Cookie", webCookieName+"="+cookie)
+			req.Header.Set("Cookie", srv.cookieName()+"="+cookie)
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -683,7 +684,7 @@ func TestWebRunSnapshotArgvIsAlwaysAList(t *testing.T) {
 }
 
 func TestWebStaticServesShell(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 	// The assets sit behind the token fence (a request with no cookie or
 	// bearer is refused before the switch); the exchange on the document
 	// is the door in, pinned by TestWebTokenExchange.
@@ -692,7 +693,7 @@ func TestWebStaticServesShell(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Cookie", srv.cookieName()+"="+token)
 		return http.DefaultClient.Do(req)
 	}
 	resp, err := assetGet("/")
@@ -725,7 +726,7 @@ func TestWebStaticServesShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Cookie", webCookieName+"="+token)
+	req.Header.Set("Cookie", srv.cookieName()+"="+token)
 	req.Header.Set("If-None-Match", etag)
 	resp3, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -779,18 +780,18 @@ func TestWebStaticServesShell(t *testing.T) {
 // the config fetch. Async runs it on arrival; marks drawn before then
 // show the fallback and upgradeMarks swaps the vendor SVG in on load,
 // and a failed logos.js leaves the fallback beside the agent's name.
-// The live poll and tick
-// timers skip a hidden tab: the SSE stream stays open, but a
-// background tab pays no 2s poll or 1s render wakeups.
+// The page's one repeating timer runs only while a live run is in view: the
+// SSE stream stays open, but an idle page or a background tab wakes for
+// nothing else.
 func TestWebShellCompressesAndDefersLogos(t *testing.T) {
-	base, token, _ := startWebTestServer(t, t.TempDir())
+	base, token, srv := startWebTestServer(t, t.TempDir())
 	get := func(path, accept string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, base+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Cookie", srv.cookieName()+"="+token)
 		if accept != "" {
 			req.Header.Set("Accept-Encoding", accept)
 		}
@@ -846,33 +847,31 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	if !strings.Contains(string(js), "upgradeMarks") {
 		t.Error("app.js lost upgradeMarks: marks drawn before async logos.js would keep the fallback forever")
 	}
-	if !strings.Contains(string(js), `name === "live"`) {
-		t.Error("app.js lost the live-panel repaint on section entry")
-	}
-	if !strings.Contains(string(js), "document.hidden") {
-		t.Error("app.js lost the document.hidden guard: the live timers must skip a hidden tab")
-	}
-	// Hidden-panel renders paint nothing: the feed (up to 300 rows every
-	// 120ms) and the lane rows (every 1s tick) skip while Configure is
-	// showing, and renderSection repaints all three on entry to Run, so
-	// the skip loses no update. Dropping a guard repaints hidden chrome;
-	// dropping a repaint leaves the Run panel stale on return.
+	// Hidden renders paint nothing: the panel, its feed and its lane rows skip
+	// while Configure is showing or the tab is in the background, and entering
+	// Run or coming back to the tab repaints from state, so the skip loses no
+	// update. Dropping a guard repaints hidden chrome; dropping a repaint
+	// leaves the Run panel stale on return.
 	for _, want := range []string{
-		`currentSection !== "live"`,
-		"renderLiveFeed();\n      renderLiveAgents();",
+		`return currentSection === "live" && !document.hidden;`,
+		"if (!runShown()) {\n      return;\n    }\n\n    setText(liveStateEl, state);",
+		"// Entering Run repaints it from state, and leaving it stops the clocks.\n    renderLive();",
+		"var on = live.running && !live.lost && runShown();",
+		`document.addEventListener("visibilitychange"`,
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost the hidden-panel live render guard/repaint (%q)", want)
 		}
 	}
-	if strings.Contains(string(js), "setInterval(syncLiveState, 2000)") {
-		t.Error("app.js polls syncLiveState on a bare interval that fires in a hidden tab")
+	if n := strings.Count(string(js), "setInterval("); n != 1 {
+		t.Errorf("app.js starts %d repeating timers, want the one armLiveTick stops", n)
 	}
-	// Init fetches meta, config, and live state together: each is
-	// independent (config with no dir asks for the server start
-	// directory), so queueing them waits on the slowest three times.
-	if !strings.Contains(string(js), "Promise.all([loadMeta(), loadConfig(), syncLiveState()])") {
-		t.Error("app.js lost the parallel init fetches")
+	// Startup fetches meta and config together: each is independent (config
+	// with no dir asks for the server start directory), so queueing them
+	// waits on both in turn. The run comes with the event stream.
+	if !strings.Contains(string(js), "connectLive();\n  // Independent") ||
+		!strings.Contains(string(js), "  loadMeta();\n  loadConfig();\n") {
+		t.Error("app.js lost the parallel startup fetches")
 	}
 	// Elapsed spans run on the monotonic clock: a wall step (NTP, manual
 	// change, a DST offset change while the tab sleeps) must not jump a
@@ -979,6 +978,15 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 			out, err := exec.Command(node, "--check", p).CombinedOutput()
 			if err != nil {
 				t.Errorf("stripped %s does not parse: %v: %s", name, err, out)
+			}
+		}
+	}
+	// The strip takes a line that starts with // for a comment, which holds only
+	// while no template literal spans lines.
+	for _, name := range []string{"app.js", "logos.js"} {
+		for line := range strings.Lines(string(webFiles()[name].identity)) {
+			if strings.Count(line, "`")%2 != 0 {
+				t.Errorf("%s leaves a template literal open at the end of a line: %q", name, line)
 			}
 		}
 	}
@@ -1126,8 +1134,8 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"railReviewsEl.textContent = total ? `${fmtCount(on)}/${fmtCount(total)}`",
 		"railAgentsEl.textContent = agentRowsState.length",
 		"`Showing ${fmtCount(shown)} of ${fmtCount(total)}. `",
-		": fmtCount(suggestion.weight))",
-		"`Feed paused (${fmtCount(waiting)} shown lines) — Resume feed`",
+		"`weight ${fmtCount(suggestion.weight)}`",
+		"`Feed paused (${fmtCount(waiting)} shown lines): Resume feed`",
 		// The live title, meter text, waiting line, lane cells, run
 		// summary, and elapsed hours are reader-facing counts too: each
 		// named below so a partial conversion cannot leave one raw.
@@ -1138,7 +1146,8 @@ func TestWebAssetsUseLocaleAwareFormatting(t *testing.T) {
 		"`all ${fmtCount(total)}`",
 		"setText(ui.cells[3], fmtCount(lane.done))",
 		"setText(ui.cells[4], fmtCount(lane.failed))",
-		"lane.rate > 0 ? fmtCount(lane.rate)",
+		"setText(ui.cells[5], fmtTokens(tokens))",
+		"return fmtCount(rate >= 10 ? Math.round(rate) : Math.max(Math.round(rate * 10) / 10, 0.1));",
 		"` ×${fmtCount(rev.runs)}`",
 		"` (x${fmtCount(line.repeat)})`",
 		// Plural and elapsed fields follow the browser locale too: the
@@ -1411,12 +1420,11 @@ func TestWebReviewSelectionAndSummaryAreOperable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`document.createElement("button")`,
-		"Show details for ${reviewName}: ${summaryEl.textContent}",
+		`var summaryEl = mkBtn("r-sum"`,
+		"Show details for ${review.name}: ${summaryEl.textContent}",
 		`rowEl.setAttribute("aria-current", "true")`,
 		`nameEl.setAttribute("aria-current", "true")`,
-		"ev.target === en.summaryEl",
-		"entry.summaryEl = summaryEl",
+		"ev.target === nameEl || ev.target === summaryEl",
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q: the review summary must be a keyboard-operable button naming its full text, and the selected row must expose its state (SC 2.1.1, 4.1.2)", want)
@@ -1511,6 +1519,82 @@ func TestWebPauseAndFeedEmptyStateGiveFeedback(t *testing.T) {
 	}
 }
 
+// The Apply answer compared a revision it had bumped itself, so no answer ever
+// matched: the form stayed on "Applying…", refusals never showed, and "copy
+// command" copied nothing. The fields of that form also reached the Configure
+// form's listener, and each keystroke in them asked the server for a command
+// preview.
+func TestWebLiveControlsShowTheirAnswer(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(js), "sentRevision") {
+		t.Error("app.js compares the Apply answer with a revision the click itself moved on")
+	}
+	for _, want := range []string{
+		"if (menuState !== state) {\n          return;\n        }\n        controlStatus.textContent = `${choice.Label} applied.`;",
+		"if (menuState === state) {\n          controlStatus.textContent = err.message;",
+		"if (ev.target === dirInputEl || panel.contains(ev.target)) {",
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q: the live controls must show what the server answered", want)
+		}
+	}
+}
+
+// A split or weighted review is on several workers at once. The first to end
+// marked its row passed while the others were still running.
+func TestWebReviewStaysRunningUntilItsLastWorkerEnds(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "endReviews(ev, 1);\n        if (agentRunning(ev.review)) {\n          liveMarkReview(ev.review, \"running\", agentRunning(ev.review));"
+	if !strings.Contains(string(js), want) {
+		t.Errorf("app.js lost %q", want)
+	}
+}
+
+// The command is on the page to be copied. Joined with bare spaces, a directory
+// or an instruction holding one pasted back as another command.
+func TestWebCommandsAreQuotedForTheShell(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(js), `argv.join(" ")`) {
+		t.Error("app.js joins an argv without quoting it")
+	}
+	for _, want := range []string{
+		`return ["gauntlet", ...argv].map(shellQuote).join(" ");`,
+		"argvPreviewEl.textContent = commandLine(data.argv);",
+		`setText(liveArgvEl, live.argv.length ? commandLine(live.argv) : "");`,
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("app.js lost %q", want)
+		}
+	}
+}
+
+// The narrow-screen rule named classes no element has, so a suggestion's reason
+// and weight kept their wide-screen columns on a phone.
+func TestWebSuggestionClassesMatchTheirRules(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css, err := webAssets.ReadFile("webassets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, class := range regexp.MustCompile(`\.(suggest\w*-(?:reason|weight|name))\b`).FindAllStringSubmatch(string(css), -1) {
+		if !strings.Contains(string(js), `"`+class[1]+`"`) {
+			t.Errorf("app.css styles .%s, which app.js never sets", class[1])
+		}
+	}
+}
+
 func TestWebBusyDisableKeepsFocusAndErrorsNameTheirField(t *testing.T) {
 	js, err := webAssets.ReadFile("webassets/app.js")
 	if err != nil {
@@ -1545,11 +1629,12 @@ func TestWebDialogsReturnFocusToARunControl(t *testing.T) {
 	s := string(js)
 	for _, want := range []string{
 		"function openDialog(dialog, ret)",
-		"function closeDialog(dialog)",
+		`confirmDialogEl.addEventListener("close", returnDialogFocus);`,
+		`resultPanelEl.addEventListener("close", returnDialogFocus);`,
 		"openDialog(confirmDialogEl, launchBtnEl)",
 		"openDialog(resultPanelEl, launchBtnEl.disabled ? dryRunBtnEl : launchBtnEl)",
-		"closeDialog(resultPanelEl)",
-		"closeDialog(confirmDialogEl)",
+		"resultPanelEl.close()",
+		"confirmDialogEl.close()",
 		"ret.focus()",
 	} {
 		if !strings.Contains(s, want) {
@@ -1571,10 +1656,10 @@ func TestWebDialogsReturnFocusToARunControl(t *testing.T) {
 
 func TestWebCSRFGuards(t *testing.T) {
 	dir := t.TempDir()
-	base, token, _ := startWebTestServer(t, dir)
+	base, token, srv := startWebTestServer(t, dir)
 	post := func(contentType, origin string, body string) int {
 		req, _ := http.NewRequest(http.MethodPost, base+"/api/v1/runs/argv", strings.NewReader(body))
-		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Cookie", srv.cookieName()+"="+token)
 		if contentType != "" {
 			req.Header.Set("Content-Type", contentType)
 		}
@@ -1611,7 +1696,7 @@ func TestWebCSRFGuards(t *testing.T) {
 	// and no Origin, so only Sec-Fetch-Site tells it apart.
 	for site, want := range map[string]int{"same-site": http.StatusForbidden, "cross-site": http.StatusForbidden, "same-origin": http.StatusOK} {
 		req, _ := http.NewRequest(http.MethodGet, base+"/api/v1/meta", nil)
-		req.Header.Set("Cookie", webCookieName+"="+token)
+		req.Header.Set("Cookie", srv.cookieName()+"="+token)
 		req.Header.Set("Sec-Fetch-Site", site)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -1669,24 +1754,24 @@ func TestMaybeOpenBrowser(t *testing.T) {
 	t.Cleanup(func() { openBrowserFunc = saved })
 
 	var buf strings.Builder
-	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?token=x")
-	if called != "http://127.0.0.1:1/?token=x" {
-		t.Fatalf("default should open the browser, called = %q", called)
+	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?open=y", "http://127.0.0.1:1/?token=x")
+	if called != "http://127.0.0.1:1/?open=y" {
+		t.Fatalf("default should open the browser on the one-time URL, called = %q", called)
 	}
 
 	called = ""
-	maybeOpenBrowser(&buf, &options{webNoOpen: true}, "http://127.0.0.1:1/")
+	maybeOpenBrowser(&buf, &options{webNoOpen: true}, "http://127.0.0.1:1/", "http://127.0.0.1:1/")
 	if called != "" {
 		t.Fatalf("--no-open opened %q", called)
 	}
-	maybeOpenBrowser(&buf, &options{json: true}, "http://127.0.0.1:1/")
+	maybeOpenBrowser(&buf, &options{json: true, output: "json"}, "http://127.0.0.1:1/", "http://127.0.0.1:1/")
 	if called != "" {
 		t.Fatalf("--json opened %q", called)
 	}
 
 	openBrowserFunc = func(string) error { return errors.New("boom") }
 	buf.Reset()
-	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?token=x")
+	maybeOpenBrowser(&buf, &options{}, "http://127.0.0.1:1/?open=y", "http://127.0.0.1:1/?token=x")
 	if !strings.Contains(buf.String(), "could not open a browser (boom)") ||
 		!strings.Contains(buf.String(), "http://127.0.0.1:1/?token=x") {
 		t.Fatalf("failure notice = %q, want the error and the URL", buf.String())
@@ -1732,7 +1817,7 @@ func TestOpenBrowserRefusesRelativePATHOpener(t *testing.T) {
 	// proves only that it does not find the planted entry; the marker
 	// decides.
 	t.Setenv("PATH", ".")
-	_ = openBrowser("http://127.0.0.1/")
+	_ = openBrowser("http://127.0.0.1/", browserOpenTimeout)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("relative-PATH opener ran (marker err=%v); want it never exec'd", err)
 	}
@@ -1765,11 +1850,7 @@ exec sleep 300
 	dir := t.TempDir()
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("BROWSER_HELPER_DIR", dir)
-	saved := getBrowserOpenTimeout()
-	setBrowserOpenTimeout(300 * time.Millisecond)
-	t.Cleanup(func() { setBrowserOpenTimeout(saved) })
-
-	if err := openBrowser("http://127.0.0.1/"); err != nil {
+	if err := openBrowser("http://127.0.0.1/", 300*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	readPID := func(name string) int {

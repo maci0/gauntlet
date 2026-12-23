@@ -91,7 +91,7 @@ func (r *Runner) policyReviewStart(ctx context.Context, review string, loop, lan
 
 func (r *Runner) policyReviewDone(ctx context.Context, start policyStart, res Result, lane int, wt *gitx.Worktree) {
 	state := start.state
-	if res.Status == StatusOK && state.tree != "" &&
+	if (res.Status == StatusOK || res.Status == StatusSkipped) && state.tree != "" &&
 		state.scope == strings.Join(r.reviewScope(start.key.review, lane, wt), "\x00") {
 		tree, err := start.repo.LaunchTree(ctx)
 		if err != nil {

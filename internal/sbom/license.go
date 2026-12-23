@@ -74,14 +74,12 @@ var goListEnv = []string{
 // directory, so a graph with thousands of modules stays far below the cap; a
 // module path the toolchain echoes back arbitrarily long is a corrupt graph,
 // and the inventory says so rather than building a map out of it.
-// licenseFileMax is the same bound on a grant read whole: a LICENSE is a few
-// tens of kilobytes, and a module shipping something else is not carrying a
-// license this can classify. The wait on the pipes a grandchild of the
-// toolchain still holds is runx.WaitGrace, the bound every other child gets.
-const (
-	goListMaxBytes = 8 << 20
-	licenseFileMax = 1 << 20
-)
+const goListMaxBytes = 8 << 20
+
+// licenseFileMax caps a grant read whole: a LICENSE is a few tens of
+// kilobytes, and a module shipping something else is not carrying a license
+// this can classify.
+const licenseFileMax = 1 << 20
 
 // ResolveLicenses returns mods with License set to the SPDX identifier of
 // each module's grant, read from the LICENSE file in the module directory the
@@ -97,35 +95,20 @@ func ResolveLicenses(mods []Module) ([]Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	// One entry per module path: Merge already unions by path, but a caller
-	// handing duplicate paths would otherwise repeat the path on `go list`'s
-	// command line and re-read the same grant file once per duplicate.
-	seen := make(map[string]bool, len(mods))
-	paths := make([]string, 0, len(mods))
-	for _, m := range mods {
-		if !seen[m.Path] {
-			seen[m.Path] = true
-			paths = append(paths, m.Path)
-		}
+	paths := make([]string, len(mods))
+	for i, m := range mods {
+		paths[i] = m.Path
 	}
 	dirs, err := moduleDirs(root, paths)
 	if err != nil {
 		return nil, err
 	}
 	out := slices.Clone(mods)
-	licenses := make(map[string]string, len(paths))
 	for i := range out {
-		p := out[i].Path
-		lic, done := licenses[p]
-		if !done {
-			if dir := dirs[p]; dir != "" {
-				if body, ok := readLicenseFile(dir); ok {
-					lic = spdxID(body)
-				}
-			}
-			licenses[p] = lic
+		out[i].License = ""
+		if dir := dirs[out[i].Path]; dir != "" {
+			out[i].License = spdxID(readLicenseFile(dir))
 		}
-		out[i].License = lic
 	}
 	return out, nil
 }
@@ -166,29 +149,15 @@ func moduleDirs(root string, paths []string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), goListTimeout)
 	defer cancel()
 	args := append([]string{"list", "-m", "-f", "{{.Path}}\t{{.Dir}}"}, paths...)
-	// The toolchain is resolved the way every other subprocess in this tree
-	// resolves one, through runx.LookPath over the absolute-only PATH, rather
-	// than handed to exec.Command as a bare name. exec.Command looks a bare
-	// name up in the ambient PATH of this process, so a release built by a
-	// program launchd or systemd started, which is handed none, failed to
-	// find go there even though OverlayEnv below would have given the child
-	// the fallback list that does hold it. The error names the missing
-	// toolchain instead of a bare exec.ErrNotFound.
+	// Not a bare name to exec.Command, which reads this process's own PATH:
+	// launchd and systemd hand over none, and runx.LookPath has a fallback.
 	goBin := runx.LookPath("go")
 	if goBin == "" {
 		return nil, fmt.Errorf("go: not found on PATH")
 	}
 	cmd := exec.CommandContext(ctx, goBin, args...)
 	cmd.Dir = root
-	// The release build just filled the module cache, so this listing needs
-	// no network: pin the proxy off and the checksum database and manifests
-	// to the tree's own, and keep an ambient workspace or flag file from
-	// repointing the lookup at another graph. GOENV=off for the same reason
-	// the Makefile sets it: the ambient `go env` file outranks these
-	// exported pins, and one carrying GOPRIVATE=* or a workspace path would
-	// otherwise decide which modules' licenses the inventory records.
 	cmd.Env = runx.OverlayEnv(goListEnv)
-	cmd.Stdin = nil
 	out, errOut := runx.Bound(cmd, goListMaxBytes, runx.WaitGrace)
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	if err := runx.Outcome(ctx, cmd.Run()); err != nil {
@@ -211,16 +180,16 @@ func moduleDirs(root string, paths []string) (map[string]string, error) {
 	return dirs, nil
 }
 
-// readLicenseFile returns the contents of the module's grant, and whether it
-// shipped one at all. A missing file is the answer "no grant recorded", not a
-// failure to read: the module may carry its terms in a README instead, and
-// there is nothing this package can call a license from that.
+// readLicenseFile returns the contents of the module's grant, or "" when it
+// ships none. A missing file is the answer "no grant recorded", not a failure
+// to read: the module may carry its terms in a README instead, and there is
+// nothing this package can call a license from that.
 //
 // The read is capped because the answer is a substring match against a short
 // table: a file past the cap cannot classify any better than its first
 // licenseFileMax bytes, so reading the rest buys nothing and lets whatever the
 // module ships decide how much memory the inventory uses.
-func readLicenseFile(dir string) (string, bool) {
+func readLicenseFile(dir string) string {
 	for _, name := range licenseFileNames {
 		f, err := os.Open(filepath.Join(dir, name))
 		if err != nil {
@@ -229,10 +198,10 @@ func readLicenseFile(dir string) (string, bool) {
 		b, err := io.ReadAll(io.LimitReader(f, licenseFileMax))
 		f.Close()
 		if err == nil {
-			return string(b), true
+			return string(b)
 		}
 	}
-	return "", false
+	return ""
 }
 
 // spdxID names the license a grant text is, as the SPDX identifier a scanner
@@ -268,29 +237,7 @@ func spdxID(body string) string {
 // BSD-3-Clause from BSD-2-Clause. Projects word it with a singular or a
 // plural name, so the marker is the endorsement clause, not the count of
 // bullets: "neither the name(s) of", case-insensitively.
-//
-// A byte scan, not a regexp: the miss case (an MIT or BSD-2 grant) is the
-// common one and a regexp pays its full engine over the whole grant text to
-// say no, where this jumps between the only positions a match can start at
-// ('n' or 'N') and compares case-insensitively only there. The positions
-// and per-position checks are the fold scan's, so the answer is unchanged.
 func nonEndorsement(body string) bool {
-	const stem = "neither the name"
-	for len(body) >= len(stem) {
-		i := strings.IndexAny(body, "nN")
-		if i < 0 || i+len(stem) > len(body) {
-			return false
-		}
-		if strings.EqualFold(body[i:i+len(stem)], stem) {
-			rest := body[i+len(stem):]
-			if len(rest) > 0 && (rest[0] == 's' || rest[0] == 'S') {
-				rest = rest[1:]
-			}
-			if len(rest) >= 3 && strings.EqualFold(rest[:3], " of") {
-				return true
-			}
-		}
-		body = body[i+1:]
-	}
-	return false
+	body = strings.ToLower(body)
+	return strings.Contains(body, "neither the name of") || strings.Contains(body, "neither the names of")
 }

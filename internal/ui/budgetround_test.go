@@ -14,6 +14,7 @@ import (
 // a full bar, and 159.98% as "159% over".
 func TestBudgetPercentRoundsToNearest(t *testing.T) {
 	m := newModel(demoConfig())
+	m.w = 200
 	m.cfg.Budget = time.Hour
 	for _, tc := range []struct {
 		elapsed time.Duration
@@ -24,7 +25,7 @@ func TestBudgetPercentRoundsToNearest(t *testing.T) {
 		{30*time.Minute + 10*time.Second, "budget 50%"},
 	} {
 		m.now = m.cfg.Started.Add(tc.elapsed)
-		footer := stripANSI(strings.Join(m.footerReadings(), "|"))
+		footer := stripANSI(m.renderFooter())
 		if !strings.Contains(footer, tc.want) {
 			t.Errorf("elapsed %v: footer = %q, want %q", tc.elapsed, footer, tc.want)
 		}

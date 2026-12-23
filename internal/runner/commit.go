@@ -103,22 +103,19 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 			o.Out(l.Text)
 		}
 	}
-	helperStats, helperCap := helperTally(o.TokenBudget, o.RunTokens, o.Now)
-	pr, overBudget := cappedLaunch(ctx, withACP(ctx, procOpts{
+	helper := newHelperCap(o.TokenBudget, o.RunTokens)
+	pr := helper.launch(ctx, withACP(ctx, procOpts{
 		Tool: o.Agent.Tool, NoSandbox: o.NoSandbox, SandboxWrite: o.SandboxWrite,
 		Argv: argv, Dir: o.Dir, Timeout: timeout,
 		MaxLinesPerSec: outputRateLimit, Sink: sink, Now: o.Now, After: o.After,
 		Stream: o.Stream,
-	}, o.Agent, commitPrompt, false, ""), helperCap, helperStats)
-	if overBudget {
-		pr.OverBudget = true
-	}
+	}, o.Agent, commitPrompt, false, ""))
+	settled := settleCommit(ctx, repo, nil, before)
 	tailText := string(tail.Bytes())
 	switch {
 	case pr.OverBudget:
-		spent := helperStats.Tokens() - helperStats.helperStart
 		return errors.New(withNote(
-			fmt.Sprintf("commit step stopped after spending %d tokens, its token budget", spent), tailText))
+			fmt.Sprintf("commit step stopped after spending %d tokens, its token budget", helper.spent), tailText))
 	case pr.Err != nil:
 		return fmt.Errorf("commit step could not launch %s: %w", o.Agent.Label(), pr.Err)
 	case pr.TimedOut:
@@ -135,11 +132,8 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 		return errors.New(withNote(
 			fmt.Sprintf("commit step failed: %s exited %d", o.Agent.Label(), pr.ExitCode), tailText))
 	}
-	if err := unfinishedCommit(ctx, repo, nil); err != nil {
-		return err
-	}
-	if _, err := repo.StripAITrailers(ctx, before); err != nil {
-		return fmt.Errorf("cannot strip AI trailers after the commit step: %w", err)
+	if settled != nil {
+		return settled
 	}
 	if o.Push {
 		if err := pushAfterCommit(ctx, repo, o.Yolo, nil); err != nil {
@@ -161,7 +155,7 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 // already published. Asking the remote first makes the retry converge: when
 // the remote tip is already HEAD, the push landed and there is nothing to
 // recover.
-func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream func(context.Context) error) error {
+func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream func() error) error {
 	if err := r.Push(ctx); err == nil || !yolo {
 		return err
 	}
@@ -172,12 +166,18 @@ func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream
 		if mergeUpstream == nil {
 			return err
 		}
-		if mErr := mergeUpstream(ctx); mErr != nil {
+		if mErr := mergeUpstream(); mErr != nil {
 			return fmt.Errorf("%w; merging the upstream instead failed: %w", err, mErr)
 		}
 		return r.Push(ctx)
 	}
-	if _, err := r.StripAITrailers(ctx, ""); err != nil {
+	// The upstream's tip bounds the strip: a rebase that finds the commit there
+	// already leaves HEAD on it, and that one is published.
+	upstream, err := r.Tip(ctx, "@{upstream}")
+	if err != nil {
+		return err
+	}
+	if _, err := r.StripAITrailers(ctx, upstream); err != nil {
 		return err
 	}
 	return r.Push(ctx)
@@ -185,7 +185,7 @@ func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream
 
 // remoteHoldsHEAD reports whether the branch's remote tip is already HEAD, which
 // is the state a push whose response was lost leaves behind. Any failure to
-// ask — no upstream, no current branch, the remote unreachable — is reported
+// ask (no upstream, no current branch, the remote unreachable) is reported
 // as not landed, so the caller falls through to the recovery it would have
 // run anyway rather than treating an unanswerable question as success.
 func remoteHoldsHEAD(ctx context.Context, r *gitx.Repo) (bool, error) {
@@ -212,10 +212,8 @@ func remoteHoldsHEAD(ctx context.Context, r *gitx.Repo) (bool, error) {
 	return tip == head, nil
 }
 
-// unfinishedCommit reports whether tracked files are still dirty after a
-// commit-step agent claimed success. The agent saying so is not the same as
-// git saying so: both the in-loop step and the --jobs dirty-tree offer ask
-// this, so a liar cannot make --commit look like it landed work.
+// unfinishedCommit fails when a commit launch left tracked files dirty,
+// whatever the agent claimed.
 //
 // Untracked files are not the job. The same rule the worktree precondition
 // uses: an agent that leaves untracked scratch behind has still committed
@@ -236,6 +234,24 @@ func unfinishedCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool)
 			safePathList(changes.Tracked, pathListLimit))
 	}
 	return nil
+}
+
+// settleCommit strips the AI trailers from the commit a launch made and fails
+// when the launch left tracked changes. It runs however the launch ended, a
+// cancel included: a commit that landed first goes out with the next push.
+// before is HEAD at launch; without it the commit cannot be told from the
+// user's own, so nothing is stripped, and neither is the tip of a branch the
+// agent switched to.
+func settleCommit(ctx context.Context, repo *gitx.Repo, own map[string]bool, before string) error {
+	ctx = context.WithoutCancel(ctx)
+	left := unfinishedCommit(ctx, repo, own)
+	if before == "" {
+		return left
+	}
+	if _, err := repo.StripAITrailers(ctx, before); err != nil {
+		return errors.Join(left, fmt.Errorf("cannot strip AI trailers after the commit step: %w", err))
+	}
+	return left
 }
 
 // runCommitStep asks an agent to commit whatever the reviews changed, then
@@ -299,16 +315,15 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 
 	r.log("Running %s step with %s", action, spec.Label())
 	r.st.addCommitRun()
-	pr, overBudget := r.boundedLaunch(ctx, &lease, fmt.Sprintf("%s step with %s", action, spec.Label()), withACP(ctx,
+	pr, over := r.boundedLaunch(ctx, &lease, withACP(ctx,
 		r.baseProcOpts(spec.Tool, argv, r.cfg.Dir, timeout, r.outputSink("commit", spec.Label(), 0, noLane)),
 		spec, commitPrompt, false, ""))
+	r.repo.Invalidate() // what this agent edited is no review's work
 
 	status := StatusOK
 	switch {
-	case overBudget:
-		// The launch was stopped for spending the run's whole budget on its
-		// own. Whatever it managed to commit before the stop is not read off
-		// the stream, exactly as for a stopped review.
+	case over != "":
+		r.log("OVER BUDGET: %s step with %s %s", action, spec.Label(), over)
 		status = StatusFail
 	case pr.Err != nil:
 		r.log("%s step FAILED to launch (%s): %v", action, spec.Label(), pr.Err)
@@ -331,29 +346,24 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	default:
 		r.log("%s step done (%s)", action, spec.Label())
 	}
-	if status == StatusOK {
-		if err := unfinishedCommit(ctx, r.repo, r.cfg.OwnArtifacts); err != nil {
-			r.log("%v", err)
+	if err := settleCommit(ctx, r.repo, r.cfg.OwnArtifacts, before); err != nil {
+		r.log("%v", err)
+		if status == StatusOK {
 			status = StatusFail
-		} else if before != "" {
-			if _, err := r.repo.StripAITrailers(ctx, before); err != nil {
-				r.log("Cannot strip AI trailers after the commit step: %v", err)
-				status = StatusFail
-			} else if r.cfg.Push {
-				if err := pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(r.log)); err != nil {
-					r.log("Push after the commit step failed: %v", err)
-					status = StatusFail
-				}
-			}
-		} else if r.cfg.Push {
-			// The push is not skipped with the strip: it publishes the work
-			// this step did land, and refusing to publish it would leave a
-			// review's output on this machine with the operator having asked
-			// for it on the remote.
-			if err := r.repo.Push(ctx); err != nil {
-				r.log("Push after the commit step failed: %v", err)
-				status = StatusFail
-			}
+		}
+	}
+	if status == StatusOK && r.cfg.Push {
+		var err error
+		if before != "" {
+			err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(ctx, r.log))
+		} else {
+			// The recovery strips HEAD's trailers, which needs the tip this
+			// step started from. The plain push still publishes its work.
+			err = r.repo.Push(ctx)
+		}
+		if err != nil {
+			r.log("Push after the commit step failed: %v", err)
+			status = StatusFail
 		}
 	}
 	if status.Failed() {

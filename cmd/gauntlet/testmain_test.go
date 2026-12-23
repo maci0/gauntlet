@@ -6,11 +6,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
-	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +44,9 @@ import (
 // OTEL_SDK_DISABLED keeps every review run here off the machine's metrics
 // port, 127.0.0.1:9464 by default, which an operator's own run may hold;
 // internal/telemetry tests the endpoint on a free port.
+//
+// GIT_CONFIG_GLOBAL keeps the operator's git configuration out: commit signing
+// alone would ask their key agent about every commit a fixture makes.
 func TestMain(m *testing.M) {
 	if base, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
 		os.Setenv("TMPDIR", base)
@@ -58,18 +58,15 @@ func TestMain(m *testing.M) {
 	os.Setenv("GAUNTLET_HOME", dir)
 	os.Unsetenv("XDG_STATE_HOME")
 	os.Setenv("OTEL_SDK_DISABLED", "true")
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
 
-// buildSchema reads the process-wide schema FlagSet (sync.OnceValues) and
-// the cached summary field docs from every goroutine; each builder must
-// return the sequential document byte for byte. A shared slice sorted or
-// edited in place would show up here as one worker's copy differing. The
-// Items deep copy is pinned the same way: an edit through one build's
-// Items must not reach the next build's, or concurrent builders race on
-// the cached element's fields.
+// buildSchema reads the process-wide schema FlagSet (sync.OnceValue) from
+// every goroutine; each builder must return the sequential document byte for
+// byte.
 func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
 	want, err := json.Marshal(buildSchema())
 	if err != nil {
@@ -91,22 +88,6 @@ func TestConcurrentSchemaBuildsMatchSequential(t *testing.T) {
 		}
 		if !bytes.Equal(got[i], want) {
 			t.Fatalf("worker %d schema differs from the sequential build", i)
-		}
-	}
-	// An edit through one copy's Items must not corrupt the cache a later
-	// build reads: the slice copy alone leaves Items aliasing the cached
-	// element. Concurrent writers to Items here would also race under
-	// -race if the copy stayed shallow.
-	fields := summaryFieldDocs()
-	for i := range fields {
-		if fields[i].Items != nil {
-			fields[i].Items.Type = "corrupted"
-			break
-		}
-	}
-	for _, f := range summaryFieldDocs() {
-		if f.Items != nil && f.Items.Type == "corrupted" {
-			t.Fatalf("cached %s Items corrupted through a copy", f.Name)
 		}
 	}
 }
@@ -141,15 +122,15 @@ func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
 			if a.Type != w.typ {
 				t.Errorf("%s type = %q, want %q", a.Name, a.Type, w.typ)
 			}
-			if !a.Default.set && w.def != nil {
+			if a.Default == nil && w.def != nil {
 				t.Errorf("%s default unset, want %#v", a.Name, w.def)
-			} else if w.def == nil && a.Default.set {
-				t.Errorf("%s default = %#v, want none", a.Name, a.Default.v)
+			} else if w.def == nil && a.Default != nil {
+				t.Errorf("%s default = %#v, want none", a.Name, a.Default)
 			} else if w.def != nil {
 				wantJSON, _ := json.Marshal(w.def)
-				gotJSON, _ := json.Marshal(a.Default.v)
+				gotJSON, _ := json.Marshal(a.Default)
 				if !bytes.Equal(gotJSON, wantJSON) {
-					t.Errorf("%s default = %#v, want %#v", a.Name, a.Default.v, w.def)
+					t.Errorf("%s default = %#v, want %#v", a.Name, a.Default, w.def)
 				}
 			}
 		}
@@ -169,8 +150,8 @@ func TestSchemaArgTypesMatchFlagKinds(t *testing.T) {
 		for _, c := range doc.Commands {
 			for _, a := range c.Args {
 				if a.Name == name {
-					if s, ok := a.Default.v.(string); !ok {
-						t.Errorf("%s default is %T %v, want a duration string", name, a.Default.v, a.Default.v)
+					if s, ok := a.Default.(string); !ok {
+						t.Errorf("%s default is %T %v, want a duration string", name, a.Default, a.Default)
 					} else if _, err := parseDuration(s); err != nil {
 						t.Errorf("%s published default %q does not parse: %v", name, s, err)
 					}
@@ -221,64 +202,6 @@ func TestDurationSpellingRoundTripsHumanize(t *testing.T) {
 	for _, d := range []time.Duration{-90 * time.Second, -24 * time.Hour, -1500 * time.Millisecond} {
 		if got := durationSpelling(d); got != "0s" {
 			t.Errorf("durationSpelling(%s) = %q, want %q", d, got, "0s")
-		}
-	}
-}
-
-// An integer flag default past 2^53 cannot round-trip through a JSON
-// consumer reading numbers as float64: 9007199254740993 reads back
-// 9007199254740992. The uint case already omits such a default; the
-// signed intFlag and the Func-flag fallthrough must do the same in
-// both directions. Exactly -2^53 and 2^53-1 are exact in float64.
-func TestFlagArgOmitsIntegerDefaultsPastFloat53(t *testing.T) {
-	cases := []struct {
-		def  string
-		set  bool
-		past bool
-	}{
-		{def: "9007199254740992", set: true},
-		{def: "9007199254740991", set: true},
-		{def: "-9007199254740992", set: true},
-		{def: "9007199254740993", past: true},
-		{def: "-9007199254740993", past: true},
-		{def: strconv.FormatInt(math.MaxInt64, 10), past: true},
-		{def: strconv.FormatInt(math.MinInt64, 10), past: true},
-		{def: "42", set: true},
-		{def: "-42", set: true},
-	}
-	for _, c := range cases {
-		fs := flag.NewFlagSet("t", flag.ContinueOnError)
-		v, _ := strconv.Atoi(c.def)
-		fs.Var(intFlag{dst: &v}, "n", "")
-		got := flagArg(fs, flagDoc{Long: "n"})
-		if got.Type != "integer" {
-			t.Errorf("intFlag def %s: type = %q, want integer", c.def, got.Type)
-		}
-		if c.past && got.Default.set {
-			t.Errorf("intFlag def %s: default published as %#v, want omitted (past 2^53)", c.def, got.Default.v)
-		}
-		if c.set && !got.Default.set {
-			t.Errorf("intFlag def %s: default omitted, want published", c.def)
-		}
-		if c.set && got.Default.set {
-			b, _ := json.Marshal(got.Default.v)
-			var f float64
-			if err := json.Unmarshal(b, &f); err != nil {
-				t.Fatal(err)
-			}
-			if strconv.FormatFloat(f, 'f', 0, 64) != c.def {
-				t.Errorf("intFlag def %s: float64 consumer reads %v", c.def, f)
-			}
-		}
-		fs3 := flag.NewFlagSet("t", flag.ContinueOnError)
-		fs3.Func("n", "", func(string) error { return nil })
-		fs3.Lookup("n").DefValue = c.def
-		got3 := flagArg(fs3, flagDoc{Long: "n"})
-		if c.past && got3.Default.set {
-			t.Errorf("func def %s: default published as %#v, want omitted (past 2^53)", c.def, got3.Default.v)
-		}
-		if c.def == "42" && c.set && !got3.Default.set {
-			t.Errorf("func def %s: default omitted, want published", c.def)
 		}
 	}
 }

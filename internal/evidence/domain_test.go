@@ -6,6 +6,7 @@ package evidence
 import (
 	"maps"
 	"testing"
+	"time"
 )
 
 // domainMarks keeps only the signals the domain scan owns: the shared-mask
@@ -83,5 +84,28 @@ func TestDomainScanSharedMaskMatchesReference(t *testing.T) {
 	}
 	if differed == 0 {
 		t.Fatal("no case read differently without a mask; the corpus cannot distinguish a shared mask from none")
+	}
+}
+
+// Comments, shell, SQL, prose and test trees hold no domain evidence.
+func TestDomainScanReadsOnlyProductionCode(t *testing.T) {
+	const seed = "type OrderAggregateRoot struct { Status int }\nfunc Approve() { if Status { return ErrBad } }\n"
+	for rel, want := range map[string]bool{
+		"domain/order.go": true, "domain/order_test.go": false, "domain/OrderTest.java": false,
+		"tests/domain/order.go": false, "specs/domain/order.rb": false, "examples/domain/order.go": false,
+		"domain/order.sql": false, "domain/order.sh": false, "domain/notes.md": false,
+	} {
+		for head, want := range map[string]bool{seed: want, "/*\n" + seed + "*/\n": false} {
+			s, err := scan(tree(t, rel+"\x00"+head), nil, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.mark["ddd_model"] > 0; got != want {
+				t.Errorf("%s %q: ddd_model = %v, want %v", rel, head, got, want)
+			}
+			if got := s.mark["ddd_behavior"] > 0; got != want {
+				t.Errorf("%s %q: ddd_behavior = %v, want %v", rel, head, got, want)
+			}
+		}
 	}
 }

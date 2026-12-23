@@ -23,6 +23,7 @@ import (
 // attempt saw without discarding the user's own uncommitted work.
 type Snapshot struct {
 	head      string
+	branch    string // "" for a detached HEAD
 	indexTree string
 	fullTree  string
 }
@@ -39,13 +40,18 @@ func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 	if r == nil || !Available() {
 		return Snapshot{}, errGitUnavailable
 	}
-	head, err := r.Tip(ctx, "HEAD")
+	headOut, err := r.run(ctx, gitQuick, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD")
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("cannot read HEAD: %w", err)
 	}
+	head, ref, _ := strings.Cut(trimLineEnd(string(headOut)), "\n")
+	branch, onBranch := strings.CutPrefix(ref, "refs/heads/")
+	if !onBranch {
+		branch = ""
+	}
 	if !isHex(head) {
-		// Tip returned without an error but not a commit, so there is no err
-		// to wrap: naming what came back is the only thing a reader can act on.
+		// No error but not a commit either, so there is no err to wrap:
+		// naming what came back is the only thing a reader can act on.
 		return Snapshot{}, fmt.Errorf("cannot read HEAD: %q is not a commit", head)
 	}
 	indexOut, err := r.run(ctx, gitQuick, "write-tree")
@@ -60,10 +66,10 @@ func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return Snapshot{head: head, indexTree: indexTree, fullTree: fullTree}, nil
+	return Snapshot{head: head, branch: branch, indexTree: indexTree, fullTree: fullTree}, nil
 }
 
-// Restore resets HEAD, the index, and the worktree to s. Calling it
+// Restore resets HEAD and its branch, the index, and the worktree to s. Calling it
 // again with the same snapshot repeats those steps and converges on
 // the same tree: the retry path restores before every attempt.
 //
@@ -73,7 +79,7 @@ func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 //
 // The snapshot's objects are verified before the first destructive step, not
 // after: a snapshot's trees are unreferenced, so a gc that pruned them leaves
-// nothing to restore from, and `reset --hard` throws away the working state
+// nothing to restore from, and the checkout throws away the working state
 // those objects are the only copy of. Reporting it first leaves the tree as
 // the attempt left it, which is the state the caller has to fall back on.
 func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
@@ -86,8 +92,9 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 	if err := r.verifySnapshot(ctx, s); err != nil {
 		return err
 	}
-	if _, err := r.run(ctx, gitNormal, "reset", "--hard", s.head, "--"); err != nil {
-		return fmt.Errorf("git reset --hard: %w", err)
+	r.Invalidate()
+	if err := r.forceCheckout(ctx, s.branch, s.head); err != nil {
+		return err
 	}
 	if _, err := r.run(ctx, gitNormal, "read-tree", "-u", "--reset", s.fullTree); err != nil {
 		return fmt.Errorf("git read-tree: %w", err)
@@ -98,7 +105,6 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 	if _, err := r.run(ctx, gitNormal, "read-tree", s.indexTree); err != nil {
 		return fmt.Errorf("git read-tree (index): %w", err)
 	}
-	r.Invalidate()
 	return nil
 }
 

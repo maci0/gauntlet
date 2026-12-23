@@ -8,6 +8,8 @@
 package fuzzy
 
 import (
+	"encoding/binary"
+	"math/bits"
 	"slices"
 	"strings"
 	"sync"
@@ -19,62 +21,27 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+// The classes of a name, by the cheapest comparison that gives collation order.
 const (
-	charPlain uint8 = 0 // '-', '0'-'9', 'a'-'z'
-	charUpper uint8 = 1 // 'A'-'Z'
-	charOther uint8 = 2 // everything else
+	charPlain uint8 = 0 // '-', '0'-'9', 'a'-'z': bytes
+	charUpper uint8 = 1 // those and 'A'-'Z': compareASCIINames
+	charOther uint8 = 2 // everything else: a collator
 )
 
-var (
-	// asciiLower maps 'A'-'Z' to 'a'-'z' and leaves all other bytes unchanged.
-	asciiLower [256]byte
-	// asciiUpper maps 'a'-'z' to 'A'-'Z' and leaves all other bytes unchanged.
-	asciiUpper [256]byte
-	// nameCharClass classifies each byte for plainName / asciiName / Sort.
-	nameCharClass [256]uint8
-	// foldLatin maps U+0080..U+017F to foldRune(r).
-	foldLatin [256]uint16
-	// searchFoldLatin maps U+0080..U+017F to its single-rune SearchFold result.
-	// Every rune in U+0080..U+017F has CCC == 0, is not category Mn, and after
-	// NFD + stripping Mn marks produces a single rune <= 0x017F.
-	searchFoldLatin [256]uint16
-)
+var asciiLower, asciiUpper, nameCharClass [256]uint8
 
 func init() {
 	for i := range 256 {
-		b := byte(i)
-		asciiLower[i] = b
-		asciiUpper[i] = b
-		nameCharClass[i] = charOther
-		if b == '-' || ('0' <= b && b <= '9') {
-			nameCharClass[i] = charPlain
-		} else if 'a' <= b && b <= 'z' {
-			asciiUpper[i] = b - ('a' - 'A')
-			nameCharClass[i] = charPlain
-		} else if 'A' <= b && b <= 'Z' {
-			asciiLower[i] = b + ('a' - 'A')
+		c := byte(i)
+		asciiLower[i], asciiUpper[i] = c, c
+		switch {
+		case 'a' <= c && c <= 'z':
+			asciiUpper[i] = c - 'a' + 'A'
+		case 'A' <= c && c <= 'Z':
+			asciiLower[i] = c - 'A' + 'a'
 			nameCharClass[i] = charUpper
-		}
-	}
-	var utf8Buf [utf8.UTFMax]byte
-	for i := range 256 {
-		r := rune(0x80 + i)
-		foldLatin[i] = uint16(foldRuneSlow(r))
-		n := utf8.EncodeRune(utf8Buf[:], r)
-		p := norm.NFD.Properties(utf8Buf[:n])
-		decomp := p.Decomposition()
-		if len(decomp) == 0 {
-			searchFoldLatin[i] = foldLatin[i]
-			continue
-		}
-		// Extract the single non-Mn base rune from the canonical decomposition.
-		for j := 0; j < len(decomp); {
-			dr, dsize := utf8.DecodeRune(decomp[j:])
-			if !unicode.Is(unicode.Mn, dr) {
-				searchFoldLatin[i] = uint16(foldRuneSlow(dr))
-				break
-			}
-			j += dsize
+		case ('0' > c || c > '9') && c != '-':
+			nameCharClass[i] = charOther
 		}
 	}
 }
@@ -88,14 +55,11 @@ func NFC(s string) string {
 }
 
 // FoldKey is the one spelling a case-insensitive key is stored and looked
-// up under: NFC, lowercase, NFC again. Composing after the lowercase is
-// the whole point: lowercasing the decomposed capital I a macOS
-// filesystem hands out ("I" plus a combining dot, the NFD of "İ") yields
-// a lowercase i plus a combining dot that no composition takes back, so
-// a key folded from that spelling never equals the "iş" the composed
-// spelling folds to, and one name becomes two. ASCII takes a
-// no-allocation path: NFC is identity there and a scan finds whether any
-// byte needs lowering.
+// up under: NFC, lowercase, NFC again. Lowercasing the decomposed "İ" a macOS
+// filesystem hands out ("I" plus a combining dot) before composing it yields
+// "i" plus a combining dot that no composition takes back, so without the
+// first NFC one name becomes two keys. ASCII with no uppercase returns s
+// itself, without allocating.
 func FoldKey(s string) string {
 	firstUpper := -1
 	for i := 0; i < len(s); i++ {
@@ -127,87 +91,44 @@ func FoldKey(s string) string {
 	return b.String()
 }
 
-// Sort orders names the way a reader looks for them.
+// Sort orders names the way a reader looks for them, by root collation. Byte
+// order puts "Zebra" before "apple" and "Ätna" after "Zulu", while Closest and
+// SearchFold already match the same names whatever their case or accents.
 //
-// sort.Strings compares code points, which puts "Zebra" before "apple" and
-// "Ätna" after "Zulu". Every list this orders is read by a person choosing
-// from it: the agent names an error offers, the review names the picker and
-// the dry run show, the set names a mistyped --reviews names back. A name
-// outside ASCII then sorts to the end of the list whatever letter it starts
-// with, and a name carrying an accent sorts nowhere near the letter a reader
-// types to find it. The same names are already matched case-insensitively by
-// Closest and, accent-tolerantly through SearchFold, by the picker filter, so
-// a list ordered by bytes contradicts what the rest of the tool does with
-// those names.
-//
-// A list of lowercase ASCII letters and digits, with no punctuation, is
-// already in this order, so the built-in agent and review names do not move.
-// Case and punctuation are ordered by collation weight rather than by code
-// point, which is the change: "Beta" files under B and "_under" under _,
-// where byte order had put every capital first.
+// Lowercase ASCII letters, digits, and hyphens collate as their bytes, so the
+// built-in agent and review names keep byte order. Case and punctuation sort
+// by collation weight: "Beta" files under B and "_under" under _.
 //
 // Root collation, not a language: the tool has no locale setting, and
 // English, German, and Turkish readers all want "apple" before "Äpple" and
-// "apple" before "Zebra". Root is the order all of them agree on, and it
-// keeps CJK, Cyrillic, and Arabic names ordered among themselves rather than
-// in one block after every Latin one.
+// "apple" before "Zebra". Root also keeps CJK, Cyrillic, and Arabic names
+// ordered among themselves.
 //
 // The order is total, which the collator alone is not: two spellings of one
 // name collate equal ("é" as one code point and as "e" plus a combining
-// accent), and a stable sort leaves such a pair in the order the list
-// arrived in. Several of the lists this orders are built by ranging a map, so
-// arrival order is the map's, which differs between two runs over one tree
-// and puts a name in a different place in each. Comparator breaks the tie by
-// bytes, which is arbitrary but the same arbitrary every time.
+// accent), and several of the lists this orders are built by ranging a map, so
+// a tie left alone would change places between two runs. Bytes break it.
 func Sort(names []string) {
-	if len(names) < 2 {
-		return
+	var class uint8
+	for _, name := range names {
+		if class |= nameClass(name); class >= charOther {
+			break
+		}
 	}
-	switch classifyNames(names) {
+	switch class {
 	case charPlain:
 		slices.Sort(names)
-		return
 	case charUpper:
 		slices.SortFunc(names, compareASCIINames)
-		return
+	default:
+		// One lock for the whole sort, not one per comparison.
+		collatorMu.Lock()
+		defer collatorMu.Unlock()
+		slices.SortFunc(names, collateNames)
 	}
-	// Sort on this goroutine with a pooled private collator:
-	// slices.SortFunc compares sequentially, so the shared collator's
-	// per-comparison lock (rootCollatorMu, taken ~n log n times by
-	// Comparator) and its contention with concurrent sorts are both
-	// avoided, and the pool amortizes collate.New to a
-	// checkout. The pool retains at most a few collators (one per
-	// goroutine that sorted, GC-droppable) — the ceiling accepting
-	// that is a sync.Pool instead of a mutex held across a whole sort.
-	// CompareString resets its iterators per call, so a returned
-	// collator is clean. The byte tie-break and the collation itself
-	// are the root collator's, so the order is unchanged.
-	c := collatorPool.Get().(*collate.Collator)
-	defer collatorPool.Put(c)
-	slices.SortFunc(names, func(a, b string) int {
-		if v := c.CompareString(a, b); v != 0 {
-			return v
-		}
-		return strings.Compare(a, b)
-	})
 }
 
-// classifyNames classifies a list in a single pass: charPlain if every name is
-// lowercase ASCII letters, digits, and hyphens; charUpper if every name is
-// ASCII letters (either case), digits, and hyphens; charOther otherwise.
-func classifyNames(names []string) uint8 {
-	var acc uint8
-	for _, s := range names {
-		acc |= nameClass(s)
-		if acc >= charOther {
-			return charOther
-		}
-	}
-	return acc
-}
-
-func nameClass(s string) uint8 {
-	var acc uint8
+func nameClass(s string) (acc uint8) {
 	i := 0
 	for ; i+4 <= len(s); i += 4 {
 		acc |= nameCharClass[s[i]] | nameCharClass[s[i+1]] | nameCharClass[s[i+2]] | nameCharClass[s[i+3]]
@@ -221,105 +142,68 @@ func nameClass(s string) uint8 {
 	return acc
 }
 
-// plainNames reports whether every name is lowercase ASCII letters, digits,
-// and hyphens only. Such names collate exactly as their bytes order —
-// hyphen below digits below letters in both orders — so a byte sort gives
-// the collation order without building a collator or locking one per
-// comparison. Every built-in review and agent name is in this class.
-func plainNames(names []string) bool {
-	return classifyNames(names) == charPlain
-}
-
-// asciiNames reports whether every name is ASCII letters (either case),
-// digits, and hyphens only. Each such rune has a single UCA collation element
-// with primary weight in lowercase-ASCII byte order ('-' < '0'-'9' < 'a'-'z'),
-// identical secondary weight, and tertiary weight placing lowercase before
-// uppercase. compareASCIINames computes that exact order without a collator.
-func asciiNames(names []string) bool {
-	return classifyNames(names) < charOther
-}
-
+// compareASCIINames is the root collation of two names below charOther. Each
+// of their bytes has one collation element: primary weights in the byte order
+// of the lowercase form, equal secondary weights, and a tertiary weight that
+// puts lowercase before uppercase.
 func compareASCIINames(a, b string) int {
-	n := min(len(a), len(b))
-	firstCaseDiff := 0
-	for i := range n {
+	caseDiff := 0
+	for i := range min(len(a), len(b)) {
 		ca, cb := a[i], b[i]
 		if ca == cb {
 			continue
 		}
-		// Every byte in asciiNames ('-', '0'-'9', 'A'-'Z', 'a'-'z') has bit 5
-		// (0x20) set except 'A'-'Z', so |0x20 lowercases branchlessly.
-		la, lb := ca|0x20, cb|0x20
-		if la != lb {
+		// Bit 5 is set in every byte of the class except 'A'-'Z'.
+		if la, lb := ca|0x20, cb|0x20; la != lb {
 			return int(la) - int(lb)
 		}
-		if firstCaseDiff == 0 {
-			// Lowercase ('a'=97) > uppercase ('A'=65) in ASCII, and UCA root
-			// collation orders lowercase before uppercase at tertiary level.
-			firstCaseDiff = int(cb) - int(ca)
+		if caseDiff == 0 {
+			caseDiff = int(cb) - int(ca)
 		}
 	}
 	if len(a) != len(b) {
 		return len(a) - len(b)
 	}
-	return firstCaseDiff
+	return caseDiff
 }
 
-// rootCollator is the one root collator Comparator orders by, and
-// rootCollatorMu guards the per-comparison state it carries.
+// collator is built once, on first use: that costs far more than a comparison.
+// It carries the state of the current one, which collatorMu guards.
 var (
-	rootCollator   = collate.New(language.Und)
-	rootCollatorMu sync.Mutex
-	// collatorPool lends Sort a private root collator; see Sort.
-	collatorPool = sync.Pool{New: func() any { return collate.New(language.Und) }}
+	collatorMu sync.Mutex
+	collator   *collate.Collator
 )
 
+// collateNames needs collatorMu.
+func collateNames(a, b string) int {
+	if collator == nil {
+		collator = collate.New(language.Und)
+	}
+	if v := collator.CompareString(a, b); v != 0 {
+		return v
+	}
+	return strings.Compare(a, b)
+}
+
 // Comparator returns the three-way comparison Sort orders by, for a caller
-// that sorts records of its own by a name field rather than a bare list of
-// names: a stat sorted by review name, a breakdown sorted by tool:model label.
-// Ordering such a list by byte value is the same defect Sort exists to fix,
-// one package away from it.
-//
-// The returned function is safe to share across goroutines: it guards the
-// collator, which carries per-comparison state, with a mutex.
-//
-// A name the collator calls equal falls back to byte order, so the
-// comparison is a total order: a caller that sorts a list built from a map
-// gets the same arrangement on every run rather than one the map's iteration
-// order decided.
-//
-// Every comparator orders by the one root collator, whose construction is
-// pure in the language argument, so it is shared rather than built per
-// Comparator call: a sort pays the construction once per call today, and
-// callers that build a comparator per sort (stats, summary) would pay it per
-// report for the same table every time. The lock is the collator's, held at
-// package level: comparators sharing one collator state need one exclusion,
-// not one per closure.
-//
-// Two plain names (lowercase ASCII letters, digits, hyphens only) compare
-// by bytes without the collator or its lock, and two ASCII letter/digit/hyphen
-// names compare via compareASCIINames without the collator or its lock,
-// exactly as Sort's shortcuts do. One ASCII and one non-ASCII name still
-// collate, so cross-class order is unchanged.
+// that sorts records of its own by a name field: a stat by review name, a
+// breakdown by tool:model label. It is a total order, as Sort's is, and safe
+// to share across goroutines.
 func Comparator() func(a, b string) int {
 	return func(a, b string) int {
-		ca := nameClass(a)
-		if ca < charOther {
-			cb := nameClass(b)
-			if cb < charOther {
-				if ca == charPlain && cb == charPlain {
-					return strings.Compare(a, b)
-				}
-				return compareASCIINames(a, b)
-			}
+		class := nameClass(a)
+		if class < charOther {
+			class |= nameClass(b)
 		}
-		rootCollatorMu.Lock()
-		v := rootCollator.CompareString(a, b)
-		rootCollatorMu.Unlock()
-		if v != 0 {
-			return v
+		switch class {
+		case charPlain:
+			return strings.Compare(a, b)
+		case charUpper:
+			return compareASCIINames(a, b)
 		}
-		return strings.Compare(a, b)
+		collatorMu.Lock()
+		defer collatorMu.Unlock()
+		return collateNames(a, b)
 	}
 }
 
@@ -365,201 +249,105 @@ func Suggest(want string, candidates []string) string {
 
 // ClosestWithin is Closest with the caller's own edit-distance ceiling, for a
 // name short enough that the shared limit would be noise: three edits turn
-// "limt" into "log", which reads as a guess rather than a correction.
-func ClosestWithin(want string, candidates []string, max int) string {
-	if want == "" || max < 0 {
+// "limt" into "log", which reads as a guess rather than a correction. The
+// first of several equally near candidates wins.
+func ClosestWithin(want string, candidates []string, limit int) string {
+	if want == "" || limit < 0 {
 		return ""
 	}
-	if !IsASCII(want) {
-		return closestWithinGeneral(want, candidates, max, "", max, false, 0)
+	bound := max(limit, limit+1) // exclusive; limit may be the largest int
+	var (
+		wantBytes, candBytes [32]byte
+		wantRunes, candRunes [32]rune
+		row                  [33]int
+	)
+	wb, wr, cb, cr := wantBytes[:0], wantRunes[:0], candBytes[:0], candRunes[:0]
+	wantLen, wantASCII := len(want), IsASCII(want)
+	if wantASCII {
+		wb = append(wb, want...)
+	} else {
+		wr = foldRunes(wr, norm.NFC.String(want))
+		wantLen = len(wr)
 	}
-	wantLen := len(want)
-	best, bestD := "", max
-	found := false
-	var dpArr [64]int
-	dp := dpArr[:]
-	for i, c := range candidates {
-		if c == "" {
+	best := ""
+	for _, c := range candidates {
+		if wantLen-len(c) >= bound { // no name has more runes than bytes
 			continue
 		}
-		candLen := len(c)
-		// For any UTF-8 string, rune count after NFC is <= byte length, so a
-		// candidate shorter than the lower length bound can be skipped before
-		// scanning its bytes.
-		if found && wantLen-candLen >= bestD || !found && wantLen-candLen > max {
+		name, n, ascii := c, len(c), IsASCII(c)
+		if !ascii {
+			name = norm.NFC.String(c)
+			n = utf8.RuneCountInString(name)
+		}
+		if n == 0 || max(n-wantLen, wantLen-n) >= bound {
 			continue
-		}
-		if !IsASCII(c) {
-			return closestWithinGeneral(want, candidates, max, best, bestD, found, i)
-		}
-		if found && candLen-wantLen >= bestD || !found && candLen-wantLen > max {
-			continue
-		}
-		cutoff := bestD
-		if !found {
-			cutoff = maxInt
-			if max < maxInt {
-				cutoff = max + 1
-			}
 		}
 		var d int
-		d, dp = editDistanceASCIIWithin(want, c, dp, cutoff)
-		if !found && d <= max || found && d < bestD {
-			best, bestD, found = c, d, true
-			if bestD == 0 {
-				return best
+		if ascii && wantASCII {
+			cb = append(cb[:0], c...)
+			d = editDistance(wb, cb, row[:], bound)
+		} else {
+			if len(wr) == 0 {
+				wr = foldRunes(wr, want)
+			}
+			cr = foldRunes(cr[:0], name)
+			d = editDistance(wr, cr, row[:], bound)
+		}
+		if d < bound {
+			best, bound = c, d
+			if d == 0 {
+				break
 			}
 		}
 	}
 	return best
 }
 
-// closestWithinGeneral handles ClosestWithin when want or a candidate from
-// startIdx onward is non-ASCII, resuming from the best match found so far.
-func closestWithinGeneral(want string, candidates []string, max int, best string, bestD int, found bool, startIdx int) string {
-	wantASCII := IsASCII(want)
-	wantNorm := want
-	if !wantASCII {
-		wantNorm = norm.NFC.String(want)
-		if wantNorm == "" {
-			return ""
-		}
-		wantASCII = IsASCII(wantNorm)
+const highBits = 0x8080808080808080
+
+// load64 reads the first eight bytes of s.
+func load64(s string) uint64 {
+	_ = s[7]
+	return uint64(s[0]) | uint64(s[1])<<8 | uint64(s[2])<<16 | uint64(s[3])<<24 |
+		uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
+}
+
+// word returns the up to eight bytes of s from i on, zeros after them.
+func word(s string, i int) (w uint64) {
+	rest := len(s) - i
+	switch {
+	case rest >= 8:
+		return load64(s[i:])
+	case len(s) >= 8:
+		return load64(s[len(s)-8:]) >> (64 - 8*rest)
 	}
-	var wantArr [32]rune
-	var wantRunes []rune
-	if wantASCII && len(wantNorm) <= len(wantArr) {
-		wantRunes = foldRunesIntoASCII(wantNorm, wantArr[:0])
-	} else {
-		wantRunes = foldRunesInto(wantNorm, wantArr[:0])
+	for j := len(s) - 1; j >= i; j-- {
+		w = w<<8 | uint64(s[j])
 	}
-	wantLen := len(wantRunes)
-	var dpArr [64]int
-	dp := dpArr[:]
-	var candArr [32]rune
-	candBuf := candArr[:0]
-	for _, c := range candidates[startIdx:] {
-		if c == "" {
-			continue
-		}
-		candASCII := IsASCII(c)
-		if wantASCII && candASCII {
-			candLen := len(c)
-			if found && (candLen-wantLen >= bestD || wantLen-candLen >= bestD) ||
-				!found && (candLen-wantLen > max || wantLen-candLen > max) {
-				continue
-			}
-			cutoff := bestD
-			if !found {
-				cutoff = maxInt
-				if max < maxInt {
-					cutoff = max + 1
-				}
-			}
-			var d int
-			d, dp = editDistanceASCIIWithin(wantNorm, c, dp, cutoff)
-			if !found && d <= max || found && d < bestD {
-				best, bestD, found = c, d, true
-				if bestD == 0 {
-					return best
-				}
-			}
-			continue
-		}
-		candNorm := c
-		candLen := len(c)
-		if !candASCII {
-			// IsASCII already paid this candidate's scan, and NFC would
-			// repay it before normalizing: call norm directly.
-			candNorm = norm.NFC.String(c)
-			if candNorm == "" {
-				continue
-			}
-			candLen = utf8.RuneCountInString(candNorm)
-		}
-		if found && (candLen-wantLen >= bestD || wantLen-candLen >= bestD) ||
-			!found && (candLen-wantLen > max || wantLen-candLen > max) {
-			continue
-		}
-		if candASCII && candLen <= len(candArr) {
-			candBuf = foldRunesIntoASCII(candNorm, candBuf[:0])
-		} else {
-			candBuf = foldRunesInto(candNorm, candBuf[:0])
-		}
-		cutoff := bestD
-		if !found {
-			cutoff = maxInt
-			if max < maxInt {
-				cutoff = max + 1
-			}
-		}
-		var d int
-		d, dp = editDistanceFoldedWithin(wantRunes, candBuf, dp, cutoff)
-		if !found && d <= max || found && d < bestD {
-			best, bestD, found = c, d, true
-			if bestD == 0 {
-				return best
-			}
-		}
-	}
-	return best
+	return w
+}
+
+// lowerBits sets the high bit of each byte of w, up to its first byte past
+// ASCII, that is a lowercase letter.
+func lowerBits(w uint64) uint64 {
+	return ((w + 0x1f1f1f1f1f1f1f1f) &^ (w + 0x0505050505050505)) & highBits
 }
 
 // IsASCII reports whether s is all bytes below 0x80.
 func IsASCII(s string) bool {
-	for len(s) >= 8 {
-		if (uint64(s[0])|uint64(s[1])<<8|uint64(s[2])<<16|uint64(s[3])<<24|
-			uint64(s[4])<<32|uint64(s[5])<<40|uint64(s[6])<<48|uint64(s[7])<<56)&0x8080808080808080 != 0 {
-			return false
-		}
-		s = s[8:]
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
+	for t := s; len(t) >= 8; t = t[8:] {
+		if load64(t)&highBits != 0 {
 			return false
 		}
 	}
-	return true
-}
-
-// upperASCII returns s with ASCII 'a'-'z' uppercased, using a stack buffer
-// and 8-byte SWAR for short strings so the only allocation is the returned
-// string itself.
-func upperASCII(s string, firstLower int) string {
-	if len(s) <= 32 {
-		var buf [32]byte
-		if firstLower > 0 {
-			copy(buf[:], s[:firstLower])
-		}
-		i := firstLower
-		for ; i+8 <= len(s); i += 8 {
-			t := s[i:]
-			w := uint64(t[0]) | uint64(t[1])<<8 | uint64(t[2])<<16 | uint64(t[3])<<24 |
-				uint64(t[4])<<32 | uint64(t[5])<<40 | uint64(t[6])<<48 | uint64(t[7])<<56
-			lower := ((w + 0x1f1f1f1f1f1f1f1f) &^ (w + 0x0505050505050505)) & 0x8080808080808080
-			w ^= lower >> 2
-			d := buf[i:]
-			d[0] = byte(w)
-			d[1] = byte(w >> 8)
-			d[2] = byte(w >> 16)
-			d[3] = byte(w >> 24)
-			d[4] = byte(w >> 32)
-			d[5] = byte(w >> 40)
-			d[6] = byte(w >> 48)
-			d[7] = byte(w >> 56)
-		}
-		for ; i < len(s); i++ {
-			buf[i] = asciiUpper[s[i]]
-		}
-		return string(buf[:len(s)])
+	if len(s) >= 8 {
+		return load64(s[len(s)-8:])&highBits == 0
 	}
-	var b strings.Builder
-	b.Grow(len(s))
-	b.WriteString(s[:firstLower])
-	for i := firstLower; i < len(s); i++ {
-		b.WriteByte(asciiUpper[s[i]])
+	var acc byte
+	for i := range len(s) {
+		acc |= s[i]
 	}
-	return b.String()
+	return acc < utf8.RuneSelf
 }
 
 // Fold canonicalizes case: every rune is mapped to the smallest rune of its
@@ -567,490 +355,185 @@ func upperASCII(s string, firstLower int) string {
 // differ from their fold forms (Greek final and ordinary sigma, long and
 // round s), so a query typed with one spelling would not find text spelled
 // with the other; folding equates them on both sides.
-func Fold(s string) string {
-	// ASCII fast path: the common case for names. A string with no
-	// lowercase letter is already folded and returns without copying;
-	// strings.Map would allocate either way. A non-ASCII byte hands
-	// off to the rune path below.
-	firstLower := -1
-	i := 0
-	for ; i+8 <= len(s); i += 8 {
-		t := s[i:]
-		w := uint64(t[0]) | uint64(t[1])<<8 | uint64(t[2])<<16 | uint64(t[3])<<24 |
-			uint64(t[4])<<32 | uint64(t[5])<<40 | uint64(t[6])<<48 | uint64(t[7])<<56
-		if w&0x8080808080808080 != 0 {
-			return foldString(s, firstLower, i)
-		}
-		if firstLower < 0 && ((w+0x1f1f1f1f1f1f1f1f)&^(w+0x0505050505050505))&0x8080808080808080 != 0 {
-			firstLower = i
-		}
-	}
-	for ; i < len(s); i++ {
-		c := s[i]
-		if c >= utf8.RuneSelf {
-			return foldString(s, firstLower, i)
-		}
-		if firstLower < 0 && 'a' <= c && c <= 'z' {
-			firstLower = i
-		}
-	}
-	if firstLower < 0 {
-		return s
-	}
-	return upperASCII(s, firstLower)
-}
+func Fold(s string) string { return fold(s, &folds) }
 
-// foldString is Fold's non-ASCII path: foldRune per rune, returning s
-// itself when every rune already reads as its fold. An invalid byte
-// reads as utf8.RuneError of size 1, which foldRune leaves alone but
-// which must still be rewritten as the replacement rune, so it starts
-// the changed tail like any other changed rune.
-func foldString(s string, firstLower, scanStart int) string {
-	i := firstLower
-	if i < 0 {
-		i = scanStart
-		for i < len(s) {
-			c := s[i]
-			if c < utf8.RuneSelf {
-				if 'a' <= c && c <= 'z' {
-					break
-				}
-				i++
-				continue
-			}
-			if c >= 0xc2 && c <= 0xc5 && i+1 < len(s) && s[i+1]&0xc0 == 0x80 {
-				r := (rune(c&0x1f) << 6) | rune(s[i+1]&0x3f)
-				if rune(foldLatin[r-0x80]) != r {
-					break
-				}
-				i += 2
-				continue
-			}
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if (r == utf8.RuneError && size == 1) || foldRune(r) != r {
-				break
-			}
-			i += size
-		}
-		if i >= len(s) {
-			return s
-		}
-	}
-	var stackBuf [32]byte
-	if len(s) <= len(stackBuf)-utf8.UTFMax {
-		n := copy(stackBuf[:], s[:i])
-		for i < len(s) {
-			c := s[i]
-			if c < utf8.RuneSelf {
-				if n >= len(stackBuf) {
-					break
-				}
-				stackBuf[n] = asciiUpper[c]
-				n++
-				i++
-				continue
-			}
-			if c >= 0xc2 && c <= 0xc5 && i+1 < len(s) && s[i+1]&0xc0 == 0x80 {
-				fr := rune(foldLatin[((int(c&0x1f)<<6)|int(s[i+1]&0x3f))-0x80])
-				if fr < utf8.RuneSelf {
-					if n >= len(stackBuf) {
-						break
-					}
-					stackBuf[n] = byte(fr)
-					n++
-				} else {
-					if n+utf8.UTFMax > len(stackBuf) {
-						break
-					}
-					n += utf8.EncodeRune(stackBuf[n:], fr)
-				}
-				i += 2
-				continue
-			}
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError && size == 1 {
-				if n+utf8.UTFMax > len(stackBuf) {
-					break
-				}
-				n += utf8.EncodeRune(stackBuf[n:], utf8.RuneError)
-				i++
-				continue
-			}
-			fr := foldRune(r)
-			if n+utf8.UTFMax > len(stackBuf) {
-				break
-			}
-			n += utf8.EncodeRune(stackBuf[n:], fr)
-			i += size
-		}
-		if i >= len(s) {
-			return string(stackBuf[:n])
-		}
-		var b strings.Builder
-		b.Grow(len(s) + 8)
-		b.Write(stackBuf[:n])
-		writeFolded(&b, s[i:])
-		return b.String()
-	}
-	var b strings.Builder
-	b.Grow(len(s) + 8)
-	b.WriteString(s[:i])
-	writeFolded(&b, s[i:])
-	return b.String()
-}
-
-// SearchFold is Fold for a typed search: case folded, but also stripped of
-// diacritics, so a query typed without them finds a name spelled with them.
-// A reader of "café-review" who types "cafe" (or the reverse) is still
-// looking for that review; exact folded matching made the accent invisible
-// to collation-ordered lists but visible to the filter that searches them,
-// so the accented name was on screen and unfindable by the spelling its
-// neighbours use.
+// SearchFold is Fold for a typed search: diacritics go too, so a query typed
+// without them finds a name spelled with them, and back.
 //
 // NFD first, so a precomposed letter splits into a base and its marks; the
-// marks (category Mn) drop, then the remainder folds exactly as Fold does.
-// A letter whose decomposition base is itself (ø, ł, đ) keeps its identity:
-// stripping only removable marks leaves them standing, which is the right
-// failure mode beside NFC, where they are different letters, not accented
-// spellings of one. ASCII passes through untouched, so the cost is paid
-// only where a non-ASCII rune is present.
-//
-// The non-ASCII path defers the NFD expansion until a rune needs it:
-// only a combining mark or a rune with a canonical decomposition can
-// change under NFD-then-strip, so a name whose non-ASCII letters never
-// decompose (ø, ł, CJK) folds exactly as Fold does and never pays for
-// the NFD string. Runes in U+0080..U+017F have CCC == 0 and resolve
-// directly through searchFoldLatin without touching norm's trie.
-func SearchFold(s string) string {
-	firstLower := -1
+// marks (category Mn) drop, then the remainder folds as Fold does. A letter
+// that is its own base (ø, ł, đ) keeps its identity: it is a different letter,
+// not an accented spelling of one.
+func SearchFold(s string) string { return fold(s, &searchFolds) }
+
+// fold returns s itself when nothing in it changes.
+func fold(s string, table *[latinEnd]uint16) string {
 	i := 0
-	for ; i+8 <= len(s); i += 8 {
-		t := s[i:]
-		w := uint64(t[0]) | uint64(t[1])<<8 | uint64(t[2])<<16 | uint64(t[3])<<24 |
-			uint64(t[4])<<32 | uint64(t[5])<<40 | uint64(t[6])<<48 | uint64(t[7])<<56
-		if w&0x8080808080808080 != 0 {
-			return searchFoldNonASCII(s, firstLower, i)
+	for i < len(s) {
+		w := word(s, i)
+		k := bits.TrailingZeros64((w|lowerBits(w))&highBits) / 8 // the bytes that stay
+		i += k
+		if k == 8 {
+			continue
 		}
-		if firstLower < 0 && ((w+0x1f1f1f1f1f1f1f1f)&^(w+0x0505050505050505))&0x8080808080808080 != 0 {
-			firstLower = i
+		if s[i] < utf8.RuneSelf {
+			break
 		}
+		r, f, size := foldAt(s[i:], table)
+		if f != r || r == utf8.RuneError { // which an invalid byte reads as
+			break
+		}
+		i += size
 	}
-	for ; i < len(s); i++ {
-		c := s[i]
-		if c >= utf8.RuneSelf {
-			return searchFoldNonASCII(s, firstLower, i)
-		}
-		if firstLower < 0 && 'a' <= c && c <= 'z' {
-			firstLower = i
-		}
-	}
-	if firstLower < 0 {
+	if i >= len(s) {
 		return s
 	}
-	return upperASCII(s, firstLower)
-}
-
-func searchFoldNonASCII(s string, firstLower, scanStart int) string {
-	// Fast scan: check if s is already in SearchFold form (0 allocs).
-	changeAt := firstLower
-	if changeAt < 0 {
-		i := scanStart
-		for i < len(s) {
-			c := s[i]
-			if c < utf8.RuneSelf {
-				if 'a' <= c && c <= 'z' {
-					changeAt = i
-					break
-				}
-				i++
-				continue
-			}
-			if c >= 0xc2 && c <= 0xc5 && i+1 < len(s) && s[i+1]&0xc0 == 0x80 {
-				r := (rune(c&0x1f) << 6) | rune(s[i+1]&0x3f)
-				if rune(searchFoldLatin[r-0x80]) != r {
-					changeAt = i
-					break
-				}
-				i += 2
-				continue
-			}
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError && size == 1 {
-				changeAt = i
-				break
-			}
-			if unicode.Is(unicode.Mn, r) || decomposes(s[i:], r) || foldRune(r) != r {
-				changeAt = i
-				break
-			}
-			i += size
-		}
-		if changeAt < 0 {
-			return s
-		}
-	}
-	return searchFoldWrite(s, changeAt)
-}
-
-// searchFoldWrite writes s in SearchFold form knowing s[:changeAt] is already
-// unchanged. Uses a stack buffer for short strings and falls back to norm.NFD
-// only for Hangul syllables or non-Mn runes with non-zero CCC.
-func searchFoldWrite(s string, changeAt int) string {
-	var stackBuf [32]byte
-	if len(s) <= len(stackBuf)-utf8.UTFMax {
-		n := copy(stackBuf[:], s[:changeAt])
-		i := changeAt
-		for i < len(s) {
-			c := s[i]
-			if c < utf8.RuneSelf {
-				if n >= len(stackBuf) {
-					break
-				}
-				stackBuf[n] = asciiUpper[c]
-				n++
-				i++
-				continue
-			}
-			if c >= 0xc2 && c <= 0xc5 && i+1 < len(s) && s[i+1]&0xc0 == 0x80 {
-				fr := rune(searchFoldLatin[((int(c&0x1f)<<6)|int(s[i+1]&0x3f))-0x80])
-				if fr < utf8.RuneSelf {
-					if n >= len(stackBuf) {
-						break
-					}
-					stackBuf[n] = byte(fr)
-					n++
-				} else {
-					if n+utf8.UTFMax > len(stackBuf) {
-						break
-					}
-					n += utf8.EncodeRune(stackBuf[n:], fr)
-				}
-				i += 2
-				continue
-			}
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError && size == 1 {
-				if n+utf8.UTFMax > len(stackBuf) {
-					break
-				}
-				n += utf8.EncodeRune(stackBuf[n:], utf8.RuneError)
-				i++
-				continue
-			}
-			if 0xAC00 <= r && r <= 0xD7A3 {
-				return searchFoldTailNFD(s, i)
-			}
-			if unicode.Is(unicode.Mn, r) {
-				i += size
-				continue
-			}
-			p := norm.NFD.PropertiesString(s[i:])
-			if p.CCC() != 0 {
-				return searchFoldTailNFD(s, i)
-			}
-			decomp := p.Decomposition()
-			if len(decomp) == 0 {
-				if n+utf8.UTFMax > len(stackBuf) {
-					break
-				}
-				n += utf8.EncodeRune(stackBuf[n:], foldRune(r))
-				i += size
-				continue
-			}
-			overflow := false
-			for j := 0; j < len(decomp); {
-				if dc := decomp[j]; dc < utf8.RuneSelf {
-					if n >= len(stackBuf) {
-						overflow = true
-						break
-					}
-					stackBuf[n] = asciiUpper[dc]
-					n++
-					j++
-					continue
-				}
-				dr, dsize := utf8.DecodeRune(decomp[j:])
-				if !unicode.Is(unicode.Mn, dr) {
-					if norm.NFD.Properties(decomp[j:]).CCC() != 0 {
-						return searchFoldTailNFD(s, i)
-					}
-					if n+utf8.UTFMax > len(stackBuf) {
-						overflow = true
-						break
-					}
-					n += utf8.EncodeRune(stackBuf[n:], foldRune(dr))
-				}
-				j += dsize
-			}
-			if overflow {
-				break
-			}
-			i += size
-		}
-		if i >= len(s) {
-			return string(stackBuf[:n])
-		}
-		return searchFoldBuilder(s, stackBuf[:n], i)
-	}
+	// The folded text collects in buf, and in b once it is longer than that.
+	var buf [64]byte
 	var b strings.Builder
-	b.Grow(len(s))
-	b.WriteString(s[:changeAt])
-	return searchFoldBuilderAppend(&b, s, changeAt)
-}
-
-func searchFoldBuilder(s string, prefix []byte, start int) string {
-	var b strings.Builder
-	b.Grow(len(s) + 8)
-	b.Write(prefix)
-	return searchFoldBuilderAppend(&b, s, start)
-}
-
-func searchFoldBuilderAppend(b *strings.Builder, s string, start int) string {
-	for i := start; i < len(s); {
-		if c := s[i]; c < utf8.RuneSelf {
-			b.WriteByte(asciiUpper[c])
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			b.WriteRune(utf8.RuneError)
-			i++
-			continue
-		}
-		if r <= 0x17f {
-			b.WriteRune(rune(searchFoldLatin[r-0x80]))
-			i += size
-			continue
-		}
-		if 0xAC00 <= r && r <= 0xD7A3 {
-			return searchFoldTailNFD(s, i)
-		}
-		if unicode.Is(unicode.Mn, r) {
-			i += size
-			continue
-		}
-		p := norm.NFD.PropertiesString(s[i:])
-		if p.CCC() != 0 {
-			return searchFoldTailNFD(s, i)
-		}
-		decomp := p.Decomposition()
-		if len(decomp) == 0 {
-			b.WriteRune(foldRune(r))
-			i += size
-			continue
-		}
-		for j := 0; j < len(decomp); {
-			if dc := decomp[j]; dc < utf8.RuneSelf {
-				b.WriteByte(asciiUpper[dc])
-				j++
-				continue
+	n := 0
+	if i <= len(buf)-16 {
+		n = copy(buf[:], s[:i])
+	} else {
+		b.Grow(len(s))
+		b.WriteString(s[:i])
+	}
+	for i < len(s) {
+		if n > len(buf)-16 { // a round adds up to 7 bytes of w and one rune
+			if b.Len() == 0 {
+				b.Grow(len(s))
 			}
-			dr, dsize := utf8.DecodeRune(decomp[j:])
-			if !unicode.Is(unicode.Mn, dr) {
-				if norm.NFD.Properties(decomp[j:]).CCC() != 0 {
-					return searchFoldTailNFD(s, i)
-				}
-				b.WriteRune(foldRune(dr))
-			}
-			j += dsize
+			b.Write(buf[:n])
+			n = 0
+		}
+		w := word(s, i)
+		binary.LittleEndian.PutUint64(buf[n:], w^lowerBits(w)>>2)
+		k := min(bits.TrailingZeros64(w&highBits)/8, len(s)-i) // the ASCII bytes w starts with
+		n += k
+		i += k
+		if k == 8 || i == len(s) {
+			continue
+		}
+		_, f, size := foldAt(s[i:], table)
+		if f == reordered {
+			return foldBases(s)
+		}
+		if f != dropped {
+			n += utf8.EncodeRune(buf[n:], f)
 		}
 		i += size
 	}
-	return b.String()
-}
-
-func searchFoldTailNFD(s string, start int) string {
-	decomposed := norm.NFD.String(s)
-	var b strings.Builder
-	b.Grow(len(decomposed))
-	for i := 0; i < len(decomposed); {
-		if c := decomposed[i]; c < utf8.RuneSelf {
-			b.WriteByte(asciiUpper[c])
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(decomposed[i:])
-		if !unicode.Is(unicode.Mn, r) {
-			b.WriteRune(foldRune(r))
-		}
-		i += size
+	if b.Len() == 0 {
+		return string(buf[:n])
 	}
+	b.Write(buf[:n])
 	return b.String()
 }
 
-// decomposes reports whether the first rune of s (already decoded as r) has a
-// canonical decomposition: norm's Properties lookup for the rune, one trie
-// walk, rather than a normalizer run. Hangul syllables decompose
-// algorithmically and report no table decomposition, so they take the
-// tail path too -- detected by their block range, the one algorithmic
-// decomposition NFD has.
-func decomposes(s string, r rune) bool {
-	if 0xAC00 <= r && r <= 0xD7A3 {
-		return true
+// latinEnd bounds the tables: below it every rune has one base rune under its
+// marks, itself below latinEnd.
+const latinEnd = 0x180
+
+var (
+	latinOnce sync.Once
+	// folds maps a rune to its fold, and searchFolds to the fold of its base.
+	folds, searchFolds [latinEnd]uint16
+)
+
+func fillLatin() {
+	for r := range rune(latinEnd) {
+		folds[r] = uint16(foldRuneSlow(r))
+		base := r
+		if d := norm.NFD.PropertiesString(string(r)).Decomposition(); d != nil {
+			base, _ = utf8.DecodeRune(d) // an ASCII letter, already in folds
+		}
+		searchFolds[r] = folds[base]
+	}
+}
+
+// What foldAt folds a rune to when no rune will do: a mark SearchFold leaves
+// out, and a rune only the whole string's decomposition can place.
+const (
+	dropped   rune = -1
+	reordered rune = -2
+)
+
+// foldAt returns the rune past ASCII that s starts with, its fold, and its
+// length.
+func foldAt(s string, table *[latinEnd]uint16) (r, f rune, size int) {
+	if len(s) > 1 && 0xC2 <= s[0] && s[0] <= 0xC5 && s[1]&0xC0 == 0x80 {
+		latinOnce.Do(fillLatin)
+		r = rune(s[0]&0x1F)<<6 | rune(s[1]&0x3F)
+		return r, rune(table[r]), 2
+	}
+	r, size = utf8.DecodeRuneInString(s)
+	switch {
+	case table == &folds:
+		return r, foldRuneSlow(r), size // Fold takes every rune by itself
+	case isMark(r):
+		return r, dropped, size
+	case 0xAC00 <= r && r <= 0xD7A3: // Hangul syllables decompose by arithmetic
+		return r, reordered, size
 	}
 	p := norm.NFD.PropertiesString(s)
-	return len(p.Decomposition()) > 0
+	if p.CCC() != 0 {
+		return r, reordered, size
+	}
+	base := r
+	if d := p.Decomposition(); d != nil {
+		var n int
+		base, n = utf8.DecodeRune(d)
+		for d = d[n:]; len(d) > 0; d = d[n:] {
+			var mark rune
+			if mark, n = utf8.DecodeRune(d); !isMark(mark) {
+				return r, reordered, size
+			}
+		}
+	}
+	return r, foldRune(base), size
 }
 
-// writeFolded writes s folded rune by rune, rewriting invalid bytes as
-// the replacement rune: Fold's non-ASCII tail, shared so SearchFold's
-// prefix matches Fold byte for byte.
-func writeFolded(b *strings.Builder, s string) {
-	for i := 0; i < len(s); {
-		if c := s[i]; c < utf8.RuneSelf {
-			b.WriteByte(asciiUpper[c])
-			i++
-			continue
+func isMark(r rune) bool {
+	return 0x300 <= r && (r < 0x370 || unicode.Is(unicode.Mn, r))
+}
+
+// foldBases is SearchFold by its definition, for the strings foldAt gives up on.
+func foldBases(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range norm.NFD.String(s) {
+		if !isMark(r) {
+			b.WriteRune(foldRune(r))
 		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			b.WriteRune(utf8.RuneError)
-			i++
-			continue
-		}
-		b.WriteRune(foldRune(r))
-		i += size
 	}
+	return b.String()
 }
 
 func foldRune(r rune) rune {
-	if r < 128 {
-		return rune(asciiUpper[r])
-	}
-	if r <= 0x17f {
-		return rune(foldLatin[r-0x80])
+	if r < latinEnd {
+		latinOnce.Do(fillLatin)
+		return rune(folds[r])
 	}
 	return foldRuneSlow(r)
 }
 
+// foldRuneSlow walks r's simple-fold orbit for its smallest rune.
 func foldRuneSlow(r rune) rune {
-	if r < 128 {
-		return rune(asciiUpper[r])
-	}
 	lo := r
 	for t := unicode.SimpleFold(r); t != r; t = unicode.SimpleFold(t) {
-		if t < lo {
-			lo = t
-		}
+		lo = min(lo, t)
 	}
 	return lo
 }
 
-func foldRunesInto(s string, dst []rune) []rune {
+// foldRunes appends the runes of s to dst for editDistance: folded, but for
+// ASCII, which that folds.
+func foldRunes(dst []rune, s string) []rune {
 	for _, r := range s {
-		dst = append(dst, foldRune(r))
-	}
-	return dst
-}
-
-// foldRunesIntoASCII is foldRunesInto for a string known to be all-ASCII
-// with room in dst's backing array: one rune per byte, folded inline, so
-// the decoder and foldRune's SimpleFold orbit walk per candidate never run.
-// Exact: ASCII fold is 'a'-'z' to 'A'-'Z', the same foldRune returns below 128.
-func foldRunesIntoASCII(s string, dst []rune) []rune {
-	for i := 0; i < len(s); i++ {
-		dst = append(dst, rune(asciiUpper[s[i]]))
+		if r >= utf8.RuneSelf {
+			r = foldRune(r)
+		}
+		dst = append(dst, r)
 	}
 	return dst
 }
@@ -1060,192 +543,57 @@ func foldRunesIntoASCII(s string, dst []rune) []rune {
 // ClosestWithin.
 const Limit = 3
 
-const maxInt = int(^uint(0) >> 1)
-
-// editDistanceASCIIWithin computes case-folded Levenshtein distance between two
-// all-ASCII strings with a caller bound, using direct byte indexing, common
-// prefix/suffix stripping, and 1-row Ukkonen banded DP on dp.
-func editDistanceASCIIWithin(a, b string, dp []int, bound int) (int, []int) {
-	if bound <= 0 {
-		return 0, dp
-	}
+// editDistance is the case-folded Levenshtein distance between a and b when
+// that is below bound, and otherwise some value at or past bound. Bytes hold
+// ASCII, and runes what foldRunes returns. row is scratch space.
+func editDistance[T byte | rune](a, b []T, row []int, bound int) int {
 	if len(b) > len(a) {
 		a, b = b, a
 	}
-	if d := len(a) - len(b); d >= bound {
-		return d, dp
+	// A common prefix or suffix never changes the distance.
+	for len(b) > 0 && upper(a[0]) == upper(b[0]) {
+		a, b = a[1:], b[1:]
 	}
-	// Strip common folded prefix and suffix: neither affects edit distance.
-	i := 0
-	for i < len(b) && asciiUpper[a[i]] == asciiUpper[b[i]] {
-		i++
+	for len(b) > 0 && upper(a[len(a)-1]) == upper(b[len(b)-1]) {
+		a, b = a[:len(a)-1], b[:len(b)-1]
 	}
-	a, b = a[i:], b[i:]
-	na, nb := len(a), len(b)
-	for nb > 0 && asciiUpper[a[na-1]] == asciiUpper[b[nb-1]] {
-		na--
-		nb--
+	bound = min(bound, len(a)+1) // no distance is past len(a)
+	if len(b) == 0 || len(a)-len(b) >= bound || bound <= 1 {
+		return len(a)
 	}
-	a, b = a[:na], b[:nb]
-	if len(b) == 0 {
-		return len(a), dp
+	if len(b) >= len(row) {
+		row = make([]int, len(b)+1)
 	}
-	if bound == 1 {
-		return 1, dp
+	for j := range len(b) + 1 {
+		row[j] = j
 	}
-	needed := len(b) + 1
-	if cap(dp) < needed {
-		dp = make([]int, needed)
-	} else {
-		dp = dp[:needed]
-	}
-	k := bound - 1
-	initHi := len(b)
-	if k < initHi {
-		initHi = k + 1
-	}
-	for j := 0; j <= initHi; j++ {
-		dp[j] = j
-	}
-	// 1-row Ukkonen banded DP: any edit path staying below bound stays within
-	// |i - j| <= k, so cells outside [i-k, i+k] are clamped to bound.
+	// One row, banded: a path below bound stays within |i-j| < bound, and a
+	// cell outside that band reads as a value at or past bound.
 	for i := 1; i <= len(a); i++ {
-		jLo := 1
-		if i-1 > k {
-			jLo = i - k
+		lo, hi := max(1, i-bound+1), min(len(b), i+bound-1)
+		diag, left := row[lo-1], bound
+		if lo == 1 {
+			row[0], left = i, i
 		}
-		jHi := len(b)
-		if len(b)-i > k {
-			jHi = i + k
-		}
-		diag := dp[jLo-1]
-		var left, rowMin int
-		if jLo == 1 {
-			dp[0] = i
-			left = i
-			rowMin = i
-		} else {
-			left = bound
-			rowMin = bound
-		}
-		if jHi < len(b) {
-			dp[jHi+1] = bound
-		}
-		fa := asciiUpper[a[i-1]]
-		for j := jLo; j <= jHi; j++ {
-			up := dp[j]
-			v := diag
-			if fa != asciiUpper[b[j-1]] {
-				v = min(up, left, diag) + 1
+		best, c := left, upper(a[i-1])
+		for j := lo; j <= hi; j++ {
+			cell, up := diag, row[j]
+			if c != upper(b[j-1]) {
+				cell = min(diag, left, up) + 1
 			}
-			diag = up
-			left = v
-			dp[j] = v
-			if v < rowMin {
-				rowMin = v
-			}
+			diag, left, row[j] = up, cell, cell
+			best = min(best, cell)
 		}
-		if rowMin >= bound {
-			return rowMin, dp
+		if best >= bound {
+			return best // row minima never decrease
 		}
 	}
-	return dp[len(b)], dp
+	return row[len(b)]
 }
 
-// editDistanceFoldedWithin compares ar and br with a caller bound: the
-// caller only needs to know whether the distance beats bound, so a row
-// whose minimum already reaches bound proves the answer cannot be
-// accepted and the rest of the rows are skipped. The returned distance
-// is exact whenever it is below bound, and otherwise a value at or past
-// bound, which callers compare only against bound. Levenshtein row minima
-// are non-decreasing from one row to the next, so once a row's minimum
-// reaches bound no later cell can drop below it.
-func editDistanceFoldedWithin(ar, br []rune, dp []int, bound int) (int, []int) {
-	if bound <= 0 {
-		return 0, dp
+func upper[T byte | rune](c T) T {
+	if c < utf8.RuneSelf {
+		return T(asciiUpper[byte(c)])
 	}
-	if len(br) > len(ar) {
-		ar, br = br, ar
-	}
-	if d := len(ar) - len(br); d >= bound {
-		return d, dp
-	}
-	// Strip common prefix and suffix: neither affects edit distance.
-	i := 0
-	for i < len(br) && ar[i] == br[i] {
-		i++
-	}
-	ar, br = ar[i:], br[i:]
-	na, nb := len(ar), len(br)
-	for nb > 0 && ar[na-1] == br[nb-1] {
-		na--
-		nb--
-	}
-	ar, br = ar[:na], br[:nb]
-	if len(br) == 0 {
-		return len(ar), dp
-	}
-	if bound == 1 {
-		return 1, dp
-	}
-	needed := len(br) + 1
-	if cap(dp) < needed {
-		dp = make([]int, needed)
-	} else {
-		dp = dp[:needed]
-	}
-	k := bound - 1
-	initHi := len(br)
-	if k < initHi {
-		initHi = k + 1
-	}
-	for j := 0; j <= initHi; j++ {
-		dp[j] = j
-	}
-	// 1-row Ukkonen banded DP: any edit path staying below bound stays within
-	// |i - j| <= k, so cells outside [i-k, i+k] are clamped to bound.
-	for i := 1; i <= len(ar); i++ {
-		jLo := 1
-		if i-1 > k {
-			jLo = i - k
-		}
-		jHi := len(br)
-		if len(br)-i > k {
-			jHi = i + k
-		}
-		diag := dp[jLo-1]
-		var left, rowMin int
-		if jLo == 1 {
-			dp[0] = i
-			left = i
-			rowMin = i
-		} else {
-			left = bound
-			rowMin = bound
-		}
-		if jHi < len(br) {
-			dp[jHi+1] = bound
-		}
-		a := ar[i-1]
-		for j := jLo; j <= jHi; j++ {
-			up := dp[j]
-			v := diag
-			if a != br[j-1] {
-				v = min(up, left, diag) + 1
-			}
-			diag = up
-			left = v
-			dp[j] = v
-			if v < rowMin {
-				rowMin = v
-			}
-		}
-		if rowMin >= bound {
-			// The true distance is at least rowMin, so reporting rowMin
-			// keeps every comparison the caller makes against bound
-			// correct: it is rejected either way.
-			return rowMin, dp
-		}
-	}
-	return dp[len(br)], dp
+	return c
 }

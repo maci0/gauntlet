@@ -331,3 +331,24 @@ func TestParseDurationReadsWhatDurationPrints(t *testing.T) {
 		}
 	}
 }
+
+// A word with nothing for a shell to act on reads as typed, in any script; the
+// rest is one quoted argument.
+func TestShellWord(t *testing.T) {
+	for in, want := range map[string]string{
+		"--prompt-dir":     "--prompt-dir",
+		"codex:gpt-5@high": "codex:gpt-5@high",
+		"/src/界/é":         "/src/界/é",
+		"":                 "''",
+		"my dir":           "'my dir'",
+		"it's":             `'it'\''s'`,
+		"~/x":              "'~/x'",
+		"a;b":              "'a;b'",
+		"$(id)":            "'$(id)'",
+		"a\nb":             "'a\nb'",
+	} {
+		if got := ShellWord(in); got != want {
+			t.Errorf("ShellWord(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
