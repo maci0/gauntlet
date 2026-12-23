@@ -366,39 +366,46 @@ func indexNamesRun(runID string) (bool, error) {
 	return containsNeedle(f, runIDNeedle(runID))
 }
 
-// containsNeedle searches r in chunks, carrying the last len(needle)-1 bytes
-// into the next one so a needle across a chunk boundary is still found.
+// containsNeedle reports whether r holds needle.
 func containsNeedle(r io.Reader, needle []byte) (bool, error) {
-	buf := make([]byte, max(indexBufBytes, 2*len(needle)))
-	held := 0
+	br := borrowReader(r)
+	defer returnReader(br)
+	if len(needle) > br.Size() {
+		br = bufio.NewReaderSize(r, 2*len(needle))
+	}
 	for {
-		n, err := r.Read(buf[held:])
-		chunk := buf[:held+n]
+		chunk, err := br.Peek(br.Size())
 		if bytes.Contains(chunk, needle) {
 			return true, nil
 		}
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
 			return false, err
 		}
-		held = copy(buf, chunk[max(len(chunk)-len(needle)+1, 0):])
+		// The end of the chunk stays: the needle can begin there.
+		_, _ = br.Discard(len(chunk) - len(needle) + 1)
 	}
 }
 
 // runIDNeedle is how a marshalled row spells its run id. The same bytes cannot
 // sit inside another string of the row, where json escapes the quotes.
 func runIDNeedle(runID string) []byte {
+	if ValidRunID(runID) {
+		return []byte(`"run_id":"` + runID + `"`) // nothing to escape
+	}
 	id, _ := json.Marshal(runID) // a string always marshals
 	return append([]byte(`"run_id":`), id...)
 }
+
+var newline = []byte{'\n'}
 
 func writeLine(w io.Writer, line []byte) error {
 	if _, err := w.Write(line); err != nil {
 		return err
 	}
-	_, err := w.Write([]byte{'\n'})
+	_, err := w.Write(newline)
 	return err
 }
 
@@ -429,17 +436,24 @@ var lineReaders = sync.Pool{New: func() any {
 	return bufio.NewReaderSize(nil, indexBufBytes)
 }}
 
+func borrowReader(r io.Reader) *bufio.Reader {
+	br := lineReaders.Get().(*bufio.Reader)
+	br.Reset(r)
+	return br
+}
+
+func returnReader(br *bufio.Reader) {
+	br.Reset(nil)
+	lineReaders.Put(br)
+}
+
 // scanLines hands visit each non-empty line of r, its trailing whitespace cut,
 // until visit returns false. A line longer than maxLen is passed over whole
 // rather than ending the walk, so one corrupt line cannot hide the ones after
 // it. The slice is reused, so a visitor that keeps a line has to copy it.
 func scanLines(r io.Reader, maxLen int, visit func([]byte) bool) error {
-	br := lineReaders.Get().(*bufio.Reader)
-	br.Reset(r)
-	defer func() {
-		br.Reset(nil)
-		lineReaders.Put(br)
-	}()
+	br := borrowReader(r)
+	defer returnReader(br)
 	var long []byte
 	for {
 		line, err := br.ReadSlice('\n')
