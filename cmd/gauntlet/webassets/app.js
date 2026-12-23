@@ -92,6 +92,7 @@
   var maxFixLinesEl = $("maxFixLines");
 
   var argvPreviewEl = $("argvPreview");
+  var argvCopyEl = $("argvCopy");
   var blockedMsgEl = $("blockedMsg");
   var launchBtnEl = $("launchBtn");
   var dryRunBtnEl = $("dryRunBtn");
@@ -307,16 +308,20 @@
   // rejects with its message. The page and the server ship in one binary, so
   // data always has the fields docs/WEB.md lists.
   function apiFetch(path, options) {
-    return fetch(path, options).then((res) =>
-      res
-        .json()
-        .catch(() => null)
-        .then((body) => {
-          if (body?.code !== 0) {
-            throw new Error(body?.msg || `Request failed (${res.status})`);
-          }
-          return body.data;
-        }),
+    return fetch(path, options).then(
+      (res) =>
+        res
+          .json()
+          .catch(() => null)
+          .then((body) => {
+            if (body?.code !== 0) {
+              throw new Error(body?.msg || `Request failed (${res.status})`);
+            }
+            return body.data;
+          }),
+      () => {
+        throw new Error("The server does not answer. Check that gauntlet web is still running.");
+      },
     );
   }
 
@@ -507,6 +512,7 @@
         // one thing a reader copies to replay, so it stays reachable
         // whole on hover and to the copy button beside it.
         argvPreviewEl.title = argvPreviewEl.textContent;
+        argvCopyEl.disabled = false;
         serverBlocked = data.blocked;
         // The answer is about the directory in the field; the header is about
         // the one last loaded. Only when they are the same does it apply.
@@ -520,8 +526,8 @@
         if (seq !== previewSeq) {
           return;
         }
-        argvPreviewEl.textContent = "gauntlet ";
-        argvPreviewEl.title = argvPreviewEl.textContent;
+        argvPreviewEl.textContent = argvPreviewEl.title = "n/a";
+        argvCopyEl.disabled = true;
         serverBlocked = err.message;
         renderBlocked();
       },
@@ -1191,14 +1197,15 @@
     var included = agentRowsState.filter((r) => r.includeEl.checked).length;
     var jobs = clampJobs(parseIntOr(jobsEl.value, 1));
     var loops = parseIntOr(maxLoopsEl.value, 0);
+    var suggest = suggestOnEl.checked;
     return {
-      count: on || total,
-      reviews:
-        on === 0
-          ? "No review selected, so the run uses the command's default set"
-          : (suggestOnEl.checked ? "The suggester picks from " : "") +
-            (on === total ? `all ${fmtCount(total)}` : `${fmtCount(on)} of ${fmtCount(total)}`) +
-            " reviews",
+      count: on || (suggest ? 0 : total),
+      reviews: on
+        ? (on === total ? `all ${fmtCount(total)}` : `${fmtCount(on)} of ${fmtCount(total)}`) +
+          (suggest ? " reviews and what the suggester picks" : " reviews")
+        : suggest
+          ? "the suggester chooses the reviews"
+          : `no review selected, so all ${fmtCount(total)} run`,
       agents: included
         ? fmtCount(included) + (pluralCategory(included) === "one" ? " agent" : " agents")
         : "auto-detected agents",
@@ -1800,6 +1807,9 @@
       total: st.total,
       loop: st.loop,
     });
+    if (st.exit_code !== null) {
+      liveStatusEl.textContent = st.error;
+    }
     liveAgentsBodyEl.textContent = "";
     for (var agent of st.agents) {
       liveLane(agent);
@@ -1837,10 +1847,10 @@
       case "web_done":
         live.lastCode = ev.exit_code;
         live.endedAt = monoNow();
-        // The transient "Stopping…" / "Finishing…" note has served its
-        // purpose; the state pill carries the outcome now. "Run started."
-        // under Start run would outlive the run otherwise.
-        liveStatusEl.textContent = "";
+        // In place of "Stopping…" or "Finishing…", why the run failed when
+        // its reviews do not say. "Run started." under Start run would
+        // outlive the run otherwise.
+        liveStatusEl.textContent = ev.error;
         footerStatusEl.textContent = "";
         // The run may have left the tree dirty, which a launch can refuse.
         if (configLoaded) {
@@ -2240,9 +2250,9 @@
     liveEmptyEl.hidden = hasRun;
     liveBodyEl.hidden = !hasRun;
     // Read before the controls are disabled: a disabled button can lose focus.
+    var focused = document.activeElement;
     var controlFocused =
-      !live.running &&
-      [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].indexOf(document.activeElement) !== -1;
+      [livePauseBtnEl, liveFinishBtnEl, liveStopBtnEl].includes(focused) || panel.contains(focused);
     panel.hidden = !live.running || live.finishing;
     if (panel.hidden && panel.open) {
       panel.open = false;
@@ -2260,9 +2270,9 @@
       liveStopBtnEl.classList.remove("armed");
     }
     // The run controls leave with the run: three dead buttons beside the
-    // outcome only ask to be clicked. Hiding the focused one would drop
-    // keyboard focus to the page (SC 2.4.3), so it moves to the button
-    // that replaces them.
+    // outcome only ask to be clicked. A focused one that is hidden or
+    // disabled, here or in Live controls, would drop keyboard focus to the
+    // page (SC 2.4.3), so it moves to the button that is still of use.
     livePauseBtnEl.hidden = liveFinishBtnEl.hidden = liveStopBtnEl.hidden = !live.running;
     liveBackBtnEl.hidden = live.running;
     // A finished run is the ordinary case for the same command again, the
@@ -2271,8 +2281,8 @@
     // leave the obvious next action a tab click away with nothing on
     // screen saying so.
     liveRerunBtnEl.hidden = !hasRun || live.running;
-    if (controlFocused) {
-      liveBackBtnEl.focus();
+    if (controlFocused && (focused.disabled || !focused.offsetParent)) {
+      (live.running ? liveStopBtnEl : liveBackBtnEl).focus();
     }
 
     setText(
@@ -2819,6 +2829,17 @@
   $("reviewsAllOn").addEventListener("click", () => setAllReviews(true));
   $("reviewsAllOff").addEventListener("click", () => setAllReviews(false));
 
+  // Every review starts selected, and a selected one runs whatever the
+  // suggester picks: left alone, it would choose nothing.
+  suggestOnEl.addEventListener("change", () => {
+    var on = suggestOnEl.checked;
+    if (selectedReviewCount() === (on ? reviewEntries.length : 0)) {
+      for (var entry of reviewEntries) {
+        entry.toggleEl.checked = !on;
+      }
+      refreshReviews();
+    }
+  });
   suggestAgentEl.addEventListener("change", () => {
     updateSuggestPreviewState();
     if (suggestPreviewBtnEl.disabled) {
@@ -2950,9 +2971,9 @@
     confirmDialogEl.close();
     launchRun(pendingRun);
   });
-  $("argvCopy").addEventListener("click", () =>
+  argvCopyEl.addEventListener("click", () =>
     copyToStatus(
-      argvPreviewEl.textContent || "",
+      argvPreviewEl.textContent,
       footerStatusEl,
       "Command copied.",
       "Copy failed: select the command and copy it manually.",

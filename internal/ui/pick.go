@@ -625,52 +625,30 @@ const viewChrome = 4
 // column stacks two of them.
 const panelChrome = 3
 
-// paneHeight returns the visible content height of the given pane.
+// paneHeight returns the visible content height of the given pane. The tree
+// stands beside a column of two panes, so either side has the whole free height:
+// the tree's less one frame, the column's less two. A taller frame would lose its
+// top rows, which are the wordmark and the pane titles.
 //
-// The tree stands beside the two stacked panes, so the tallest of the three
-// sets the pane row and the others are padded to it: the frame is the chrome,
-// one pane row, and the three lines under it, and a tree budgeted the whole
-// free height drew a frame taller than the terminal, where the rows that did
-// not fit came off the top and took the wordmark, the titles, and the frames
-// with them. The right column is capped at half of what is free so the tree
-// keeps the rest: both of its panes scroll and say how much they are holding,
-// while a tree at one row is a picker showing nothing to pick.
+// In a short column the agent list leaves the run pane at least half, since that
+// is where a reader composes the run. Every pane scrolls, and its title counts
+// the rows it holds back.
 func (p *picker) paneHeight(which pane) int {
-	free := max(4, p.h-viewChrome)
-	tree := len(p.rows())
-	// The right column splits what is left between its two panes, and what is
-	// left is what the tree does not use: the agent list takes what it needs
-	// up to half of the column, the run pane keeps the rest, so a long option
-	// list costs the list rows rather than the pane a reader composes the run
-	// in. The tree is the pane the run is composed in, so it is the one that
-	// keeps its rows when the frame is short: a settings list scrolls and its
-	// title says how much of it is held back, while a tree at one row is a
-	// picker showing nothing to pick.
-	//
-	// Without the cap the tree took the whole free height and drew a frame
-	// taller than the terminal, and the rows that did not fit came off the
-	// top, where they took the wordmark, the pane titles, and the frames.
-	column := max(free-tree-2*panelChrome, 2)
-	agents := clampi(len(p.cfg.Agents), 1, max(column/2, 1))
-	run := clampi(len(p.opts), 1, max(column-agents, 1))
+	free := max(p.h-viewChrome, 2*panelChrome+2)
+	column := free - 2*panelChrome
+	agents := clampi(len(p.cfg.Agents), 1, max(column/2, column-len(p.opts)))
 	switch which {
 	case paneReviews:
-		// The fruitless-filter notice is a row of the tree, but only when the
-		// budget has a row to spare: a terminal already down to one row clips
-		// the notice out of the panel, and counting it before the budget is
-		// known shrinks the right column by a row the tree never draws.
-		budget := max(free-agents-run-2*panelChrome, 1)
-		h := min(tree, budget)
-		if p.filterMissed(p.rows()) && h < budget {
-			h++
+		rows := p.rows()
+		h := len(rows)
+		if p.filterMissed(rows) {
+			h++ // the notice, which a full pane clips
 		}
-		return h
+		return min(h, free-panelChrome)
 	case paneAgents:
 		return agents
-	case paneOptions:
-		return run
 	default:
-		return 1
+		return min(len(p.opts), column-agents)
 	}
 }
 
@@ -1005,7 +983,7 @@ func (p *picker) argv() []string {
 			out = append(out, p.opts[optSuggestAgent].flag, a)
 		}
 	}
-	// Reviews ticked here ride along with a suggested run: the agent picks,
+	// Reviews ticked here ride along with a suggested run: the suggester picks,
 	// and what is named is scheduled as well, which is how weight is asked
 	// for. Only a run picking nothing at all leaves --reviews off entirely.
 	if r := p.reviewArgs(); r != "" {
@@ -1144,6 +1122,18 @@ func (p *picker) committing() bool {
 
 // pushing reports whether the composed run ends in a git push.
 func (p *picker) pushing() bool { return p.optOn("--push") }
+
+// fileSignals is what suggester calls the built-in suggester, which launches no
+// agent.
+const fileSignals = "file signals"
+
+// suggester names who proposes the reviews of a suggested run.
+func (p *picker) suggester() string {
+	if a := p.suggestAgent(); a != "" && a != p.cfg.FastSuggest {
+		return a
+	}
+	return fileSignals
+}
 
 // suggestAgent is the explicit label chosen for the suggest step, or "" to
 // leave the CLI's default in effect.

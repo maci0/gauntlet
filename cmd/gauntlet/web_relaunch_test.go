@@ -56,7 +56,7 @@ func TestWebRelaunchStartsTheLastCommand(t *testing.T) {
 	// builds this command.
 	argv := []string{"-C", dir, "-r", "gone", "-j", "2", "--once", "--hot-reload=false"}
 	webRun.start(argv, runner.NewPauseGate(), time.Now())
-	webRun.finish(0, time.Now())
+	webRun.finish(0, "", time.Now())
 	srv.mu.Lock()
 	srv.launched = webState{Dir: dir, Once: true, Jobs: 2}
 	srv.launches.record("again", fingerprintArgv(argv), http.StatusAccepted, []byte(`{"msg":"replayed"}`))

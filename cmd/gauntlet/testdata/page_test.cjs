@@ -441,6 +441,43 @@ test("the page loads the server's configuration and previews its command", async
   assert.notEqual(page.$("reviewGroups").children.length, 0);
 });
 
+test("a server that is gone leaves no command to copy", async () => {
+  const page = new Page();
+  await page.run(1000);
+  assert.equal(page.$("argvCopy").disabled, false);
+  page.fetch = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  page.$("jobsInc").click();
+  await page.run(1000);
+  assert.match(page.text("blockedMsg"), /^The server does not answer\./);
+  assert.equal(page.text("argvPreview"), "n/a");
+  assert.equal(page.$("argvCopy").disabled, true);
+  assert.equal(page.$("launchBtn").disabled, true);
+});
+
+test("the suggester chooses in place of a full selection, beside a partial one", async () => {
+  const page = new Page();
+  await page.run(1000);
+  const all = page.text("runSummary");
+  assert.match(all, /^All \d+ reviews, /);
+  const turn = async (id, on) => {
+    page.$(id).checked = on;
+    page.$(id).fire("change");
+    await page.run(1000);
+    return page.text("runSummary");
+  };
+  assert.match(await turn("suggestOn", true), /^The suggester chooses the reviews, /);
+  assert.match(page.text("reviewCount"), /^0 of /);
+  assert.match(page.text("argvPreview"), / --suggest (?!-r)/);
+  assert.equal(await turn("suggestOn", false), all);
+  const first = page.$("reviewGroups").querySelector("input");
+  first.checked = false;
+  first.fire("change");
+  assert.match(await turn("suggestOn", true), /^\d+ of \d+ reviews and what the suggester picks, /);
+  assert.match(page.text("argvPreview"), / --suggest -r /);
+});
+
 test("a page with no run holds no timer", async () => {
   const page = new Page();
   await page.send("connect");
@@ -513,6 +550,16 @@ test("a run whose reviews are still being chosen says so", async () => {
   assert.equal(page.text("liveState"), "Starting");
   assert.equal(page.text("liveReviewEmpty"), "The suggester is choosing reviews.");
   assert.equal(page.$("liveStopBtn").disabled, false);
+});
+
+test("a run that could not start says why", async () => {
+  for (const steps of [["suggesting", "refused"], ["open late, refused"]]) {
+    const page = new Page();
+    page.$("navLive").click();
+    await page.send(...steps);
+    assert.equal(page.text("liveState"), "Ended early (exit 75)");
+    assert.equal(page.text("liveStatus"), "/repo is locked by another run");
+  }
 });
 
 test("the run's command is quoted for a shell", async () => {
@@ -608,6 +655,22 @@ test("a stopped run counts neither what it cut nor what never started as finishe
     assert.equal(page.agents()[0], "claude|—|—|0|0|n/a|n/a");
     assert.equal(page.text("liveWaiting"), "2 not started.");
   }
+});
+
+test("a control that goes away hands its focus on", async () => {
+  const page = new Page();
+  await page.send("start");
+  page.$("liveFinishBtn").focus();
+  await page.send("finishing");
+  assert.equal(page.document.activeElement.getAttribute("id"), "liveStopBtn");
+  await page.send("finish");
+  assert.equal(page.document.activeElement.getAttribute("id"), "liveBackBtn");
+
+  await page.send("start");
+  page.$("liveControls").open = true;
+  page.$("controlTabs").children[0].focus();
+  await page.send("finish");
+  assert.equal(page.document.activeElement.getAttribute("id"), "liveBackBtn");
 });
 
 test("a run with no workers says so in place of an empty list", async () => {

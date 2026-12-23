@@ -108,9 +108,9 @@ func (p *picker) renderHeader() string {
 	scope := fmt.Sprintf("%d of %d reviews", chosen, len(p.knownReviews))
 	switch {
 	case p.suggest && chosen > 0:
-		scope = fmt.Sprintf("agent-picked, %d also scheduled", chosen)
+		scope = fmt.Sprintf("suggested, %d also scheduled", chosen)
 	case p.suggest:
-		scope = "agent-picked reviews"
+		scope = "suggested reviews"
 	case chosen == 0:
 		// Nothing picked is not an empty run: it is every review, which is
 		// what the composed command says by saying nothing.
@@ -300,7 +300,10 @@ func (p *picker) hint() string {
 	default:
 		switch r := p.rowAt(p.cursor[paneReviews]); r.kind {
 		case rowSuggest:
-			return "an agent reads the repo and proposes the reviews, before any run"
+			if who := p.suggester(); who != fileSignals {
+				return who + " reads the repo and proposes the reviews when the run starts"
+			}
+			return "file signals propose the reviews when the run starts, without a model"
 		case rowGroup:
 			// A filter opens every set and keeps it open, so the arrows the
 			// hint otherwise names have nothing left to close. Saying they
@@ -725,7 +728,7 @@ func (p *picker) helpLines() []string {
 		escLeave,
 		"",
 		renderPalette(paletteDim, "  Picking no reviews runs all of them."),
-		renderPalette(paletteDim, "  suggest: an agent proposes the reviews; anything ticked is also scheduled. stacked PRs: each changed review opens a PR on the previous one."),
+		renderPalette(paletteDim, "  suggest: the suggester proposes the reviews; anything ticked is also scheduled. stacked PRs: each changed review opens a PR on the previous one."),
 	)
 	// The key lines, like the legend, list what this screen can act on: a
 	// stack owns the job count, and one cpu leaves nothing to raise it to.
@@ -806,11 +809,7 @@ func (p *picker) focusedLines() []string {
 func (p *picker) stateLines() []string {
 	var lines []string
 	if p.suggest {
-		who := "any agent"
-		if a := p.suggestAgent(); a != "" {
-			who = a
-		}
-		lines = append(lines, "  suggest is on; "+who+" proposes the reviews.")
+		lines = append(lines, "  suggest is on; the reviews come from "+p.suggester()+".")
 	} else {
 		lines = append(lines, "  suggest is off.")
 	}
@@ -932,15 +931,15 @@ func (p *picker) reviewPanel(w, h int) string {
 		case rowSuggest:
 			right := ""
 			if p.suggest {
-				if a := p.suggestAgent(); a != "" {
-					right = p.hues.paint(a)
+				if who := p.suggester(); who != fileSignals {
+					right = p.hues.paint(who)
 				} else {
-					right = renderPalette(paletteDim, "any agent")
+					right = renderPalette(paletteDim, who)
 				}
 			}
 			lines = append(lines, pickLine(cur, inner,
 				checkbox(p.suggest)+" "+renderPalette(paletteValue, "suggest")+
-					renderPalette(paletteDim, "  an agent picks the reviews"), right))
+					renderPalette(paletteDim, "  reviews that fit this repo"), right))
 		case rowGroup:
 			g := p.cfg.Groups[r.group]
 			// The triangle is the expanded state drawn, and a screen reader
@@ -992,14 +991,14 @@ func (p *picker) reviewPanel(w, h int) string {
 	}
 	switch n := p.chosen(); {
 	case p.suggest && n > 0:
-		// The header says this same state as "agent-picked, N also scheduled",
+		// The header says this same state as "suggested, N also scheduled",
 		// and it is the header's phrasing: a pane title is the shorter row of
 		// the two, so where both describe the state they read alike rather
 		// than leaving the reader to work out that "plus N" and "N" are one
 		// count told twice.
-		segs = append(segs, renderPalette(paletteInfo, fmt.Sprintf("agent-picked, %d also scheduled", n)))
+		segs = append(segs, renderPalette(paletteInfo, fmt.Sprintf("suggested, %d also scheduled", n)))
 	case p.suggest:
-		segs = append(segs, renderPalette(paletteInfo, "chosen by an agent at run time"))
+		segs = append(segs, renderPalette(paletteInfo, "suggested when the run starts"))
 	case n == 0:
 		segs = append(segs, fmt.Sprintf("all %d", len(p.knownReviews)))
 	default:

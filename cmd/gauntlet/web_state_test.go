@@ -133,7 +133,7 @@ func TestWebEventsOpenWithTheRunSoFar(t *testing.T) {
 	}
 
 	// The clock of a finished run stops with it, for a page opened later too.
-	webRun.finish(1, now)
+	webRun.finish(1, "", now)
 	now = now.Add(time.Hour)
 	got = decodeStateFrame(t, openWebEvents(t, base, token)())
 	if got.ExitCode == nil || *got.ExitCode != 1 || got.ElapsedMS != 5000 || len(got.Running) != 0 {
@@ -228,7 +228,7 @@ func TestWebLaunchSendsEveryPageTheNewRun(t *testing.T) {
 	next() // web_meta
 	srv.onRunEvent(runner.Event{Kind: runner.EvReviewEnd, Review: "sec-review", Agent: "claude", Status: runner.StatusOK})
 	next() // review_end
-	webRun.finish(0, time.Now())
+	webRun.finish(0, "", time.Now())
 	next() // web_done
 	next() // web_meta
 	webRun.start([]string{"--once"}, runner.NewPauseGate(), time.Now())

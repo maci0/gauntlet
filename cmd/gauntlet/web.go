@@ -467,7 +467,7 @@ func (s *webServer) api(h http.HandlerFunc) http.HandlerFunc {
 			// RFC 9110 requires a challenge on 401; the API's non-cookie
 			// scheme is the bearer token the printed URL's token equals.
 			w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
-			writeWebError(w, http.StatusUnauthorized, "unauthorized")
+			writeWebError(w, http.StatusUnauthorized, webUnauthorized)
 			return
 		}
 		// A page on another loopback port is same-site, so even its GETs
@@ -605,6 +605,9 @@ func (s *webServer) authorized(r *http.Request) bool {
 	return false
 }
 
+// A page left open across a restart, or a bookmark, gets here with no token.
+const webUnauthorized = "not signed in: open the address gauntlet web printed when it started"
+
 func webTokenEqual(a, b string) bool {
 	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
@@ -635,7 +638,7 @@ func (s *webServer) handleWebRoot(w http.ResponseWriter, r *http.Request) {
 	exchange := (r.URL.Path == "/" || r.URL.Path == "/index.html") && (q.Get("token") != "" || q.Get("open") != "")
 	if !exchange && !s.authorized(r) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="gauntlet web"`)
-		writeWebError(w, http.StatusUnauthorized, "unauthorized")
+		writeWebError(w, http.StatusUnauthorized, webUnauthorized)
 		return
 	}
 	// A page on another loopback port is same-site and its fetches carry the

@@ -44,6 +44,27 @@ func press(p *picker, keys ...string) {
 	}
 }
 
+// The default suggester reads file signals and launches no agent, and the
+// launcher said an agent would read the repository.
+func TestLauncherNamesTheSuggesterItWouldUse(t *testing.T) {
+	p := demoPicker()
+	press(p, " ")
+	screens := func() string {
+		p.focus, p.cursor[paneReviews] = paneReviews, 0
+		view := stripANSI(p.View())
+		return view + strings.Join(p.stateLines(), "\n")
+	}
+	if got := screens(); strings.Contains(got, "agent-picked") || strings.Contains(got, "any agent") ||
+		strings.Count(got, "file signals") < 2 {
+		t.Errorf("the default suggester is not named as file signals:\n%s", got)
+	}
+	o := p.opts[optSuggestAgent]
+	p.opts[optSuggestAgent].idx = slices.Index(o.values, "claude")
+	if got := screens(); strings.Contains(got, "file signals") || !strings.Contains(got, "claude reads the repo") {
+		t.Errorf("claude is not named as the suggester:\n%s", got)
+	}
+}
+
 // The launcher header's right side is what the run would cover, and it
 // changes with every toggle: a narrow terminal must lose dim chrome (the
 // version, the title, the tree) before it loses the scope, and a wide one
@@ -2438,6 +2459,28 @@ func TestRightColumnFillsTheFrame(t *testing.T) {
 		if h >= 30 && run < len(p.opts) {
 			t.Errorf("h=%d: a full frame gives the run pane %d rows for %d options",
 				h, run, len(p.opts))
+		}
+	}
+}
+
+// The tree and the column stand side by side. Counting them as if they were
+// stacked cut the run pane to two of its nine options on a 30-row terminal, over
+// a dozen empty rows, as soon as the tree listed every bundled set.
+func TestPanesHideRowsOnlyWhenTheirSideIsFull(t *testing.T) {
+	cfg := demoPicker().cfg
+	for i := range 14 {
+		cfg.Groups = append(cfg.Groups, PickGroup{Name: fmt.Sprintf("set-%d", i)})
+	}
+	p := newPicker(cfg)
+	for h := minPickerH; h <= 50; h++ {
+		p.Update(tea.WindowSizeMsg{Width: 100, Height: h})
+		tree, agents, run := p.paneHeight(paneReviews), p.paneHeight(paneAgents), p.paneHeight(paneOptions)
+		if side := h - viewChrome - panelChrome; tree != min(len(p.rows()), side) {
+			t.Errorf("h=%d: the tree shows %d of %d rows with room for %d", h, tree, len(p.rows()), side)
+		}
+		all := len(p.cfg.Agents) + len(p.opts)
+		if side := h - viewChrome - 2*panelChrome; agents+run != min(all, side) {
+			t.Errorf("h=%d: the column shows %d agents and %d options of %d rows with room for %d", h, agents, run, all, side)
 		}
 	}
 }

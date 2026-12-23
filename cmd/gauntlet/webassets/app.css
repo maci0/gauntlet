@@ -866,6 +866,8 @@ body.has-detail[data-mode="configure"] .stage {
 }
 .run-note {
   color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
   min-height: 1.5em;
   margin-top: 4px;
 }

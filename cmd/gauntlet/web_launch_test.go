@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/maci0/gauntlet/internal/runner"
 )
 
 // launchWebRun starts a run of dir from the page, with claudeScript as its one
@@ -58,5 +61,27 @@ func TestWebStopReachesARunThatIsStillChoosingReviews(t *testing.T) {
 	}
 	if code := exited(); code != exitInterrupted {
 		t.Errorf("exit code %d, want %d", code, exitInterrupted)
+	}
+}
+
+// The page knew only the exit code; the reason went to the server's terminal.
+func TestWebRunThatCannotStartSaysWhy(t *testing.T) {
+	dir, _ := gitRepo(t, "package main\n")
+	lock, err := runner.Acquire(runner.LockPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	base, token, exited := launchWebRun(t, dir, "#!/bin/sh\nexit 1", func(*webState) {})
+	if code := exited(); code != exitLocked {
+		t.Fatalf("exit code %d, want %d", code, exitLocked)
+	}
+	_, env, _ := webDo(t, http.MethodGet, base+"/api/v1/runs/current", token, nil)
+	var current struct{ LastError string }
+	if err := json.Unmarshal(env.Data, &current); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(current.LastError, "already running here") {
+		t.Errorf("the page is told %q, want that another run holds the directory", current.LastError)
 	}
 }
