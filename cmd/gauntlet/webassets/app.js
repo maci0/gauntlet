@@ -1600,6 +1600,19 @@
     liveMarkReview(ev.review, ev.status, ev.agent).runs += runs;
   }
 
+  // The agent running name now, or "". A split or weighted review is on several
+  // workers at once.
+  function agentRunning(name) {
+    for (var lane of live.lanes.values()) {
+      for (var run of lane.runs.values()) {
+        if (run.review === name) {
+          return lane.agent;
+        }
+      }
+    }
+    return "";
+  }
+
   // Tokens per second over the last half second or more, blended as the
   // terminal's sampleRate does. A report that shows no growth measures nothing,
   // so the last rate stands. The window is this page's clock at arrival: the
@@ -1825,6 +1838,9 @@
       case "review_end":
         live.lanes.get(ev.agent)?.runs.delete(ev.lane || 0);
         endReviews(ev, 1);
+        if (agentRunning(ev.review)) {
+          liveMarkReview(ev.review, "running", agentRunning(ev.review));
+        }
         break;
       case "merge":
         if (ev.status === "conflict") {

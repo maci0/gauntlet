@@ -1543,6 +1543,19 @@ func TestWebLiveControlsShowTheirAnswer(t *testing.T) {
 	}
 }
 
+// A split or weighted review is on several workers at once. The first to end
+// marked its row passed while the others were still running.
+func TestWebReviewStaysRunningUntilItsLastWorkerEnds(t *testing.T) {
+	js, err := webAssets.ReadFile("webassets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "endReviews(ev, 1);\n        if (agentRunning(ev.review)) {\n          liveMarkReview(ev.review, \"running\", agentRunning(ev.review));"
+	if !strings.Contains(string(js), want) {
+		t.Errorf("app.js lost %q", want)
+	}
+}
+
 // The command is on the page to be copied. Joined with bare spaces, a directory
 // or an instruction holding one pasted back as another command.
 func TestWebCommandsAreQuotedForTheShell(t *testing.T) {
