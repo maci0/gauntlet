@@ -7,75 +7,41 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/bits"
-	"path/filepath"
+	"slices"
 	"strings"
 )
 
 // nonCodeOpener marks the five bytes that can begin a comment or quoted
-// literal in maskNonCodeInto. A table lookup replaces the 5-way branch in
-// the tail scan after the 8-byte SWAR loop.
-var nonCodeOpener = [256]bool{
-	'"':  true,
-	'\'': true,
-	'`':  true,
-	'#':  true,
-	'/':  true,
+// literal in maskNonCode.
+var nonCodeOpener = [256]bool{'"': true, '\'': true, '`': true, '#': true, '/': true}
+
+// openers flags the nonCodeOpener bytes of a word, exactly up to the first
+// one. Double quote and # differ only in bit 0, single quote and / only in bit
+// 3, so three zero-byte tests cover all five.
+func openers(w uint64) uint64 {
+	const lo, hi = 0x0101010101010101, 0x8080808080808080
+	x := w&^lo ^ '"'*lo
+	y := w&^(8*lo) ^ '\''*lo
+	z := w ^ '`'*lo
+	return ((x-lo)&^x | (y-lo)&^y | (z-lo)&^z) & hi
 }
 
-const (
-	swarLo8 uint64 = 0x0101010101010101
-	swarHi8 uint64 = 0x8080808080808080
-)
-
-// scanPlainCode advances j past contiguous ordinary code bytes (none of
-// '"', '#', '\”, '/', '`') using an 8-byte SWAR scan before the tail loop.
-// '"' (0x22) and '#' (0x23) differ only in bit 0, and '\” (0x27) and '/'
-// (0x2f) differ only in bit 3, so three zero-byte tests cover all five
-// openers with zero false positives.
+// scanPlainCode returns the index of the first nonCodeOpener byte at or past j.
 func scanPlainCode(head []byte, j int) int {
-	s := head[j:]
-	for len(s) >= 16 {
-		w1 := binary.LittleEndian.Uint64(s)
-		w2 := binary.LittleEndian.Uint64(s[8:])
-		x1 := (w1 &^ swarLo8) ^ (uint64('"') * swarLo8)
-		x2 := (w1 &^ (0x08 * swarLo8)) ^ (uint64('\'') * swarLo8)
-		x3 := w1 ^ (uint64('`') * swarLo8)
-		m1 := (((x1 - swarLo8) &^ x1) |
-			((x2 - swarLo8) &^ x2) |
-			((x3 - swarLo8) &^ x3)) & swarHi8
-		y1 := (w2 &^ swarLo8) ^ (uint64('"') * swarLo8)
-		y2 := (w2 &^ (0x08 * swarLo8)) ^ (uint64('\'') * swarLo8)
-		y3 := w2 ^ (uint64('`') * swarLo8)
-		m2 := (((y1 - swarLo8) &^ y1) |
-			((y2 - swarLo8) &^ y2) |
-			((y3 - swarLo8) &^ y3)) & swarHi8
-		if m1|m2 != 0 {
-			if m1 != 0 {
-				return len(head) - len(s) + bits.TrailingZeros64(m1)>>3
-			}
-			return len(head) - len(s) + 8 + bits.TrailingZeros64(m2)>>3
+	for ; len(head)-j >= 16; j += 16 {
+		m1 := openers(binary.LittleEndian.Uint64(head[j:]))
+		m2 := openers(binary.LittleEndian.Uint64(head[j+8:]))
+		if m1 != 0 {
+			return j + bits.TrailingZeros64(m1)>>3
 		}
-		s = s[16:]
-	}
-	for len(s) >= 8 {
-		w := binary.LittleEndian.Uint64(s)
-		x1 := (w &^ swarLo8) ^ (uint64('"') * swarLo8)
-		x2 := (w &^ (0x08 * swarLo8)) ^ (uint64('\'') * swarLo8)
-		x3 := w ^ (uint64('`') * swarLo8)
-		m := (((x1 - swarLo8) &^ x1) |
-			((x2 - swarLo8) &^ x2) |
-			((x3 - swarLo8) &^ x3)) & swarHi8
-		if m != 0 {
-			return len(head) - len(s) + bits.TrailingZeros64(m)>>3
-		}
-		s = s[8:]
-	}
-	for i, c := range s {
-		if nonCodeOpener[c] {
-			return len(head) - len(s) + i
+		if m2 != 0 {
+			return j + 8 + bits.TrailingZeros64(m2)>>3
 		}
 	}
-	return len(head)
+	for j < len(head) && !nonCodeOpener[head[j]] {
+		j++
+	}
+	return j
 }
 
 var (
@@ -84,38 +50,16 @@ var (
 	tripleSingleEnd = []byte(`'''`)
 )
 
-// Domain evidence must come from implementation, not README vocabulary,
-// manifest descriptions, test fixtures, comments, or strings. This bounded
-// lexical pass masks comments and quoted text before recognizing identifiers;
-// it is a hint of domain behavior, not a parser or proof of an invariant.
-//
-// maskNonCode replaces every comment and quoted literal with one space:
-// /*...*/ (or to EOF), //... and #... to end of line, triple-quoted
-// strings (or to EOF), "..." with backslash escapes, '...' with backslash
-// escapes, and `...` to the next backtick (or EOF). Hand-scanned: the
-// regex this replaced was ~72% of the domain scan's CPU (pprof on
-// BenchmarkDomainSignals), and no other consumer needs the match spans.
-// Triple-quote openers win over their single-quote forms, as the regex
-// alternation ordered them. One deliberate departure: a single-quoted
-// literal whose last byte before EOF is a backslash (an escape with
-// nothing after it) is not a literal at all — the regex's (?:\\.|...) star
-// cannot consume that byte, so the branch failed and the text passed
-// through verbatim. Reproducing that failure would leave a truncated
-// escape's tail readable as code, so the scan masks to EOF instead.
-func maskNonCode(head []byte) []byte {
-	return maskNonCodeInto(make([]byte, 0, len(head)), head)
-}
-
-func maskNonCodeInto(dst, head []byte) []byte {
-	// Every branch emits at most one byte per input byte consumed (a
-	// comment or literal span collapses to a single space), so the mask
-	// never outgrows the head: reuse dst when it fits instead of
-	// allocating a fresh 4 KiB buffer per peeked file.
+// maskNonCode replaces every comment and quoted literal of head with one space
+// and appends the result to dst[:0], so evidence comes from implementation, not
+// from prose, strings or examples. It is a bounded lexical pass, not a parser:
+// /*...*/ (or to EOF), //... and #... to end of line, triple-quoted strings (or
+// to EOF), "..." and '...' with backslash escapes (or to EOF), and `...` to the
+// next backtick (or EOF).
+func maskNonCode(dst, head []byte) []byte {
+	// The mask is never longer than the head: a span collapses to one byte.
 	n := len(head)
-	out := dst[:0]
-	if cap(out) < n {
-		out = make([]byte, 0, n)
-	}
+	out := slices.Grow(dst[:0], n)
 	for i := 0; i < n; {
 		c := head[i]
 		if !nonCodeOpener[c] {
@@ -124,12 +68,9 @@ func maskNonCodeInto(dst, head []byte) []byte {
 			i = j
 			continue
 		}
-		// Line comments: // and # run to the newline, which is kept (it is
-		// not part of either branch in the regex).
+		// Line comments run to the newline, which is kept.
 		if c == '#' || c == '/' && i+1 < len(head) && head[i+1] == '/' {
 			out = append(out, ' ')
-			// To the newline (kept, as before) or EOF, found by the
-			// assembly IndexByte instead of a per-byte walk.
 			if idx := bytes.IndexByte(head[i:], '\n'); idx >= 0 {
 				i += idx
 			} else {
@@ -169,9 +110,7 @@ func maskNonCodeInto(dst, head []byte) []byte {
 			}
 			continue
 		}
-		// Double/single quoted: backslash escapes the next byte; an
-		// unterminated literal runs to EOF, including one ending on a
-		// lone backslash (see the departure note above).
+		// Double/single quoted: a backslash escapes the next byte.
 		if c == '"' || c == '\'' {
 			out = append(out, ' ')
 			q := c
@@ -208,7 +147,7 @@ func maskNonCodeInto(dst, head []byte) []byte {
 	return out
 }
 
-// isDomainPath matches the former domainPath regex:
+// isDomainPath matches
 // `(?:^|/)(?:domain|domains|aggregates?|value[_-]?objects?|bounded[_-]?contexts?)(?:/|$)`.
 func isDomainPath(lowerPath string) bool {
 	for p := lowerPath; ; {
@@ -235,7 +174,7 @@ func isTacticalSep(c byte) bool {
 	return c == '/' || c == '.' || c == '_' || c == '-'
 }
 
-// isTacticalPath matches the former tacticalPath regex:
+// isTacticalPath matches
 // `(?:^|[/._-])(?:aggregates?|value[_-]?objects?|domain[_-]?events?|bounded[_-]?contexts?)(?:[/._-]|$)`.
 func isTacticalPath(lowerPath string) bool {
 	n := len(lowerPath)
@@ -313,7 +252,7 @@ func isWordByte(c byte) bool {
 	return isWordStartByte(c) || '0' <= c && c <= '9'
 }
 
-// hasAggregateAnnotation matches the former aggregateAnnotation regex:
+// hasAggregateAnnotation matches
 // `@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]ggregate\b`.
 func hasAggregateAnnotation(code []byte) bool {
 	for pos := 0; pos < len(code); {
@@ -345,13 +284,8 @@ func hasAggregateAnnotation(code []byte) bool {
 	return false
 }
 
-// isDomainArrow reports whether rest (already left-trimmed, first byte '=')
-// matches the former regex
+// isDomainArrow reports whether rest, whose first byte is '=', matches
 // `^=\s*(?:async\s+)?(?:\([^{};\n]*\)|[A-Za-z_$][A-Za-z_0-9$]*)\s*=>`.
-// Hand-scanned because the regex ran once per identifier whose next byte was
-// '=' — the profile's remaining regex cost. The async prefix is optional and
-// regex backtracking lets a bare `async` read as the identifier itself
-// (`=async =>`), so the prefixed path is tried first and the plain one after.
 func isDomainArrow(rest []byte) bool {
 	skipSpace := func(i int) int {
 		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t' || rest[i] == '\n' || rest[i] == '\f' || rest[i] == '\r') {
@@ -362,45 +296,32 @@ func isDomainArrow(rest []byte) bool {
 	isArrow := func(i int) bool {
 		return i+1 < len(rest) && rest[i] == '=' && rest[i+1] == '>'
 	}
-	// afterParen is the regex's \s*=> tail after a parameter closer.
-	afterParen := func(i int) bool {
-		return isArrow(skipSpace(i))
-	}
 	arrowAt := func(i int) bool {
-		i = skipSpace(i)
 		if i < len(rest) && rest[i] == '(' {
-			// The regex's [^{};\n]* is greedy: it prefers the LAST ')'
-			// that still leaves \s*=> behind it, so try closers from the
-			// last back toward the first. A forbidden byte anywhere in
-			// the candidate content ends the search: every later closer
-			// contains it too.
 			for j := i + 1; j < len(rest); j++ {
-				if c := rest[j]; c == '{' || c == '}' || c == ';' || c == '\n' {
-					break
-				}
-				if rest[j] == ')' && afterParen(j+1) {
-					return true
+				switch rest[j] {
+				case '{', '}', ';', '\n':
+					return false
+				case ')':
+					if isArrow(skipSpace(j + 1)) {
+						return true
+					}
 				}
 			}
 			return false
-		} else {
-			if i >= len(rest) || !isDomainIdentStart(rest[i]) {
-				return false
-			}
-			for i < len(rest) && domainIdentClass[rest[i]] != 0 {
-				i++
-			}
+		}
+		if i >= len(rest) || !isDomainIdentStart(rest[i]) {
+			return false
+		}
+		for i < len(rest) && domainIdentClass[rest[i]] != 0 {
+			i++
 		}
 		return isArrow(skipSpace(i))
 	}
-	i := skipSpace(1) // rest[0] == '=', guaranteed by the caller
-	// The optional async prefix needs \s+ after it; a bare `async` before
-	// `=>` still matches as the identifier parameter itself, so on a
-	// prefixed failure the plain path below gets its turn.
-	if bytes.HasPrefix(rest[i:], domainAsyncPrefix) && i+5 < len(rest) &&
-		(rest[i+5] == ' ' || rest[i+5] == '\t' || rest[i+5] == '\n' || rest[i+5] == '\f' || rest[i+5] == '\r') {
-		j := skipSpace(i + 5)
-		if arrowAt(j) {
+	i := skipSpace(1)
+	// A bare `async` before => is the parameter itself.
+	if bytes.HasPrefix(rest[i:], domainAsyncPrefix) {
+		if j := skipSpace(i + len(domainAsyncPrefix)); j > i+len(domainAsyncPrefix) && arrowAt(j) {
 			return true
 		}
 	}
@@ -487,25 +408,21 @@ var (
 	domainNewPrefix       = []byte("new")
 )
 
+// Identifier byte classes; 0 is a byte no identifier holds.
 const (
-	identNon   uint8 = 0
-	identDigit uint8 = 1
-	identLower uint8 = 2 // 'a'-'z', '$'
-	identUpper uint8 = 4 // 'A'-'Z'
-	identUnder uint8 = 8 // '_'
+	identDigit uint8 = 1 << iota
+	identLower       // 'a'-'z', '$'
+	identUpper       // 'A'-'Z'
+	identUnder       // '_'
 )
 
-// isDomainIdentStart is the identifier start ([A-Za-z_$]); the walk in
-// domainSignalsFolded continues with that class plus digits. Scanning inline
-// avoids FindAllIndex's per-match allocation for a trivial byte class.
+// isDomainIdentStart is the identifier start ([A-Za-z_$]); digits continue one.
 func isDomainIdentStart(c byte) bool {
 	return domainIdentClass[c] >= identLower
 }
 
-// domainIdentClass encodes identifier byte classes in one 256-byte table:
-// 0 = non-ident, 1 = digit, 2 = lowercase/$, 4 = uppercase, 8 = '_'.
-// Values >= identLower are valid identifier starts; values != 0 continue one.
-// Built once at init.
+// domainIdentClass is the class of every byte: identLower and up starts an
+// identifier, and anything but 0 continues one.
 var domainIdentClass = func() (t [256]uint8) {
 	for c := byte('0'); c <= '9'; c++ {
 		t[c] = identDigit
@@ -534,83 +451,20 @@ var domainCallableNext = [256]uint8{
 	'=':  3,
 }
 
+// wantsDomain reports whether f can still change a domain mark. Tests,
+// fixtures, SQL and shell hold no model.
+func wantsDomain(s *signals, f file) bool {
+	return sourceExts[f.ext] && f.ext != ".sql" && f.ext != ".sh" && f.ext != ".bash" && f.ext != ".zsh" &&
+		!f.fixture && !f.testFile && (s.mark["ddd_model"] == 0 || s.mark["ddd_behavior"] == 0)
+}
+
 // domainSignals supplements the import and API markers with model semantics.
 // Generic entity/repository/service names need a domain boundary and guarded
 // behavior. Explicit tactical building blocks stand on their own. Operations
 // on recognizable business concepts can establish a domain without DDD names.
-func domainSignals(s *signals, rel string, head []byte) { domainSignalsCode(s, rel, head, nil) }
-
-// domainSettled reports whether both domain marks already stand and this
-// path cannot change either reading: the domain scan's own early exit,
-// hoisted so peek can skip building the mask for the head at all. A
-// domain path is the one case domainSignalsFolded keeps scanning past
-// settled marks, since it can still flip a mark the scan would otherwise
-// leave unset on a shorter path. domPath is that isDomainPath verdict,
-// computed once by peek alongside lowerPath and passed in.
-func domainSettled(s *signals, domPath bool) bool {
-	return s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath
-}
-
-// domainSignalsCode is domainSignals over an already-masked head: code is the
-// maskNonCode mask of head when the caller built one (testSignals does),
-// nil when it did not. Sharing the mask pays for one ReplaceAll per head
-// instead of two over the same 4 KiB.
-func domainSignalsCode(s *signals, rel string, head, code []byte) {
-	domainSignalsFolded(s, rel, head, code, foldKey(filepath.ToSlash(rel)), false, false)
-}
-
-// domainSignalsFolded is domainSignalsCode over an already-folded path:
-// lowerPath is foldKey(filepath.ToSlash(rel)), which peek made once for
-// the head. The extension and base come off that one fold, so the scan
-// folds the path zero times rather than twice; a wrapper folds it here.
-// hasDom marks domPath as peek's isDomainPath verdict over the same
-// lowerPath.
-func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath string, domPath, hasDom bool) {
-	// One scan finds both the base and its extension: Base and Ext each
-	// walked back from the end of the same path.
-	fileBase := pathBaseOf(rel)
-	rawExt := fileExt(rel)
-	ext := foldKey(rawExt)
-	base := strings.TrimSuffix(fileBase, rawExt)
-	if !sourceExts[ext] || ext == ".sql" || ext == ".sh" || ext == ".bash" || ext == ".zsh" ||
-		isTestFile(fileBase) || strings.HasSuffix(base, "Test") || strings.HasSuffix(base, "Tests") ||
-		strings.HasSuffix(base, "Spec") || strings.HasSuffix(base, "Specs") {
-		return
-	}
-	// The directory check and the path scans share the one fold above.
-	for p := lowerPath; ; {
-		idx := strings.IndexByte(p, '/')
-		seg := p
-		if idx >= 0 {
-			seg = p[:idx]
-		}
-		switch seg {
-		case "test", "tests", "spec", "specs", "__tests__", "testdata", "fixtures", "examples":
-			return
-		}
-		if idx < 0 {
-			break
-		}
-		p = p[idx+1:]
-	}
-	// Both marks are presence flags (set to 1, never counted past it). Once
-	// both stand, only a domain path could change either reading, so off one
-	// the mask and the identifier walk buy nothing. The tactical-path
-	// verdict is read only beside model below, so it stays unevaluated
-	// (passed false, as a path with no tactical segment would give) until
-	// a model keyword lands; the settled recheck after the walk or's it
-	// back in verbatim.
-	tactPath := false
-	if !hasDom {
-		domPath = isDomainPath(lowerPath)
-	}
-	if s.mark["ddd_model"] > 0 && s.mark["ddd_behavior"] > 0 && !domPath {
-		return
-	}
-	if code == nil {
-		var maskStack [peekBytes]byte
-		code = maskNonCodeInto(maskStack[:0], head)
-	}
+// code is the head masked by maskNonCode.
+func domainSignals(s *signals, f file, code []byte) {
+	domPath, tactPath := isDomainPath(f.lower), isTacticalPath(f.lower)
 	tactical := hasAggregateAnnotation(code)
 	// state and rejection only contribute to ddd_behavior on a domain path,
 	// so mark them satisfied off a domain path to skip their checks.
@@ -775,22 +629,17 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 			case 2:
 				if name[0] == 'i' && name[1] == 'f' {
 					guarded = true
-				} else if !model && name[0] == 'f' && name[1] == 'n' {
+				} else if name[0] == 'f' && name[1] == 'n' {
 					model = true
-					tactPath = isTacticalPath(lowerPath)
 				}
 			case 3:
-				if !model && (string(name) == "def" || string(name) == "fun") {
+				if string(name) == "def" || string(name) == "fun" {
 					model = true
-					tactPath = isTacticalPath(lowerPath)
 				}
 			case 4:
-				if !model {
-					switch string(name) {
-					case "func", "type", "enum", "impl":
-						model = true
-						tactPath = isTacticalPath(lowerPath)
-					}
+				switch string(name) {
+				case "func", "type", "enum", "impl":
+					model = true
 				}
 			case 5:
 				switch string(name) {
@@ -802,10 +651,7 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 				case "state":
 					state = true
 				case "class":
-					if !model {
-						model = true
-						tactPath = isTacticalPath(lowerPath)
-					}
+					model = true
 				}
 			case 6:
 				switch string(name) {
@@ -817,21 +663,12 @@ func domainSignalsFolded(s *signals, rel string, head, code []byte, lowerPath st
 				case "status":
 					state = true
 				case "struct", "record":
-					if !model {
-						model = true
-						tactPath = isTacticalPath(lowerPath)
-					}
+					model = true
 				}
 			case 8:
-				if !model && string(name) == "function" {
-					model = true
-					tactPath = isTacticalPath(lowerPath)
-				}
+				model = model || string(name) == "function"
 			case 9:
-				if !model && string(name) == "interface" {
-					model = true
-					tactPath = isTacticalPath(lowerPath)
-				}
+				model = model || string(name) == "interface"
 			}
 		}
 		// Every flag above only ever turns true, and both marks need only

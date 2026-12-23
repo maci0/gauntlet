@@ -1192,6 +1192,7 @@ func TestRedactEmails(t *testing.T) {
 		{"codex@medium,claude:opus@xhigh", "codex@medium,claude:opus@xhigh"},
 		{"claude:sonnet@20240620@max", "claude:sonnet@20240620@max"},
 		{"got 'alice@max.(none)' alice@high.example alice@10.0.0.5", "got '[redacted]' [redacted] [redacted]"},
+		{"alice@7 alice@3232235777", "[redacted] [redacted]"},
 		{"", ""},
 	} {
 		if got := RedactEmails(tt.in); got != tt.want {

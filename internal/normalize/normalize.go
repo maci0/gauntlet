@@ -94,7 +94,7 @@ func RedactEmails(s string) string {
 		// "claude:opus@high" and "sonnet@20240620" name an agent's effort and
 		// a model's version: redacted, every such agent would read the same.
 		switch host := m[strings.LastIndexByte(m, '@')+1:]; {
-		case strings.Trim(host, "0123456789") == "":
+		case len(host) == len("20240620") && strings.Trim(host, "0123456789") == "":
 		case slices.Contains(efforts, host):
 		default:
 			return "[redacted]"

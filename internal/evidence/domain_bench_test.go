@@ -4,17 +4,14 @@
 package evidence
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 )
 
-// TestMaskNonCodePinsRegexSemantics pins maskNonCode to the former
-// domainNonCode regex: each non-code span becomes one space, code bytes
-// pass through, line comments keep their newline, unterminated spans run
-// to EOF, and backslash escapes hold inside quoted literals.
-// The trailing-backslash rows below pin the one departure documented
-// on maskNonCode: the regex left that tail verbatim, the scan masks it.
+// Each non-code span becomes one space, code bytes pass through, line
+// comments keep their newline, unterminated spans run to EOF, and backslash
+// escapes hold inside quoted literals. FuzzDomainScanMatchesReference compares
+// the same scan with the regex.
 func TestMaskNonCodePinsRegexSemantics(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"a/*x*/b", "a b"},
@@ -36,7 +33,7 @@ func TestMaskNonCodePinsRegexSemantics(t *testing.T) {
 		{"OrderAggregateRoot", "OrderAggregateRoot"},
 		{"s := \"hi\" // c\nt := 1", "s :=    \nt := 1"},
 	} {
-		if got := string(maskNonCode([]byte(tc.in))); got != tc.want {
+		if got := string(maskNonCode(nil, []byte(tc.in))); got != tc.want {
 			t.Errorf("maskNonCode(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
@@ -47,16 +44,6 @@ func TestMaskNonCodePinsRegexSemantics(t *testing.T) {
 	}
 }
 
-// TestIsDomainArrowPinsRegexSemantics pins isDomainArrow to the former
-// domainArrow regex, as TestMaskNonCodePinsRegexSemantics pins maskNonCode.
-// The regex was: ^=\\s*(?:async\\s+)?(?:\\([^{};\\n]*\\)|[A-Za-z_$][A-Za-z_0-9$]*)\\s*=>
-// Each case below is the regex's answer, rest starting with "=". The rows
-// the hand scan needed care on are pinned by name: the bare-async fallback
-// (=async => reads async as the identifier, the prefixed path alone would
-// miss it), the greedy last-closer choice ((a) => (b) still matches only
-// via the earlier closer), and a forbidden byte ending the paren search.
-// A future edit that breaks one of these changes which identifiers count
-// as callable arrows, and with it the domain marks, silently.
 func TestIsDomainArrowPinsRegexSemantics(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
@@ -85,18 +72,12 @@ func TestIsDomainArrowPinsRegexSemantics(t *testing.T) {
 		{"= (a) x =>", false},
 	} {
 		if got := isDomainArrow([]byte(tc.in)); got != tc.want {
-			t.Errorf("isDomainArrow(%q) = %v, want %v (former domainArrow regex)", tc.in, got, tc.want)
+			t.Errorf("isDomainArrow(%q) = %v, want %v", tc.in, got, tc.want)
 		}
 	}
 }
 
-// TestDomainPathMatchersPinRegexSemantics pins isDomainPath, isTacticalPath,
-// and hasAggregateAnnotation to the former regexes they replaced.
 func TestDomainPathMatchersPinRegexSemantics(t *testing.T) {
-	domainPathRE := regexp.MustCompile(`(?:^|/)(?:domain|domains|aggregates?|value[_-]?objects?|bounded[_-]?contexts?)(?:/|$)`)
-	tacticalPathRE := regexp.MustCompile(`(?:^|[/._-])(?:aggregates?|value[_-]?objects?|domain[_-]?events?|bounded[_-]?contexts?)(?:[/._-]|$)`)
-	aggAnnRE := regexp.MustCompile(`@(?:[A-Za-z_][A-Za-z_0-9]*\.)*[Aa]ggregate\b`)
-
 	paths := []string{
 		"", "domain", "domains", "domain/order.go", "a/domains/b.go", "subdomain/order.go", "domain2/order.go",
 		"aggregate", "aggregates", "a/aggregate/b", "a/aggregates/b", "a/my_aggregate/b", "a/aggregate_root.go",
@@ -110,10 +91,10 @@ func TestDomainPathMatchersPinRegexSemantics(t *testing.T) {
 		"src/order.go", "internal/api/handler.go", "///domain///", "/aggregates/",
 	}
 	for _, p := range paths {
-		if got, want := isDomainPath(p), domainPathRE.MatchString(p); got != want {
+		if got, want := isDomainPath(p), domainRE.MatchString(p); got != want {
 			t.Errorf("isDomainPath(%q) = %v, want %v", p, got, want)
 		}
-		if got, want := isTacticalPath(p), tacticalPathRE.MatchString(p); got != want {
+		if got, want := isTacticalPath(p), tacticalRE.MatchString(p); got != want {
 			t.Errorf("isTacticalPath(%q) = %v, want %v", p, got, want)
 		}
 	}
@@ -127,7 +108,7 @@ func TestDomainPathMatchersPinRegexSemantics(t *testing.T) {
 		"user@example.com @Aggregate", "user@aggregate.com", "@foo.Aggregate_x",
 	}
 	for _, s := range anns {
-		if got, want := hasAggregateAnnotation([]byte(s)), aggAnnRE.Match([]byte(s)); got != want {
+		if got, want := hasAggregateAnnotation([]byte(s)), annotateRE.Match([]byte(s)); got != want {
 			t.Errorf("hasAggregateAnnotation(%q) = %v, want %v", s, got, want)
 		}
 	}
@@ -182,7 +163,7 @@ var domainBenchSink int
 // an isolated probe below on a path where no other disjunct can: on the
 // seed's domain path either mark has a second route (behavior through
 // model+state+rejection, model through aggregate+business), so a walk
-// deleted there -- the operation prefixes, say -- leaves both marks set
+// deleted there (the operation prefixes, say) leaves both marks set
 // on a domain path while the timed loop drops its cost and reports the
 // drop as a speed-up. Fresh signals are
 // built under StopTimer, so their maps are the harness's cost, not the
@@ -206,7 +187,7 @@ func BenchmarkDomainSignals(b *testing.B) {
 			}
 			probeDomainDisjuncts(b, head)
 			probe := freshSignals()
-			domainSignals(&probe, "domain/order.go", head)
+			scanDomain(&probe, "domain/order.go", head)
 			for _, key := range []string{"ddd_model", "ddd_behavior"} {
 				if probe.mark[key] == 0 {
 					b.Fatalf("seeded head set no %s mark: the timed scan never reaches its walk", key)
@@ -220,17 +201,9 @@ func BenchmarkDomainSignals(b *testing.B) {
 			// a scan that stopped marking between probe and loop would
 			// otherwise be timed as the empty path it leaves.
 			s := freshSignals()
-			// Time peek's folded entry, not the domainSignals wrapper no
-			// production path calls: peek folds the path and reads
-			// domPath once per file, then calls domainSignalsFolded with
-			// both, so the wrapper's per-iteration fold and domainPath
-			// scan priced a path handling peek already hoisted out --
-			// and a regression that re-folded or re-scanned per file in
-			// peek would pass this figure unseen. Both values are
-			// precomputed here under StopTimer, as peek computes them
-			// once per file outside this call.
-			lowerPath := foldKey("domain/order.go")
-			domPath := isDomainPath(lowerPath)
+			// The mask is part of the unit, into a reused buffer as headScan
+			// does; the path is folded once per file outside this call.
+			f, scratch := fileAt("domain/order.go"), make([]byte, peekBytes)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
@@ -238,7 +211,7 @@ func BenchmarkDomainSignals(b *testing.B) {
 				s.mark["ddd_model"] = 0
 				s.mark["ddd_behavior"] = 0
 				b.StartTimer()
-				domainSignalsFolded(&s, "domain/order.go", head, nil, lowerPath, domPath, true)
+				domainSignals(&s, f, maskNonCode(scratch, head))
 				if s.mark["ddd_model"] == 0 || s.mark["ddd_behavior"] == 0 {
 					b.Fatalf("iteration %d set no ddd mark: timed scan never reaches its walk", i)
 				}
@@ -258,11 +231,11 @@ func BenchmarkDomainSignals(b *testing.B) {
 // deleting the operation walk, the constructor walk, one of those suffix
 // walks, or the mask build itself drops its cost from the timed loop
 // while both marks still stand. Every case below closes the other
-// routes -- off a domain path the state+rejection route cannot land,
+// routes (off a domain path the state+rejection route cannot land,
 // without a business suffix the aggregate route cannot, a head whose
 // only seed sits in a comment or a literal lands nothing only while the
 // mask still blanks it, and the tactical-path, annotation and arrow
-// rows each close every sibling route -- and asserts the mark that
+// rows each close every sibling route) and asserts the mark that
 // route alone earns, unset where its sibling route is absent.
 func probeDomainDisjuncts(b *testing.B, seedHead []byte) {
 	b.Helper()
@@ -298,7 +271,7 @@ func probeDomainDisjuncts(b *testing.B, seedHead []byte) {
 		{name: "seed in literal", rel: "domain/order.go", head: "package x\nvar s = \"func type OrderAggregateRoot ApprovePayment ErrInvalid if Status\"\n", wantModel: 0, wantBehav: 0},
 	} {
 		s := freshSignals()
-		domainSignals(&s, tc.rel, []byte(tc.head))
+		scanDomain(&s, tc.rel, []byte(tc.head))
 		if got := s.mark["ddd_model"]; got != tc.wantModel {
 			b.Fatalf("%s probe: ddd_model = %d, want %d (the route it pins stopped landing its mark, so the timed loop would drop its walk and report the drop as a speed-up)", tc.name, got, tc.wantModel)
 		}

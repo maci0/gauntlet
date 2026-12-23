@@ -672,6 +672,33 @@ func TestScanLinesReportsABrokenStream(t *testing.T) {
 	})
 }
 
+// A pipe hands out whatever has arrived, so where a read ends must not show in
+// the lines: not between the two bytes of a line ending, not inside a
+// character, and not in the middle of a line longer than several reads.
+func TestScanLinesAreTheSameForEveryReadSize(t *testing.T) {
+	long := strings.Repeat("0123456789é", 20_000)
+	want := []string{"", "one", "", "two\r", long, "é界", "", "last"}
+	input := "\none\r\n\r\ntwo\r\r\n" + long + "\r\né界\n\nlast"
+	for _, size := range []int{1, 2, 3, 7, 4096, 65_536, len(input)} {
+		var got []string
+		r := iotest.DataErrReader(sizedReader{strings.NewReader(input), size})
+		if err := scanLines(r, func(l string) { got = append(got, strings.Clone(l)) }); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("reads of %d bytes gave %d lines, want %d: %.80q", size, len(got), len(want), got)
+		}
+	}
+}
+
+// sizedReader returns at most n bytes a read.
+type sizedReader struct {
+	r io.Reader
+	n int
+}
+
+func (s sizedReader) Read(p []byte) (int, error) { return s.r.Read(p[:min(len(p), s.n)]) }
+
 func TestScanLinesCarriageReturn(t *testing.T) {
 	input := "hello\r\nworld\r\nlast line\r"
 	var got []string
@@ -915,12 +942,17 @@ func TestChildMetrics(t *testing.T) {
 // a review in a run gives it.
 func agentLines(tb testing.TB, n int, now func() time.Time, sink func(normalize.Line)) procOpts {
 	tb.Helper()
-	path := filepath.Join(tb.TempDir(), "lines.txt")
 	var text strings.Builder
 	for i := range n {
 		fmt.Fprintf(&text, "internal/pkg/file%d.go: checked the bounds before copy %d\n", i, i)
 	}
-	if err := os.WriteFile(path, []byte(text.String()), 0o644); err != nil {
+	return agentPrints(tb, text.String(), now, sink)
+}
+
+func agentPrints(tb testing.TB, text string, now func() time.Time, sink func(normalize.Line)) procOpts {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "lines.txt")
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		tb.Fatal(err)
 	}
 	return procOpts{
@@ -966,13 +998,23 @@ func TestAgentOutputReadsTheClockPerRead(t *testing.T) {
 }
 
 func BenchmarkAgentOutput(b *testing.B) {
-	const lines = 200_000
 	start := time.Now()
-	o := agentLines(b, lines, func() time.Time { return start.Add(time.Since(start)) }, func(normalize.Line) {})
-	for b.Loop() {
-		if res := runProc(b.Context(), o); res.Err != nil || res.ExitCode != 0 {
-			b.Fatalf("launch = %+v", res)
-		}
+	now := func() time.Time { return start.Add(time.Since(start)) }
+	sink := func(normalize.Line) {}
+	// A tool result of 200 kB in one JSON line, longer than any single read.
+	event := `{"type":"assistant","message":{"content":[{"type":"text","text":"` +
+		strings.Repeat("read the file again ", 10_000) + "\"}]}}\n"
+	for name, o := range map[string]procOpts{
+		"lines":  agentLines(b, 200_000, now, sink),
+		"events": agentPrints(b, strings.Repeat(event, 100), now, sink),
+	} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if res := runProc(b.Context(), o); res.Err != nil || res.ExitCode != 0 {
+					b.Fatalf("launch = %+v", res)
+				}
+			}
+		})
 	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/lines, "ns/line")
 }

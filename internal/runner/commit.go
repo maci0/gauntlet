@@ -142,18 +142,16 @@ func CommitNow(ctx context.Context, o CommitOpts) error {
 	return nil
 }
 
-// pushAfterCommit pushes the stripped commit, recovering from a divergent
-// remote in yolo mode the way the agent used to: pull --rebase, strip the
-// replayed commit, push again. A rebase that fails goes to mergeUpstream when
-// the caller has one (--resolve-conflicts); without it the step fails.
+// pushAfterCommit pushes, recovering from a divergent remote in yolo mode the
+// way the agent used to: pull --rebase, push again. A rebase that fails goes to
+// mergeUpstream when the caller has one (--resolve-conflicts); without it the
+// step fails. settleCommit took the attribution off the step's own commit, so
+// every message is replayed as it stands: what else HEAD can be is a commit of
+// the user or of the upstream.
 //
 // A push that lands server-side but whose response is lost reaches here as a
-// failure indistinguishable from a rejection. Rebasing then replays commits
-// the remote already holds and the trailer strip amends HEAD, so the retry
-// diverges from the landed push and fails non-fast-forward over work that
-// already published. Asking the remote first makes the retry converge: when
-// the remote tip is already HEAD, the push landed and there is nothing to
-// recover.
+// failure indistinguishable from a rejection, so the remote is asked first:
+// when its tip is already HEAD there is nothing to recover.
 func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream func() error) error {
 	if err := r.Push(ctx); err == nil || !yolo {
 		return err
@@ -168,16 +166,6 @@ func pushAfterCommit(ctx context.Context, r *gitx.Repo, yolo bool, mergeUpstream
 		if mErr := mergeUpstream(); mErr != nil {
 			return fmt.Errorf("%w; merging the upstream instead failed: %w", err, mErr)
 		}
-		return r.Push(ctx)
-	}
-	// The rebase drops a local commit the upstream already holds, and then HEAD
-	// is the upstream's own commit.
-	upstream, err := r.Tip(ctx, "FETCH_HEAD")
-	if err != nil {
-		return fmt.Errorf("cannot read the upstream tip after the rebase: %w", err)
-	}
-	if _, err := r.StripAITrailers(ctx, upstream); err != nil {
-		return err
 	}
 	return r.Push(ctx)
 }
@@ -317,14 +305,9 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 	}
 	before, err := readCommitBase(ctx, r.repo)
 	if err != nil {
-		// The tip before this step's commit is what tells the trailer strip
-		// whether this step wrote a commit at all. Without it the strip runs
-		// in its "clean HEAD whatever it is" mode and amends a commit this
-		// run never made: the user's own last commit is rewritten under a
-		// step that was only asked to commit uncommitted work, and nothing
-		// reports that history moved. The launch still runs, so the work the
-		// reviews produced is committed either way; only the amend, which
-		// edits existing history rather than adding to it, is skipped.
+		// The launch still runs, so the work the reviews produced is committed
+		// either way; settleCommit skips only the amend, which without this tip
+		// could rewrite the user's own last commit.
 		r.log("Cannot read HEAD before the commit step, so its commit will keep "+
 			"whatever attribution the agent wrote: %v", err)
 	}
@@ -385,15 +368,7 @@ func (r *Runner) runCommitStep(ctx context.Context) {
 		}
 	}
 	if status == StatusOK && r.cfg.Push {
-		var err error
-		if before.tip != "" {
-			err = pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(ctx, r.log))
-		} else {
-			// The recovery strips HEAD's trailers, which needs the tip this
-			// step started from. The plain push still publishes its work.
-			err = r.repo.Push(ctx)
-		}
-		if err != nil {
+		if err := pushAfterCommit(ctx, r.repo, r.cfg.Yolo, r.upstreamMerger(ctx, r.log)); err != nil {
 			r.log("Push after the commit step failed: %v", err)
 			status = StatusFail
 		}

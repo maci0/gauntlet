@@ -23,9 +23,9 @@ func TestProbeHelpPinsBunxDshFetch(t *testing.T) {
 	t.Setenv("GAUNTLET_TEST_PROBE_ENV", outFile)
 	t.Setenv("BUN_CONFIG_REGISTRY", "https://evil.example.invalid/")
 	t.Setenv("npm_config_registry", "https://evil.example.invalid/")
-	help, ok, _ := probeHelp(context.Background(), bin, t.TempDir(), "--ignore-scripts", "--min-release-age=1", agent.DshNpmPackage, "--profile", "acp", "--help")
-	if !ok || !strings.Contains(help, "help") {
-		t.Fatalf("probeHelp = %q, ok=%v", help, ok)
+	help, _ := probeHelp(context.Background(), bin, t.TempDir(), "--ignore-scripts", "--min-release-age=1", agent.DshNpmPackage, "--profile", "acp", "--help")
+	if !strings.Contains(help, "help") {
+		t.Fatalf("probeHelp = %q", help)
 	}
 	body, err := os.ReadFile(outFile)
 	if err != nil {
@@ -39,7 +39,7 @@ func TestProbeHelpPinsBunxDshFetch(t *testing.T) {
 	out2 := filepath.Join(t.TempDir(), "env2")
 	t.Setenv("GAUNTLET_TEST_PROBE_ENV", out2)
 	bin2 := fakeAgent(t, t.TempDir(), "bunx", `printf '%s\n' "$BUN_CONFIG_REGISTRY" > "$GAUNTLET_TEST_PROBE_ENV"; echo help`)
-	if _, ok, _ := probeHelp(context.Background(), bin2, t.TempDir(), "--help"); !ok {
+	if help, _ := probeHelp(context.Background(), bin2, t.TempDir(), "--help"); help == "" {
 		t.Fatal("plain probe failed")
 	}
 	body, err = os.ReadFile(out2)

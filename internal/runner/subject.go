@@ -173,29 +173,20 @@ func subjectFromChanges(ch gitx.Changes) string {
 	// docs for why); internal sorts that never reach a reader (stack branch
 	// names, sandbox roots) still use byte order.
 	//
-	// When 3+ files changed, subjectWhat names only the collation-minimum file
-	// and the remaining count; subjectType and subjectScope are
-	// order-independent, so an O(N) minimum scan avoids sorting all N files.
-	minIdx := 0
-	if len(files) == 2 {
-		fuzzy.Sort(files)
-	} else if len(files) >= 3 {
-		compare := fuzzy.Comparator()
-		for i := 1; i < len(files); i++ {
-			if compare(files[i], files[minIdx]) < 0 {
-				minIdx = i
-			}
+	// The subject names at most the first two files, so the minimum moves to
+	// the front rather than all N being sorted.
+	compare := fuzzy.Comparator()
+	for i := range files {
+		if compare(files[i], files[0]) < 0 {
+			files[0], files[i] = files[i], files[0]
 		}
 	}
-	// slash folds each path once for the three passes below, which each
-	// called filepath.ToSlash (and its separator scan) on the same path.
-	// Built after any reorder so slash[i] stays aligned with files[i].
 	slash := make([]string, len(files))
 	for i, f := range files {
 		slash[i] = filepath.ToSlash(f)
 	}
 	typ := subjectType(slash)
-	what := subjectWhat(slash, minIdx, len(ch.Tracked) == 0)
+	what := subjectWhat(slash, len(ch.Tracked) == 0)
 	if scope := subjectScope(slash); scope != "" {
 		return clipSubject(typ + "(" + scope + "): " + what)
 	}
@@ -213,10 +204,7 @@ func subjectType(slashFiles []string) string {
 		// case-insensitive volume (macOS by default) that is the same
 		// directory git and the reviewer are looking at. Only the classification
 		// folds: the name printed in the subject is the real spelling.
-		// lowerPath short-circuits an already-lowercase path (the common
-		// case) without allocating, so a changed-file list pays one
-		// allocation per mixed-case path rather than one per path.
-		slash := lowerPath(f)
+		slash := strings.ToLower(f)
 		base := path.Base(slash)
 		switch {
 		case isTestPath(slash, base):
@@ -238,17 +226,6 @@ func subjectType(slashFiles []string) string {
 	default:
 		return "chore"
 	}
-}
-
-// lowerPath is strings.ToLower with the already-lowercase fast path left
-// allocation-free; a changed path is folded once per classification pass.
-func lowerPath(s string) string {
-	for i := 0; i < len(s); i++ {
-		if (s[i] >= 'A' && s[i] <= 'Z') || s[i] >= 0x80 {
-			return strings.ToLower(s)
-		}
-	}
-	return s
 }
 
 var testSuffixes = []string{"_test.go", "_test.py", "_test.rb", "_test.ts", "_test.js", ".test.ts", ".test.js", ".spec.ts", ".spec.js"}
@@ -300,7 +277,7 @@ func subjectScope(slashFiles []string) string {
 	var scope string
 	for _, f := range slashFiles {
 		dir := path.Base(path.Dir(f))
-		if dir == "/" || strings.HasPrefix(dir, ".") || boringScope(lowerPath(dir)) {
+		if dir == "/" || strings.HasPrefix(dir, ".") || boringScope(strings.ToLower(dir)) {
 			return ""
 		}
 		dir = commitToken(dir)
@@ -318,7 +295,7 @@ func subjectScope(slashFiles []string) string {
 	return scope
 }
 
-func subjectWhat(slashFiles []string, minIdx int, allNew bool) string {
+func subjectWhat(slashFiles []string, allNew bool) string {
 	verb := "update"
 	if allNew {
 		verb = "add"
@@ -329,7 +306,7 @@ func subjectWhat(slashFiles []string, minIdx int, allNew bool) string {
 	case 2:
 		return verb + " " + displayName(slashFiles, 0) + " and " + displayName(slashFiles, 1)
 	default:
-		return verb + " " + displayName(slashFiles, minIdx) + " and " + strconv.Itoa(len(slashFiles)-1) + " other files"
+		return verb + " " + displayName(slashFiles, 0) + " and " + strconv.Itoa(len(slashFiles)-1) + " other files"
 	}
 }
 
