@@ -689,30 +689,27 @@ bundle=/path/on/other-storage/repo.bundle
 # temporary has the same shape: this job's own lock clears with this job,
 # and a killed job's lock is a different name no later job has to clear.
 partial=$bundle.$$.partial
-trap 'rm -f "$partial" "$partial.lock"' EXIT HUP INT TERM
-# Uncommitted work exists in no ref `bundle create --all` can name: an
-# in-place review cut off before its commit step leaves the agent's edits
-# only in the working tree, and this bundle would report a verified, synced
-# backup holding none of them. A stash folds tracked and untracked changes
-# into a commit (an ignored-file change yields none, as `git status` reads
-# it clean too; `--all` would also sweep ignored build output in, which a
-# backup should not do); parking its tip on `gauntlet/wip` puts that commit
-# inside `--all`. `stash create` does not keep the untracked parent on
-# every git, so this pushes, applies the entry straight back, and drops
-# it: the tree ends where it started, with nothing staged. A job killed in
-# that gap leaves the tree stashed and the bundle unwritten; recover with
-# `git -C /path/to/repo stash apply` before rerunning. A clean tree pushes
-# nothing (`No local changes to save`), outputs no sha, and the ref is
-# cleared so a later run never bundles a stale capture.
-if git -C /path/to/repo stash push --include-untracked -m gauntlet-wip-capture >/dev/null &&
-   git -C /path/to/repo rev-parse --verify -q 'stash@{0}' >/dev/null; then
-  wip=$(git -C /path/to/repo rev-parse 'stash@{0}')
-  git -C /path/to/repo update-ref refs/heads/gauntlet/wip "$wip" || exit 1
-  git -C /path/to/repo stash apply 'stash@{0}' >/dev/null || exit 1
-  git -C /path/to/repo stash drop 'stash@{0}' >/dev/null || exit 1
+index=$partial.index
+trap 'rm -f "$partial" "$partial.lock" "$index" "$index.lock"' EXIT HUP INT TERM
+# Uncommitted work is in no ref `bundle create --all` can name: an in-place
+# review cut off before its commit step leaves the agent's edits only in the
+# working tree. This commits the tree as it is on disk, untracked files
+# included and ignored ones not, to `gauntlet/wip`. It stages into a copy of
+# the index, so the working tree, the real index and the stash are never
+# written, a review running meanwhile keeps its edits, and a job killed here
+# leaves nothing to put back. A clean tree clears the ref, so no later bundle
+# carries a stale capture.
+cp "$(git -C /path/to/repo rev-parse --absolute-git-dir)/index" "$index"
+GIT_INDEX_FILE=$index git -C /path/to/repo add -A
+tree=$(GIT_INDEX_FILE=$index git -C /path/to/repo write-tree)
+if [ "$tree" != "$(git -C /path/to/repo rev-parse 'HEAD^{tree}')" ]; then
+  wip=$(git -C /path/to/repo -c user.name=backup -c user.email=backup@localhost \
+    commit-tree -p HEAD -m 'uncommitted work' "$tree")
+  git -C /path/to/repo update-ref refs/heads/gauntlet/wip "$wip"
 else
-  git -C /path/to/repo update-ref -d refs/heads/gauntlet/wip 2>/dev/null || true
+  git -C /path/to/repo update-ref -d refs/heads/gauntlet/wip
 fi
+rm -f "$index"
 git -C /path/to/repo bundle create "$partial" --all
 git bundle verify "$partial" >/dev/null
 # The bundle's bytes are recorded before its name is, as the state-tree
@@ -746,14 +743,14 @@ git -C /path/to/restored-repo fetch origin \
 ```
 
 The bundle includes all refs (`--all`), including unmerged reviews, parked
-`--jobs-target` landings, and `refs/heads/gauntlet/wip`, the stash commit
-holding whatever was uncommitted when the job ran. That ref restores
-through the same fetch mapping below (`gauntlet/*` covers it); apply it with
-`git -C /path/to/restored-repo stash apply gauntlet/wip` to put the edits
-back in the working tree — applying a stash commit recreates tracked edits
-and, when untracked files were captured, the untracked parent they sit in
-as well. Cloning normally leaves those review branches under
-`refs/remotes/origin/`; the fetch restores them as local branches, where
+`--jobs-target` landings, and `refs/heads/gauntlet/wip`, a commit holding
+whatever was uncommitted when the job ran. The fetch restores that ref with the
+rest of `gauntlet/*`;
+`git -C /path/to/restored-repo cherry-pick --no-commit gauntlet/wip` puts the
+edits back in the working tree. In a bundle taken with the recipe of 1.69.0 or
+earlier the ref is a stash commit, which `stash apply gauntlet/wip` restores.
+Cloning normally leaves the review branches under `refs/remotes/origin/`; the
+fetch restores them as local branches, where
 `gauntlet doctor` can find the `gauntlet/` namespace. It also restores each
 `refs/gauntlet/jobs-target/<branch>`: while the launch checkout still has the
 target branch checked out, landed commits sit only on that ref, so without it
