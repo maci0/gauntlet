@@ -8,12 +8,7 @@ import "testing"
 // Names hands out a copy: the list and byName are one invariant, so a
 // caller rewriting a returned name must not desync Get from Names.
 func TestSetNamesReturnsACopy(t *testing.T) {
-	s := Set{
-		names: []string{"bundled-1"},
-		byName: map[string]Review{
-			"bundled-1": {Name: "bundled-1", Origin: Bundled},
-		},
-	}
+	s := buildSet(map[string]Review{"bundled-1": {Name: "bundled-1", Origin: Bundled}})
 	got := s.Names()
 	got[0] = "renamed-1"
 	if _, ok := s.Get("bundled-1"); !ok {
