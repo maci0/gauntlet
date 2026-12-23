@@ -1105,12 +1105,17 @@ func (r *Repo) cleanHere(ctx context.Context, branch, commit string) error {
 	if err := r.forceCheckout(ctx, branch, commit); err != nil {
 		return err
 	}
+	return r.clean(ctx, "-ffd")
+}
+
+// clean deletes what git neither tracks nor ignores, over the whole checkout.
+// What an ignore file among it hid shows, and goes, once that is gone.
+func (r *Repo) clean(ctx context.Context, flags string) error {
 	for {
-		out, err := r.run(ctx, gitNormal, "clean", "-ffd")
+		out, err := r.run(ctx, gitNormal, "clean", flags, "--", ":/")
 		if err != nil {
 			return fmt.Errorf("git clean: %w", err)
 		}
-		// What an ignore file of the review's own hid shows once that is gone.
 		if !bytes.Contains(out, []byte(".gitignore")) {
 			return nil
 		}
