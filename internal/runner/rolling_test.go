@@ -260,3 +260,31 @@ func TestStatsCountersSaturateAtMaxInt(t *testing.T) {
 		t.Errorf("timed after a timed result at MaxInt = %d, want %d", gotTimed, math.MaxInt)
 	}
 }
+
+// A cancel that reaches git while the workers are set up is no failure of the
+// setup: nothing falls back to one checkout, and no landing failed.
+func TestCancelWhileWorkersAreSetUpIsNoFailure(t *testing.T) {
+	for _, target := range []string{"", "HEAD"} {
+		reviews := []string{"a-review", "b-review"}
+		set, _ := promptSet(t, reviews...)
+		cfg := baseConfig(t, testRepo(t), set, reviews, "/bin/true")
+		cfg.Jobs, cfg.JobsTarget = 2, target
+		bus := NewBus()
+		drain(bus)
+		r, err := New(t.Context(), cfg, bus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan []Event, 1)
+		go collect(bus.Subscribe(16), done)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		ended := r.runLanes(ctx, 2)
+
+		bus.Close()
+		if said := logText(<-done); !ended || said != "" || r.Stats().CommitFails() != 0 {
+			t.Errorf("target %q: the run goes on = %t, commit failures = %d, log:\n%s", target, !ended, r.Stats().CommitFails(), said)
+		}
+	}
+}

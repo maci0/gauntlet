@@ -440,6 +440,9 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 		r.stackNext = r.stack
 		r.stackReadFromPush = prep.ReadFromPushURL
 	} else if cfg.JobsTarget == "" {
+		if r.repo.InGitDir() {
+			return nil, fmt.Errorf("%s is a git directory, not a checkout: a review would edit the repository's own files", cfg.Dir)
+		}
 		if err := r.pinBranch(ctx); err != nil {
 			return nil, err
 		}
