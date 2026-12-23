@@ -69,6 +69,7 @@ func TestInertDisarmsKeysThatNameAProgram(t *testing.T) {
 		"commit.gpgsign":                  "commit.gpgsign=false",
 		"tag.gpgsign":                     "tag.gpgsign=false",
 		"push.gpgsign":                    "push.gpgsign=false",
+		"rebase.instructionformat":        "rebase.instructionformat=",
 		"remote.a.b.uploadpack":           "remote.a.b.uploadpack=",
 		"remote.origin.receivepack":       "remote.origin.receivepack=",
 		"hook.a.b.command":                "hook.a.b.enabled=false",
@@ -114,6 +115,7 @@ func FuzzInert(f *testing.F) {
 		{"commit.", "gpgsign", "false"},
 		{"tag.", "gpgsign", "false"},
 		{"push.", "gpgsign", "false"},
+		{"rebase.", "instructionformat", ""},
 	}
 	for _, p := range programs {
 		for name := range strings.FieldsSeq(p.names) {

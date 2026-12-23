@@ -63,7 +63,8 @@ type setting struct{ key, value string }
 // inertValues maps each key that names a program, its subsection left out, to
 // the value that keeps git from running one. The signing toggles are here
 // because a review's commits are written by this tool: a repository that asks
-// for them to be signed does not get to choose the key.
+// for them to be signed does not get to choose the key. The format of a
+// rebase's todo list can hold a line break and with it an exec line.
 //
 // A remote's pack programs are the exception: git reads the first value it
 // finds, so the blank changes nothing and only marks that verbFlags has to
@@ -87,6 +88,7 @@ var inertValues = map[string]string{
 	"interactive.difffilter":    "",
 	"merge.driver":              "",
 	"push.gpgsign":              "false",
+	"rebase.instructionformat":  "",
 	"remote.receivepack":        "",
 	"remote.uploadpack":         "",
 	"sequence.editor":           "",
