@@ -158,6 +158,9 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 	}
 	defer runx.KillGroup(cmd, syscall.SIGKILL)
 	err := runx.Outcome(ctx, cmd.Run())
+	if err != nil && cmd.Process == nil && cmd.Dir != "" && gone(cmd.Dir) {
+		err = fmt.Errorf("the directory %s is gone", cmd.Dir) // it would read as git being gone
+	}
 	// A capped read is a truncated read, never a complete prefix the caller
 	// may parse as the whole listing: a Sample that counted the first half
 	// of ls-files would pass as a smaller tree. Refuse it whatever the exit
