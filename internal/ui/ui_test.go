@@ -2151,6 +2151,28 @@ func TestLaneCountersNameTheOutputRate(t *testing.T) {
 	}
 }
 
+// A terminal of 256 colors gets the nearest one, and the conversion turns some
+// hues into a gray: a failure drawn in black reads as plain text. The tokens
+// that carry a hue have to keep one in the smaller palettes too.
+func TestThemeKeepsItsHuesInSmallPalettes(t *testing.T) {
+	tokens := append(slices.Clone(heatSteps[1:]), agentHues...)
+	for tool, hue := range brandHues {
+		if tool != "grok" { // a gray by design
+			tokens = append(tokens, hue)
+		}
+	}
+	for _, token := range append(tokens, cMark) {
+		for _, hex := range []string{token.Light, token.Dark} {
+			if c, ok := termenv.ANSI256.Color(hex).(termenv.ANSI256Color); !ok || c >= 232 {
+				t.Errorf("%s is drawn as gray %v with 256 colors", hex, c)
+			}
+			if c, ok := termenv.ANSI.Color(hex).(termenv.ANSIColor); !ok || c%8 == 0 || c%8 == 7 {
+				t.Errorf("%s is drawn as gray %v with 16 colors", hex, c)
+			}
+		}
+	}
+}
+
 func contrastRatio(t *testing.T, fg, bg string) float64 {
 	t.Helper()
 	a, b := wcagLuminance(t, fg), wcagLuminance(t, bg)
