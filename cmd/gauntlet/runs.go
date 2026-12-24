@@ -85,8 +85,9 @@ func cmdRuns(out io.Writer, pal report.Palette, limit, offset int, fields []stri
 		for i := range entries {
 			w.Println(cols.row(i, pal))
 		}
-		// Without this line, a first page reads as the whole history.
-		if shown := len(entries); offset+shown < total {
+		// Without this line, a first page reads as the whole history. A short
+		// page is the last one: what total still counts could not be read.
+		if shown := len(entries); shown == limit && offset+shown < total {
 			w.Printf("%s\n", pal.Dim(fmt.Sprintf(
 				"Showing %d of %d runs (offset %d); %d more, --offset %d for the next page",
 				shown, total, offset, total-(offset+shown), offset+shown)))
@@ -293,7 +294,7 @@ func writeRunsJSON(out io.Writer, entries []journal.Summary, st journal.Status, 
 		Limit:  limit,
 		// Not offset+len(entries), which can overflow. Clamped as in
 		// pageRuns.
-		Truncated: len(entries) < max(total-max(offset, 0), 0),
+		Truncated: len(entries) == limit && limit < max(total-max(offset, 0), 0),
 	}
 	if err := writeIndentedJSON(out, doc); err != nil {
 		return failLast(fmt.Sprintf("cannot write the run listing: %v", err))
