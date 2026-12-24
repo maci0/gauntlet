@@ -125,6 +125,27 @@ func TestWebMetaNeedsAuth(t *testing.T) {
 	if !found {
 		t.Fatalf("capabilities = %v, want configure", meta.Capabilities)
 	}
+
+	// A scheme's case does not matter (RFC 9110), and a cookie of the same name
+	// that another port set must not hide this server's.
+	for header, value := range map[string]string{
+		"Authorization": "bearer " + token,
+		"Cookie":        srv.cookieName() + "=other; " + srv.cookieName() + "=" + token,
+	} {
+		req, err := http.NewRequest(http.MethodGet, base+"/api/v1/meta", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(header, value)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("meta with the token in %s = %d, want 200", header, resp.StatusCode)
+		}
+	}
 }
 
 // A server whose token was never minted must not authorize anyone: two
