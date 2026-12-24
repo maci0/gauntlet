@@ -409,14 +409,16 @@ func TestPullRebaseLeavesTheUsersWork(t *testing.T) {
 	for name, work := range map[string]string{
 		"an open rebase": "echo 2 > g; git commit -qam two; GIT_SEQUENCE_EDITOR='sed -i.bak 1s/pick/edit/' git rebase -q -i HEAD~1 2>&1; echo mine > g",
 		"an edit":        "git config rebase.autoStash true; echo mine > main.go",
+		"a hidden edit":  "echo ours > main.go; git commit -qam two; git update-index --assume-unchanged conf; echo mine > conf",
 	} {
 		t.Run(name, func(t *testing.T) {
 			origin := newRepo(t)
+			shIn(t, origin.Dir, "echo 1 > conf; git add conf; git commit -qm conf")
 			dir := t.TempDir()
 			shIn(t, dir, "git clone -q '"+origin.Dir+"' .; git config user.email t@example.invalid; git config user.name t; echo 1 > g; git add g; git commit -qm one")
 			shIn(t, origin.Dir, "echo theirs > main.go; git commit -qam theirs")
 			shIn(t, dir, work)
-			const state = "git status --porcelain --branch; git rev-parse HEAD; git stash list; cat g main.go"
+			const state = "git status --porcelain; git rev-parse HEAD; git rev-parse --abbrev-ref HEAD; git stash list; cat conf g main.go"
 			before := shIn(t, dir, state)
 			if err := Open(dir).PullRebase(t.Context()); err == nil {
 				t.Error("PullRebase went through")

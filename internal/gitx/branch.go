@@ -572,6 +572,11 @@ func (r *Repo) PullRebase(ctx context.Context) error {
 	if open, err := r.rebaseOpen(); open || err != nil {
 		return cmp.Or(err, errors.New("a rebase is in progress in the checkout"))
 	}
+	branch, branchErr := r.CurrentBranch(ctx)
+	tip, tipErr := r.Tip(ctx, "HEAD")
+	if err := errors.Join(branchErr, tipErr); err != nil {
+		return err
+	}
 	// A rebase rewrites the working tree, so a sample taken before it
 	// measures a tree this call replaces.
 	r.Invalidate()
@@ -583,8 +588,14 @@ func (r *Repo) PullRebase(ctx context.Context) error {
 	if open, openErr := r.rebaseOpen(); !open {
 		return errors.Join(err, openErr)
 	}
-	if out, abortErr := r.run(context.WithoutCancel(ctx), gitNormal, "rebase", "--abort"); abortErr != nil {
-		err = errors.Join(err, withDetail(fmt.Errorf("cannot abort the failed rebase: git rebase --abort: %w", abortErr), out))
+	// Not git rebase --abort: it also resets the files marked assume-unchanged.
+	for _, undo := range [][]string{
+		{"reset", "--merge", tip, "--"}, {"symbolic-ref", "HEAD", "refs/heads/" + branch}, {"rebase", "--quit"},
+	} {
+		if out, undoErr := r.run(context.WithoutCancel(ctx), gitNormal, undo...); undoErr != nil {
+			undoErr = withDetail(fmt.Errorf("cannot abort the failed rebase: git %s: %w", undo[0], undoErr), out)
+			return errors.Join(err, undoErr)
+		}
 	}
 	return err
 }
