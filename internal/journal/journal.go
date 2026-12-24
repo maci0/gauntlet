@@ -492,10 +492,11 @@ type Journal struct {
 	scratch bytes.Buffer
 	enc     *json.Encoder
 	err     error
-	// dropped counts the events Write turned away after err was set. The
-	// error itself names the failure once; the count is what says how much
-	// of the run the journal never recorded, so a summary that reads as
-	// complete is not taken at face value.
+	// dropped counts the events Write turned away and, once the file is
+	// closed, those a failed flush left in the buffer. The error itself names
+	// the failure once; the count is what says how much of the run the
+	// journal never recorded, so a summary that reads as complete is not
+	// taken at face value.
 	dropped int
 	// broken says this stream itself refused a write or a sync, so Write
 	// turns later events away. err alone does not mean that: an event refused

@@ -601,6 +601,7 @@ func (j *Journal) closeFileLocked() {
 	j.closed = true
 	forgetStream(j.path)
 	j.breakLocked(j.w.Flush())
+	j.dropped = satAddPos(j.dropped, bytes.Count(j.w.buf, []byte{'\n'})) // what it could not write
 	j.breakLocked(j.f.Sync())
 	j.breakLocked(j.f.Close())
 }
