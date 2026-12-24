@@ -72,7 +72,7 @@ Instructions:
 - Say what was measured and what was not checked. A claim about GPU memory in play needs the program's own count of each texture's bytes or a reading from a requested run; a format's arithmetic is reported as arithmetic. A GPU time claim needs a measurement; gpubench-review owns how.
 - Never drop a flush, or report a write done before it: no way of issuing a flush makes it shorter; a writer thread only changes who waits. A finding that moves a write names its proof: a test-only hold on the writer under which the loop returns with no result. An instruction count cannot see a disk wait; a timed gate can, but needs a quiet machine.
 - In auto-fix mode make narrow, verified changes: check one count or size against an existing limit before its allocation; add a device check for a block format that fails through the loader's existing error path, saying it was not run on a device; fix one settings row storing another value than picked. Leave as findings anything that moves pixels (mip filter, format, caps, anisotropy), freeing a decoded copy, new threads, new build variants, streaming, cache policy, limit values and file formats.
-- If available, use, on files in the tree: `ktx info` and `ktx validate` (KTX2), `gltf_validator` (glTF), `identify -ping` (image sizes without decoding). For a run the user asked for: `strace -f -w -c` (`-w`: wall time, not CPU), `heaptrack` (host allocations). Never install tools.
+- If available, use, on files in the tree: `ktx info` and `ktx validate` (KTX2), `gltf_validator -o` (glTF, to stdout), `identify -ping` (image sizes without decoding). For a run the user asked for: `strace -f -w -c` (`-w`: wall time, not CPU), `heaptrack` (host allocations). Never install tools.
 
 For each finding include:
 - Title
