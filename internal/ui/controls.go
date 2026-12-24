@@ -443,10 +443,12 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		p.showPage(controlHistoryPage, p.snapshot.History)
 	case "enter":
 		row := p.selected()
-		if menu := p.choices(row); len(menu) > 0 {
-			p.menu, p.menuCursor, p.menuLabel = menu, 0, controlRowLabel(row)
-		} else {
+		if menu := p.choices(row); len(menu) == 0 {
 			p.feedback = "Select a row first"
+		} else if m.controlsReadOnly() {
+			p.feedback = "Controls are read-only"
+		} else {
+			p.menu, p.menuCursor, p.menuLabel = menu, 0, controlRowLabel(row)
 		}
 	case "f":
 		if p.tab == controlWorkers {

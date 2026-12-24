@@ -200,7 +200,7 @@ func TestControlsSearchNavigationAndNarrowLayout(t *testing.T) {
 		snap.Reviews[19].Label = "Café Review\x1b[31m\u202e"
 		snap.Reviews[19].Detail = "Detailed status\nAnother line"
 		return snap
-	})})
+	}), Control: func(string, runner.ControlCommand) error { return nil }})
 	m.Update(tea.WindowSizeMsg{Width: 24, Height: 5})
 	controlApply(t, m, controlPress(m, "c"))
 	controlPress(m, "shift+tab")
@@ -535,6 +535,11 @@ func TestReadOnlyControlsOfferNoActions(t *testing.T) {
 	m.Update(finishingMsg{})
 	if got := m.renderControls(); !strings.Contains(got, "Read-only") || strings.Contains(got, "Enter actions") {
 		t.Fatalf("read-only controls offer actions:\n%s", got)
+	}
+	controlPress(m, "4")
+	controlPress(m, "enter")
+	if got := m.renderControls(); m.controls.menu != nil || !strings.Contains(got, "Controls are read-only") {
+		t.Fatalf("enter opened a menu whose every action is refused:\n%s", got)
 	}
 }
 
