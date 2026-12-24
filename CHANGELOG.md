@@ -159,6 +159,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - An error of `gauntlet update` names the download once, without its signed address.
 - The dashboard draws the attempt timeout and the time budget the run has after a
   live change or a reload, and its footer counts the tokens of running reviews.
+- After a hot reload or a resume the dashboard counts the reviews, tokens, and
+  unmerged branches of the whole run, not only those since. A retry keeps the
+  tokens of the attempt it replaces.
+- `gauntlet pick` runs a review once when two of the sets picked hold it.
+- An in-place retry names the tree that still holds the edits it undoes, yours
+  among them.
 - Two conflicts of one review in different directories count as two on the
   dashboard. Each names its directory, and one of `--merge-into` its target.
 - The summary counts failed pushes, merges, and checkouts, which used to leave exit

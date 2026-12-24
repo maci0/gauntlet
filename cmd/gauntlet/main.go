@@ -879,10 +879,12 @@ func runArgs(argv []string) (code int) {
 		}
 	}
 
+	carriedResults := map[string][]runner.Result{}
 	for _, d := range runs {
 		// A reloaded process inherits the same argv, so each directory's loop
 		// budget must be reduced by what it already finished before the swap.
 		carried := prior.Dir(d.dir)
+		carriedResults[d.dir] = carried.Results
 		if _, done := carried.Controls.RemainingLoops(opts.maxLoops, carried.Loops); done {
 			d.stats = runner.NewStats(startedAt, &runTokens)
 			d.stats.Seed(carried.Results, carried.CommitRuns, carried.CommitFails)
@@ -988,6 +990,7 @@ func runArgs(argv []string) (code int) {
 			Timeout:    opts.timeout,
 			Budget:     opts.runtime,
 			Started:    startedAt,
+			Results:    carriedResults,
 			// The run's clock, not a second wall clock: the dashboard's
 			// first reading and its end-of-run stamp measure elapsed against
 			// the same instant the runner does.
