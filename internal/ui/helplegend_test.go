@@ -51,3 +51,20 @@ func TestHelpLegendNamesItsKeysOnANarrowRow(t *testing.T) {
 		t.Errorf("a still screen's key row still promises the still hold a press cannot take: %q", got)
 	}
 }
+
+// A finished run has nothing left to hold still, so neither the page nor the
+// legend under it names the key.
+func TestHelpDropsTheStillKeyWithTheRun(t *testing.T) {
+	m := newModel(demoConfig())
+	m.w, m.h, m.ready = 100, 30, true
+	if legend := stripANSI(lastLine(m.renderHelp())); !strings.Contains(legend, "m still") {
+		t.Fatalf("a running dashboard's help does not name m: %q", legend)
+	}
+	m.done = true
+	if legend := stripANSI(lastLine(m.renderHelp())); strings.Contains(legend, "m still") {
+		t.Fatalf("a finished dashboard's help names a key that does nothing: %q", legend)
+	}
+	if page := stripANSI(strings.Join(m.helpLines(), "\n")); strings.Contains(page, "motion") {
+		t.Fatalf("a finished dashboard's help explains the motion key:\n%s", page)
+	}
+}
