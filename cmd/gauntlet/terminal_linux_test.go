@@ -452,3 +452,30 @@ func TestDashboardSurvivesResizeAndStop(t *testing.T) {
 		t.Errorf("worktrees left behind: %v", left)
 	}
 }
+
+// A rerun was asked for and did not start, which is a failure whatever the
+// finished run did.
+func TestRerunThatCannotStartFailsTheCommand(t *testing.T) {
+	f := newHeldRun(t)
+	term := newTerminal(t, answersDark)
+	cmd := childCLI(t, t.TempDir(), append(f.argv(), "--tui")...)
+	gone := cmd.Path + ".gone"
+	if err := os.Link(cmd.Path, gone); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(gone) })
+	cmd.Path = gone
+	term.start(t, cmd)
+	waitForPid(t, f.pid)
+	if err := errors.Join(os.Remove(gone), os.WriteFile(f.release, nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the run to finish", func() bool { return strings.Contains(term.output(), "DONE") })
+	term.press(t, "r")
+	waitFor(t, "the question", func() bool { return strings.Contains(term.output(), "RUN THIS AGAIN?") })
+	term.press(t, "y")
+	if code := exitWithin(t, cmd, "the rerun was asked for"); code != exitFail {
+		t.Errorf("exit code %d, want %d", code, exitFail)
+	}
+	waitFor(t, "the reason", func() bool { return strings.Contains(term.output(), "Rerun failed: ") })
+}

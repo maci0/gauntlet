@@ -423,8 +423,17 @@ func TestResumedDirectoriesKeepTheirSchedule(t *testing.T) {
 func TestFailedReloadRemovesHandoffState(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	runID := "test-run"
-	doReload(filepath.Join(t.TempDir(), "missing-binary"),
-		runID, time.Now(), 0, nil, handoff{}, 7, []string{"--once"}, io.Discard, nil)
+	setExitJSON()
+	t.Cleanup(resetExit)
+	_, stderr := captureStderrFor(t, func() int {
+		doReload(filepath.Join(t.TempDir(), "missing-binary"),
+			runID, time.Now(), 0, nil, handoff{}, 7, []string{"--once"}, io.Discard, nil)
+		writeExitEnvelope(exitFail)
+		return 0
+	})
+	if msg, _ := errorEnvelope(t, stderr)["message"].(string); !strings.HasPrefix(msg, "Reload failed: ") {
+		t.Errorf("the error object says %q, want the failed reload", msg)
+	}
 	if _, err := os.Stat(filepath.Join(gauntlethome.StateDir(), runID+".json")); !os.IsNotExist(err) {
 		t.Fatalf("handoff state survived a failed reload: %v", err)
 	}

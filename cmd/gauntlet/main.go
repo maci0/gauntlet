@@ -1154,7 +1154,7 @@ func runArgs(argv []string) (code int) {
 	// and `gauntlet resume` does not offer this one.
 	if rerun.Load() {
 		if err := startAgain(runs, argv); err != nil {
-			fmt.Fprintf(os.Stderr, "Rerun failed: %v\n", err)
+			code = failLast(fmt.Sprintf("Rerun failed: %v", err))
 		}
 	}
 	return code
