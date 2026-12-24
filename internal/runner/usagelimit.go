@@ -78,7 +78,7 @@ func (r *Runner) checkUsageLimit(ctx context.Context) {
 		// broken probe must not quietly end a run early, and must not bury
 		// the agents' own output either.
 		if !r.usageProbeFailed.Swap(true) {
-			r.log("Usage probe failed, ignoring the usage limit for this run: %v", err)
+			r.log("Usage probe failed, so the usage limit stops nothing until it answers: %v", err)
 		}
 		return
 	}

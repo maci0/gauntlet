@@ -130,6 +130,41 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   link keeps the section.
 - A prompt file that `--reviews` cannot name, for a comma or a leading space in
   its name, is ignored with a warning instead of listed.
+- Landing a review no longer overwrites a file that git ignores, or loses your edit
+  to a file marked assume-unchanged. The merge is made outside your checkout,
+  which only fast-forwards to it, so a conflict never shows in your files.
+- `--jobs-target` no longer moves a branch that is being rebased. Aborting the
+  rebase put the branch back without the reviews that had landed.
+- A tag with the name of a review's branch no longer lands in its place.
+- A review's edits inside a submodule, which git cannot commit, are kept and named.
+  They were deleted and the review was reported as landed or unchanged.
+- An in-place retry no longer overwrites your edits to files that git's index
+  hides. A pull before a push keeps them too, and leaves a rebase you have open
+  alone.
+- What you stage while a review lands stays staged, and is not landed with it.
+- `--resolve-conflicts` keeps the branch of a review whose merge its agent undid.
+- A repository on macOS below a directory whose accents are stored decomposed keeps
+  its stacked checkout, and the run's own log file there is not taken for a change.
+- `--merge-into` refuses a branch that does not exist when the run starts, not after
+  the first loop.
+- `gauntlet runs` and the review history behind `--suggest-agent gauntlet` count
+  every review of a run that was reloaded or resumed.
+- Metrics and traces of a `--dirs` run no longer lose reviews, or count their tokens
+  twice, when another directory finishes a loop.
+- `gauntlet resume --json` ends a failed run with the JSON error, a rerun from the
+  dashboard that cannot start exits 1, and a hot reload that fails says why in the
+  JSON error.
+- The warning about lost journal events counts all of them.
+- `gauntlet runs` no longer names a next page that holds only unreadable runs.
+- An error of `gauntlet update` names the download once, without its signed address.
+- The dashboard draws the attempt timeout and the time budget the run has after a
+  live change or a reload, and its footer counts the tokens of running reviews.
+- Two conflicts of one review in different directories count as two on the
+  dashboard. Each names its directory, and one of `--merge-into` its target.
+- The summary counts failed pushes, merges, and checkouts, which used to leave exit
+  code 1 beside "Failed: 0".
+- Failures stay red on a light terminal of 256 colors, and a dashboard three to five
+  rows tall keeps the state of the run.
 - `make install` replaces the binary with a complete copy instead of writing
   into it.
 - An agent definition given to one launch of the web dashboard ends with it. The

@@ -4015,7 +4015,7 @@ func TestLogKindKeepsFailuresThatDoNotStartTheLine(t *testing.T) {
 		{"Token budget exhausted, finishing up", normalize.Error},
 		{"Cost budget exhausted, finishing up", normalize.Error},
 		{"Cost (unpriced attempts) budget exhausted, finishing up", normalize.Error},
-		{"Usage probe failed, ignoring the usage limit for this run: exit 1", normalize.Error},
+		{"Usage probe failed, so the usage limit stops nothing until it answers: exit 1", normalize.Error},
 		{"Usage at 92.0% of the provider's window, at or past the 90.0% limit: finishing the review in flight and starting no more", normalize.Error},
 		{"Push after code-review failed: rejected", normalize.Error},
 		{"Keeping the code-review resolution on branch gauntlet/x/code-review (conflict)", normalize.Error},

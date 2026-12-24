@@ -446,6 +446,9 @@ func New(ctx context.Context, cfg Config, bus *Bus) (*Runner, error) {
 		if err := r.pinBranch(ctx); err != nil {
 			return nil, err
 		}
+		if err := r.checkMergeInto(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.Jobs > 1 {
 		if err := r.prepareWorktreeMode(ctx); err != nil {

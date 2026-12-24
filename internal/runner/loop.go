@@ -67,6 +67,22 @@ func (r *Runner) prepareWorktreeMode(ctx context.Context) error {
 	return nil
 }
 
+// checkMergeInto refuses a branch no loop could be merged into, before its
+// reviews are paid for.
+func (r *Runner) checkMergeInto(ctx context.Context) error {
+	branch := r.cfg.MergeInto
+	if branch == "" {
+		return nil
+	}
+	if err := r.repo.ValidateBranchName(ctx, branch); err != nil {
+		return fmt.Errorf("--merge-into: %w", err)
+	}
+	if _, err := r.repo.Tip(ctx, "refs/heads/"+branch); err != nil {
+		return fmt.Errorf("--merge-into: cannot read local branch %q: %w", branch, err)
+	}
+	return nil
+}
+
 func (r *Runner) pinJobsTarget(ctx context.Context) error {
 	branch := r.cfg.JobsTarget
 	if branch == "HEAD" {

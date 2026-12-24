@@ -375,7 +375,7 @@ func LogKind(text string) normalize.Kind {
 		strings.Contains(text, " failed"),
 		// Budget and usage gates stop the run from starting more
 		// reviews: "Runtime budget exhausted, finishing up", "Usage
-		// probe failed, ignoring the usage limit", "Usage at … at or
+		// probe failed, so the usage limit stops nothing", "Usage at … at or
 		// past the … limit". Each names a reason the run ends early,
 		// which is what a narrowed feed exists to keep.
 		strings.Contains(text, " budget exhausted"),

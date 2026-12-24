@@ -1765,6 +1765,16 @@ echo "RESULT: changed=1"`)
 	}
 }
 
+// A mistyped branch used to show only once a whole loop was paid for.
+func TestMergeIntoRefusesAnUnknownBranchAtStart(t *testing.T) {
+	set, _ := promptSet(t, "sec-review")
+	cfg := baseConfig(t, testRepo(t), set, []string{"sec-review"}, fakeAgent(t, t.TempDir(), "claude", "exit 1"))
+	cfg.Commit, cfg.MergeInto = true, "mian"
+	if _, err := New(t.Context(), cfg, NewBus()); err == nil || !strings.Contains(err.Error(), `--merge-into: cannot read local branch "mian"`) {
+		t.Errorf("New = %v", err)
+	}
+}
+
 // Untracked files do not block --merge-into. The merge is a scratch checkout
 // of committed work, so a local notes.txt was never going to be in it, and
 // --jobs allows untracked files for the same reason. Treating them as dirty
