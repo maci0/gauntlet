@@ -394,8 +394,6 @@ func TestPadCellsFillsToColumns(t *testing.T) {
 	}
 }
 
-// A failed re-exec ends the run for good, so the handoff file it just wrote
-// must not sit in the state dir forever.
 // A reload is a handover, not a restart: a resumed directory keeps the
 // schedule the run already resolved, so --suggest does not ask an agent (and
 // the user) a second time and a launcher-composed run does not reopen the
@@ -420,9 +418,12 @@ func TestResumedDirectoriesKeepTheirSchedule(t *testing.T) {
 	}
 }
 
+// A failed re-exec ends the run for good, so the handoff file it just wrote
+// must not sit in the state dir forever.
 func TestFailedReloadRemovesHandoffState(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	runID := "test-run"
+	resetExit()
 	setExitJSON()
 	t.Cleanup(resetExit)
 	_, stderr := captureStderrFor(t, func() int {
