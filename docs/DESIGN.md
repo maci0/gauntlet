@@ -360,20 +360,25 @@ Rules the runner enforces:
    lane whose next review is still running in an earlier loop waits for that
    pass. That wait is what bounds how far a fast lane runs ahead of a slow
    review. The lanes are created once per run (`runLanes`,
-   `internal/runner/rolling.go`). A hot reload or a resume hands over the
-   oldest unfinished loop's queue only, so reviews that ran ahead in later
-   loops run again.
+   `internal/runner/rolling.go`). A live control can add, pause, or drain one
+   (`coordinateLanes`, `internal/runner/workers.go`); from then on any lane
+   takes the next review. A hot reload or a resume hands over the oldest
+   unfinished loop's queue only, so reviews that ran ahead in later loops run
+   again.
 3. **The runner commits, not the agent.** Agents remain forbidden to run git
    (unchanged containment). After a review, the runner stages and commits its
    worktree in one commit. Nothing to commit means nothing merged. Only edits
    on top of the review's base are certain to be its work, so if HEAD or the
    review's branch has other commits, none of it lands or is published: it
    stays on a branch under `gauntlet/` for a human, and the review fails.
-   The same holds for a review with a path git cannot add: the rest of its
-   work is on that branch. What an agent did to the checkout's own git files is
-   undone once it ends (`Worktree.Repair`, `internal/gitx/worktree.go`): a
-   `.git` it removed or replaced, a lock, an unfinished rebase. A checkout it
-   replaced with a link is dropped, and the review fails. While it runs,
+   The same holds for a review with work no commit of the checkout can take, a
+   path git cannot add or an edit inside a submodule: the rest is on that
+   branch, and the checkout's files stay in a directory the error names
+   (`Worktree.SetAside`) until a later run sweeps it. What an agent did to the
+   checkout's own git files is undone once it ends (`Worktree.Repair`,
+   `internal/gitx/worktree.go`): a `.git` it removed or replaced, a lock, an
+   unfinished rebase. A checkout it replaced with a link is dropped, and the
+   review fails. While it runs,
    `GIT_CEILING_DIRECTORIES` keeps git, the agent's and the runner's, from
    finding the user's repository around a checkout without one.
 4. **Merges are serialized** in completion order. By default they land in
@@ -390,12 +395,12 @@ Rules the runner enforces:
    A checkout that is on the branch keeps its HEAD, index, and files. A
    concurrent ref change that the landed commit does not contain leaves the
    local branch unmoved. A conflicting merge goes to the conflict step (below)
-   and, if that does not land it, is aborted with its branch kept, named after the review, so the
-   work can be inspected or merged by hand. Conflicts are reported as their
-   own outcome in the summary and the journal, never silently dropped. The
-   lock covers git, not the reporting: the merge step holds its log lines back
-   and publishes them once the lock is free, because a log line is a blocking
-   publish and a stalled subscriber would otherwise park every lane.
+   and, if that does not land it, is aborted with its branch kept, named after
+   the review, so the work can be inspected or merged by hand. Conflicts are
+   reported as their own outcome in the summary and the journal, never silently
+   dropped. The lock covers git, not the reporting: the merge step holds its log
+   lines back and publishes them once the lock is free, because a log line is a
+   blocking publish and a stalled subscriber would otherwise park every lane.
 5. **Cleanup on the way out**: lane worktrees and git's records of them
    removed, merged review branches deleted. Unmerged branches survive on
    purpose. The runner deletes the records itself and turns automatic `gc` off
@@ -413,8 +418,8 @@ Rules the runner enforces:
    `--merge-into` merge) run when a loop ends, holding the merge lock: lanes
    keep reviewing, and their landings wait until the step is done, so it
    sees a launch checkout nothing else is writing. Pinned runs skip that
-   launch-checkout step. With `--push` they publish the target ref to its configured upstream
-   using an explicit refspec after each landing.
+   launch-checkout step. With `--push` they publish the target ref to its
+   configured upstream using an explicit refspec after each landing.
 8. **Each review's branch is cut from the current tip**, not from the loop's
    starting commit: after a merge the lane advances to that tip, and a stale
    base would turn every later merge in a loop into a conflict.
@@ -424,14 +429,14 @@ Rules the runner enforces:
    lock, so the tip is fixed for its duration; it commits nothing that still
    carries conflict markers, nor a conflicted file without markers (a binary
    one, or one a side deleted) that the agent left as it was; and every failure
-   path leaves exactly what a plain conflict leaves. The marker scan covers every path the commit would
-   contain, which `git add -A` makes the whole checkout, not only the files
-   git reported as conflicted. It leaves out what git merged by itself and the
-   agent did not change. The prompt names only the conflicted files and
-   forbids git, like every other agent this tool launches. A conflict with
-   more files than the prompt will name, or with no path safe to put in the
-   prompt, is left for a human instead of launching. The lane then advances
-   without deleting the kept branch.
+   path leaves exactly what a plain conflict leaves. The marker scan covers
+   every path the commit would contain, which `git add -A` makes the whole
+   checkout, not only the files git reported as conflicted. It leaves out what
+   git merged by itself and the agent did not change. The prompt names only the
+   conflicted files and forbids git, like every other agent this tool launches.
+   A conflict with more files than the prompt will name, or with no path safe to
+   put in the prompt, is left for a human instead of launching. The lane then
+   advances without deleting the kept branch.
 
 ### Isolated stacked pull requests (`--stacked-prs`)
 
@@ -1252,10 +1257,11 @@ name programs, so the port blanks every execution-bearing key it can reach.
 - Git runs with `core.fsmonitor`, `diff.external`, and `core.gitProxy` forced
   empty, `core.hooksPath=/dev/null`, `core.pager=cat`, `protocol.ext.allow=never`,
   `attr.tree` pointed at the empty tree so in-tree `.gitattributes` cannot
-  select a smudge filter or merge driver, and local `filter.*`/`merge.*`/`diff.*`
-  commands plus `core.editor`, `core.askpass`, and peers blanked from
-  `--local --list`. `GIT_SSH_COMMAND=ssh` unless the operator already set it,
-  so a hostile repo's config cannot execute code. Git's PATH is the same
+  select a smudge filter or merge driver, and the `filter.*`/`merge.*`/`diff.*`
+  commands plus `core.editor`, `core.askpass`, and peers that the repository's
+  own configuration sets, included files too, blanked (`inertValues`,
+  `internal/gitx/config.go`). `GIT_SSH_COMMAND=ssh` unless the operator already
+  set it, so a hostile repo's config cannot execute code. Git's PATH is the same
   absolute-only list.
 - Untrusted text (prompt names, descriptions, agent output) is sanitized of
   control and bidi-formatting characters before display. A prompt name is
