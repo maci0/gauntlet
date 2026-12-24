@@ -362,7 +362,8 @@ func LogKind(text string) normalize.Kind {
 		strings.HasPrefix(text, "LOST OUTPUT"),
 		strings.HasPrefix(text, "Stopping: "),
 		strings.HasPrefix(text, "Cannot "),
-		strings.HasPrefix(text, "Not merging"),
+		// "Not merging", "Not committing", "Not publishing", "Not retrying".
+		strings.HasPrefix(text, "Not "),
 		strings.HasPrefix(text, "Interrupted"),
 		strings.HasPrefix(text, "Warning:"),
 		strings.HasPrefix(text, "Conflict step"),
@@ -373,6 +374,11 @@ func LogKind(text string) normalize.Kind {
 		// so the prefix arms above never see them.
 		strings.Contains(text, "FAILED"),
 		strings.Contains(text, " failed"),
+		// A commit step can end well and still leave work uncommitted or the
+		// checkout on another branch, and a review can find no agent.
+		strings.Contains(text, " after the commit step: "),
+		strings.HasPrefix(text, "the commit step started on "),
+		strings.HasPrefix(text, "no eligible agent "),
 		// Budget and usage gates stop the run from starting more
 		// reviews: "Runtime budget exhausted, finishing up", "Usage
 		// probe failed, so the usage limit stops nothing", "Usage at … at or

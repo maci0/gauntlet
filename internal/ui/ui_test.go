@@ -4025,6 +4025,12 @@ func TestLogKindKeepsFailuresThatDoNotStartTheLine(t *testing.T) {
 		{"commit step FAILED (claude), exit 1", normalize.Error},
 		{"Not merging into main: 2 uncommitted path(s) would be left behind", normalize.Error},
 		{"Not merging into main: this tree is on a detached HEAD", normalize.Error},
+		{"Not committing: the run works on main, and the checkout moved to side", normalize.Error},
+		{"Not retrying code-review: the run works on main, and the checkout moved to side", normalize.Error},
+		{"still uncommitted after the commit step: README.md", normalize.Error},
+		{"cannot strip AI trailers after the commit step: exit status 1", normalize.Error},
+		{"the commit step started on main and left the checkout on side, so its commit is not checked or pushed", normalize.Error},
+		{`no eligible agent for "code-review": claude is paused`, normalize.Error},
 		{"FAILED: code-review (codex) after 30m, exit 1", normalize.Error},
 		{"Push after the commit step failed: rejected", normalize.Error},
 		{"MERGE CONFLICT: review/x does not merge into main (add/add)", normalize.Error},
@@ -4042,6 +4048,7 @@ func TestLogKindKeepsFailuresThatDoNotStartTheLine(t *testing.T) {
 		{"Stopping: the run works on main, and the checkout moved to side", normalize.Error},
 		{"Stopping after consecutive unchanged loops", normalize.Plain},
 		{"Running commit step with codex", normalize.Plain},
+		{"commit step done (codex)", normalize.Plain},
 		{"code-review step done (codex)", normalize.Plain},
 	} {
 		if got := LogKind(c.text); got != c.want {

@@ -2764,3 +2764,51 @@ func TestRunRowsNameWhyTheyCannotApply(t *testing.T) {
 		}
 	}
 }
+
+// A short terminal gives up the wordmark and the notice before the lines that
+// say what a key would do, and never draws one line twice.
+func TestNarrowLauncherDropsTheChromeFirst(t *testing.T) {
+	missed := demoPicker()
+	missed.w, missed.filter, missed.typing = 80, "zzz", true
+	armed := demoPicker()
+	armed.w = 80
+	armed.arm("q")
+	for _, c := range []struct {
+		name string
+		p    *picker
+		want [][]string // by height, from one row up
+	}{
+		{"a filter that matches nothing", missed, [][]string{
+			{"keep"},
+			{"$", "keep"},
+			{"$", "filter: zzz", "keep"},
+			{"$", "⚠ no reviews match", "filter: zzz", "keep"},
+			{"compose a run", "$", "⚠ no reviews match", "filter: zzz", "keep"},
+			{"compose a run", "launcher needs", "$", "⚠ no reviews match", "filter: zzz", "keep"},
+		}},
+		{"an armed quit", armed, [][]string{
+			{"discard"},
+			{"$", "discard"},
+			{"$", "⚠ q again to discard", "discard"},
+			{"compose a run", "$", "⚠ q again to discard", "discard"},
+			{"compose a run", "launcher needs", "$", "⚠ q again to discard", "discard"},
+		}},
+	} {
+		command := "gauntlet " + strings.Join(c.p.command(), " ")
+		for i, want := range c.want {
+			c.p.h = i + 1
+			rows := strings.Split(stripANSI(c.p.renderNarrow()), "\n")
+			if len(rows) != len(want) {
+				t.Fatalf("%s at %d rows: got %q, want %q", c.name, c.p.h, rows, want)
+			}
+			for j, w := range want {
+				if w == "$" {
+					w = command
+				}
+				if !strings.Contains(rows[j], w) {
+					t.Errorf("%s at %d rows: row %d is %q, want %q", c.name, c.p.h, j, rows[j], w)
+				}
+			}
+		}
+	}
+}
