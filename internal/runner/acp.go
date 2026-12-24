@@ -345,13 +345,9 @@ func probeHelp(parent context.Context, binary, dir string, argv ...string) (help
 // launch. TestACPProbesRunOncePerKey reads it; no verdict reads it.
 var probeExecs atomic.Int64
 
-// probeSettled reports whether a failed probe ran to a settled answer:
-// the probe's own deadline fired, or its parent ended first, and either
-// says the command did not finish rather than that it answered false.
-// Only a probe that ended on its own (exit error, parent alive, own
-// deadline unfired) settles false. A probe a cancelled context cut
-// short stores nothing (runProbeCtx's rule), so the next caller probes
-// fresh instead of inheriting a timeout read as a verdict.
+// probeSettled reports whether a failed probe ended on its own. One cut short,
+// by its own deadline or by the end of its parent, says nothing about the
+// binary: it is not stored, and the next caller probes again.
 func probeSettled(ctx, parent context.Context) bool {
 	return ctx.Err() == nil && parent.Err() == nil
 }
