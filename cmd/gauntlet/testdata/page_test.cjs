@@ -698,6 +698,18 @@ test("a prompt directory brings its reviews, and a new one joins only a full lis
   assert.deepEqual(ticks(), [false, true, true, false]);
 });
 
+test("the skip link keeps the section", async () => {
+  const page = new Page();
+  await page.run(1000);
+  page.$("navLive").click();
+  await page.run(0);
+  page.root.querySelector(".skip-link").click();
+  await page.run(0);
+  assert.equal(page.focusedId, "main");
+  assert.equal(page.location.hash, "#live");
+  assert.equal(page.root.querySelector('[data-panel="live"]').hidden, false);
+});
+
 test("the suggester chooses in place of a full selection, beside a partial one", async () => {
   const page = new Page();
   await page.run(1000);
@@ -825,6 +837,26 @@ test("a run being stopped says so, after a reload too", async () => {
     await page.send("finish");
     assert.match(page.text("liveState"), /exit 1/);
   }
+});
+
+test("Stop waits its whole time for the second press", async () => {
+  const page = new Page();
+  page.$("navLive").click();
+  await page.send("start");
+  const armed = () => page.text("liveStopBtn") === "Click again to stop";
+  const stop = page.$("liveStopBtn");
+  page.fetch = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  stop.click();
+  stop.click();
+  await page.run(2000);
+  assert.equal(armed(), false);
+  stop.click();
+  await page.run(2900);
+  assert.equal(armed(), true);
+  await page.run(100);
+  assert.equal(armed(), false);
 });
 
 test("a failure the runner reports is marked in the feed", async () => {

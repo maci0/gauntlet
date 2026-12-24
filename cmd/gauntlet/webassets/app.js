@@ -1636,7 +1636,7 @@
     feedMissed: false,
     feedPaused: false,
     feedFilter: "all",
-    stopArmed: false,
+    stopArmed: 0, // the timer that disarms Stop
   };
 
   // Every span is measured on the monotonic clock, never Date.now(): a
@@ -2873,6 +2873,11 @@
   });
 
   window.addEventListener("hashchange", () => renderSection(sectionFromHash()));
+  // The hash names the section, so the link moves focus without it.
+  document.querySelector(".skip-link").addEventListener("click", (ev) => {
+    ev.preventDefault();
+    $("main").focus();
+  });
 
   // Any state change refreshes the argv preview, debounced. The filter box
   // is view-local and the directory applies on Reload, so neither schedules.
@@ -3034,22 +3039,22 @@
       return;
     }
     if (!live.stopArmed) {
-      live.stopArmed = true;
       liveStopBtnEl.textContent = "Click again to stop";
       liveStopBtnEl.classList.add("armed");
       // The relabel alone is not reliably announced on a focused button.
       var armedNote = "Press Stop again within 3 seconds to stop the run.";
       liveStatusEl.textContent = armedNote;
-      setTimeout(() => {
+      live.stopArmed = setTimeout(() => {
         if (liveStatusEl.textContent === armedNote) {
           liveStatusEl.textContent = "";
         }
-        live.stopArmed = false;
+        live.stopArmed = 0;
         renderLive();
       }, 3000);
       return;
     }
-    live.stopArmed = false;
+    clearTimeout(live.stopArmed);
+    live.stopArmed = 0;
     liveStatusEl.textContent = "Stopping…";
     renderLive();
     liveControl("stop");
