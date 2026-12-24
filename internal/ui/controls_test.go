@@ -552,8 +552,8 @@ func TestLiveLimitsReachTheScreen(t *testing.T) {
 	cfg.Dirs, cfg.Agents = []string{"/src/a", "/src/b"}, []string{"claude"}
 	cfg.Timeout, cfg.Budget = 30*time.Minute, 0
 	cfg.Controls = func(dir string) ControlState {
-		return ControlState{ControlSnapshot: runner.ControlSnapshot{Settings: []runner.ControlRow{
-			{ID: "timeout", State: timeouts[dir]}, {ID: "time-budget", State: "1h0m0s"}}}}
+		return ControlState{Settings: []runner.ControlRow{
+			{ID: "timeout", State: timeouts[dir]}, {ID: "time-budget", State: "1h0m0s"}}}
 	}
 	m := newModel(cfg)
 	m.w, m.h, m.ready = 160, 40, true
