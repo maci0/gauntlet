@@ -99,8 +99,8 @@ var inertValues = map[string]string{
 	"tag.gpgsign":               "false",
 }
 
-// landingValues maps each key that has a merge or a commit do something other
-// than its command line says, and still succeed, to a value that does not. They
+// landingValues maps each key that has a merge, a rebase, or a commit do
+// something other than its command line says, and still succeed, to a value that does not. They
 // hold whoever set the key: what lands is read off the exit status.
 var landingValues = map[string]string{
 	// More arguments for every merge into the branch, --squash or -s ours too.
@@ -109,8 +109,9 @@ var landingValues = map[string]string{
 	"commit.cleanup": "whitespace",
 	// Marks the files of a checkout as unchanged, for git add as well.
 	"core.ignorestat": "false",
-	// Moves the user's edits aside, and into the stash after a conflict.
-	"merge.autostash": "false",
+	// Move the user's edits aside, and into the stash after a conflict.
+	"merge.autostash":  "false",
+	"rebase.autostash": "false",
 	// The merge strategies, among them ours.
 	"pull.twohead": "recursive",
 	// Stages a recorded resolution, which leaves a conflict no unmerged path.

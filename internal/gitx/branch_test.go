@@ -403,6 +403,31 @@ func TestPullRebaseAbortsOnConflict(t *testing.T) {
 	}
 }
 
+// The user can be at work in the checkout a landing is pushed from: a rebase
+// that is theirs is not aborted, nor are their edits stashed.
+func TestPullRebaseLeavesTheUsersWork(t *testing.T) {
+	for name, work := range map[string]string{
+		"an open rebase": "echo 2 > g; git commit -qam two; GIT_SEQUENCE_EDITOR='sed -i.bak 1s/pick/edit/' git rebase -q -i HEAD~1 2>&1; echo mine > g",
+		"an edit":        "git config rebase.autoStash true; echo mine > main.go",
+	} {
+		t.Run(name, func(t *testing.T) {
+			origin := newRepo(t)
+			dir := t.TempDir()
+			shIn(t, dir, "git clone -q '"+origin.Dir+"' .; git config user.email t@example.invalid; git config user.name t; echo 1 > g; git add g; git commit -qm one")
+			shIn(t, origin.Dir, "echo theirs > main.go; git commit -qam theirs")
+			shIn(t, dir, work)
+			const state = "git status --porcelain --branch; git rev-parse HEAD; git stash list; cat g main.go"
+			before := shIn(t, dir, state)
+			if err := Open(dir).PullRebase(t.Context()); err == nil {
+				t.Error("PullRebase went through")
+			}
+			if after := shIn(t, dir, state); after != before {
+				t.Errorf("the checkout was\n%s\nand is\n%s", before, after)
+			}
+		})
+	}
+}
+
 // A branch name carrying a refspec colon or a leading dash must never reach
 // push/fetch: joined into a refspec it would retarget it.
 func TestPushFetchRejectInvalidBranchNames(t *testing.T) {

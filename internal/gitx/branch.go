@@ -4,6 +4,7 @@
 package gitx
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"io"
 	"io/fs"
 	"iter"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -509,49 +509,44 @@ func (r *Repo) Push(ctx context.Context) error {
 	return nil
 }
 
-// abortRebase clears whatever a failed rebase left behind, so subsequent git
-// commands are not blocked by a mid-rebase state. Its failure is returned
-// rather than dropped, as abortMerge does: a tree left mid-rebase blocks
-// every later git command, and the caller is the only place left to say so.
-// A pull that failed before any rebase started has nothing to abort and
-// `rebase --abort` on it exits 128 naming the missing rebase, so the abort
-// runs only while git still holds rebase state.
-func (r *Repo) abortRebase(ctx context.Context) error {
-	cleanCtx := context.WithoutCancel(ctx)
+// rebaseOpen reports whether the checkout is in the middle of a rebase, or of a
+// git am, which keeps its state in the same place.
+func (r *Repo) rebaseOpen() (bool, error) {
 	at, err := r.place()
 	if err != nil {
-		return fmt.Errorf("cannot abort the failed rebase: %w", err)
+		return false, err
 	}
-	inRebase := false
-	for _, state := range []string{"rebase-merge", "rebase-apply"} {
-		if _, err := os.Stat(filepath.Join(at.gitDir, state)); err == nil {
-			inRebase = true
-			break
-		}
-	}
-	if !inRebase {
-		return nil
-	}
-	if out, err := r.run(cleanCtx, gitNormal, "rebase", "--abort"); err != nil {
-		return withDetail(fmt.Errorf("cannot abort the failed rebase: git rebase --abort: %w", err), out)
-	}
-	return nil
+	return !gone(filepath.Join(at.gitDir, "rebase-merge")) || !gone(filepath.Join(at.gitDir, "rebase-apply")), nil
 }
 
 // PullRebase integrates the upstream into the current branch, replaying
 // local work on top. A conflict is reported, never resolved: the caller
-// decides what divergence means.
+// decides what divergence means. The rebase is aborted then, and an abort that
+// fails is reported too: a tree left mid-rebase blocks every later git command.
+// One that was open before is the user's, and an abort would drop what they
+// have done in it.
 func (r *Repo) PullRebase(ctx context.Context) error {
 	if r == nil || !Available() {
 		return errGitUnavailable
 	}
+	if open, err := r.rebaseOpen(); open || err != nil {
+		return cmp.Or(err, errors.New("a rebase is in progress in the checkout"))
+	}
 	// A rebase rewrites the working tree, so a sample taken before it
 	// measures a tree this call replaces.
 	r.Invalidate()
-	if out, err := r.run(ctx, gitPush, "pull", "--rebase"); err != nil {
-		return errors.Join(withDetail(fmt.Errorf("git pull --rebase: %w", err), out), r.abortRebase(ctx))
+	out, err := r.run(ctx, gitPush, "pull", "--rebase")
+	if err == nil {
+		return nil
 	}
-	return nil
+	err = withDetail(fmt.Errorf("git pull --rebase: %w", err), out)
+	if open, openErr := r.rebaseOpen(); !open {
+		return errors.Join(err, openErr)
+	}
+	if out, abortErr := r.run(context.WithoutCancel(ctx), gitNormal, "rebase", "--abort"); abortErr != nil {
+		err = errors.Join(err, withDetail(fmt.Errorf("cannot abort the failed rebase: git rebase --abort: %w", abortErr), out))
+	}
+	return err
 }
 
 // FastForward moves the checked-out branch to tip, refusing anything that is
