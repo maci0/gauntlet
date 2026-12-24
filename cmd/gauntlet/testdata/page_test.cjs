@@ -505,11 +505,14 @@ class Page {
       this.stream.onopen();
     }
     for (const step of steps) {
-      for (const data of frames[step]) {
-        this.stream.onmessage({ data });
-      }
+      this.deliver(step);
     }
     await this.run(200);
+  }
+  deliver(step) {
+    for (const data of frames[step]) {
+      this.stream.onmessage({ data });
+    }
   }
 }
 
@@ -912,11 +915,14 @@ test("of the pages out of sight only the last keeps its stream", async () => {
   for (const page of pages) {
     await page.send("start");
     await page.show(false);
+    page.deliver("first ends");
   }
+  await pages[0].run(200);
   const streams = () => pages.map((page) => page.stream.readyState === 1);
   assert.deepEqual(streams(), [false, false, true]);
   assert.equal(pages[0].document.title, "gauntlet");
-  assert.match(pages[2].document.title, /^\(0 of 3\) Running/);
+  await pages[2].run(200);
+  assert.match(pages[2].document.title, /^\(1 of 3\) Running/);
 
   await pages[0].show(true);
   await pages[0].send("open late");

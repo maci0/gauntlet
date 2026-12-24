@@ -213,7 +213,8 @@ done/failed, tokens, tok/s), a Reviews list
 (retained lines, `!` error mark on what an agent or the runner reports as
 failed, repeat counts; all / results-and-errors filter, pause button). The tab title carries progress and outcome. Of the pages out of
 sight only the last to go has one: a browser opens six connections to a server,
-and each page that follows the run holds one.
+and each page that follows the run holds one. The others follow it again once
+shown, without the feed lines of the time between.
 A run that fails before or beside its reviews (the directory is locked by
 another run, a base cannot be fetched) gives its reason under the pill.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**

@@ -2343,8 +2343,9 @@
     var hasRun = live.running || live.startedAt !== null;
     var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
     runBadgeEl.hidden = !live.running;
-    // The tab says how the run is going while the reader is elsewhere.
-    var title = `${hasRun ? `${(live.running ? `(${progress}) ` : "") + state} | ` : ""}gauntlet`;
+    // The tab says how the run is going while the reader is elsewhere, unless
+    // it gave its stream up.
+    var title = `${hasRun && (live.es || !document.hidden) ? `${(live.running ? `(${progress}) ` : "") + state} | ` : ""}gauntlet`;
     if (document.title !== title) {
       document.title = title;
     }
@@ -2479,7 +2480,7 @@
         if (document.hidden && hiding === hidings) {
           live.es?.close();
           live.es = null;
-          document.title = "gauntlet";
+          renderLive();
         }
       });
   }
