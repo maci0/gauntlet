@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
+	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
@@ -4220,6 +4221,36 @@ func TestFooterTotalCountsRunningReviews(t *testing.T) {
 	m.apply(runner.Event{Kind: runner.EvReviewEnd, Lane: 1, Agent: "claude", Review: "claude-review",
 		Status: runner.StatusOK, Tokens: 1500, Thinking: 250, Elapsed: 10, Time: start})
 	want("one finished", "  2,500 tok  ◌ 20% think")
+}
+
+// A hot reload and a resume continue a run whose reviews partly ended in an
+// earlier process. The new screen counts those, as the summary does, and does
+// not call one pending that the current loop will not run again.
+func TestDashboardCountsWhatEarlierProcessesFinished(t *testing.T) {
+	claude := agent.Spec{Tool: "claude"}
+	m := newModel(Config{
+		Dirs: []string{"/src/api"}, Agents: []string{"claude"}, Reviews: []string{"doc-review", "sec-review", "test-review"},
+		Results: map[string][]runner.Result{"/src/api": {
+			{Review: "doc-review", Agent: claude, Status: runner.StatusOK, Elapsed: 10 * time.Second, Tokens: 1000, Thinking: 250, HaveLines: true, Ins: 7, Del: 2},
+			{Review: "sec-review", Agent: claude, Status: runner.StatusConflict, Elapsed: 10 * time.Second, Tokens: 500, Branch: "gauntlet/l1-sec"},
+			{Review: "doc-review", Agent: claude, Status: runner.StatusOK, Elapsed: 10 * time.Second, Tokens: 500},
+		}},
+	})
+	m.w, m.h, m.ready = 130, 30, true
+	m.apply(runner.Event{Kind: runner.EvLoopStart, Dir: "/src/api", Loop: 2, Total: 3})
+	view := stripANSI(m.View())
+	for _, want := range []string{
+		"pass 2", "conflict 1", "3 done  1 fail  2,000 tok", "✓ doc ×2", "· sec", "· test",
+		"+7/-2 lines", "~66.7 tok/s avg", "1 unmerged",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the continued run lacks %q:\n%s", want, view)
+		}
+	}
+	m.apply(runner.Event{Kind: runner.EvLoopStart, Dir: "/src/api", Loop: 3, Total: 3})
+	if view := stripANSI(m.View()); !strings.Contains(view, "· doc") {
+		t.Errorf("the next loop does not reset the grid:\n%s", view)
+	}
 }
 
 // Two near-maximum durations in a replayed journal must saturate the

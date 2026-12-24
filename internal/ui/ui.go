@@ -57,6 +57,10 @@ type Config struct {
 	Timeout    time.Duration
 	Budget     time.Duration
 	Started    time.Time
+	// Results are the reviews that earlier processes of this run finished, by
+	// directory. A hot reload or a resume continues one run, and the screen
+	// counts all of it, as the summary does.
+	Results map[string][]runner.Result
 
 	// Now is the dashboard's clock: the model's first reading and the
 	// end-of-run stamp come from it, while the redraw ticks carry their own
@@ -600,6 +604,23 @@ func newModel(cfg Config) *model {
 			m.lane(a)
 		}
 	}
+	for _, dir := range cfg.Dirs {
+		for _, r := range cfg.Results[dir] {
+			ev := runner.Event{
+				Kind: runner.EvReviewEnd, Dir: dir, Review: r.Review, Agent: r.Agent.Label(), Branch: r.Branch,
+				Status: r.Status, Tokens: r.Tokens, Thinking: r.Thinking, Elapsed: r.Elapsed.Seconds(),
+			}
+			if r.Status == runner.StatusConflict { // it passed, and then its branch did not merge
+				ev.Status = runner.StatusOK
+				m.apply(ev)
+				ev.Kind, ev.Status = runner.EvMerge, runner.StatusConflict
+			}
+			m.apply(ev)
+			if r.HaveLines {
+				m.ins, m.del, m.haveLines = boundedToken(m.ins, r.Ins), boundedToken(m.del, r.Del), true
+			}
+		}
+	}
 	m.orderDirty = len(m.order) > 0 // pre-seeded rows are not in sorted yet
 	return m
 }
@@ -1084,10 +1105,12 @@ func (m *model) apply(ev runner.Event) {
 			m.loop = max(m.loop, ev.Loop)
 			break
 		}
-		m.loop = ev.Loop
 		// A new loop resets the grid: pending again, results kept in counters.
+		// The first one may continue a loop in which reviews already ended.
+		first := m.loop == 0
+		m.loop = ev.Loop
 		for _, r := range m.reviews {
-			if r.status != statusRunning {
+			if r.status != statusRunning && (!first || r.runs < ev.Loop) {
 				r.status = statusPending
 			}
 		}
