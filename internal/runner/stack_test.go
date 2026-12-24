@@ -1132,11 +1132,12 @@ func checkSetAside(t *testing.T, results []Result) {
 func TestLaneCommitFailureKeepsTheEdits(t *testing.T) {
 	repo := testRepo(t)
 	breakCommits(t)
-	reviews := []string{"a-review", "b-review", "c-review"}
+	// A branch may have the last name, and a directory not behind a run tag.
+	reviews := []string{"a-review", "b-review", strings.Repeat("c", 220) + "-review"}
 	set, _ := promptSet(t, reviews...)
 	bin := fakeAgent(t, t.TempDir(), "claude", `
 test ! -e changed.txt || exit 7
-for name in a-review b-review c-review; do case "$*" in *$name*) echo changed $name > changed.txt ;; esac; done
+for name in `+strings.Join(reviews, " ")+`; do case "$*" in *$name*) echo changed $name > changed.txt ;; esac; done
 echo 'RESULT: changed=1'`)
 	cfg := baseConfig(t, repo, set, reviews, bin)
 	cfg.Jobs = 2

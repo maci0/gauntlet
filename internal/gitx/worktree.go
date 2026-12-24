@@ -372,8 +372,12 @@ func (r *Repo) worktreeRootDir() string {
 // fragments that are mostly slugged already (a run tag is not), so the slug
 // here is the guarantee; it belongs to the one function that turns a name
 // into a path, not to each caller's discipline.
+//
+// It is cut to what a file name holds. The run tag that tells two apart is at
+// the front.
 func (r *Repo) worktreeDir(name string) string {
-	return filepath.Join(r.worktreeRootDir(), BranchSlug(name))
+	slug := BranchSlug(name)
+	return filepath.Join(r.worktreeRootDir(), strings.ToValidUTF8(slug[:min(len(slug), 200)], ""))
 }
 
 // AddWorktree creates a checkout of base on a fresh branch. The name identifies

@@ -83,7 +83,9 @@ func (r *Runner) commitReview(ctx context.Context, wt *gitx.Worktree, res Result
 		if err == nil || committed {
 			return
 		}
-		if dir, moveErr := wt.SetAside(keptName); moveErr == nil {
+		if dir, moveErr := wt.SetAside(keptName); moveErr != nil {
+			err = fmt.Errorf("%w; what it left could not be kept: %w", err, moveErr)
+		} else {
 			err = fmt.Errorf("%w; what it left stays in %s until the next run that needs a checkout", err, dir)
 		}
 	}()
