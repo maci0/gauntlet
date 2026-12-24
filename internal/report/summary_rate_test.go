@@ -48,7 +48,7 @@ func TestSummaryRateIgnoresEmptyStatusResults(t *testing.T) {
 	// the empty-status result, so its count must too. Pairing the
 	// excluded seconds with a count that includes it printed
 	// "20s across 2 reviews (avg 10s)" for one timed review.
-	if !strings.Contains(got2, "Agent time: 20s across 1 reviews (avg 20s, summed wall)") {
+	if !strings.Contains(got2, "Agent time: 20s across 1 review (avg 20s, summed wall)") {
 		t.Errorf("agent time average pairs mismatched units:\n%s", got2)
 	}
 }

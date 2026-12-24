@@ -111,8 +111,8 @@ func TestReporterMarksAgentErrorsWithoutColor(t *testing.T) {
 }
 
 // TestReporterRendersEveryEventKind pins what a headless run prints per event
-// kind: logs get their timestamp, output its lane prefix and repeat marker,
-// only conflicting merges are announced, and a loop end carries its tally.
+// kind: logs get their timestamp, output its lane prefix and repeat marker, a
+// merge only the runner's own log line, and a loop end carries its tally.
 func TestReporterRendersEveryEventKind(t *testing.T) {
 	ins, del := 12, 3
 	events := []runner.Event{
@@ -122,6 +122,7 @@ func TestReporterRendersEveryEventKind(t *testing.T) {
 			LineKind: normalize.DiffAdd, Repeat: 2},
 		{Kind: runner.EvMerge, Review: "ok-review", Branch: "gauntlet/x/ok-review",
 			Status: runner.StatusOK},
+		{Kind: runner.EvLog, Text: "MERGE CONFLICT: sec-review kept on branch gauntlet/x/sec-review (CONFLICT in main.go)"},
 		{Kind: runner.EvMerge, Review: "sec-review", Branch: "gauntlet/x/sec-review",
 			Status: runner.StatusConflict, Text: "CONFLICT in main.go"},
 		{Kind: runner.EvLoopEnd, Loop: 1, Elapsed: 92, Ins: &ins, Del: &del},
@@ -136,7 +137,7 @@ func TestReporterRendersEveryEventKind(t *testing.T) {
 		"seed 7, rerun with --seed 7",
 		"[b] starting",
 		"sec-review │ +new (x2)",
-		"MERGE CONFLICT: sec-review kept on gauntlet/x/sec-review",
+		"MERGE CONFLICT: sec-review kept on branch gauntlet/x/sec-review (CONFLICT in main.go)",
 		"=== Loop 1 complete in 1m32s, +12/-3 lines ===",
 	} {
 		if !strings.Contains(got, want) {
@@ -145,6 +146,9 @@ func TestReporterRendersEveryEventKind(t *testing.T) {
 	}
 	if strings.Contains(got, "ok-review") {
 		t.Errorf("a clean merge was announced:\n%s", got)
+	}
+	if n := strings.Count(got, "MERGE CONFLICT"); n != 1 {
+		t.Errorf("one conflict was announced %d times:\n%s", n, got)
 	}
 
 	out.Reset()
@@ -388,7 +392,8 @@ func TestSummaryAggregatesAcrossDirectories(t *testing.T) {
 		"Agent time: 6s across 2 reviews (avg 3s, summed wall)",
 		"Tokens: 400 reported, ~67 tok/s, 25 reasoning (6%)",
 		"Lines changed: +5 -2",
-		"Commit steps: 2, 1 failed (changes may be uncommitted)",
+		"Commit steps: 2\n",
+		"Other failures: 1 (commit, push, merge, or checkout steps; the log names each)\n",
 		"- z-review (codex): exit 7",
 	} {
 		if !strings.Contains(got, want) {
@@ -413,6 +418,21 @@ func TestSummaryAggregatesAcrossDirectories(t *testing.T) {
 	// A skip is counted and is not a failure, so the failure list leaves it out.
 	if !strings.Contains(out.String(), "  Skipped: 1") || strings.Contains(out.String(), "- helm-review") {
 		t.Errorf("a skipped review was listed as a failure, or not counted:\n%s", out.String())
+	}
+
+	// A push that failed ran no commit step and failed no review, and it still
+	// makes the exit code 1, so the summary has to say it happened.
+	d4 := Dir{Loops: 1, Stats: &runner.Stats{}}
+	d4.Stats.Add(runner.Result{Review: "a-review", Agent: agent.Spec{Tool: "claude"},
+		Status: runner.StatusOK, Elapsed: time.Second})
+	d4.Stats.Seed(nil, 0, 1)
+	out.Reset()
+	Summary(&out, Palette{}, []Dir{d4}, time.Second)
+	if s := out.String(); !strings.Contains(s, "Other failures: 1 ") || strings.Contains(s, "Commit steps") {
+		t.Errorf("a failed push outside every commit step is not summarized as one:\n%s", s)
+	}
+	if !strings.Contains(out.String(), "across 1 review (avg") {
+		t.Errorf("one timed review is not counted in the singular:\n%s", out.String())
 	}
 
 	// Per-agent rows merge the directories and sort by label.

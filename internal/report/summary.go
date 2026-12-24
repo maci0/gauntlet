@@ -317,8 +317,8 @@ func Summary(dst io.Writer, pal Palette, dirs []Dir, wall time.Duration) error {
 		// the detail cap drops its oldest results: the count then
 		// covers only the retained rows, while agentTime still sums
 		// every row, so no average is printed there either.
-		fmt.Fprintf(out, "%s %s across %d reviews (avg %s, summed wall)\n", pal.Blue("Agent time:"),
-			humanize.Duration(t.agentTime), t.timed,
+		fmt.Fprintf(out, "%s %s across %s (avg %s, summed wall)\n", pal.Blue("Agent time:"),
+			humanize.Duration(t.agentTime), humanize.Plural(t.timed, "review", "reviews"),
 			humanize.Duration(t.agentTime/time.Duration(t.timed)))
 	}
 	if t.tokens > 0 {
@@ -339,11 +339,14 @@ func Summary(dst io.Writer, pal Palette, dirs []Dir, wall time.Duration) error {
 		fmt.Fprintf(out, "%s +%d -%d\n", pal.Blue("Lines changed:"), t.ins, t.del)
 	}
 	if t.commitRuns > 0 {
-		note := ""
-		if t.commitFails > 0 {
-			note = fmt.Sprintf(", %d failed (changes may be uncommitted)", t.commitFails)
-		}
-		fmt.Fprintf(out, "%s %d%s\n", pal.Blue("Commit steps:"), t.commitRuns, note)
+		fmt.Fprintf(out, "%s %d\n", pal.Blue("Commit steps:"), t.commitRuns)
+	}
+	if t.commitFails > 0 {
+		// The runner counts every failure that is no review's own here, a push
+		// and a merge as well as a commit step, and each one alone makes the
+		// exit code 1: a summary without the row left that code unexplained.
+		fmt.Fprintf(out, "%s %d (commit, push, merge, or checkout steps; the log names each)\n",
+			pal.Blue("Other failures:"), t.commitFails)
 	}
 	if len(t.byAgent) > 1 {
 		fmt.Fprintln(out)
