@@ -4239,6 +4239,15 @@ func TestFooterTotalCountsRunningReviews(t *testing.T) {
 	m.apply(runner.Event{Kind: runner.EvReviewEnd, Lane: 1, Agent: "claude", Review: "claude-review",
 		Status: runner.StatusOK, Tokens: 1500, Thinking: 250, Elapsed: 10, Time: start})
 	want("one finished", "  2,500 tok  ◌ 20% think")
+	// A retry gets no end of its own, and what the attempt used stays used.
+	m.apply(runner.Event{Kind: runner.EvReviewStart, Lane: 2, Agent: "claude", Review: "codex-review", Attempt: 2, Time: start})
+	want("one retried", "  2,500 tok  ◌ 20% think")
+	if row := stripANSI(m.renderLanes(120, 8)); !strings.Contains(row, "0 done  0 fail  1,000 tok") {
+		t.Fatalf("the row of the failed attempt lost its tokens:\n%s", row)
+	}
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Lane: 2, Agent: "claude", Review: "codex-review",
+		Status: runner.StatusOK, Tokens: 500, Elapsed: 10, Time: start})
+	want("the retry finished", "  3,000 tok  ◌ 16% think")
 }
 
 // A hot reload and a resume continue a run whose reviews partly ended in an
