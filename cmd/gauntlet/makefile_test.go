@@ -1662,11 +1662,10 @@ func TestHostArtifactIgnoresAnExportedGOOS(t *testing.T) {
 func TestReadmeInstallNamesEveryReleasedPlatform(t *testing.T) {
 	root := moduleRoot(t)
 	readme := readRepoFile(t, filepath.Join(root, "README.md"))
-	_, rest, ok := strings.Cut(readme, "\n## Install\n")
-	if !ok {
-		t.Fatal("README.md has no Install section")
+	if !strings.Contains(readme, "scripts/install.sh") {
+		t.Fatal("README.md does not reference scripts/install.sh")
 	}
-	block, _, _ := strings.Cut(rest, "\n## ")
+	block := readRepoFile(t, filepath.Join(root, "scripts", "install.sh"))
 
 	asset := strings.Index(block, "asset=\"gauntlet_")
 	if asset < 0 {

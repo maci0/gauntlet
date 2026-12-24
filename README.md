@@ -59,64 +59,13 @@ to an agent CLI you already have installed, and applies what it finds.
 
 ## Quick start
 
-Check which installed agents gauntlet can use, then compose a run:
-
 ```sh
-gauntlet doctor
-gauntlet pick
-```
-
-Run one isolated, unmerged PR stack from `main`:
-
-```sh
-gauntlet -r quick --stacked-prs --pr-base main
+curl -fsSL https://raw.githubusercontent.com/maci0/gauntlet/main/scripts/install.sh | sh
 ```
 
 ## Install
 
-Install the latest release binary. The block verifies the download against the
-release's `checksums.txt` and stops at the first failure, before anything is
-executable:
-
-```sh
-(
-	set -e
-	mkdir -p ~/.local/bin
-	cd ~/.local/bin
-	release=$(curl -fsSL https://api.github.com/repos/maci0/gauntlet/releases/latest)
-	ver=$(printf '%s\n' "$release" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
-	if [ -z "$ver" ]; then echo "install failed: could not resolve the latest release" >&2; exit 1; fi
-	os=$(uname -s)
-	os=$(printf '%s\n' "$os" | tr '[:upper:]' '[:lower:]')
-	case "$os" in
-	linux|darwin) ;;
-	*) echo "install failed: unsupported platform: $os (linux and darwin only)" >&2; exit 1 ;;
-	esac
-	arch=$(uname -m)
-	case "$arch" in
-	x86_64) arch=amd64 ;;
-	aarch64|arm64) arch=arm64 ;;
-	*) echo "install failed: unsupported machine architecture: $arch" >&2; exit 1 ;;
-	esac
-	asset="gauntlet_${ver}_${os}_${arch}"
-	base="https://github.com/maci0/gauntlet/releases/download/v${ver}"
-	curl -fsSL "$base/$asset" -o "$asset"
-	curl -fsSL "$base/checksums.txt" -o checksums.txt
-	awk -v a="$asset" '$2 == a || $2 == "*"a' checksums.txt > asset.sha256
-	if [ ! -s asset.sha256 ]; then
-		echo "install failed: checksums.txt has no entry for $asset" >&2
-		exit 1
-	fi
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum -c asset.sha256
-	else
-		shasum -a 256 -c asset.sha256
-	fi
-	rm -f asset.sha256 checksums.txt
-	mv "$asset" gauntlet
-	chmod +x gauntlet
-)
-```
+The [Quick start](#quick-start) command runs [scripts/install.sh](scripts/install.sh), which downloads the latest release binary, verifies `checksums.txt`, and installs it into `~/.local/bin`.
 
 `~/.local/bin` must be on `PATH`. Most Linux environments already put it
 there; on macOS, add it.

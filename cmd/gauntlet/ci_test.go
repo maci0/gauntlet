@@ -1837,12 +1837,12 @@ func TestWorkflowImageToolInstallsRecordWhatLanded(t *testing.T) {
 // checksums.txt. Every release ships that file, so the script must too, and
 // must verify before the binary is made executable.
 func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), "README.md"))
-	_, rest, ok := strings.Cut(text, "\n## Install\n")
-	if !ok {
-		t.Fatal("README.md has no Install section")
+	root := moduleRoot(t)
+	text := readRepoFile(t, filepath.Join(root, "README.md"))
+	if !strings.Contains(text, "scripts/install.sh") {
+		t.Fatal("README.md does not reference scripts/install.sh")
 	}
-	block, _, _ := strings.Cut(rest, "\n## ")
+	block := readRepoFile(t, filepath.Join(root, "scripts", "install.sh"))
 	for _, want := range []string{"checksums.txt", "sha256sum", "shasum -a 256", "could not resolve the latest release", "linux|darwin", "unsupported platform"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("README install script missing %q; it must verify the download", want)
@@ -1884,22 +1884,25 @@ func TestReadmeInstallVerifiesReleaseChecksum(t *testing.T) {
 	}
 }
 
-// The install block is pasted into a shell someone is using, so a failure ends
-// the block and not that shell, and installs nothing. It holds no comment: zsh
-// reads one as a command when it is interactive, which set -e then ends on.
+// The quick-start command is pasted into a shell someone is using, and the
+// installer it runs must end only its own subshell on failure, installing
+// nothing. The quick-start block holds no comment: zsh reads one as a command
+// when it is interactive.
 func TestReadmeInstallKeepsTheShellThatRunsIt(t *testing.T) {
-	text := readRepoFile(t, filepath.Join(moduleRoot(t), "README.md"))
-	_, rest, _ := strings.Cut(text, "\n## Install\n")
+	root := moduleRoot(t)
+	readme := readRepoFile(t, filepath.Join(root, "README.md"))
+	_, rest, _ := strings.Cut(readme, "\n## Quick start\n")
 	_, rest, _ = strings.Cut(rest, "\n```sh\n")
-	block, _, ok := strings.Cut(rest, "\n```\n")
+	quickStart, _, ok := strings.Cut(rest, "\n```\n")
 	if !ok {
-		t.Fatal("README.md has no sh block under Install")
+		t.Fatal("README.md has no sh block under Quick start")
 	}
-	for line := range strings.Lines(block) {
+	for line := range strings.Lines(quickStart) {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			t.Errorf("the install block has a comment, which an interactive zsh runs as a command: %s", line)
+			t.Errorf("the quick-start block has a comment, which an interactive zsh runs as a command: %s", line)
 		}
 	}
+	block := readRepoFile(t, filepath.Join(root, "scripts", "install.sh"))
 	const binary = "the released binary"
 	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(binary)))
 	stubs := t.TempDir()
