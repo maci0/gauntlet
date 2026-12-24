@@ -768,6 +768,32 @@ func TestJobsTargetWaitsWhileAnotherWorktreeIsOnIt(t *testing.T) {
 	}
 }
 
+// Git puts a branch back when a rebase of it is aborted. What landed on it
+// meanwhile was on no other branch.
+func TestJobsTargetWaitsOutARebaseOfIt(t *testing.T) {
+	for _, backend := range []string{"merge", "apply"} {
+		t.Run(backend, func(t *testing.T) {
+			r := newRepo(t)
+			dir := filepath.Join(t.TempDir(), "rebasing")
+			shIn(t, r.Dir, "git worktree add -q -b target '"+dir+"'; echo ours > main.go; git commit -qam ours")
+			shIn(t, dir, "echo theirs > main.go; git commit -qam theirs; ! git rebase -q --"+backend+" main 2>&1")
+			shIn(t, r.Dir, "git switch -qc review target; echo x > landed.txt; git add -A; git commit -qm review; git switch -q main")
+
+			if mr := r.MergePinned(t.Context(), "target", "review", "land"); !mr.Merged {
+				t.Fatalf("MergePinned = %+v", mr)
+			}
+			shIn(t, dir, "git rebase --abort")
+			if err := r.AttachJobsTarget(t.Context(), "target"); err != nil {
+				t.Fatal(err)
+			}
+			if at, err := r.CheckedOutAt(t.Context(), "target"); err != nil || at != RealPath(dir) {
+				t.Errorf("target is checked out at %q, %v; want %s", at, err, dir)
+			}
+			gitIn(t, r.Dir, "cat-file", "-e", JobsTargetRef("target")+":landed.txt")
+		})
+	}
+}
+
 func TestAttachJobsTargetRefusesToLoseTheParkedTip(t *testing.T) {
 	r := newRepo(t)
 	ctx := context.Background()

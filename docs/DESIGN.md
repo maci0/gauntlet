@@ -382,11 +382,12 @@ Rules the runner enforces:
    carry the run's whole branch there. With `--jobs-target`, Git squashes in
    a detached scratch checkout of the target tip. The local branch moves to
    the result only when no checkout, the launch one or a linked worktree, is on
-   it and the branch is still an ancestor of the landed commit; otherwise the
-   result waits on `refs/gauntlet/jobs-target/<branch>`. A checkout that is on
-   the branch keeps its HEAD, index, and files. A concurrent ref change that the landed
-   commit does not contain leaves the local branch unmoved. A conflicting merge goes to the conflict step (below) and, if that does not
-   land it, is aborted with its branch kept, named after the review, so the
+   it or in a rebase of it, and the branch is still an ancestor of the landed
+   commit; otherwise the result waits on `refs/gauntlet/jobs-target/<branch>`.
+   A checkout that is on the branch keeps its HEAD, index, and files. A
+   concurrent ref change that the landed commit does not contain leaves the
+   local branch unmoved. A conflicting merge goes to the conflict step (below)
+   and, if that does not land it, is aborted with its branch kept, named after the review, so the
    work can be inspected or merged by hand. Conflicts are reported as their
    own outcome in the summary and the journal, never silently dropped. The
    lock covers git, not the reporting: the merge step holds its log lines back

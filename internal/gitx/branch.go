@@ -509,14 +509,15 @@ func (r *Repo) Push(ctx context.Context) error {
 	return nil
 }
 
-// rebaseOpen reports whether the checkout is in the middle of a rebase, or of a
-// git am, which keeps its state in the same place.
+// rebaseDirs hold the state of an open rebase in the git directory, the second
+// also that of a git am.
+var rebaseDirs = []string{"rebase-merge", "rebase-apply"}
+
 func (r *Repo) rebaseOpen() (bool, error) {
 	at, err := r.place()
-	if err != nil {
-		return false, err
-	}
-	return !gone(filepath.Join(at.gitDir, "rebase-merge")) || !gone(filepath.Join(at.gitDir, "rebase-apply")), nil
+	return err == nil && slices.ContainsFunc(rebaseDirs, func(state string) bool {
+		return !gone(filepath.Join(at.gitDir, state))
+	}), err
 }
 
 // PullRebase integrates the upstream into the current branch, replaying
@@ -1005,10 +1006,11 @@ func (r *Repo) updateRef(ctx context.Context, action, ref string, args ...string
 	return nil
 }
 
-// CheckedOutAt returns the directory of the checkout that is on branch, this
-// one or a linked worktree, and "" when none is. Moving the branch would leave
-// the index and files of that checkout behind, where they read as changes that
-// take the new commits back.
+// CheckedOutAt returns the directory of the checkout that is on branch or in a
+// rebase of it, this one or a linked worktree, and "" when none is. Moving the
+// branch would leave the index and files of that checkout behind, where they
+// read as changes that take the new commits back. A rebase refuses to finish on
+// a branch that moved, and puts it back when aborted, without those commits.
 func (r *Repo) CheckedOutAt(ctx context.Context, branch string) (string, error) {
 	cur, err := r.CurrentBranch(ctx)
 	if err != nil {
@@ -1025,7 +1027,16 @@ func (r *Repo) CheckedOutAt(ctx context.Context, branch string) (string, error) 
 	for line := range outLines(out) {
 		if path, ok := strings.CutPrefix(line, "worktree "); ok {
 			dir = path
-		} else if line == "branch refs/heads/"+branch {
+			continue
+		}
+		on, _ := strings.CutPrefix(line, "branch ")
+		if line == "detached" {
+			for _, state := range rebaseDirs {
+				rebased, _ := readRef(filepath.Join(gitDirOf(dir), state, "head-name"))
+				on = cmp.Or(rebased, on)
+			}
+		}
+		if on == "refs/heads/"+branch {
 			return dir, nil
 		}
 	}
