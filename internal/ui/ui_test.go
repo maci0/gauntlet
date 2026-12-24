@@ -3876,11 +3876,15 @@ func TestHelpOverlaySaysWhichPageItIs(t *testing.T) {
 		t.Fatal("G did not scroll the overlay")
 	}
 	last := stripANSI(lastLine(renderHelpPage(lines, end, w, h, true)))
-	if strings.Contains(last, "page 1/") {
-		t.Fatalf("the bottom of the overlay still reads as the first page: %q", last)
+	if !strings.Contains(last, "page 5/5") {
+		t.Fatalf("the bottom of the overlay does not read as the last page: %q", last)
 	}
-	if !strings.Contains(last, "/5") {
-		t.Fatalf("the last page does not name the count of pages: %q", last)
+	// Two rows past the pane: the end overlaps the first page and is the
+	// second one all the same.
+	over := lines[:h+1]
+	bottom := stripANSI(lastLine(renderHelpPage(over, scrollHelp(0, "G", over, w, h), w, h, true)))
+	if !strings.Contains(bottom, "page 2/2") {
+		t.Fatalf("the end of a page that overlaps the one before it reads %q", bottom)
 	}
 	if short := stripANSI(lastLine(renderHelpPage(lines[:4], 0, w, h, true))); strings.Contains(short, "page") {
 		t.Fatalf("a help page that fits whole still claims a position: %q", short)

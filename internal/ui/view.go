@@ -1908,7 +1908,9 @@ func helpPosition(start, rows, viewport int) string {
 	if rows <= viewport {
 		return ""
 	}
-	page := start/viewport + 1
+	// Counted from the last row shown: the last page starts inside the one
+	// before it when the text is no whole number of pages.
+	page := (start+viewport-1)/viewport + 1
 	pages := (rows + viewport - 1) / viewport
 	return "page " + itoa(page) + "/" + itoa(pages)
 }
