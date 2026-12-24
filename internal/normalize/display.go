@@ -282,40 +282,63 @@ func clip(s string, max int) (string, bool) {
 // A home of "/", or one this process cannot resolve, is left alone: replacing
 // every separator would shorten nothing and mangle the text. An occurrence is
 // rewritten only where it ends a path component, so "/home/alice" does not
-// shorten the unrelated "/home/alicia".
+// shorten the unrelated "/home/alicia", and not inside a relative path: a home
+// of "/root" leaves "cmd/root/main.go" alone.
 func RedactHome(s string) string {
 	home, err := os.UserHomeDir()
 	home = strings.TrimRight(home, "/")
-	if err != nil || home == "" {
-		return s
-	}
-	i := strings.Index(s, home)
-	if i < 0 {
+	if err != nil || home == "" || !strings.Contains(s, home) {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for ; i >= 0; i = strings.Index(s, home) {
-		b.WriteString(s[:i])
-		s = s[i+len(home):]
-		if s != "" && s[0] != '/' && continuesName(s) {
-			b.WriteString(home)
+	// b holds s[:done], and the path being read starts at s[start].
+	for start, done := 0, 0; ; {
+		i := strings.Index(s[done:], home)
+		if i < 0 {
+			b.WriteString(s[done:])
+			return b.String()
+		}
+		i += done
+		if before := strings.TrimRightFunc(s[done:i], inPath); before != "" {
+			start = done + len(before)
+		}
+		end := i + len(home)
+		if continuesName(s[end:]) || inRelativePath(s[:i], start) {
+			b.WriteString(s[done:end])
 		} else {
+			b.WriteString(s[done:i])
 			b.WriteByte('~')
 		}
+		done = end
 	}
-	b.WriteString(s)
-	return b.String()
+}
+
+// inRelativePath reports whether s ends inside a relative path that starts at
+// s[start:]. An option letter ("-C/home/alice"), a climb out of the tree, and
+// what follows an escape sequence are not one.
+func inRelativePath(s string, start int) bool {
+	path := s[start:]
+	return path != "" && path[0] != '/' && path[0] != '-' && !strings.HasPrefix(path, "..") &&
+		(start == 0 || strings.IndexByte(" \t\n\"'`(,:=", s[start-1]) >= 0)
+}
+
+func inPath(r rune) bool {
+	return r == '/' || r == '.' || r == '-' || isNameRune(r)
 }
 
 // continuesName reports whether the path component before s goes on in s. A dot
 // or a dash belongs to it only when more follows: a sentence may end in a path.
 func continuesName(s string) bool {
 	r, size := utf8.DecodeRuneInString(strings.TrimLeft(s, ".-"))
+	return size > 0 && isNameRune(r)
+}
+
+func isNameRune(r rune) bool {
 	if r < utf8.RuneSelf {
-		return size > 0 && isWordByte(byte(r))
+		return isWordByte(byte(r))
 	}
-	return size > 0 && !unicode.IsPunct(r) && !unicode.IsSpace(r)
+	return !unicode.IsPunct(r) && !unicode.IsSpace(r)
 }
 
 // maxPendingBytes caps the partial line a DisplayWriter holds while waiting

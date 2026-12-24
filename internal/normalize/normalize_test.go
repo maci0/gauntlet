@@ -1142,6 +1142,10 @@ func TestRedactHome(t *testing.T) {
 		{"partial then bare", home + "backup and " + home, home + "backup and ~"},
 		{"partial twice", home + "backup " + home + "backup2", home + "backup " + home + "backup2"},
 		{"whole then partial", "src " + home + "/a " + home + "backup", "src ~/a " + home + "backup"},
+		{"glued option", "-C" + home + "/x -I" + home + " --dir=" + home, "-C~/x -I~ --dir=~"},
+		{"longer absolute path", "/mnt" + home + "/x file://host" + home + " ../.." + home, "/mnt~/x file://host~ ../..~"},
+		{"after an escape", "\x1b[31m" + home + ` "a\n` + home + `"`, "\x1b[31m~ \"a\\n~\""},
+		{"inside a relative path", "fix(etc" + home + "/x): see a" + home + home + " " + home, "fix(etc" + home + "/x): see a" + home + home + " ~"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := RedactHome(tt.in); got != tt.want {
@@ -1154,6 +1158,19 @@ func TestRedactHome(t *testing.T) {
 // A changed $HOME must not answer stale, and an unresolved or root home must
 // not redact. TestRedactHome exercises one home only, so a memo that ignored
 // the change would pass it.
+func TestRedactHomeKeepsRepositoryPaths(t *testing.T) {
+	t.Setenv("HOME", "/root")
+	for in, want := range map[string]string{
+		"cmd/root/main.go: reads /root/.netrc":       "cmd/root/main.go: reads ~/.netrc",
+		"fix(internal/root): drop `web/root/a.ts`":   "fix(internal/root): drop `web/root/a.ts`",
+		"--path=cmd/root,docs HEAD:x/root/root/y.go": "--path=cmd/root,docs HEAD:x/root/root/y.go",
+	} {
+		if got := RedactHome(in); got != want {
+			t.Errorf("RedactHome(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestRedactHomeMemoFollowsChangedHome(t *testing.T) {
 	homeA := filepath.Join(t.TempDir(), "alice")
 	homeB := filepath.Join(t.TempDir(), "bob")
