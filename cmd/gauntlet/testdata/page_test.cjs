@@ -747,6 +747,7 @@ test("a review is running until its last worker ends", async () => {
     "claude|doc-review +1|00:00|0|0|n/a|n/a",
     "codex|—|—|0|0|n/a|n/a",
   ]);
+  assert.equal(page.$("liveAgentsBody").children[0].children[0].title, "claude");
   await page.send("first ends");
   assert.deepEqual(page.reviews(), ["Running|doc-review|claude"]);
   assert.equal(page.text("liveTitle"), "1 of 3 reviews finished");

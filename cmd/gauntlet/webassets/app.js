@@ -2042,6 +2042,7 @@
       cells.push(td);
     }
     cells[0].append(agentMark(lane.agent), mkEl("span", "", lane.agent));
+    cells[0].title = lane.agent;
     liveAgentsBodyEl.appendChild(tr);
     lane.ui = { tr: tr, cells: cells };
     return lane.ui;
