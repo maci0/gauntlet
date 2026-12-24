@@ -6,7 +6,7 @@
 // The classes below are the parts of a DOM the page uses. Nothing is laid out:
 // an element shows unless it, or something around it, is hidden.
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
@@ -38,12 +38,12 @@ class Element {
   className = "";
   title = "";
   checked = false;
-  disabled = false;
   hidden = false;
   open = false;
   scrollTop = 0;
   scrollHeight = 0;
   clientHeight = 0;
+  off = false;
   typed = null; // what was put in value
   picked = 0; // a select's option: the element, null for none, 0 for the first
 
@@ -73,6 +73,16 @@ class Element {
   }
   set type(type) {
     this.setAttribute("type", type);
+  }
+  // A browser takes the focus from what it disables.
+  get disabled() {
+    return this.off;
+  }
+  set disabled(off) {
+    this.off = off;
+    if (off && this.page.focused === this) {
+      this.page.focused = null;
+    }
   }
   get classList() {
     const names = this.className.split(/\s+/).filter(Boolean);
@@ -231,13 +241,16 @@ class Element {
   addEventListener(type, listener) {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }
+  // Whether the browser is to do what it does for the event itself.
   fire(type, more) {
-    const event = { type, target: this, preventDefault() {}, ...more };
+    let goOn = true;
+    const event = { type, target: this, preventDefault: () => (goOn = false), ...more };
     for (const el of this.around) {
       for (const listener of el.listeners.get(type) ?? []) {
         listener(event);
       }
     }
+    return goOn;
   }
   focus() {
     if (!this.disabled && this.offsetParent) {
@@ -246,8 +259,8 @@ class Element {
   }
   click() {
     this.focus();
-    if (!this.disabled) {
-      this.fire("click");
+    if (!this.disabled && this.fire("click") && this.tag === "a") {
+      this.page.location.hash = this.getAttribute("href").slice(1);
     }
   }
   select() {}
@@ -293,6 +306,19 @@ function parseInto(root, source) {
   assert.equal(at, root, `index.html leaves <${at.tag}> open`);
 }
 
+// The one lock of the pages of a server. Whoever steals it fails the holder.
+let unlock = () => {};
+const locks = {
+  request: (_, { steal }, hold) => {
+    assert.ok(steal);
+    unlock();
+    hold();
+    return new Promise((_, reject) => {
+      unlock = () => reject(new Error("stolen"));
+    });
+  },
+};
+
 // Page is one tab: the document, and the clock, requests and event stream that
 // its tests drive.
 class Page {
@@ -303,7 +329,7 @@ class Page {
   sent = []; // [path, body] of each POST
   answers = new Map(); // path to response data, in place of the server's
   focused = null;
-  navigator = {};
+  navigator = { locks };
 
   // before is the page a reload replaces.
   constructor(before) {
@@ -321,11 +347,11 @@ class Page {
       createElementNS: (_, tag) => new Element(this, tag),
     });
     Object.defineProperty(this.document, "activeElement", {
-      get: () => (this.focused?.offsetParent && !this.focused.disabled ? this.focused : body),
+      get: () => (this.focused?.offsetParent ? this.focused : body),
     });
     const view = new Element(this, "#window");
     let hash = "";
-    const location = {
+    this.location = {
       get hash() {
         return hash;
       },
@@ -336,7 +362,7 @@ class Page {
     };
     const window = {
       document: this.document,
-      location,
+      location: this.location,
       navigator: this.navigator,
       performance: {
         now: () => this.now,
@@ -366,6 +392,9 @@ class Page {
         constructor() {
           page.stream = this;
         }
+        close() {
+          this.readyState = EventSource.CLOSED;
+        }
       },
     };
     window.window = window;
@@ -380,6 +409,9 @@ class Page {
   }
   text(id) {
     return this.$(id).textContent;
+  }
+  get focusedId() {
+    return this.document.activeElement.getAttribute("id");
   }
   // The rows of the live review list and agent table, as a reader sees them.
   reviews() {
@@ -421,6 +453,23 @@ class Page {
     this.requests.add(request);
     return request.finally(() => this.requests.delete(request));
   }
+  // Shows the page or puts another in front of it.
+  show(on) {
+    this.document.hidden = !on;
+    this.document.fire("visibilitychange");
+    return this.settle();
+  }
+  // Puts value in a field and lets the page act on it.
+  type(id, value) {
+    this.$(id).value = value;
+    this.$(id).fire("input");
+    return this.run(500);
+  }
+  reloadConfig() {
+    this.$("reloadConfig").focus();
+    this.$("dirForm").fire("submit");
+    return this.run(500);
+  }
   // Lets every request under way be answered and acted on.
   async settle() {
     do {
@@ -456,11 +505,14 @@ class Page {
       this.stream.onopen();
     }
     for (const step of steps) {
-      for (const data of frames[step]) {
-        this.stream.onmessage({ data });
-      }
+      this.deliver(step);
     }
     await this.run(200);
+  }
+  deliver(step) {
+    for (const data of frames[step]) {
+      this.stream.onmessage({ data });
+    }
   }
 }
 
@@ -587,24 +639,104 @@ test("a number that is not one starts nothing", async () => {
   const page = new Page();
   await page.run(500);
   const fine = page.text("blockedMsg");
-  const type = async (id, value) => {
-    page.$(id).value = value;
-    page.$(id).fire("input");
-    await page.run(500);
-  };
   for (const id of ["maxFixes", "tokenBudget", "seed"]) {
-    await type(id, id === "seed" ? "-1" : "2.5");
+    await page.type(id, id === "seed" ? "-1" : "2.5");
     const label = page.document.querySelector(`label[for="${id}"]`).textContent;
     assert.equal(page.text("blockedMsg"), `${label}: Not a valid number.`);
     assert.equal(page.$("launchBtn").disabled, true);
     assert.equal(page.text("argvPreview"), "n/a");
     assert.equal(page.$("argvCopy").disabled, true);
-    await type(id, "");
+    await page.type(id, "");
     assert.equal(page.text("blockedMsg"), fine);
     assert.doesNotMatch(page.text("argvPreview"), /n\/a|--max-fixes|--token-budget/);
   }
-  await type("usageLimit", "80.5");
+  await page.type("usageLimit", "80.5");
   assert.match(page.text("argvPreview"), / --usage-limit 80\.5$/);
+  // Past what the server holds: refused, not dropped, which would lift the limit.
+  await page.type("tokenBudget", "1e20");
+  assert.match(page.text("blockedMsg"), /tokenBudget/);
+  assert.equal(page.$("launchBtn").disabled, true);
+});
+
+test("nothing runs in a directory that was typed but not read", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/argv", { argv: ["--once"], blocked: "", dirty: false });
+  await page.run(1000);
+  const loaded = page.$("dirInput").value;
+  for (const id of ["dirInput", "promptDir"]) {
+    const was = page.$(id).value;
+    assert.equal(page.$("launchBtn").disabled, false);
+    await page.type(id, "/elsewhere");
+    assert.match(page.text("blockedMsg"), /has changed: choose Reload config/, id);
+    assert.equal(page.$("launchBtn").disabled, true);
+    await page.type("append", id);
+    const { state } = page.sent.at(-1)[1];
+    assert.deepEqual([state.dir, state.promptDir, state.append], [loaded, "", id]);
+    await page.type(id, was);
+  }
+});
+
+test("a prompt directory brings its reviews, and a new one joins only a full list", async () => {
+  const dir = mkdtempSync(join(process.argv[2], "prompts-"));
+  const write = (name) => writeFileSync(join(dir, `${name}-review.md`), `Review the ${name}.\n`);
+  const page = new Page();
+  await page.run(1000);
+  const boxes = () => page.$("reviewGroups").querySelectorAll("input");
+  const ticks = () => boxes().map((box) => box.checked);
+  write("a");
+  write("b");
+  await page.type("promptDir", dir);
+  await page.reloadConfig();
+  assert.deepEqual(ticks(), [true, true]);
+  assert.ok(page.text("argvPreview").includes(` --prompt-dir ${dir}`), page.text("argvPreview"));
+  assert.equal(page.focusedId, "reloadConfig");
+  write("c");
+  await page.reloadConfig();
+  assert.deepEqual(ticks(), [true, true, true]);
+  boxes()[0].checked = false;
+  boxes()[0].fire("change");
+  write("d");
+  await page.reloadConfig();
+  assert.deepEqual(ticks(), [false, true, true, false]);
+});
+
+test("suggestions for a repository left meanwhile are not offered", async () => {
+  const page = new Page();
+  await page.run(1000);
+  const data = { suggestions: [{ name: "a-review", reason: "", weight: 1 }], error: "" };
+  page.answers.set("/api/v1/config/suggest-preview", data);
+  page.$("suggestPreviewBtn").click();
+  await page.settle();
+  assert.equal(page.$("suggestResults").hidden, false);
+
+  const answer = page.fetch;
+  let release;
+  page.fetch = (path, options) =>
+    path.endsWith("/suggest-preview")
+      ? new Promise((done) => {
+          release = () => done(answer.call(page, path, options));
+        })
+      : answer.call(page, path, options);
+  page.$("suggestPreviewBtn").click();
+  page.$("dirInput").value = mkdtempSync(join(process.argv[2], "other-"));
+  await page.reloadConfig();
+  release();
+  await page.run(0);
+  assert.equal(page.$("suggestResults").hidden, true);
+  assert.equal(page.text("suggestStatus"), "");
+  assert.equal(page.$("suggestPreviewBtn").disabled, false);
+});
+
+test("the skip link keeps the section", async () => {
+  const page = new Page();
+  await page.run(1000);
+  page.$("navLive").click();
+  await page.run(0);
+  page.root.querySelector(".skip-link").click();
+  await page.run(0);
+  assert.equal(page.focusedId, "main");
+  assert.equal(page.location.hash, "#live");
+  assert.equal(page.root.querySelector('[data-panel="live"]').hidden, false);
 });
 
 test("the suggester chooses in place of a full selection, beside a partial one", async () => {
@@ -644,6 +776,7 @@ test("a review is running until its last worker ends", async () => {
     "claude|doc-review +1|00:00|0|0|n/a|n/a",
     "codex|—|—|0|0|n/a|n/a",
   ]);
+  assert.equal(page.$("liveAgentsBody").children[0].children[0].title, "claude");
   await page.send("first ends");
   assert.deepEqual(page.reviews(), ["Running|doc-review|claude"]);
   assert.equal(page.text("liveTitle"), "1 of 3 reviews finished");
@@ -710,11 +843,16 @@ test("a token rate blends what each report measures", async () => {
 
 test("a launch from another tab replaces the last run", async () => {
   const page = new Page();
-  await page.send("start", "first ends", "last ends", "finish", "restart");
+  await page.send("start", "first ends", "last ends", "finish");
+  page.$("liveTabs").children[2].click();
+  assert.equal(page.reviews().length, 1);
+  await page.send("restart");
   assert.equal(page.text("liveRunId"), "run run-2");
   assert.equal(page.text("liveTitle"), "0 reviews finished");
   assert.equal(page.text("liveState"), "Running");
   assert.deepEqual([page.reviews(), page.agents()], [[], []]);
+  await page.send("start");
+  assert.deepEqual(page.reviews(), ["Running|doc-review|claude"], "the last run's filter stays");
 });
 
 test("a run being stopped says so, after a reload too", async () => {
@@ -729,6 +867,26 @@ test("a run being stopped says so, after a reload too", async () => {
     await page.send("finish");
     assert.match(page.text("liveState"), /exit 1/);
   }
+});
+
+test("Stop waits its whole time for the second press", async () => {
+  const page = new Page();
+  page.$("navLive").click();
+  await page.send("start");
+  const armed = () => page.text("liveStopBtn") === "Click again to stop";
+  const stop = page.$("liveStopBtn");
+  page.fetch = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  stop.click();
+  stop.click();
+  await page.run(2000);
+  assert.equal(armed(), false);
+  stop.click();
+  await page.run(2900);
+  assert.equal(armed(), true);
+  await page.run(100);
+  assert.equal(armed(), false);
 });
 
 test("a failure the runner reports is marked in the feed", async () => {
@@ -769,15 +927,46 @@ test("the run's command is quoted for a shell", async () => {
 test("a page out of sight draws nothing until it is back", async () => {
   const page = new Page();
   await page.send("start");
-  page.document.hidden = true;
-  page.document.fire("visibilitychange");
+  await page.show(false);
   await page.send("first ends");
   await page.run(5000);
   assert.equal(page.timers.size, 0);
   assert.equal(page.text("statDone"), "0");
-  page.document.hidden = false;
-  page.document.fire("visibilitychange");
+  await page.show(true);
   assert.equal(page.text("statDone"), "1");
+});
+
+test("of the pages out of sight only the last keeps its stream", async () => {
+  const pages = [new Page(), new Page(), new Page()];
+  for (const page of pages) {
+    await page.send("start");
+    await page.show(false);
+    page.deliver("first ends");
+  }
+  await pages[0].run(200);
+  const streams = () => pages.map((page) => page.stream.readyState === 1);
+  assert.deepEqual(streams(), [false, false, true]);
+  assert.equal(pages[0].document.title, "gauntlet");
+  await pages[2].run(200);
+  assert.match(pages[2].document.title, /^\(1 of 3\) Running/);
+
+  await pages[0].show(true);
+  await pages[0].send("open late");
+  assert.equal(pages[0].text("liveTitle"), "1 of 3 reviews finished");
+  assert.deepEqual(streams(), [true, false, true]);
+  await pages[0].show(false);
+  assert.deepEqual(streams(), [true, false, false]);
+});
+
+test("a server that came back without the run takes the run away", async () => {
+  const page = new Page();
+  page.$("navLive").click();
+  await page.send("start", "finish");
+  page.stream.readyState = 0;
+  page.stream.onerror();
+  await page.send("connect");
+  assert.equal(page.text("liveState"), "No run");
+  assert.equal(page.$("liveRerunBtn").hidden, true);
 });
 
 test("a dropped stream says so and stops the clocks", async () => {
@@ -800,10 +989,10 @@ test("closing a result returns focus to Start", async () => {
   page.$("dryRunBtn").click();
   await page.settle();
   assert.equal(page.text("resultOutput"), "Dry run");
-  assert.equal(page.document.activeElement, page.$("resultClose"));
+  assert.equal(page.focusedId, "resultClose");
   page.$("resultPanel").close();
   await page.run(0);
-  assert.equal(page.document.activeElement, page.$("launchBtn"));
+  assert.equal(page.focusedId, "launchBtn");
 });
 
 test("Run again starts the finished run's command, not the form's", async () => {
@@ -834,7 +1023,7 @@ test("Run again asks before a run that pushes", async () => {
   assert.equal(page.text("confirmWarn"), "Commits are pushed to the remote as the run goes.");
   page.$("confirmCancel").click();
   await page.run(0);
-  assert.equal(page.document.activeElement, page.$("liveRerunBtn"));
+  assert.equal(page.focusedId, "liveRerunBtn");
   assert.deepEqual(page.sent, []);
   page.$("liveRerunBtn").click();
   page.$("confirmGo").click();
@@ -873,15 +1062,15 @@ test("a control that goes away hands its focus on", async () => {
   await page.send("start");
   page.$("liveFinishBtn").focus();
   await page.send("finishing");
-  assert.equal(page.document.activeElement.getAttribute("id"), "liveStopBtn");
+  assert.equal(page.focusedId, "liveStopBtn");
   await page.send("finish");
-  assert.equal(page.document.activeElement.getAttribute("id"), "liveBackBtn");
+  assert.equal(page.focusedId, "liveBackBtn");
 
   await page.send("start");
   page.$("liveControls").open = true;
   page.$("controlTabs").children[0].focus();
   await page.send("finish");
-  assert.equal(page.document.activeElement.getAttribute("id"), "liveBackBtn");
+  assert.equal(page.focusedId, "liveBackBtn");
 });
 
 test("a run with no workers says so in place of an empty list", async () => {

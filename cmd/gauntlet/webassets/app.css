@@ -610,7 +610,7 @@ body.has-detail[data-mode="configure"] .stage {
   margin: 10px 0 16px;
 }
 .detail-meta {
-  margin: 0 0 14px;
+  margin: 10px 0 14px;
   display: grid;
   gap: 8px;
 }
@@ -679,6 +679,7 @@ body.has-detail[data-mode="configure"] .stage {
 }
 .a-name {
   font: 700 0.88rem var(--mono);
+  overflow-wrap: anywhere;
 }
 .a-label {
   color: var(--muted);
@@ -927,6 +928,9 @@ body.has-detail[data-mode="configure"] .stage {
   font-variant-numeric: tabular-nums;
 }
 @media (min-width: 721px) {
+  .agents th:nth-child(n + 3) {
+    width: 10em;
+  }
   .lanes th:nth-child(1) {
     width: 11.5em;
   }
@@ -955,15 +959,13 @@ body.has-detail[data-mode="configure"] .stage {
 }
 .lanes td:nth-child(1),
 .lanes td:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--mono);
   font-size: 0.86rem;
 }
 .lanes td:nth-child(1) {
   font-weight: 700;
-}
-.lanes td:nth-child(2) {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .lanes .num {
   text-align: end;

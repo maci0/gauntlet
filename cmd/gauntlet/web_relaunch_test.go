@@ -33,13 +33,13 @@ func TestWebRelaunchStartsTheLastCommand(t *testing.T) {
 	}
 	git("init", "-q")
 	base, token, srv := startWebTestServer(t, dir)
-	again := func(argv []string) (int, string) {
+	again := func(key string, argv ...string) (int, string) {
 		t.Helper()
-		body, _ := json.Marshal(map[string]any{"argv": argv})
+		body, _ := json.Marshal(map[string][]string{"argv": argv})
 		req := httptest.NewRequest(http.MethodPost, base+"/api/v1/runs/current/again", bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Idempotency-Key", "again")
+		req.Header.Set("Idempotency-Key", key)
 		w := httptest.NewRecorder()
 		srv.routes().ServeHTTP(w, req)
 		var env webTestEnvelope
@@ -48,7 +48,7 @@ func TestWebRelaunchStartsTheLastCommand(t *testing.T) {
 		}
 		return w.Code, env.Msg
 	}
-	if status, msg := again([]string{}); status != http.StatusConflict {
+	if status, msg := again("again"); status != http.StatusConflict {
 		t.Fatalf("with no run to repeat = %d %q, want 409", status, msg)
 	}
 
@@ -61,10 +61,10 @@ func TestWebRelaunchStartsTheLastCommand(t *testing.T) {
 	srv.launched = webState{Dir: dir, Once: true, Jobs: 2}
 	srv.launches.record("again", fingerprintArgv(argv), http.StatusAccepted, []byte(`{"msg":"replayed"}`))
 	srv.mu.Unlock()
-	if status, msg := again(argv); status != http.StatusAccepted || msg != "replayed" {
+	if status, msg := again("again", argv...); status != http.StatusAccepted || msg != "replayed" {
 		t.Fatalf("the last run's command = %d %q, want its launch", status, msg)
 	}
-	if status, msg := again([]string{"-C", dir, "--once"}); status != http.StatusConflict || !strings.Contains(msg, "last run") {
+	if status, msg := again("again", "-C", dir, "--once"); status != http.StatusConflict || !strings.Contains(msg, "last run") {
 		t.Fatalf("another command = %d %q, want 409", status, msg)
 	}
 
@@ -72,7 +72,10 @@ func TestWebRelaunchStartsTheLastCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	git("add", "edited.txt")
-	if status, msg := again(argv); status != http.StatusBadRequest || !strings.Contains(msg, "clean tree") {
+	if status, msg := again("again", argv...); msg != "replayed" {
+		t.Fatalf("a retry after the run left the tree edited = %d %q, want its launch", status, msg)
+	}
+	if status, msg := again("new", argv...); status != http.StatusBadRequest || !strings.Contains(msg, "clean tree") {
 		t.Fatalf("two workers on an edited tree = %d %q, want Start's refusal", status, msg)
 	}
 }

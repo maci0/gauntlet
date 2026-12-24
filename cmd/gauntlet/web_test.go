@@ -125,6 +125,21 @@ func TestWebMetaNeedsAuth(t *testing.T) {
 	if !found {
 		t.Fatalf("capabilities = %v, want configure", meta.Capabilities)
 	}
+
+	// A cookie of the same name that another port set does not hide this one's.
+	req, err := http.NewRequest(http.MethodGet, base+"/api/v1/meta", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Cookie", srv.cookieName()+"=other; "+srv.cookieName()+"="+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("meta with another cookie first = %d, want 200", resp.StatusCode)
+	}
 }
 
 // A server whose token was never minted must not authorize anyone: two
@@ -869,7 +884,7 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	// Startup fetches meta and config together: each is independent (config
 	// with no dir asks for the server start directory), so queueing them
 	// waits on both in turn. The run comes with the event stream.
-	if !strings.Contains(string(js), "connectLive();\n  // Independent") ||
+	if !strings.Contains(string(js), "onVisibility();\n  // Independent") ||
 		!strings.Contains(string(js), "  loadMeta();\n  loadConfig();\n") {
 		t.Error("app.js lost the parallel startup fetches")
 	}
@@ -901,9 +916,8 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	}
 	// Whole-string integer reads: parseInt("1e3") is 1, so a number field
 	// spelling 1000 in exponent form launched --token-budget=1, and
-	// parseInt("12.9") truncated instead of refusing. A value past 2^53
-	// has already rounded in the double and must not ride along either.
-	for _, want := range []string{"Number.isSafeInteger(n)", "Number.isFinite(ok)", "Number.isFinite(ms)"} {
+	// parseInt("12.9") truncated instead of refusing.
+	for _, want := range []string{"Number.isInteger(n)", "Number.isFinite(ok)", "Number.isFinite(ms)"} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost the whole-string/non-finite numeric guard (%q)", want)
 		}

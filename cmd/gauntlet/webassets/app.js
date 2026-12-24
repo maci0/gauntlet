@@ -132,7 +132,9 @@
   var configLoaded = false;
   var configFailed = false;
   var currentBranch = "";
+  // The directories the form was read from, which a run is started with.
   var currentConfigDir = "";
+  var currentPromptDir = "";
   var lastPreviewArgv = [];
   var launchBusy = false;
   var pendingRun = null; // the run the open confirmation asks about
@@ -205,19 +207,17 @@
   // A role="switch" checkbox must carry aria-checked in step with its
   // checked state; the native state alone is not exposed on the switch
   // role in every browser, so a screen reader announces no on/off (4.1.2).
-  function syncSwitches(root) {
-    var scope = root || document;
-    var switches = scope.querySelectorAll('input[role="switch"]');
-    for (var i = 0; i < switches.length; i++) {
-      switches[i].setAttribute("aria-checked", switches[i].checked ? "true" : "false");
+  function syncSwitches() {
+    for (var el of document.querySelectorAll('input[role="switch"]')) {
+      el.setAttribute("aria-checked", el.checked ? "true" : "false");
     }
   }
 
-  // The integer in a number field, or fallback for an empty one and for one past
-  // 2^53, which has lost digits. Not parseInt, which reads 1e3 as 1.
+  // The integer in a number field, or fallback for an empty one. The server
+  // refuses one too large for it. Not parseInt, which reads 1e3 as 1.
   function parseIntOr(value, fallback) {
     var n = value === "" ? Number.NaN : Number(value);
-    return Number.isSafeInteger(n) ? n : fallback;
+    return Number.isInteger(n) ? n : fallback;
   }
 
   function splitTrimmed(value, sep) {
@@ -308,14 +308,7 @@
   }
 
   function clampJobs(n) {
-    var v = Number.isNaN(n) ? 1 : n;
-    if (v < 1) {
-      v = 1;
-    }
-    if (currentCpus > 0 && v > currentCpus) {
-      v = currentCpus;
-    }
-    return v;
+    return Math.max(Math.min(n, currentCpus || n), 1);
   }
 
   // The first number the browser rejects, in its words. Such a field reads as
@@ -337,6 +330,13 @@
     var bad = badNumber();
     if (bad) {
       return bad;
+    }
+    if (
+      configLoaded &&
+      (dirInputEl.value.trim() !== currentConfigDir ||
+        promptDirEl.value.trim() !== currentPromptDir)
+    ) {
+      return "The repository or prompt directory has changed: choose Reload config to read it.";
     }
     if (targetBranchEl.value) {
       return (
@@ -402,8 +402,8 @@
       }));
     var selectedReviews = reviewEntries.filter((e) => e.toggleEl.checked).map((e) => e.review.name);
     return {
-      dir: dirInputEl.value.trim(),
-      promptDir: promptDirEl.value.trim(),
+      dir: currentConfigDir,
+      promptDir: currentPromptDir,
       selectedReviews: selectedReviews,
       suggestOn: suggestOnEl.checked,
       suggestAgent: suggestAgentEl.value,
@@ -584,8 +584,7 @@
         argvPreviewEl.title = argvPreviewEl.textContent;
         argvCopyEl.disabled = false;
         serverBlocked = data.blocked;
-        // The answer is about the directory in the field; the header is about
-        // the one last loaded. Only when they are the same does it apply.
+        // Another directory may have loaded since.
         if (state.dir === currentConfigDir) {
           currentDirty = data.dirty;
           renderConfigInfo();
@@ -618,15 +617,18 @@
   }
 
   function loadConfig() {
-    var dir = dirInputEl.value.trim();
-    var qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
+    var query = new URLSearchParams({
+      dir: dirInputEl.value.trim(),
+      prompt_dir: promptDirEl.value.trim(),
+    });
+    var hadFocus = document.activeElement === reloadConfigEl;
     configFailed = false;
     renderBlocked();
     disableKeepingFocus(reloadConfigEl, errorTextEl);
     reloadConfigEl.textContent = "Loading...";
     reviewsLoadingEl.hidden = false;
     reviewsLoadingEl.textContent = "Loading reviews…";
-    return apiGet(`/api/v1/config${qs}`)
+    return apiGet(`/api/v1/config?${query}`)
       .then(
         (data) => {
           applyConfig(data);
@@ -642,6 +644,9 @@
       .then(() => {
         reloadConfigEl.disabled = false;
         reloadConfigEl.textContent = "Reload config";
+        if (hadFocus && document.activeElement === document.body) {
+          reloadConfigEl.focus();
+        }
         renderBlocked();
       });
   }
@@ -675,7 +680,7 @@
       branchCmdPreEl.textContent = "";
       return;
     }
-    var dir = dirInputEl.value.trim() || currentConfigDir;
+    var dir = currentConfigDir;
     var wt = branchWorktreePath(dir, branch);
     var argv = lastPreviewArgv.slice();
     var replaced = false;
@@ -748,7 +753,7 @@
     }
     dirInputEl.value = cfg.dir;
     currentConfigDir = cfg.dir;
-    promptDirEl.placeholder = cfg.promptDir;
+    currentPromptDir = promptDirEl.value = cfg.promptDir;
     timeoutEl.placeholder = cfg.defaults.timeout;
     suggestTimeoutEl.placeholder = cfg.defaults.suggestTimeout;
     retriesEl.placeholder = cfg.defaults.retries;
@@ -1057,14 +1062,14 @@
       // Name which narrowing hid every row, and give the way out on the
       // same line: clearing the search alone still hides rows a set chip
       // holds back, so the recovery clears both.
-      var emptWhy = [];
+      var why = [];
       if (rawQuery) {
-        emptWhy.push(`search “${reviewFilterEl.value.trim()}”`);
+        why.push(`search “${reviewFilterEl.value.trim()}”`);
       }
       if (activeSet) {
-        emptWhy.push(`set “${activeSet}”`);
+        why.push(`set “${activeSet}”`);
       }
-      reviewsEmptyTextEl.textContent = `No review matches${emptWhy.length ? ` (${emptWhy.join(" and ")})` : ""}.`;
+      reviewsEmptyTextEl.textContent = `No review matches${why.length ? ` (${why.join(" and ")})` : ""}.`;
       reviewsClearFilterEl.hidden = !(rawQuery || activeSet);
     }
     for (var c = 0; c < setChipButtons.length; c++) {
@@ -1094,19 +1099,19 @@
 
   function markSelectedRow(entry) {
     selectedEntry = entry;
-    for (var i = 0; i < reviewEntries.length; i++) {
-      var isSelected = reviewEntries[i] === entry;
-      reviewEntries[i].rowEl.classList.toggle("selected", isSelected);
+    for (var { rowEl, nameEl } of reviewEntries) {
+      var isSelected = rowEl === entry?.rowEl;
+      rowEl.classList.toggle("selected", isSelected);
       // The selected row was carried by the inset bar and background
       // alone: a screen reader heard a row that looked chosen with no
       // chosen state (SC 4.1.2, 1.4.1). Expose it on the row and on its
       // name button, the control that moves focus into the detail.
       if (isSelected) {
-        reviewEntries[i].rowEl.setAttribute("aria-current", "true");
-        reviewEntries[i].nameEl.setAttribute("aria-current", "true");
+        rowEl.setAttribute("aria-current", "true");
+        nameEl.setAttribute("aria-current", "true");
       } else {
-        reviewEntries[i].rowEl.removeAttribute("aria-current");
-        reviewEntries[i].nameEl.removeAttribute("aria-current");
+        rowEl.removeAttribute("aria-current");
+        nameEl.removeAttribute("aria-current");
       }
     }
   }
@@ -1206,6 +1211,8 @@
 
   function buildReviews(cfg) {
     var wasOn = new Map(Object.entries((restored ?? formState()).reviews));
+    // A review new to the list joins a full selection, not a chosen one.
+    var allOn = ![...wasOn.values()].includes(false);
     var rememberedName = selectedEntry?.review.name;
     reviewGroupsEl.textContent = "";
     setChipsEl.textContent = "";
@@ -1237,7 +1244,7 @@
       activeSet = "";
     }
     for (var entry of reviewEntries) {
-      buildReviewRow(entry, wasOn.get(entry.review.name) ?? true);
+      buildReviewRow(entry, wasOn.get(entry.review.name) ?? allOn);
     }
 
     if (byName.has(rememberedName)) {
@@ -1320,13 +1327,8 @@
     var text = `${lead}, shared across ${s.agents}, ${s.pace}. ${s.changes}`;
     // aria-live: rebuild only when the sentence changes, or every live
     // event re-announces it.
-    if (runSummaryEl.textContent === text + s.unsafe.map((u) => ` ${u}`).join("")) {
-      renderRail();
-      return;
-    }
-    runSummaryEl.textContent = text;
-    for (var i = 0; i < s.unsafe.length; i++) {
-      runSummaryEl.appendChild(mkEl("span", "bad", ` ${s.unsafe[i]}`));
+    if (runSummaryEl.textContent !== text + s.unsafe.map((u) => ` ${u}`).join("")) {
+      runSummaryEl.replaceChildren(text, ...s.unsafe.map((u) => mkEl("span", "bad", ` ${u}`)));
     }
     renderRail();
   }
@@ -1507,6 +1509,9 @@
     })
       .then(
         (data) => {
+          if (state.dir !== currentConfigDir) {
+            return; // another repository has loaded since
+          }
           clearPendingSuggestions();
           for (var suggestion of data.suggestions) {
             var includeEl = mkCheck(`Include ${suggestion.name}`, true);
@@ -1620,7 +1625,7 @@
     feedMissed: false,
     feedPaused: false,
     feedFilter: "all",
-    stopArmed: false,
+    stopArmed: 0, // the timer that disarms Stop
   };
 
   // Every span is measured on the monotonic clock, never Date.now(): a
@@ -1864,6 +1869,7 @@
       liveFeedKey = "";
       live.feedMissed = st.done.length + st.running.length > 0;
       live.worker = 0;
+      live.tab = "all";
       $("clearWorker").hidden = true;
       live.feedPaused = false;
       liveFeedPauseBtnEl.textContent = "Pause feed";
@@ -2025,6 +2031,7 @@
       cells.push(td);
     }
     cells[0].append(agentMark(lane.agent), mkEl("span", "", lane.agent));
+    cells[0].title = lane.agent;
     liveAgentsBodyEl.appendChild(tr);
     lane.ui = { tr: tr, cells: cells };
     return lane.ui;
@@ -2107,21 +2114,18 @@
   }
 
   function buildLiveTabs() {
-    for (var i = 0; i < LIVE_TABS.length; i++) {
-      var btn = mkBtn("", LIVE_TABS[i][1]);
+    LIVE_TABS.forEach(([key, label]) => {
+      var btn = mkBtn("", label);
       var n = mkEl("span", "n");
       n.setAttribute("aria-hidden", "true");
       btn.appendChild(n);
-      btn.addEventListener(
-        "click",
-        ((key) => () => {
-          live.tab = key;
-          renderLiveReviews();
-        })(LIVE_TABS[i][0]),
-      );
+      btn.addEventListener("click", () => {
+        live.tab = key;
+        renderLiveReviews();
+      });
       liveTabsEl.appendChild(btn);
-      liveTabButtons[LIVE_TABS[i][0]] = { el: btn, n: n };
-    }
+      liveTabButtons[key] = { el: btn, n: n };
+    });
   }
 
   // Rows already built, keyed by review name, as the feed keeps its rows: a
@@ -2325,8 +2329,9 @@
     var hasRun = live.running || live.startedAt !== null;
     var progress = t.of ? `${fmtCount(t.done)} of ${fmtCount(t.of)}` : fmtCount(t.done);
     runBadgeEl.hidden = !live.running;
-    // The tab says how the run is going while the reader is elsewhere.
-    var title = `${hasRun ? `${(live.running ? `(${progress}) ` : "") + state} | ` : ""}gauntlet`;
+    // The tab says how the run is going while the reader is elsewhere, unless
+    // it gave its stream up.
+    var title = `${hasRun && (live.es || !document.hidden) ? `${(live.running ? `(${progress}) ` : "") + state} | ` : ""}gauntlet`;
     if (document.title !== title) {
       document.title = title;
     }
@@ -2426,6 +2431,8 @@
     live.es = new EventSource("/api/v1/runs/current/events");
     live.es.onopen = () => {
       live.lost = false;
+      // web_state brings the run back, unless the server is another one.
+      Object.assign(live, newRunState(), { runId: live.runId });
     };
     live.es.onmessage = (msg) => applyLiveEvent(JSON.parse(msg.data));
     live.es.onerror = () => {
@@ -2441,12 +2448,29 @@
     };
   }
 
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      connectLive();
-    }
+  // A browser opens six connections to one server, and a stream keeps one: a
+  // seventh page and every button on the others would wait for good. So of the
+  // pages out of sight only the last to go keeps its stream, for its title. It
+  // takes the lock from the page before.
+  var hidings = 0;
+  function onVisibility() {
+    connectLive();
     renderLive();
-  });
+    if (!document.hidden) {
+      return;
+    }
+    var hiding = ++hidings;
+    navigator.locks
+      .request("stream", { steal: true }, () => new Promise(() => {}))
+      .catch(() => {
+        if (document.hidden && hiding === hidings) {
+          live.es?.close();
+          live.es = null;
+          renderLive();
+        }
+      });
+  }
+  document.addEventListener("visibilitychange", onVisibility);
 
   var panel = $("liveControls"),
     row = $("controlRow"),
@@ -2624,9 +2648,7 @@
       controlStatus.textContent = `${choice.Label}: press Apply again to confirm, or change the action to cancel.`;
       return;
     }
-    confirming = null;
-    apply.textContent = "Apply";
-    apply.classList.remove("unsafe");
+    disarmControlConfirm();
     // A refresh still under way would put the old menu back.
     revision++;
     sending = true;
@@ -2837,6 +2859,11 @@
   });
 
   window.addEventListener("hashchange", () => renderSection(sectionFromHash()));
+  // The hash names the section, so the link moves focus without it.
+  document.querySelector(".skip-link").addEventListener("click", (ev) => {
+    ev.preventDefault();
+    $("main").focus();
+  });
 
   // Any state change refreshes the argv preview, debounced. The filter box
   // is view-local and the directory applies on Reload, so neither schedules.
@@ -2847,6 +2874,7 @@
     }
     // Neither does a field that acts on the live run.
     if (ev.target === dirInputEl || panel.contains(ev.target)) {
+      renderBlocked();
       return;
     }
     if (isChange) {
@@ -2882,7 +2910,6 @@
       return;
     }
     selectedEntry.toggleEl.checked = detailIncludeEl.checked;
-    syncSwitches(reviewDetailEl);
     refreshReviews();
   });
   function closeDetail() {
@@ -2902,12 +2929,7 @@
     }
     closeDetail();
   });
-  agentRowsEl.addEventListener("change", renderRail);
-
-  targetBranchEl.addEventListener("change", () => {
-    renderBranchCommands();
-    scheduleArgvPreview();
-  });
+  targetBranchEl.addEventListener("change", renderBranchCommands);
   $("branchCopyBtn").addEventListener("click", () =>
     withCurrentCommand(() => {
       if (branchCmdPreEl.textContent) {
@@ -2997,22 +3019,22 @@
       return;
     }
     if (!live.stopArmed) {
-      live.stopArmed = true;
       liveStopBtnEl.textContent = "Click again to stop";
       liveStopBtnEl.classList.add("armed");
       // The relabel alone is not reliably announced on a focused button.
       var armedNote = "Press Stop again within 3 seconds to stop the run.";
       liveStatusEl.textContent = armedNote;
-      setTimeout(() => {
+      live.stopArmed = setTimeout(() => {
         if (liveStatusEl.textContent === armedNote) {
           liveStatusEl.textContent = "";
         }
-        live.stopArmed = false;
+        live.stopArmed = 0;
         renderLive();
       }, 3000);
       return;
     }
-    live.stopArmed = false;
+    clearTimeout(live.stopArmed);
+    live.stopArmed = 0;
     liveStatusEl.textContent = "Stopping…";
     renderLive();
     liveControl("stop");
@@ -3031,11 +3053,9 @@
       liveFeedPauseBtnEl.textContent = `Feed paused (${fmtCount(waiting)} shown lines): Resume feed`;
     } else {
       liveFeedPauseBtnEl.textContent = "Pause feed";
-    }
-    liveFeedPauseBtnEl.setAttribute("aria-pressed", live.feedPaused ? "true" : "false");
-    if (!live.feedPaused) {
       renderLiveFeed();
     }
+    liveFeedPauseBtnEl.setAttribute("aria-pressed", live.feedPaused ? "true" : "false");
   });
 
   launchBtnEl.addEventListener("click", () => withCurrentCommand(startRun));
@@ -3081,28 +3101,15 @@
   buildLiveTabs();
   restoreForm();
   syncSwitches();
-  // logos.js is async: when it lands after agent marks were drawn with
-  // the fallback, swap the vendor SVGs in. When the table is already
-  // here (cached, it ran before this module) every mark took its logo
-  // directly and there is nothing to upgrade.
-  if (!window.LOGO_SVG) {
-    var upgradeMarkWraps = () => {
-      if (window.LOGO_SVG) {
-        upgradeMarks();
-      }
-    };
-    if (document.readyState === "complete") {
-      upgradeMarkWraps();
-    } else {
-      window.addEventListener("load", upgradeMarkWraps, { once: true });
-    }
-  }
+  // logos.js is async: when it lands after agent marks were drawn with the
+  // fallback, swap the vendor SVGs in.
+  window.addEventListener("load", upgradeMarks);
 
   updateSuggestPreviewState();
   renderBlocked();
 
   renderSection(sectionFromHash());
-  connectLive();
+  onVisibility();
   // Independent (config with no dir asks the server for its start directory,
   // the same value meta reports), so neither waits for the other.
   loadMeta();

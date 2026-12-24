@@ -588,26 +588,20 @@ func (s *webServer) signIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *webServer) authorized(r *http.Request) bool {
-	// An empty configured token authorizes nothing: ConstantTimeCompare
-	// reports two empty values equal, so a zero-value server (a failed
-	// startup path, a future constructor that forgets to mint) would
-	// otherwise accept an empty cookie as operator equivalence.
-	if s.token == "" {
-		return false
-	}
-	if c, err := r.Cookie(s.cookieName()); err == nil && webTokenEqual(c.Value, s.token) {
+	// Another port of this host can set a cookie of this name for a longer path,
+	// which a browser lists first.
+	if slices.ContainsFunc(r.CookiesNamed(s.cookieName()), func(c *http.Cookie) bool { return webTokenEqual(c.Value, s.token) }) {
 		return true
 	}
-	auth := r.Header.Get("Authorization")
-	if after, ok := strings.CutPrefix(auth, "Bearer "); ok && after != "" {
-		return webTokenEqual(after, s.token)
-	}
-	return false
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && webTokenEqual(token, s.token)
 }
 
 // A page left open across a restart, or a bookmark, gets here with no token.
 const webUnauthorized = "not signed in: open the address gauntlet web printed when it started"
 
+// webTokenEqual refuses an empty a, which would equal the token of a server that
+// never got one.
 func webTokenEqual(a, b string) bool {
 	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }

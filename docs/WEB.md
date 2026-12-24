@@ -41,7 +41,7 @@ search), Mintlify/Plane (described option rows, danger zone), Snowflake
 - The server lives as long as the process. With no run active it serves
   Configure. Launch starts the run in-process through the same bus the
   TUI subscribes to; the Run screen follows that run. When the run ends
-  the server stays up on Configure for the next run. A second
+  the server stays up for the next run. A second
   launch against the same tree contends on `.gauntlet.lock` and loses with
   the same exit 75 shape as the CLI. It never runs a second writer.
 - Finish and stop are the TUI operations under other names: graceful
@@ -119,9 +119,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   `prompt.Compose` would send that agent (same composition as
   `--show-prompt`, including current timeout/yolo/fix-limit/paths/append settings),
   rendered escaped.
-  Toggles are instant and client-side; nothing reaches the server until
-  Start run, where the argv builder re-derives `-r`/`-x` with pick's
-  emission rules (all-on and no suggest ⇒ omit `-r`; set names where the
+  Toggles are instant and client-side; the server's argv builder, asked at each
+  change, re-derives `-r`/`-x` with pick's emission rules (all-on and no suggest ⇒ omit `-r`; set names where the
   group is a real set; repeats are weights, preserved if the user ever
   builds them).
   - **Suggest** (a disclosure above the list): **Preview suggestions** is
@@ -141,6 +140,10 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
     selected, where pick starts with none, so the switch clears a full
     selection when it goes on and restores it when it goes off with none
     selected.
+  - **Reload config** reads the reviews, agents and branches again, and is what
+    applies a new repository or prompt directory: until then nothing can start,
+    and the preview is about the directories last read. A review new to the list
+    is ticked only if every other one was.
 - **Agents**: a table of installed agents (`agent.Installed()`), each with
   its mark, an include checkbox, and model and effort text fields (what
   `--pick` lacks vs `agent.Spec{Tool, Model, Effort}`); custom agents from
@@ -193,7 +196,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   and there is no command to copy until it is fixed. Copying a command or
   confirming a run waits for the preview of the form as it stands.
 
-A reload keeps the form: the directory, every option, and the ticked reviews and
+A reload of the page keeps the form: the directory, every option, and the ticked reviews and
 agents, in the tab's session storage. A new tab starts from the defaults.
 
 ### Run
@@ -208,7 +211,10 @@ review + attempt and `+N` for the others it runs in parallel, time on it,
 done/failed, tokens, tok/s), a Reviews list
 (Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started"), and the Feed
 (retained lines, `!` error mark on what an agent or the runner reports as
-failed, repeat counts; all / results-and-errors filter, pause button). The tab title carries progress and outcome.
+failed, repeat counts; all / results-and-errors filter, pause button). The tab title carries progress and outcome. Of the pages out of
+sight only the last to go has one: a browser opens six connections to a server,
+and each page that follows the run holds one. The others follow it again once
+shown, without the feed lines of the time between.
 A run that fails before or beside its reviews (the directory is locked by
 another run, a base cannot be fetched) gives its reason under the pill.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
@@ -247,7 +253,7 @@ controls](CLI.md#runtime-controls) for timing, values and export limits.
 
 ### History
 
-In v1, because the journal APIs already exist:
+Phase 3, on the journal APIs that already exist:
 
 - Runs table from `journal.Recent`/`Summary` (the `runs --json` document):
   id, dirs, agents, ok/failed/timeouts/skipped/conflicts buckets, tokens,
@@ -282,7 +288,7 @@ Phase 3 routes stay unadvertised until they exist.
 | Route | Purpose |
 |---|---|
 | `GET /meta` | version, protocol version, start directory, capabilities (`configure`, `launch`, `dry_run`, `prompt_preview`, `suggest_preview`, `live_run`, `run_control`, `live_controls`) |
-| `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary (full text on a review's first group occurrence, name-only after), local branches, dirty flag, CPUs, defaults (timeout etc.) |
+| `GET /config?dir=…&prompt_dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary (full text on a review's first group occurrence, name-only after), local branches, dirty flag, CPUs, defaults (timeout etc.) |
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed or zero `timeout`, an unrecognized `yolo`, a bad `max_fixes` or `max_fix_lines` (or a non-default one with `yolo`), a bad `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the pool; a scan that cannot run is a 400 envelope error, a partial scan answers 200 with its error in `data.error` |
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |
