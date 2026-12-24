@@ -132,7 +132,9 @@
   var configLoaded = false;
   var configFailed = false;
   var currentBranch = "";
+  // The directories the form was read from, which a run is started with.
   var currentConfigDir = "";
+  var currentPromptDir = "";
   var lastPreviewArgv = [];
   var launchBusy = false;
   var pendingRun = null; // the run the open confirmation asks about
@@ -338,6 +340,13 @@
     if (bad) {
       return bad;
     }
+    if (
+      configLoaded &&
+      (dirInputEl.value.trim() !== currentConfigDir ||
+        promptDirEl.value.trim() !== currentPromptDir)
+    ) {
+      return "The repository or prompt directory has changed: choose Reload config to read it.";
+    }
     if (targetBranchEl.value) {
       return (
         "Target branch " +
@@ -402,8 +411,8 @@
       }));
     var selectedReviews = reviewEntries.filter((e) => e.toggleEl.checked).map((e) => e.review.name);
     return {
-      dir: dirInputEl.value.trim(),
-      promptDir: promptDirEl.value.trim(),
+      dir: currentConfigDir,
+      promptDir: currentPromptDir,
       selectedReviews: selectedReviews,
       suggestOn: suggestOnEl.checked,
       suggestAgent: suggestAgentEl.value,
@@ -584,8 +593,7 @@
         argvPreviewEl.title = argvPreviewEl.textContent;
         argvCopyEl.disabled = false;
         serverBlocked = data.blocked;
-        // The answer is about the directory in the field; the header is about
-        // the one last loaded. Only when they are the same does it apply.
+        // Another directory may have loaded since.
         if (state.dir === currentConfigDir) {
           currentDirty = data.dirty;
           renderConfigInfo();
@@ -618,15 +626,18 @@
   }
 
   function loadConfig() {
-    var dir = dirInputEl.value.trim();
-    var qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
+    var query = new URLSearchParams({
+      dir: dirInputEl.value.trim(),
+      prompt_dir: promptDirEl.value.trim(),
+    });
+    var hadFocus = document.activeElement === reloadConfigEl;
     configFailed = false;
     renderBlocked();
     disableKeepingFocus(reloadConfigEl, errorTextEl);
     reloadConfigEl.textContent = "Loading...";
     reviewsLoadingEl.hidden = false;
     reviewsLoadingEl.textContent = "Loading reviews…";
-    return apiGet(`/api/v1/config${qs}`)
+    return apiGet(`/api/v1/config?${query}`)
       .then(
         (data) => {
           applyConfig(data);
@@ -642,6 +653,9 @@
       .then(() => {
         reloadConfigEl.disabled = false;
         reloadConfigEl.textContent = "Reload config";
+        if (hadFocus && document.activeElement === document.body) {
+          reloadConfigEl.focus();
+        }
         renderBlocked();
       });
   }
@@ -675,7 +689,7 @@
       branchCmdPreEl.textContent = "";
       return;
     }
-    var dir = dirInputEl.value.trim() || currentConfigDir;
+    var dir = currentConfigDir;
     var wt = branchWorktreePath(dir, branch);
     var argv = lastPreviewArgv.slice();
     var replaced = false;
@@ -748,7 +762,7 @@
     }
     dirInputEl.value = cfg.dir;
     currentConfigDir = cfg.dir;
-    promptDirEl.placeholder = cfg.promptDir;
+    currentPromptDir = promptDirEl.value = cfg.promptDir;
     timeoutEl.placeholder = cfg.defaults.timeout;
     suggestTimeoutEl.placeholder = cfg.defaults.suggestTimeout;
     retriesEl.placeholder = cfg.defaults.retries;
@@ -1206,6 +1220,8 @@
 
   function buildReviews(cfg) {
     var wasOn = new Map(Object.entries((restored ?? formState()).reviews));
+    // A review new to the list joins a full selection, not a chosen one.
+    var allOn = ![...wasOn.values()].includes(false);
     var rememberedName = selectedEntry?.review.name;
     reviewGroupsEl.textContent = "";
     setChipsEl.textContent = "";
@@ -1237,7 +1253,7 @@
       activeSet = "";
     }
     for (var entry of reviewEntries) {
-      buildReviewRow(entry, wasOn.get(entry.review.name) ?? true);
+      buildReviewRow(entry, wasOn.get(entry.review.name) ?? allOn);
     }
 
     if (byName.has(rememberedName)) {
@@ -2847,6 +2863,7 @@
     }
     // Neither does a field that acts on the live run.
     if (ev.target === dirInputEl || panel.contains(ev.target)) {
+      renderBlocked();
       return;
     }
     if (isChange) {

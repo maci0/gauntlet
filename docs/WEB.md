@@ -141,6 +141,10 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
     selected, where pick starts with none, so the switch clears a full
     selection when it goes on and restores it when it goes off with none
     selected.
+  - **Reload config** reads the reviews, agents and branches again, and is what
+    applies a new repository or prompt directory: until then nothing can start,
+    and the preview is about the directories last read. A review new to the list
+    is ticked only if every other one was.
 - **Agents**: a table of installed agents (`agent.Installed()`), each with
   its mark, an include checkbox, and model and effort text fields (what
   `--pick` lacks vs `agent.Spec{Tool, Model, Effort}`); custom agents from
@@ -193,7 +197,7 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   and there is no command to copy until it is fixed. Copying a command or
   confirming a run waits for the preview of the form as it stands.
 
-A reload keeps the form: the directory, every option, and the ticked reviews and
+A reload of the page keeps the form: the directory, every option, and the ticked reviews and
 agents, in the tab's session storage. A new tab starts from the defaults.
 
 ### Run
@@ -282,7 +286,7 @@ Phase 3 routes stay unadvertised until they exist.
 | Route | Purpose |
 |---|---|
 | `GET /meta` | version, protocol version, start directory, capabilities (`configure`, `launch`, `dry_run`, `prompt_preview`, `suggest_preview`, `live_run`, `run_control`, `live_controls`) |
-| `GET /config?dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary (full text on a review's first group occurrence, name-only after), local branches, dirty flag, CPUs, defaults (timeout etc.) |
+| `GET /config?dir=…&prompt_dir=…` | one document for Configure: installed agents + labels, review groups with `Summary`/`Desc`/origin/membership/semantic vocabulary (full text on a review's first group occurrence, name-only after), local branches, dirty flag, CPUs, defaults (timeout etc.) |
 | `GET /config/prompt?name=…` | exact composed prompt for one review (the Preview button); a malformed or zero `timeout`, an unrecognized `yolo`, a bad `max_fixes` or `max_fix_lines` (or a non-default one with `yolo`), a bad `paths` entry, or over-cap `append` is 400 before the name lookup, an unknown name 404 |
 | `POST /config/suggest-preview` | file-signal suggestions `{name, reason, weight}` for the pool; a scan that cannot run is a 400 envelope error, a partial scan answers 200 with its error in `data.error` |
 | `POST /runs/argv` `{state}` | the builder's argv + blocked reason for a form state, parser-validated, plus `dirty`, the tree probe that reason came from |

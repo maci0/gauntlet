@@ -6,7 +6,7 @@
 // The classes below are the parts of a DOM the page uses. Nothing is laid out:
 // an element shows unless it, or something around it, is hidden.
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
@@ -38,12 +38,12 @@ class Element {
   className = "";
   title = "";
   checked = false;
-  disabled = false;
   hidden = false;
   open = false;
   scrollTop = 0;
   scrollHeight = 0;
   clientHeight = 0;
+  off = false;
   typed = null; // what was put in value
   picked = 0; // a select's option: the element, null for none, 0 for the first
 
@@ -73,6 +73,16 @@ class Element {
   }
   set type(type) {
     this.setAttribute("type", type);
+  }
+  // A browser takes the focus from what it disables.
+  get disabled() {
+    return this.off;
+  }
+  set disabled(off) {
+    this.off = off;
+    if (off && this.page.focused === this) {
+      this.page.focused = null;
+    }
   }
   get classList() {
     const names = this.className.split(/\s+/).filter(Boolean);
@@ -231,13 +241,16 @@ class Element {
   addEventListener(type, listener) {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }
+  // Whether the browser is to do what it does for the event itself.
   fire(type, more) {
-    const event = { type, target: this, preventDefault() {}, ...more };
+    let goOn = true;
+    const event = { type, target: this, preventDefault: () => (goOn = false), ...more };
     for (const el of this.around) {
       for (const listener of el.listeners.get(type) ?? []) {
         listener(event);
       }
     }
+    return goOn;
   }
   focus() {
     if (!this.disabled && this.offsetParent) {
@@ -246,8 +259,8 @@ class Element {
   }
   click() {
     this.focus();
-    if (!this.disabled) {
-      this.fire("click");
+    if (!this.disabled && this.fire("click") && this.tag === "a") {
+      this.page.location.hash = this.getAttribute("href").slice(1);
     }
   }
   select() {}
@@ -321,11 +334,11 @@ class Page {
       createElementNS: (_, tag) => new Element(this, tag),
     });
     Object.defineProperty(this.document, "activeElement", {
-      get: () => (this.focused?.offsetParent && !this.focused.disabled ? this.focused : body),
+      get: () => (this.focused?.offsetParent ? this.focused : body),
     });
     const view = new Element(this, "#window");
     let hash = "";
-    const location = {
+    const location = (this.location = {
       get hash() {
         return hash;
       },
@@ -333,7 +346,7 @@ class Page {
         hash = `#${name}`;
         page.after(0, () => view.fire("hashchange"));
       },
-    };
+    });
     const window = {
       document: this.document,
       location,
@@ -366,6 +379,9 @@ class Page {
         constructor() {
           page.stream = this;
         }
+        close() {
+          this.readyState = EventSource.CLOSED;
+        }
       },
     };
     window.window = window;
@@ -380,6 +396,9 @@ class Page {
   }
   text(id) {
     return this.$(id).textContent;
+  }
+  get focusedId() {
+    return this.document.activeElement.getAttribute("id");
   }
   // The rows of the live review list and agent table, as a reader sees them.
   reviews() {
@@ -420,6 +439,23 @@ class Page {
         });
     this.requests.add(request);
     return request.finally(() => this.requests.delete(request));
+  }
+  // Shows the page or puts another in front of it.
+  show(on) {
+    this.document.hidden = !on;
+    this.document.fire("visibilitychange");
+    return this.settle();
+  }
+  // Puts value in a field and lets the page act on it.
+  type(id, value) {
+    this.$(id).value = value;
+    this.$(id).fire("input");
+    return this.run(500);
+  }
+  reloadConfig() {
+    this.$("reloadConfig").focus();
+    this.$("dirForm").fire("submit");
+    return this.run(500);
   }
   // Lets every request under way be answered and acted on.
   async settle() {
@@ -587,24 +623,62 @@ test("a number that is not one starts nothing", async () => {
   const page = new Page();
   await page.run(500);
   const fine = page.text("blockedMsg");
-  const type = async (id, value) => {
-    page.$(id).value = value;
-    page.$(id).fire("input");
-    await page.run(500);
-  };
   for (const id of ["maxFixes", "tokenBudget", "seed"]) {
-    await type(id, id === "seed" ? "-1" : "2.5");
+    await page.type(id, id === "seed" ? "-1" : "2.5");
     const label = page.document.querySelector(`label[for="${id}"]`).textContent;
     assert.equal(page.text("blockedMsg"), `${label}: Not a valid number.`);
     assert.equal(page.$("launchBtn").disabled, true);
     assert.equal(page.text("argvPreview"), "n/a");
     assert.equal(page.$("argvCopy").disabled, true);
-    await type(id, "");
+    await page.type(id, "");
     assert.equal(page.text("blockedMsg"), fine);
     assert.doesNotMatch(page.text("argvPreview"), /n\/a|--max-fixes|--token-budget/);
   }
-  await type("usageLimit", "80.5");
+  await page.type("usageLimit", "80.5");
   assert.match(page.text("argvPreview"), / --usage-limit 80\.5$/);
+});
+
+test("nothing runs in a directory that was typed but not read", async () => {
+  const page = new Page();
+  page.answers.set("/api/v1/runs/argv", { argv: ["--once"], blocked: "", dirty: false });
+  await page.run(1000);
+  const loaded = page.$("dirInput").value;
+  for (const id of ["dirInput", "promptDir"]) {
+    const was = page.$(id).value;
+    assert.equal(page.$("launchBtn").disabled, false);
+    await page.type(id, "/elsewhere");
+    assert.match(page.text("blockedMsg"), /has changed: choose Reload config/, id);
+    assert.equal(page.$("launchBtn").disabled, true);
+    await page.type("append", id);
+    const { state } = page.sent.at(-1)[1];
+    assert.deepEqual([state.dir, state.promptDir, state.append], [loaded, "", id]);
+    await page.type(id, was);
+  }
+});
+
+test("a prompt directory brings its reviews, and a new one joins only a full list", async () => {
+  const dir = mkdtempSync(join(process.argv[2], "prompts-"));
+  const write = (name) => writeFileSync(join(dir, `${name}-review.md`), `Review the ${name}.\n`);
+  const page = new Page();
+  await page.run(1000);
+  const ticks = () =>
+    page.$("reviewGroups").querySelectorAll("input").map((box) => box.checked);
+  write("a");
+  write("b");
+  await page.type("promptDir", dir);
+  await page.reloadConfig();
+  assert.deepEqual(ticks(), [true, true]);
+  assert.ok(page.text("argvPreview").includes(` --prompt-dir ${dir}`), page.text("argvPreview"));
+  assert.equal(page.focusedId, "reloadConfig");
+  write("c");
+  await page.reloadConfig();
+  assert.deepEqual(ticks(), [true, true, true]);
+  const first = page.$("reviewGroups").querySelector("input");
+  first.checked = false;
+  first.fire("change");
+  write("d");
+  await page.reloadConfig();
+  assert.deepEqual(ticks(), [false, true, true, false]);
 });
 
 test("the suggester chooses in place of a full selection, beside a partial one", async () => {
@@ -769,14 +843,12 @@ test("the run's command is quoted for a shell", async () => {
 test("a page out of sight draws nothing until it is back", async () => {
   const page = new Page();
   await page.send("start");
-  page.document.hidden = true;
-  page.document.fire("visibilitychange");
+  await page.show(false);
   await page.send("first ends");
   await page.run(5000);
   assert.equal(page.timers.size, 0);
   assert.equal(page.text("statDone"), "0");
-  page.document.hidden = false;
-  page.document.fire("visibilitychange");
+  await page.show(true);
   assert.equal(page.text("statDone"), "1");
 });
 
@@ -800,10 +872,10 @@ test("closing a result returns focus to Start", async () => {
   page.$("dryRunBtn").click();
   await page.settle();
   assert.equal(page.text("resultOutput"), "Dry run");
-  assert.equal(page.document.activeElement, page.$("resultClose"));
+  assert.equal(page.focusedId, "resultClose");
   page.$("resultPanel").close();
   await page.run(0);
-  assert.equal(page.document.activeElement, page.$("launchBtn"));
+  assert.equal(page.focusedId, "launchBtn");
 });
 
 test("Run again starts the finished run's command, not the form's", async () => {
@@ -834,7 +906,7 @@ test("Run again asks before a run that pushes", async () => {
   assert.equal(page.text("confirmWarn"), "Commits are pushed to the remote as the run goes.");
   page.$("confirmCancel").click();
   await page.run(0);
-  assert.equal(page.document.activeElement, page.$("liveRerunBtn"));
+  assert.equal(page.focusedId, "liveRerunBtn");
   assert.deepEqual(page.sent, []);
   page.$("liveRerunBtn").click();
   page.$("confirmGo").click();
@@ -873,15 +945,15 @@ test("a control that goes away hands its focus on", async () => {
   await page.send("start");
   page.$("liveFinishBtn").focus();
   await page.send("finishing");
-  assert.equal(page.document.activeElement.getAttribute("id"), "liveStopBtn");
+  assert.equal(page.focusedId, "liveStopBtn");
   await page.send("finish");
-  assert.equal(page.document.activeElement.getAttribute("id"), "liveBackBtn");
+  assert.equal(page.focusedId, "liveBackBtn");
 
   await page.send("start");
   page.$("liveControls").open = true;
   page.$("controlTabs").children[0].focus();
   await page.send("finish");
-  assert.equal(page.document.activeElement.getAttribute("id"), "liveBackBtn");
+  assert.equal(page.focusedId, "liveBackBtn");
 });
 
 test("a run with no workers says so in place of an empty list", async () => {
