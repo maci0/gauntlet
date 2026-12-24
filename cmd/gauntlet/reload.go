@@ -61,8 +61,8 @@ type handoff struct {
 	// whole run's loss.
 	JournalError   string `json:"journal_error,omitempty"`
 	JournalDropped int    `json:"journal_dropped,omitempty"`
-	// ExitJSON keeps the error object of a `pick --json`, whose run has no
-	// --json of its own for the successor to read.
+	// ExitJSON keeps the error object of a `pick --json` or `resume --json`,
+	// whose run has no --json of its own for the successor to read.
 	ExitJSON bool                  `json:"exit_json,omitempty"`
 	Dirs     map[string]dirHandoff `json:"dirs"`
 }

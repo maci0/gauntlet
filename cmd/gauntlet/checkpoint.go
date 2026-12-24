@@ -241,6 +241,7 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	// Saturating: a planted or corrupt checkpoint can hold MaxInt, which
 	// would wrap to a generation that names branches like a fresh run's.
 	h.Reloads = nextReloads(h.Reloads)
+	h.ExitJSON = asJSON
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: cannot save the handoff: %v", runID, err))

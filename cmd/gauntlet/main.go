@@ -303,6 +303,12 @@ func runArgs(argv []string) (code int) {
 		}
 	}()
 
+	// Read before anything can fail, for its ExitJSON.
+	var prior handoff
+	resumed, stateErr := selfupdate.LoadState(&prior)
+	if prior.ExitJSON {
+		setExitJSON()
+	}
 	opts, err := parseFlags(argv)
 	if err != nil {
 		if errors.Is(err, errHelp) {
@@ -473,17 +479,11 @@ func runArgs(argv []string) (code int) {
 		return failExit("usage", err.Error())
 	}
 
-	// Continue a run that a hot reload interrupted. Loaded before discovery:
-	// a resumed stacked run pins its predecessor's base commit before
-	// anything is read. An unreadable handoff stops here, since a fresh run
-	// would re-apply finished reviews under a new id.
-	var prior handoff
-	resumed, err := selfupdate.LoadState(&prior)
-	if err != nil {
-		return failExit("failed", fmt.Sprintf("Cannot resume the interrupted run: %v", err))
-	}
-	if prior.ExitJSON {
-		setExitJSON()
+	// Continue a run that a hot reload interrupted. An unreadable handoff
+	// stops here, since a fresh run would re-apply finished reviews under a
+	// new id.
+	if stateErr != nil {
+		return failExit("failed", fmt.Sprintf("Cannot resume the interrupted run: %v", stateErr))
 	}
 	if prior.Dirs == nil {
 		prior.Dirs = map[string]dirHandoff{}
