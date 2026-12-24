@@ -95,3 +95,42 @@ func TestLostEndDoesNotPinTheInFlightGauge(t *testing.T) {
 		t.Fatalf("inFlight = %d after the loop ended, want 0", tel.inFlight)
 	}
 }
+
+// With --dirs every directory publishes its own loop_end and run_end into one
+// exporter. They used to sweep the reviews other directories were still
+// running, whose spans then began at their end and whose tokens counted twice.
+func TestAnotherDirectorysEndKeepsRunningReviews(t *testing.T) {
+	for _, kind := range []runner.Kind{runner.EvLoopEnd, runner.EvRunEnd} {
+		t.Run(string(kind), func(t *testing.T) {
+			tel := &Telemetry{tracesURL: "http://127.0.0.1:1", open: map[openKey]*openReview{}, tokens: map[point]int64{}, reviews: map[point]int64{}, durations: map[point]*histogram{}}
+			t0 := time.Unix(1_800_000_000, 0)
+			start := runner.Event{Kind: runner.EvReviewStart, Dir: "/b", Review: "a-review", Agent: "claude", Loop: 1, Attempt: 1, SpanID: "aaaaaaaaaaaaaaaa", Time: t0}
+			usage := start
+			usage.Kind, usage.Tokens = runner.EvUsage, 100
+			end := usage
+			end.Kind, end.Status, end.Elapsed, end.Time = runner.EvReviewEnd, runner.StatusOK, 5, t0.Add(5*time.Second)
+			events := make(chan runner.Event)
+			done := make(chan struct{})
+			go func() { tel.Consume(events); close(done) }()
+			events <- start
+			events <- usage
+			events <- runner.Event{Kind: kind, Dir: "/a", Loop: 1, Time: t0.Add(time.Second)}
+			events <- runner.Event{} // taken only once the end above is handled
+			tel.mu.Lock()
+			inFlight := tel.inFlight
+			tel.mu.Unlock()
+			events <- end
+			close(events)
+			<-done
+			if inFlight != 1 {
+				t.Errorf("reviews in flight after /a ended = %d, want 1", inFlight)
+			}
+			if got := tel.tokens[point{"claude", "a-review", "output"}]; got != 100 {
+				t.Errorf("output tokens = %d, want 100", got)
+			}
+			if len(tel.spans) != 1 || tel.spans[0].Start != nanos(t0) {
+				t.Errorf("spans = %+v, want one that starts with the review", tel.spans)
+			}
+		})
+	}
+}

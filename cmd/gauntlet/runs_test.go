@@ -341,6 +341,33 @@ func TestRunsTextPageNamesTheTruncation(t *testing.T) {
 	}
 }
 
+// A journal that can neither be read nor answered for by the index is reported,
+// not promised on a next page: a script that pages while truncated is set would
+// ask for that page forever.
+func TestRunsLastPageIsNotTruncatedByAnUnreadableRun(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	start := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	id := closedRun(t, start)
+	broken := journal.NewRunID(start.Add(-time.Minute))
+	if err := os.Symlink(id+".jsonl", filepath.Join(journal.Home(), "runs", "2026-01-02", broken+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []string{"0", "1"} {
+		code, out, stderr := runBoth(t, []string{"runs", "--offset", offset})
+		if code != exitFail || !strings.Contains(stderr, broken) || strings.Contains(out, "next page") {
+			t.Errorf("offset %s: exit %d, want %d, the unreadable run named, and no next page:\n%s%s", offset, code, exitFail, out, stderr)
+		}
+		_, out, _ = runBoth(t, []string{"runs", "--json", "--offset", offset})
+		var doc runsJSON
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Truncated {
+			t.Errorf("offset %s: the last page is marked truncated:\n%s", offset, out)
+		}
+	}
+}
+
 // The DIRS column carries a directory name the reviewed repository chose,
 // written straight to a terminal. A name holding an escape sequence would
 // repaint the row and a BEL would beep, so the listing strips it the way the

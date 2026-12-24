@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -601,6 +602,7 @@ func (j *Journal) closeFileLocked() {
 	j.closed = true
 	forgetStream(j.path)
 	j.breakLocked(j.w.Flush())
+	j.dropped = satAddPos(j.dropped, bytes.Count(j.w.buf, []byte{'\n'})) // what it could not write
 	j.breakLocked(j.f.Sync())
 	j.breakLocked(j.f.Close())
 }
@@ -1328,9 +1330,9 @@ func (s *Summary) bucket(status string) *int {
 // counts one run per review. A review_end repeated in one stream counts once
 // too, for the same reason: a review that ends twice in a loop and a lane is
 // one review, and a run that resumed under a restarted loop number replays
-// those keys. Loops are the exception and are counted as they arrive: a
-// successor restarts numbering at 1, and the run really did stop and start
-// again.
+// those keys until its first loop_end. Loops are the exception and are counted
+// as they arrive: a successor restarts numbering at 1, and the run really did
+// stop and start again.
 func summarizeFile(runID, path string) (Summary, error) {
 	s := Summary{RunID: runID, Path: path}
 	// safefile.OpenRead, not os.Open: the listing that produced path filters on the
@@ -1458,6 +1460,9 @@ func summarizeFile(runID, path string) (Summary, error) {
 			// a run that plainly looped. Holding at the ceiling keeps the
 			// figure a count either way.
 			satInc(&s.Loops)
+			// A successor starts again at loop 1. What it repeats of a loop
+			// that ended is a new pass, not a replay.
+			maps.DeleteFunc(ended, func(k layerKey, _ claim) bool { return k.dir == e.Dir })
 		case "run_start":
 			// A run_start opens a process, and the counter is what tells an
 			// ending a successor re-wrote from one its predecessor wrote.

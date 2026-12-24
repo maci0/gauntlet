@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -3150,12 +3151,12 @@ func FuzzDecodeEvents(f *testing.F) {
 		var index indexEvent
 		var historyLine historyEvent
 		// Reviews are counted per execution, not per line: the summary
-		// drops a review_end whose key repeats, so the oracle has to
-		// count distinct keys to compare against it. Loops have no such
+		// drops a review_end that repeats a claimed key, so the oracle has
+		// to claim keys to compare against it. Loops have no such
 		// rule, and a successor that restarts numbering at 1 really did
 		// run a second loop, so those stay a line count.
-		ended := map[layerKey]bool{}
-		decoded, reviews, loops := 0, 0, 0
+		ended := map[layerKey]claim{}
+		decoded, reviews, loops, proc := 0, 0, 0, 0
 		if err := eventsFile(path, nil, func(line []byte) {
 			decoded++
 			index = indexEvent{}
@@ -3175,12 +3176,14 @@ func FuzzDecodeEvents(f *testing.F) {
 			case "review_end":
 				key := layerKey{dir: index.Dir, review: index.Review,
 					branch: index.Branch, loop: index.Loop}
-				if !ended[key] {
-					ended[key] = true
+				if claimEnding(ended, key, proc, index.TS) {
 					reviews++
 				}
+			case "run_start":
+				proc++
 			case "loop_end":
 				loops++
+				maps.DeleteFunc(ended, func(k layerKey, _ claim) bool { return k.dir == index.Dir })
 			}
 		}); err != nil {
 			t.Fatalf("eventsFile rejected a journal: %v", err)

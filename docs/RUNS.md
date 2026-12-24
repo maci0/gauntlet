@@ -425,10 +425,10 @@ Continue one with: gauntlet resume <run-id>
   and accepted runtime controls. It includes the command line and starting
   directory.
   A run that ends on its own, finished, stopped, or interrupted, deletes it, so
-  one still listed belongs to a process that never got to. It is the one copy
-  of the command line that keeps its credentials, because `gauntlet resume`
-  execs it; it is written through a 0600 temp file, and the listing
-  prints it redacted.
+  one still listed belongs to a run that is going (`busy`), was killed, or lost
+  its terminal. It is the one copy of the command line that keeps its
+  credentials, because `gauntlet resume` execs it; it is written through a 0600
+  temp file, and the listing prints it redacted.
 - **What a resume does.** It changes to the recorded directory and hands
   over to this binary as a hot reload would. It keeps the run ID, queue,
   seed, start time, command line, results, and saved
@@ -492,14 +492,15 @@ review passed, but its work did not land. The high-volume `output` and `usage` e
 written to the journal: their final counts ride on `review_end`, and a
 `jq` query over a journal never sees them. Neither are `step_start` and
 `step_end`, which tell a dashboard that an agent commits or resolves a
-conflict: the `log` lines and `commit` or `merge` keep the outcome. The `text` field and the `args` on
-an index row are written with the home directory shortened to `~` and email addresses
-replaced with `[redacted]`, because git errors and path errors reach them
-carrying the absolute path of the reviewed tree, and this is the copy that
-leaves the machine. `gauntlet show` applies the same shortening and email
-redaction to the `text` and `agent` fields it replays.
+conflict: the `log` lines and `commit` or `merge` keep the outcome. Every
+free-text field of an event except `dir`, and the `agents` and `args` of an
+index row, are written with the home directory shortened to `~` and email
+addresses replaced with `[redacted]`, because git errors and path errors reach
+them carrying the absolute path of the reviewed tree, and this is the copy that
+leaves the machine. `gauntlet show` redacts them again as it replays them, for
+a journal an older release wrote.
 
-An `args` argument is stripped of credentials before it is written: a value
+The same fields are stripped of credentials before they are written: a value
 assigned to a name that says it is one, the value after a flag that names one
 (`--agent-cmd 'agent=cli --api-key sk-…'`, the spelling the agent CLIs
 document), a token carrying a published fixed prefix, and the userinfo of a
@@ -590,7 +591,9 @@ successor re-recorded is one diff and not two.
 A `review_end` repeated under the same directory, loop, review, and branch is
 counted once only when the repeat is a replay: an ending a hot-reload successor
 wrote after a `run_start` of its own, closing a review its predecessor was
-already interrupted on. A review scheduled twice is weight and runs twice, and
+already interrupted on. A `loop_end` settles what its directory did before it:
+loop numbers restart at 1 in a successor, so a key repeated after one is a new
+pass. A review scheduled twice is weight and runs twice, and
 in place its two passes share every one of those fields, so the process and
 the instant on the ending are what tell them apart: a pass that ran inside the
 process already writing the journal is counted, an ending arriving from a later
@@ -643,7 +646,8 @@ What this tree holds, and what a lost `GAUNTLET_HOME` actually costs:
 Review output lives in the reviewed repository's git history, not here. A
 run journals into a 32KiB buffer it writes after every review and at loop
 boundaries (`Flush` on `review_end` and `loop_end`), so a killed process
-loses only the events of the reviews it was still running. That boundary
+loses only the events of the reviews it was still running, and in its first
+review also the `run_start` before them. That boundary
 flush fsyncs the journal bytes it wrote, and Close fsyncs again before the
 index row is written. The state root is fsync'd after a rebuild renames the index or
 after an append creates it, so a power cut cannot lose a row the run reported

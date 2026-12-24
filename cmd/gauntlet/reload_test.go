@@ -169,6 +169,40 @@ func TestSuccessorKeepsTheErrorObject(t *testing.T) {
 	}
 }
 
+// The run `resume --json` continues has the command line it was started with,
+// which may name no --json either.
+func TestResumeJSONKeepsTheErrorObjectOfItsRun(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	const runID = "20261001T015123Z-1a2b"
+	var successor int
+	reexec = func(_, statePath string, args []string) error {
+		t.Setenv("GAUNTLET_STATE", statePath)
+		successor = run(args)
+		return nil
+	}
+	t.Cleanup(func() { reexec = selfupdate.Reexec; resetExit() })
+	for name, argv := range map[string][]string{
+		"an agent that is gone":      {"--once", "--agents", "claude"},
+		"a prompt directory removed": {"--once", "--prompt-dir", filepath.Join(dir, "gone")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := saveCheckpoint(checkpoint{
+				Handoff: handoff{RunID: runID, Dirs: map[string]dirHandoff{handoffKey(dir): {}}},
+				Argv:    argv, Cwd: dir, Updated: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, _, errs := runBoth(t, []string{"resume", "--json", runID})
+			if successor == exitOK || !strings.Contains(errs, `{"error":{`) {
+				t.Errorf("the continued run exited %d without an error object: %q", successor, errs)
+			}
+		})
+	}
+}
+
 // The seed has to survive the exec: the journal records the number the run
 // drew from, and a successor that resolved a fresh one would leave that
 // number unable to replay the reviews the successor still had to run.

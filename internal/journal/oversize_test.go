@@ -90,8 +90,32 @@ func TestStreamFailureAfterAnOversizedEvent(t *testing.T) {
 	if !errors.Is(err, full) || !errors.Is(err, ErrLineTooLong) {
 		t.Fatalf("Close = %v, want both the refused event and the failed write", err)
 	}
-	// The oversized event, and the three after the write that failed.
-	if !strings.Contains(err.Error(), "4 events were not recorded") {
-		t.Fatalf("Close = %v, want the turned-away events counted", err)
+	// The oversized event, the one whose write failed, and the three after it.
+	if !strings.Contains(err.Error(), "5 events were not recorded") {
+		t.Fatalf("Close = %v, want every lost event counted", err)
+	}
+}
+
+// A disk that fills loses the events a flush was writing too: one that landed
+// in part, and those behind it.
+func TestCloseCountsTheEventsAFailedFlushHeld(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	now := time.Now()
+	j, err := Open("full-at-flush", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		j.Write(map[string]string{"ev": "log"})
+	}
+	j.w.f = func(p []byte) (int, error) {
+		return min(len(p), len(`{"ev":"log"}`)+5), errors.New("no space left on device")
+	}
+	j.Flush()
+	j.w.f = func([]byte) (int, error) { return 0, errors.New("no space left on device") }
+	j.Write(map[string]string{"ev": "log"})
+	if err := j.Close(Summary{Version: "test", Start: now, End: now}); err == nil ||
+		!strings.Contains(err.Error(), "3 events were not recorded") {
+		t.Fatalf("Close = %v, want 3 of the 4 events counted as lost", err)
 	}
 }

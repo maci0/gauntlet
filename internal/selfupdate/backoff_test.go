@@ -5,9 +5,11 @@ package selfupdate
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,4 +83,28 @@ func TestGetAssetDoesNotRepeatAnAttemptThatRanOutOfTime(t *testing.T) {
 	if got := hits.Load(); got > 1 {
 		t.Fatalf("server saw %d requests, want at most 1", got)
 	}
+}
+
+// A release asset redirects to a signed URL. The error of a host that cannot
+// be reached names the asset once and leaves the signature out.
+func TestRequestErrorNamesTheAssetAndNotTheSignedURL(t *testing.T) {
+	const asset = "https://github.com/o/r/releases/download/v1/checksums.txt"
+	old := client.Load()
+	client.Store(&http.Client{CheckRedirect: old.CheckRedirect, Transport: failAfterRedirect{}})
+	t.Cleanup(func() { client.Store(old) })
+	_, err := fetch(t.Context(), asset, 1<<10)
+	if err == nil || strings.Count(err.Error(), asset) != 1 || strings.Contains(err.Error(), "sig=") ||
+		!strings.Contains(err.Error(), "no route") {
+		t.Fatalf("error = %v, want the asset URL once with the cause and no signature", err)
+	}
+}
+
+type failAfterRedirect struct{}
+
+func (failAfterRedirect) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host != "github.com" {
+		return nil, errors.New("no route")
+	}
+	return &http.Response{StatusCode: http.StatusFound, Body: http.NoBody, Request: req,
+		Header: http.Header{"Location": {"https://objects.githubusercontent.com/a?sig=abc"}}}, nil
 }

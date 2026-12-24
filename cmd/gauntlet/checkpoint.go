@@ -203,7 +203,7 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	}
 	cp, err := readCheckpoint(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return failExit("not_found", fmt.Sprintf("run %s has no checkpoint: it ended on its own, or never recorded a result (see: gauntlet resume)", runID))
+		return failExit("not_found", fmt.Sprintf("run %s has no checkpoint: it ended on its own, or has recorded no result yet (see: gauntlet resume)", runID))
 	}
 	if err != nil {
 		return failExit("failed", err.Error())
@@ -241,6 +241,7 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	// Saturating: a planted or corrupt checkpoint can hold MaxInt, which
 	// would wrap to a generation that names branches like a fresh run's.
 	h.Reloads = nextReloads(h.Reloads)
+	h.ExitJSON = asJSON
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
 		return failExit("failed", fmt.Sprintf("run %s cannot resume: cannot save the handoff: %v", runID, err))

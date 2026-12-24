@@ -1975,6 +1975,14 @@ func TestUnknownPresetListsTheSavedOnes(t *testing.T) {
 	}
 }
 
+func TestPresetOfAMovedCheckoutNamesIt(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	err := dashboardPreset{Cwd: "/", Argv: []string{"--dir=" + gone}}.validate()
+	if err == nil || !strings.Contains(err.Error(), gone) {
+		t.Fatalf("want the missing directory named, got %v", err)
+	}
+}
+
 // A missing suggest CLI is the usage error a missing review CLI is, reported
 // before the step starts.
 func TestMissingSuggestAgentIsAUsageError(t *testing.T) {

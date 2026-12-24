@@ -61,8 +61,8 @@ type handoff struct {
 	// whole run's loss.
 	JournalError   string `json:"journal_error,omitempty"`
 	JournalDropped int    `json:"journal_dropped,omitempty"`
-	// ExitJSON keeps the error object of a `pick --json`, whose run has no
-	// --json of its own for the successor to read.
+	// ExitJSON keeps the error object of a `pick --json` or `resume --json`,
+	// whose run has no --json of its own for the successor to read.
 	ExitJSON bool                  `json:"exit_json,omitempty"`
 	Dirs     map[string]dirHandoff `json:"dirs"`
 }
@@ -288,13 +288,17 @@ func doReload(path, runID string, start time.Time, elapsed time.Duration, runs [
 		h.JournalError = prior.JournalError
 		h.JournalDropped = prior.JournalDropped
 	}
+	fail := func(msg string) {
+		fmt.Fprintln(os.Stderr, msg)
+		noteExit("failed", msg, "")
+	}
 	statePath, err := saveHandoff(runID, h)
 	if err != nil {
 		// Without the handoff the successor would start a fresh run and
 		// repeat every review, and this one, its journal quiet-closed, would
 		// have no index row. The caller finishes the run, and the next start
 		// uses the new binary.
-		fmt.Fprintf(os.Stderr, "Reload aborted: cannot save reload state: %v\n", err)
+		fail(fmt.Sprintf("Reload aborted: cannot save reload state: %v", err))
 		return
 	}
 	// Locks are released here, before the exec: the successor takes them.
@@ -306,5 +310,5 @@ func doReload(path, runID string, start time.Time, elapsed time.Duration, runs [
 	if err := selfupdate.DropState(statePath); err != nil {
 		msg += fmt.Sprintf("; the handoff at %s could not be dropped: %v", statePath, err)
 	}
-	fmt.Fprintln(os.Stderr, msg)
+	fail(msg)
 }

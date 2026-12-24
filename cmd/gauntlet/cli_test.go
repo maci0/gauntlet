@@ -394,8 +394,6 @@ func TestPadCellsFillsToColumns(t *testing.T) {
 	}
 }
 
-// A failed re-exec ends the run for good, so the handoff file it just wrote
-// must not sit in the state dir forever.
 // A reload is a handover, not a restart: a resumed directory keeps the
 // schedule the run already resolved, so --suggest does not ask an agent (and
 // the user) a second time and a launcher-composed run does not reopen the
@@ -420,11 +418,23 @@ func TestResumedDirectoriesKeepTheirSchedule(t *testing.T) {
 	}
 }
 
+// A failed re-exec ends the run for good, so the handoff file it just wrote
+// must not sit in the state dir forever.
 func TestFailedReloadRemovesHandoffState(t *testing.T) {
 	t.Setenv("GAUNTLET_HOME", t.TempDir())
 	runID := "test-run"
-	doReload(filepath.Join(t.TempDir(), "missing-binary"),
-		runID, time.Now(), 0, nil, handoff{}, 7, []string{"--once"}, io.Discard, nil)
+	resetExit()
+	setExitJSON()
+	t.Cleanup(resetExit)
+	_, stderr := captureStderrFor(t, func() int {
+		doReload(filepath.Join(t.TempDir(), "missing-binary"),
+			runID, time.Now(), 0, nil, handoff{}, 7, []string{"--once"}, io.Discard, nil)
+		writeExitEnvelope(exitFail)
+		return 0
+	})
+	if msg, _ := errorEnvelope(t, stderr)["message"].(string); !strings.HasPrefix(msg, "Reload failed: ") {
+		t.Errorf("the error object says %q, want the failed reload", msg)
+	}
 	if _, err := os.Stat(filepath.Join(gauntlethome.StateDir(), runID+".json")); !os.IsNotExist(err) {
 		t.Fatalf("handoff state survived a failed reload: %v", err)
 	}

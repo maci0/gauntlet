@@ -666,13 +666,13 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 			t.endReview(o, ev)
 		case runner.EvMerge, runner.EvPullRequest, runner.EvCommit:
 			t.downstream(ev)
-		case runner.EvLoopEnd:
-			// A loop's reviews have all ended by its loop_end: an entry left
-			// for it is an attempt whose end never arrived (a panic past
-			// publishReviewEnd, a cancelled launch).
-			maps.DeleteFunc(t.open, func(k openKey, _ *openReview) bool { return k.base.loop == ev.Loop })
-		case runner.EvRunEnd:
-			clear(t.open)
+		case runner.EvLoopEnd, runner.EvRunEnd:
+			// A directory's reviews have all ended by its loop_end or run_end:
+			// an entry left for it is an attempt whose end never arrived (a
+			// panic past publishReviewEnd, a cancelled launch).
+			maps.DeleteFunc(t.open, func(k openKey, _ *openReview) bool {
+				return k.base.dir == ev.Dir && (ev.Kind == runner.EvRunEnd || k.base.loop == ev.Loop)
+			})
 		default:
 			continue
 		}

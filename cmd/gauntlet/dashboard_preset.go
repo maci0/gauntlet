@@ -147,7 +147,7 @@ func (p dashboardPreset) validate() error {
 		switch key {
 		case "--dir":
 			if !assigned || !literalDir(value) {
-				return errors.New("the preset's --dir must be the absolute path of a directory")
+				return fmt.Errorf("the preset's --dir %q is not the absolute path of a directory", value)
 			}
 			required["dir"] = true
 		case "--reviews":
