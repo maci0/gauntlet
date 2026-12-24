@@ -1014,17 +1014,23 @@ func (p *picker) reviewArgs() string {
 	if chosen == 0 || (!p.suggest && chosen == len(all)) {
 		return ""
 	}
-	var parts []string
-	covered := map[string]bool{}
+	var full []PickGroup
 	for i, g := range p.cfg.Groups {
-		if len(g.Reviews) == 0 || p.groupOn(i) != len(g.Reviews) {
-			continue
-		}
 		// Only a group named the way --reviews reads a set can be named in
 		// one word. The launcher's catch-all group is a heading, not a set,
 		// and passing it would compose a command line the parser refuses; its
 		// members are named one by one below instead.
-		if !slices.Contains(p.cfg.Reserved, g.Name) {
+		if len(g.Reviews) > 0 && p.groupOn(i) == len(g.Reviews) && slices.Contains(p.cfg.Reserved, g.Name) {
+			full = append(full, g)
+		}
+	}
+	// --reviews runs a review once for each name that covers it, and sets share
+	// members: the largest set first, then those that repeat no review.
+	slices.SortStableFunc(full, func(a, b PickGroup) int { return len(b.Reviews) - len(a.Reviews) })
+	var parts []string
+	covered := map[string]bool{}
+	for _, g := range full {
+		if slices.ContainsFunc(g.Reviews, func(rev PickReview) bool { return covered[rev.Name] }) {
 			continue
 		}
 		parts = append(parts, g.Name)

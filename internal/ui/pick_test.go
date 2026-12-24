@@ -599,6 +599,42 @@ func TestPickNamesAReviewThatCollidesWithASetInFull(t *testing.T) {
 	}
 }
 
+// Sets share members, and --reviews runs a review once for every name that
+// covers it: "quick,standard" ran the five reviews of the quick set twice for a
+// reader who had ticked the standard set alone.
+func TestPickNamesEveryReviewOnce(t *testing.T) {
+	reviews := func(names ...string) (out []PickReview) {
+		for _, n := range names {
+			out = append(out, PickReview{Name: n + "-review", Desc: "d"})
+		}
+		return out
+	}
+	for _, c := range []struct{ tick, want string }{
+		{"code test arch", "standard"},
+		{"code test", "quick"},
+		{"code test arch lint", "standard,lint"}, // the ocd set repeats arch
+		{"arch lint", "ocd"},
+		{"code test lint", "quick,lint"},
+	} {
+		p := newPicker(PickConfig{
+			Groups: []PickGroup{
+				{Name: "ocd", Reviews: reviews("arch", "lint")},
+				{Name: "quick", Reviews: reviews("code", "test")},
+				{Name: "standard", Reviews: reviews("arch", "code", "test")},
+				{Name: "web", Reviews: reviews("web")},
+			},
+			Agents: []string{"claude"}, CPUs: 8,
+			Reserved: []string{"ocd", "quick", "standard", "web", "all", "suggest"},
+		})
+		for name := range strings.FieldsSeq(c.tick) {
+			p.selected[name+"-review"] = true
+		}
+		if got := p.reviewArgs(); got != c.want {
+			t.Errorf("ticking %s composed -r %q, want %q", c.tick, got, c.want)
+		}
+	}
+}
+
 // The catch-all group is a heading the launcher gives reviews no set claims,
 // not a set --reviews knows. Ticking it whole names its members instead, since
 // composing "-r other" is a command line the parser refuses.

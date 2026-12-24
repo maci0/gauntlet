@@ -298,7 +298,7 @@ type laneState struct {
 	label   string // the lane's key as drawn
 	done    int
 	failed  int
-	tokens  int       // finished reviews only
+	tokens  int       // finished attempts only
 	lines   []float64 // output lines per second, newest last
 	pending float64
 	// lineRate is the last sampled output rate, the figure the lane's
@@ -308,7 +308,7 @@ type laneState struct {
 	// samples yet shows neither.
 	lineRate float64
 
-	thinkTokens int       // finished reviews' reasoning share
+	thinkTokens int       // finished attempts' reasoning share
 	lastThinkAt time.Time // when the reasoning share last grew
 
 	// runs are the reviews in flight, longest-running first: --jobs gives one
@@ -371,8 +371,16 @@ func (l *laneState) run(ev runner.Event) *laneRun {
 func (m *model) endRun(ev runner.Event) {
 	for key, l := range m.lanes {
 		l.runs = slices.DeleteFunc(l.runs, func(r laneRun) bool {
-			return r.worker == ev.Lane && (r.step || r.agent == ev.Agent || r.review == ev.Review) &&
-				key == m.laneKey(runner.Event{Agent: r.agent, Dir: ev.Dir})
+			if r.worker != ev.Lane || !r.step && r.agent != ev.Agent && r.review != ev.Review ||
+				key != m.laneKey(runner.Event{Agent: r.agent, Dir: ev.Dir}) {
+				return false
+			}
+			if ev.Kind == runner.EvReviewStart && r.review == ev.Review {
+				// A retry. No event counts the tokens of the attempt it replaces.
+				l.tokens, m.tokens = boundedToken(l.tokens, r.liveTokens), boundedToken(m.tokens, r.liveTokens)
+				l.thinkTokens, m.thinking = boundedToken(l.thinkTokens, r.liveThinking), boundedToken(m.thinking, r.liveThinking)
+			}
+			return true
 		})
 		l.fold()
 	}
@@ -781,6 +789,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.done {
 			m.now = m.cfg.now()()
 			m.sampleActivity()
+			for _, l := range m.lanes {
+				l.lineRate = 0 // the frame stays, and nothing prints any more
+			}
 			m.done = true
 			return m, m.refreshControls()
 		}
