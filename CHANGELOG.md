@@ -88,7 +88,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   repository, and removes only the records of its own worktrees.
 - The bundled reviews no longer hold outdated or contradictory claims, among
   them defaults of Kubernetes, Helm, Argo CD, and Flux, deprecated helper tools,
-  and steps that two reviews left to each other.
+  steps that two reviews left to each other, and helper commands that wrote a
+  report into the reviewed repository.
 
 ### Fixed
 
@@ -202,6 +203,13 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   are vendored.
 - `gauntlet doctor --json` names both an unreadable `agents.json` and unreadable
   presets.
+- Output of tools that reset colors with `tput sgr0`, save the cursor, or send
+  device control strings leaves no `(B`, `7`, `8`, or payload in the feed, and a
+  line break in the title of an ACP tool call reads as a space.
+- With a home of `/root`, a path such as `cmd/root/main.go` is no longer
+  shortened to `cmd~/main.go` in commit subjects, pull requests, and the journal.
+- A version after an at sign, as in `actions/checkout@v4` or `react@18.2.0`, is no
+  longer replaced by `[redacted]`.
 - A `--jobs` run that is resumed or reloaded and cannot create a worker hands its
   reviews to the others. With no worker and no dashboard it ends with exit code 1
   instead of hanging.

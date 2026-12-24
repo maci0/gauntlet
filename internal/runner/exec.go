@@ -627,7 +627,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					return
 				}
 				turn(true)
-				for _, l := range tools.Push(title) {
+				for _, l := range tools.Push(strings.ReplaceAll(title, "\n", " ")) {
 					emitTool(l)
 				}
 			}
