@@ -810,9 +810,9 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 		return false, errors.New("nil worktree")
 	}
 	sub := w.subRepo()
-	addErr := sub.stageAll(ctx)
+	addErr := sub.stageAll(ctx, "")
 	if addErr != nil {
-		if addErr = sub.stageAll(ctx, "--ignore-errors"); addErr != nil && !exitsWith(addErr, 1) {
+		if addErr = sub.stageAll(ctx, "", "--ignore-errors"); addErr != nil && !exitsWith(addErr, 1) {
 			return false, addErr
 		}
 	}
@@ -834,12 +834,13 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 
 // stageAll stages the whole checkout, with what lies beyond the patterns of a
 // sparse one: git leaves that out otherwise, and fails over a new file there.
-func (r *Repo) stageAll(ctx context.Context, extra ...string) error {
+// index is that of runIndex.
+func (r *Repo) stageAll(ctx context.Context, index string, extra ...string) error {
 	args := append([]string{"add", "-A"}, extra...)
-	_, err := r.run(ctx, gitNormal, append(args, "--sparse")...)
+	_, err := r.runIndex(ctx, index, gitNormal, append(args, "--sparse")...)
 	if exitsWith(err, 129) {
 		// Git before 2.34 has no such option.
-		_, err = r.run(ctx, gitNormal, args...)
+		_, err = r.runIndex(ctx, index, gitNormal, args...)
 	}
 	if err != nil {
 		return fmt.Errorf("git add: %w", err)
@@ -982,7 +983,7 @@ func (w *Worktree) CommitMerge(ctx context.Context, message string) error {
 		return errors.New("nil worktree")
 	}
 	sub := w.subRepo()
-	if err := sub.stageAll(ctx); err != nil {
+	if err := sub.stageAll(ctx, ""); err != nil {
 		return err
 	}
 	// MERGE_HEAD names the merge MergeIn started. Without it the merge is
@@ -1212,14 +1213,15 @@ func (r *Repo) cleanHere(ctx context.Context, branch, commit string) error {
 	if err := r.forceCheckout(ctx, branch, commit); err != nil {
 		return err
 	}
-	return r.cleanUntracked(ctx, "-ffd")
+	return r.cleanUntracked(ctx, "", "-ffd")
 }
 
 // cleanUntracked removes every untracked file that no ignore rule covers, over
 // the whole tree. Repositories in it go too with "-ffd", and stay with "-fd".
-func (r *Repo) cleanUntracked(ctx context.Context, how string) error {
+// index is that of runIndex.
+func (r *Repo) cleanUntracked(ctx context.Context, index, how string) error {
 	for {
-		out, err := r.run(ctx, gitNormal, "clean", how, "--", ":/")
+		out, err := r.runIndex(ctx, index, gitNormal, "clean", how, "--", ":/")
 		if err != nil {
 			return fmt.Errorf("git clean: %w", err)
 		}

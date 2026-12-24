@@ -123,6 +123,60 @@ func TestRestoreRemovesWhatTheAttemptHid(t *testing.T) {
 	}
 }
 
+// The user's own work is more than the files git reports: what an index entry
+// is flagged to hide, what lies outside a sparse checkout, and a merge that
+// waits for its commit.
+func TestRestoreLeavesTheCheckoutAsItWas(t *testing.T) {
+	const conflict = `
+		git switch -qc side; echo side > f; git commit -qam side
+		git switch -q -; echo main > f; git commit -qam main
+		! git merge -q side >/dev/null; `
+	const state = `
+		git --no-optional-locks status --porcelain --ignored; git ls-files -sv
+		grep -s . .git/MERGE_HEAD .git/MERGE_MSG .git/CHERRY_PICK_HEAD
+		find . -path ./.git -prune -o -type f -print | sort | xargs grep -H .`
+	for name, tc := range map[string]struct{ setup, attempt string }{
+		"assume-unchanged": {"git update-index --assume-unchanged f; echo mine > f", "echo agent > d/x"},
+		"skip-worktree":    {"git update-index --skip-worktree f; echo mine > f", "echo agent > f"},
+		"both flags, committed": {
+			"git update-index --assume-unchanged f; git update-index --skip-worktree d/x; echo mine | tee f > d/x",
+			"git update-index --no-assume-unchanged f; git commit -qam agent; echo agent > d/x",
+		},
+		"sparse checkout":                          {"git sparse-checkout set d; echo mine > d/new", "echo agent > d/x; mkdir e; echo agent > e/x"},
+		"file beyond the patterns":                 {"git sparse-checkout set --no-cone /d/; echo mine > f", "echo agent > d/x"},
+		"intent to add":                            {"echo mine > new; git add -N new", "git add -A; echo agent > f"},
+		"resolved merge":                           {conflict + "echo both > f; git add f", "echo agent > f"},
+		"resolved merge, committed by the attempt": {conflict + "echo both > f; git add f", "git commit -qm agent"},
+		"unresolved merge":                         {conflict, "git merge --abort"},
+		"resolved cherry-pick":                     {conflict + "git merge --abort; ! git cherry-pick side 2>&0; echo both > f; git add f", "echo agent > f"},
+		"merge the attempt began":                  {conflict + "git merge --abort; echo mine > d/x", "git checkout -qf; ! git merge -q side"},
+		"ignored file the attempt committed":       {"echo secret > .gitignore; echo mine > secret", "rm .gitignore; git add -A; git commit -qm agent"},
+		"directory moved behind a link":            {"echo mine > d/x", "mv d moved; ln -s moved d"},
+		"a file as new as the index": {
+			"git config core.checkStat minimal; echo 2 > f; touch -t 202001010000 f; git update-index f; echo 3 > f; touch -t 202001010000 f .git/index",
+			"echo agent > f",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			shIn(t, r.Dir, "set -e; mkdir d e; echo 1 | tee f d/x d/y > e/x; git add -A; git commit -qm files; "+tc.setup)
+			before := shIn(t, r.Dir, state)
+			snap, err := r.Snapshot(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			shIn(t, r.Dir, tc.attempt)
+			if err := r.Restore(t.Context(), snap); err != nil {
+				t.Fatal(err)
+			}
+			if after := shIn(t, r.Dir, state); after != before {
+				t.Errorf("the checkout was\n%s\nand is\n%s", before, after)
+			}
+		})
+	}
+}
+
 func assertRestored(t *testing.T, r *Repo, head, main, wip, staged string, wantMain, wantWIP, wantStaged, wantIndex string) {
 	t.Helper()
 	if got := gitOut(t, r.Dir, "rev-parse", "HEAD"); got != head {
@@ -334,12 +388,9 @@ func TestSnapshotReleasesItsIndexWhenTheRealOneIsRefused(t *testing.T) {
 		t.Skip("no /proc or /dev/fd to count descriptors")
 	}
 	// One call would see one descriptor; several make the growth a rate, and
-	// the per-review rate is what the bound is for. worktreeTree is the entry
-	// that reaches snapshotTree with the private index open: Snapshot reads
-	// the real index through git first, so a FIFO there fails before the
-	// private one is ever created.
+	// the per-review rate is what the bound is for.
 	for range 5 {
-		if _, err := r.worktreeTree(ctx); err == nil {
+		if _, err := r.LaunchTree(ctx); err == nil {
 			t.Fatal("a FIFO in place of the index should fail the worktree tree")
 		}
 	}

@@ -12,13 +12,15 @@ import (
 )
 
 // shIn runs a script in dir, as an agent would.
-func shIn(t *testing.T, dir, script string) {
+func shIn(t *testing.T, dir, script string) string {
 	t.Helper()
 	cmd := exec.Command("sh", "-c", script)
 	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("%s: %v: %s", script, err, out)
 	}
+	return string(out)
 }
 
 // Whatever an agent did to the files git keeps for its checkout, its edits are
