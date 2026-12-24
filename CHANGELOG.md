@@ -42,6 +42,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 - The README installs the latest release with one command, which runs
   `scripts/install.sh`. The checks of the download are the same.
+- `power-review` also covers Linux latency requests, probes that wake a discrete
+  GPU, retries while offline, discovery scans, what an event source misses, and
+  how to read a power figure. `perf-review` names access patterns with a better
+  structure, work whose result is dropped, and the differential test a replaced
+  algorithm owes. `minimalism-review` covers one rule written out several times,
+  what counts as a reduction, and the evidence a deletion needs.
 - Every command starts faster and uses less memory: search tables and
   patterns are built when a run first needs them.
 - The dashboard and `gauntlet pick` wake the terminal renderer 20 times a
