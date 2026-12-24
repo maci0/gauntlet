@@ -276,8 +276,11 @@ Run it before and after touching `internal/evidence/suggest.go`, and read the
 numbers as movement between runs, not as a grade: the agent's pick is a
 reference, not ground truth.
 
+### Measuring
+
 Two revisions are measured against each other, alternating every sample, on
-Linux with GNU time installed. Use an idle machine:
+Linux with GNU time installed. Use an idle machine. The last full measurement is
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md):
 
 ```sh
 uv run --isolated scripts/bench.py micro v1.69.0 HEAD --out .scratch/bench

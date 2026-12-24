@@ -343,6 +343,7 @@ The other variables and what is exported:
 | [docs/DESIGN.md](docs/DESIGN.md) | architecture, concurrency model, and what each decision costs |
 | [docs/TOKEN_TELEMETRY.md](docs/TOKEN_TELEMETRY.md) | where token counts come from, per agent, the public reading API, and metrics and span export |
 | [docs/WEB.md](docs/WEB.md) | the browser UI: screens, API, security stance, and phasing |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | what a command, a review, and an idle screen cost, and how it is measured |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | trust boundaries, what is validated where, and what is out of scope |
 | [docs/IDEAS.md](docs/IDEAS.md) | things deliberately not built yet, and why |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | fresh-clone setup (`make setup`, `make doctor`), building, testing, and the checks a pull request runs |
