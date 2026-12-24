@@ -40,6 +40,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ### Changed
 
+- The README installs the latest release with one command, which runs
+  `scripts/install.sh`. The checks of the download are the same.
 - Every command starts faster and uses less memory: search tables and
   patterns are built when a run first needs them.
 - The dashboard and `gauntlet pick` wake the terminal renderer 20 times a
@@ -271,8 +273,6 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   reviews to the others. With no worker and no dashboard it ends with exit code 1
   instead of hanging.
 - A home directory at the end of a sentence is shortened too.
-- The install command in the README no longer closes the shell it is pasted into
-  when it fails.
 - Reviews land, and their branches are kept until they have, under
   `branch.<name>.mergeOptions`, `pull.twohead`, `merge.autoStash`,
   `core.ignoreStat`, and `commit.cleanup=strip`, which could drop a review's

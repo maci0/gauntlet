@@ -1349,11 +1349,9 @@ check-workflow-shell: ## shellcheck the shell the workflow `run:` steps execute
 	shellcheck --enable=all --exclude=SC2250,SC2292 "$$dir"/*.sh
 
 # A fenced ```sh block in the README or CONTRIBUTING is shell a user pastes
-# into a terminal, and the install block is the highest-stakes shell in the
-# tree: it downloads a release binary and verifies it before making it
-# executable. Nothing read it: shellcheck was given the scripts and the
-# workflow bodies, and a quoting or masked-return defect in the install
-# snippet would ship in the landing page until a user's paste failed. Each
+# into a terminal, the install command among them. Nothing read it: shellcheck
+# was given the scripts and the workflow bodies, and a quoting or masked-return
+# defect would ship in the landing page until a user's paste failed. Each
 # ```sh block is written out as its own file and linted with the flags
 # scripts get, under -s sh because a paste runs under the user's shell, not
 # the bash the workflow preamble declares. An extraction that finds nothing

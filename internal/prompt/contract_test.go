@@ -180,7 +180,7 @@ func TestReadmeGridMatchesBundled(t *testing.T) {
 	}
 }
 
-// The install snippet resolves a tag, then must fetch that tag's asset. Using
+// The installer resolves a tag, then must fetch that tag's asset. Using
 // releases/latest/download after the resolve can pair a newly published tag
 // name with the previous binary if a release lands between the two curls.
 //
@@ -189,14 +189,19 @@ func TestReadmeGridMatchesBundled(t *testing.T) {
 // from the same directory, and a test that demanded the whole URL spelled out
 // inline would fail on a script that is right.
 func TestReadmeInstallPinsTheResolvedTag(t *testing.T) {
-	text := readmeBytes(t)
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The README runs the script, and must not fetch a release beside it.
+	text := readmeBytes(t) + "\n" + string(script)
 	if strings.Contains(text, "releases/latest/download/") {
 		t.Fatal("README install fetches from releases/latest/download/; use releases/download/v${ver} so the binary matches the tag just resolved")
 	}
-	// The block may spell the URL through a base variable, so require the tag
+	// The script may spell the URL through a base variable, so require the tag
 	// to appear in it and the asset to be fetched from that base. Demanding one
 	// exact line would fail a correct snippet that composes the URL in two
-	// steps, which is how the install block is written. The base is matched
+	// steps, which is how the script is written. The base is matched
 	// without a trailing slash: the snippet builds one base URL and joins the
 	// asset name onto it, so ${ver} has to be interpolated into the path.
 	if !strings.Contains(text, "releases/download/v${ver}") {
