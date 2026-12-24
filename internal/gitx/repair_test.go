@@ -231,7 +231,7 @@ func TestCheckoutsAreFoundUnderAnotherSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 	respell(w)
-	if again, err := r.AdoptStackWorktree(ctx, "s1"); err != nil || again == nil {
+	if again, err := r.AdoptStackWorktree("s1"); err != nil || again == nil {
 		t.Fatalf("the stack checkout is not found again: %v", err)
 	}
 	if err := os.RemoveAll(w.Dir); err != nil {
