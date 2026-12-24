@@ -194,8 +194,8 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 			return fmt.Errorf("git symbolic-ref: %w", err)
 		}
 	}
-	if _, err := r.run(ctx, gitNormal, "update-ref", "--no-deref", ref, s.head); err != nil {
-		return fmt.Errorf("git update-ref: %w", err)
+	if err := r.updateRef(ctx, "cannot restore", ref, ref, s.head); err != nil {
+		return err
 	}
 	for _, name := range stateFiles {
 		err = errors.Join(err, s.state[name].putBack(filepath.Join(gitDir, name)))

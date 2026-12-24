@@ -252,6 +252,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	if r == nil || !Available() {
 		return MergeResult{Detail: "git is not available"}
 	}
+	branch = "refs/heads/" + branch // a tag of that name would win
 	// The merge lands a review's lines in the tree Sample measures, so the
 	// cached sample describes a tree that no longer exists. Dropping it here
 	// rather than at the call sites: every path below, including the aborts
@@ -975,7 +976,7 @@ func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message st
 			mr.Detail = strings.TrimSpace(mr.Detail + fmt.Sprintf(" cannot remove landing checkout: %v", err))
 		}
 	}()
-	if mr = wt.sub.Merge(ctx, "refs/heads/"+reviewBranch, message); !mr.Merged {
+	if mr = wt.sub.Merge(ctx, reviewBranch, message); !mr.Merged {
 		return mr
 	}
 	tip, err := wt.sub.Tip(ctx, "HEAD")

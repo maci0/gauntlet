@@ -921,6 +921,7 @@ func (r *Repo) CommittedHere(ctx context.Context, branch string) (bool, error) {
 // It is how a conflict gets somewhere private to be resolved: the conflicted
 // state lives in a scratch checkout, never in the tree the user is working in.
 func (w *Worktree) SquashIn(ctx context.Context, branch string) ([]string, error) {
+	branch = "refs/heads/" + branch // a tag of that name would win
 	paths, err := w.mergeIn(ctx, branch, "--ff", "--squash")
 	if err != nil || len(paths) > 0 {
 		return paths, err
