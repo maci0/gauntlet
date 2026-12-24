@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2190,6 +2191,24 @@ func TestDiscoveryDropsNamesThatAreNotText(t *testing.T) {
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "not printable text") {
 		t.Errorf("project warnings = %q, want one naming the unreadable file", warnings)
+	}
+}
+
+// --reviews splits its value at commas and trims each name.
+func TestDiscoveryDropsNamesReviewsCannotSelect(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a,b-review.md", " led-review.md", "two words-review.md"} {
+		write(t, filepath.Join(dir, name), "Your goal is to be selectable.\n")
+	}
+	byName, warnings, err := promptsFromDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Collect(maps.Keys(byName)); !slices.Equal(got, []string{"two words-review"}) {
+		t.Errorf("prompts = %q", got)
+	}
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "--reviews cannot name") {
+		t.Errorf("warnings = %q", warnings)
 	}
 }
 

@@ -127,8 +127,12 @@ func DiscoverBundled(promptDir string) (Set, []string, error) {
 // warnings ("prompt" or "project prompt").
 func validatePromptPath(path, kind string, prev func(stem string) (string, bool)) (stem, warn string, ok bool) {
 	stem = fuzzy.NFC(strings.TrimSuffix(filepath.Base(path), ".md"))
+	shown := normalize.Sanitize(stripInvisible(path))
 	if !printableStem(stem) {
-		return "", "ignoring " + kind + " whose name is not printable text: " + normalize.Sanitize(stripInvisible(path)), false
+		return "", "ignoring " + kind + " whose name is not printable text: " + shown, false
+	}
+	if strings.Contains(stem, ",") || strings.TrimSpace(stem) != stem {
+		return "", "ignoring " + kind + " that --reviews cannot name, for a comma or a leading space in its name: " + shown, false
 	}
 	if existing, dup := prev(stem); dup {
 		// Byte-identical copies (vendored snapshots, staging dirs) are

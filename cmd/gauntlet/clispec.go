@@ -420,7 +420,7 @@ func buildSchema() schemaDoc {
 			},
 			{
 				Name: "web", Effects: "non_idempotent", OutputKind: "data", Cardinality: "single",
-				Description: "Serve the browser UI on loopback: compose a run (the picker's argv rules), launch it, and dry-run it. The printed URL carries a one-time token that exchanges for a cookie; the bind address must be one concrete loopback IP. With --json, startup prints one ready JSON line and keeps serving.",
+				Description: "Serve the browser UI on loopback: compose a run (the picker's argv rules), launch it, and dry-run it. The printed URL carries a token that exchanges for a cookie, valid as long as the server runs; the bind address must be one concrete loopback IP. With --json, startup prints one ready JSON line and keeps serving.",
 				OutputFields: []schemaField{
 					{Name: "origin", Type: "string"},
 					{Name: "url", Type: "string"},

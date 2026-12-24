@@ -258,11 +258,11 @@ cooldowns, queue edits, or usage totals.
 ## Web UI
 
 `gauntlet web` serves the browser UI on loopback (design and API:
-[Web UI](WEB.md)). It prints a one-time token URL and opens the browser
-there; `--no-open` suppresses that, and `--json` never opens it (the
-ready line is for scripts). The directory defaults to `-C/--dir`, else
-where the server was started; type another path and choose **Reload config** to re-read
-it. Outside a git repository the Reviews list shows the bundled reviews
+[Web UI](WEB.md)). It prints an address that signs a browser in as long
+as the server runs, and opens the browser at a one-time one; `--no-open`
+suppresses that, and `--json` never opens it (the ready line is for
+scripts). The directory defaults to `-C/--dir`, else where the server was
+started; type another path and choose **Reload config** to read it. Outside a git repository the Reviews list shows the bundled reviews
 only, with a warning, instead of walking the whole tree.
 
 The page has two modes, **Configure** and **Run**, and a launch bar
@@ -605,8 +605,8 @@ so it is the version before the last one and no further back.
 | Flag | Default | Purpose |
 |---|---|---|
 | `--port N` | `0` | `gauntlet web` listen port; `0` picks a free port. |
-| `--host IP` | `127.0.0.1` | `gauntlet web` bind address: one concrete IP, never a wildcard or a name. Loopback only; the printed URL carries a one-time token exchanged for a cookie, and every API route also passes a Host-header fence. |
-| `--no-open` | `false` | Do not open the browser on startup. Startup opens it at the token URL by default; `--json` never does. |
+| `--host IP` | `127.0.0.1` | `gauntlet web` bind address: one concrete IP, never a wildcard or a name. Loopback only; the printed URL carries a token exchanged for a cookie, valid as long as the server runs, and every API route also passes a Host-header fence. |
+| `--no-open` | `false` | Do not open the browser on startup. By default startup opens it at a one-time URL; `--json` never does. |
 
 ## Environment variables
 
