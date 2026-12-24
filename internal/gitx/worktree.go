@@ -413,7 +413,7 @@ func (r *Repo) AddStackWorktree(ctx context.Context, branch, tag, base string) (
 // place. It returns nil when that directory is not there. A directory that
 // is there but is not a registered worktree is an error: the caller must
 // not replace it, because replacing it deletes the checkout.
-func (r *Repo) AdoptStackWorktree(_ context.Context, tag string) (*Worktree, error) {
+func (r *Repo) AdoptStackWorktree(tag string) (*Worktree, error) {
 	if err := r.beginWorktreeAdd("git is required for stacked PRs"); err != nil {
 		return nil, err
 	}

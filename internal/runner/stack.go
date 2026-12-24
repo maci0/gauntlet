@@ -828,7 +828,7 @@ func (r *Runner) stackFailureStops(err error) bool {
 // the operator was told was left on disk.
 func (r *Runner) openStackWorktree(ctx context.Context, branch, parentTip string) (*gitx.Worktree, error) {
 	if r.holdStackCheckout {
-		wt, err := r.repo.AdoptStackWorktree(ctx, r.cfg.RunID)
+		wt, err := r.repo.AdoptStackWorktree(r.cfg.RunID)
 		if err != nil {
 			return nil, err
 		}
