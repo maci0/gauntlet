@@ -140,18 +140,10 @@ func parseJournalID(id string) (runIDKey, bool) {
 // prune window, and the quarantine window all read them in. Two different ids
 // never compare equal.
 //
-// A generated id is a fixed-width UTC stamp, a dash, and the pid in hex. The
-// stamp orders across seconds on its own, because it is the same width every
-// time and digits compare as digits. The pid does not: %x drops leading zeros,
-// so "1f4" (500) is a prefix of "1f400" (128000) and sorts below it as text,
-// and an order read off the text files the newer of two same-second runs as
-// the older one. Which pid is later is a number, so the tail is compared as
-// one.
-//
-// An id that is not in the generated form (a hand-named journal, a fixture) is
-// not reordered against a generated one, because the two have no common shape
-// to order by and the text compare the directory walk was already giving them
-// is as good an answer as any.
+// A generated id is a UTC stamp, a dash, and the pid in unpadded hex, so text
+// puts pid 4096 ("1000") below pid 4095 ("fff") of the same second. The tail is
+// compared as a number. An id in any other form (a hand-named journal, a
+// fixture) has no stamp or pid to order by and compares as text.
 func (k runIDKey) compare(o runIDKey) int {
 	if k.stamp == 0 || o.stamp == 0 {
 		return strings.Compare(k.id, o.id)
@@ -163,13 +155,9 @@ func (k runIDKey) compare(o runIDKey) int {
 	return cmp.Or(compareHexTail(k.id[runIDStampLen+1:], o.id[runIDStampLen+1:]), strings.Compare(k.id, o.id))
 }
 
-// compareHexTail compares two id tails as the hex numbers they spell.
-// A tail wider than a uint64 (or not hex at all) must not fall back to
-// text: text puts "10" before "f" and "zz" after every hex tail, so a
-// same-second ordering read off text would file the wider pid as the
-// older run. Hex tails compare by value at any width (no fixed-width
-// overflow); a non-hex tail sorts after every hex tail of the same
-// stamp, and two of them by text, so the order stays total.
+// compareHexTail compares two id tails as the hex numbers they spell, at any
+// width. A tail that is not hex sorts after every one that is, and two of them
+// by text, so the order stays total.
 func compareHexTail(a, b string) int {
 	aHex, bHex := isHexTail(a), isHexTail(b)
 	if aHex != bHex {
