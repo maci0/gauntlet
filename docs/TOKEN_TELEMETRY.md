@@ -340,8 +340,9 @@ journal records, pushed over OTLP only:
   answers succeed/fail without opening children.
 - `invoke_agent {agent}`, one per review attempt, child of the run span, with
   `gen_ai.operation.name=invoke_agent`, `gen_ai.agent.name`, `gauntlet.review`,
-  `gauntlet.attempt`, `gauntlet.loop`, and `gauntlet.status`. Status is ERROR
-  when the review status fails the run (fail, timeout, conflict). The agent's
+  `gauntlet.attempt`, `gauntlet.loop`, `gauntlet.status`, and
+  `gauntlet.exit_code` once the agent has one. Status is ERROR when the review
+  status fails the run (fail, timeout, conflict). The agent's
   `TRACEPARENT` names this span, so an OTel-capable agent nests its own spans
   under it. A retried attempt ends as `fail` when the runner reports it, before
   the wait for the next one, and only the last attempt counts in
@@ -379,8 +380,9 @@ carries them in OpenMetrics only: the text format cannot express one.
 `gauntlet.tokens` grows with each live `usage` reading, by what the review's
 cumulative count gained, and `review_end` adds any final remainder, so a
 backend sees tokens per second during a review. `thinking` is part of
-`output`: do not add the two. The `gauntlet.*` names keep these apart from an
-agent's own `gen_ai.client.*` metrics.
+`output`: do not add the two. Commit and conflict steps are no reviews: their
+tokens are in the run's total only. The `gauntlet.*` names keep these apart from
+an agent's own `gen_ai.client.*` metrics.
 
 No prompt text, file contents, agent output, or header value is exported.
 Spans queue up to 2048 and go out 5 seconds after the first one queues,
