@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 func TestBranchSlug(t *testing.T) {
@@ -941,6 +943,34 @@ func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 	syscall.Kill(pid, syscall.SIGKILL) // belt and braces; nothing outlives the test
 }
 
+// A lock that a killed git leaves in the checkout has the user's next command
+// refuse.
+func TestACanceledGitTakesItsLockAway(t *testing.T) {
+	r := newRepo(t)
+	in, hold, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer hold.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lock := filepath.Join(r.Dir, ".git", "index.lock")
+	go func() {
+		defer cancel()
+		for start := time.Now(); gone(lock) && time.Since(start) < 30*time.Second; {
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	// It takes the lock, and then waits for names.
+	if _, err := r.runIn(ctx, in, time.Minute, "update-index", "--stdin"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want a cancel", err)
+	}
+	if !gone(lock) {
+		t.Error("index.lock is still there")
+	}
+}
+
 // A grandchild that outlived a successful git call would hold the inherited
 // output pipes open, and Run waits for EOF on them: without WaitDelay one
 // lingering child parks this call, and with it the caller's mutexes, long
@@ -1051,6 +1081,32 @@ func TestAdoptStackWorktreeFollowsSymlinkedRepo(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("symlink checkout was not adopted")
+	}
+}
+
+// Git on macOS prints and records the composed spelling of a path whose
+// directory has the decomposed one. This git does it anywhere.
+func TestGitMayComposeTheAccentsOfAPath(t *testing.T) {
+	ctx := t.Context()
+	r := Open(filepath.Join(t.TempDir(), "cafe\u0301"))
+	shIn(t, filepath.Dir(r.Dir), "git init -q -b main '"+r.Dir+"'; cd '"+r.Dir+
+		"'; git config user.name t; git config user.email t@example.invalid; echo x > x; git add x; git commit -qm x")
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	if _, err := r.AddStackWorktree(ctx, StackLoopProvisionalBranch(base, 1, 0, "sec-review"), "run", base); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeGit(t, `case " $* " in *" list "*) "`+git+`" "$@" | sed "$(printf 's/e\314\201/\303\251/g')"; exit ;; esac`)
+	if w, err := r.AdoptStackWorktree(ctx, "run"); w == nil || err != nil {
+		t.Errorf("AdoptStackWorktree = %v, %v", w, err)
+	}
+
+	log := filepath.Join(r.Dir, "run.log")
+	if own, _ := newOwnArtifactChecker(map[string]bool{log: true}).isOwn(norm.NFC.String(log)); !own {
+		t.Error("a file of the run is taken for the user's")
 	}
 }
 

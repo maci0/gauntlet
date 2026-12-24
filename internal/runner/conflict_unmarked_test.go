@@ -101,3 +101,36 @@ esac`)
 		gitOut(t, repo, "cat-file", "-e", "HEAD:"+name)
 	}
 }
+
+// A resolver that resets the merge, against its instructions, leaves nothing to
+// commit. That is no resolution: the review's branch was deleted as landed.
+func TestParallelModeKeepsTheBranchOfAnUndoneMerge(t *testing.T) {
+	const more = "echo $$ > $$.txt"
+	for _, tc := range []struct{ name, besides, undo string }{
+		{"the conflict alone", ":", "git checkout -qf"},
+		{"with what git merged", more, "git reset -q --hard"},
+		{"then an answer", more, "git reset -q --hard; echo both > main.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := testRepo(t)
+			set, _ := promptSet(t, "a-review", "b-review")
+			bin := fakeAgent(t, t.TempDir(), "claude", `
+case "$*" in
+*"Conflicted files:"*) `+tc.undo+`; echo "RESOLVE: done" ;;
+*) echo $$ > main.go; `+tc.besides+`; echo "RESULT: changed=1" ;;
+esac`)
+			cfg := baseConfig(t, repo, set, []string{"a-review", "b-review"}, bin)
+			cfg.Jobs = 2
+			cfg.ResolveConflicts = true
+
+			r, events := runRecorded(t, cfg)
+
+			if c := r.Stats().Counts(); c.Conflict != 1 || c.OK != 1 {
+				t.Errorf("counts = %+v, want one conflict:\n%s", c, logText(events))
+			}
+			if kept := gitOut(t, repo, "branch", "--list", "gauntlet/*"); kept == "" {
+				t.Error("the branch of the review that did not land is gone")
+			}
+		})
+	}
+}

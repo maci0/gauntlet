@@ -99,9 +99,10 @@ var inertValues = map[string]string{
 	"tag.gpgsign":               "false",
 }
 
-// landingValues maps each key that has a merge or a commit do something other
-// than its command line says, and still succeed, to a value that does not. They
-// hold whoever set the key: what lands is read off the exit status.
+// landingValues maps each key that has a merge, a rebase, or a commit do
+// something other than its command line says, and still succeed, to a value that
+// does not. They hold whoever set the key: what lands is read off the exit
+// status.
 var landingValues = map[string]string{
 	// More arguments for every merge into the branch, --squash or -s ours too.
 	"branch.mergeoptions": "",
@@ -109,8 +110,9 @@ var landingValues = map[string]string{
 	"commit.cleanup": "whitespace",
 	// Marks the files of a checkout as unchanged, for git add as well.
 	"core.ignorestat": "false",
-	// Moves the user's edits aside, and into the stash after a conflict.
-	"merge.autostash": "false",
+	// Move the user's edits aside, and into the stash after a conflict.
+	"merge.autostash":  "false",
+	"rebase.autostash": "false",
 	// The merge strategies, among them ours.
 	"pull.twohead": "recursive",
 	// Stages a recorded resolution, which leaves a conflict no unmerged path.
@@ -537,13 +539,20 @@ func (o *overlay) read(dir, gitDir, top string, nested int) error {
 // this overlay's and the filters are the submodule's own. One that git fails to
 // read runs nothing and refuses nothing else: it only keeps git out.
 func (o *overlay) readSubmodules(top string, env []string, nested int) error {
-	var links gitlinks
+	var links []string
+	entries := records{do: func(record []byte) {
+		octal, _, _ := bytes.Cut(record, []byte{' '})
+		if mode, err := strconv.ParseUint(string(octal), 8, 32); err != nil || !isFileMode(uint32(mode)) {
+			_, path, _ := bytes.Cut(record, []byte{'\t'})
+			links = append(links, string(path))
+		}
+	}}
 	r := &Repo{Dir: top}
-	_, err := r.execGitEnv(context.Background(), nil, &links, env, gitQuick, staticArgv("ls-files", "-s", "-z")...)
+	_, err := r.execGitEnv(context.Background(), nil, &entries, env, gitQuick, staticArgv("ls-files", "-s", "-z")...)
 	if err != nil {
 		return fmt.Errorf("cannot list the submodules of %s: %w", top, err)
 	}
-	for _, path := range links.paths {
+	for _, path := range links {
 		dir := filepath.Join(top, path)
 		entry := filepath.Join(dir, ".git")
 		fi, err := os.Lstat(entry)
@@ -700,27 +709,23 @@ func (o *overlay) readAbsorbed(config string) {
 	}
 }
 
-// gitlinks picks the submodule paths out of `git ls-files -s -z` as it is
-// written, since the whole listing is as long as the tree.
-type gitlinks struct {
-	held  []byte
-	paths []string
+// records hands each record of a `-z` listing to do as it is written, for one
+// that is as long as the tree.
+type records struct {
+	do   func(record []byte)
+	held []byte
 }
 
-func (g *gitlinks) Write(p []byte) (int, error) {
+func (r *records) Write(p []byte) (int, error) {
 	n := len(p)
 	for {
 		record, rest, ok := bytes.Cut(p, nulByte)
-		g.held = append(g.held, record...)
+		r.held = append(r.held, record...)
 		if !ok {
 			return n, nil
 		}
-		octal, _, _ := bytes.Cut(g.held, []byte{' '})
-		if mode, err := strconv.ParseUint(string(octal), 8, 32); err != nil || !isFileMode(uint32(mode)) {
-			_, path, _ := bytes.Cut(g.held, []byte{'\t'})
-			g.paths = append(g.paths, string(path))
-		}
-		g.held, p = g.held[:0], rest
+		r.do(r.held)
+		r.held, p = r.held[:0], rest
 	}
 }
 

@@ -12,13 +12,15 @@ import (
 )
 
 // shIn runs a script in dir, as an agent would.
-func shIn(t *testing.T, dir, script string) {
+func shIn(t *testing.T, dir, script string) string {
 	t.Helper()
 	cmd := exec.Command("sh", "-c", script)
 	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("%s: %v: %s", script, err, out)
 	}
+	return string(out)
 }
 
 // Whatever an agent did to the files git keeps for its checkout, its edits are
@@ -370,6 +372,41 @@ func TestCommitAllLeavesOutARepositoryInTheCheckout(t *testing.T) {
 	}
 	if got := gitOut(t, r.Dir, "ls-tree", w.Branch, "sub"); !strings.HasPrefix(got, "160000 commit ") {
 		t.Errorf("the commit holds %q, want a submodule", got)
+	}
+}
+
+// Git takes no edit inside a submodule into a commit of the checkout, and the
+// checkout's own copy of the submodule goes with it.
+func TestCommitAllNamesTheWorkInASubmodule(t *testing.T) {
+	origin := newRepo(t)
+	shIn(t, origin.Dir, "git commit -q --allow-empty -m next")
+	r := newRepo(t)
+	shIn(t, r.Dir, "git -c protocol.file.allow=always submodule --quiet add '"+origin.Dir+"' lib; git commit -qm lib")
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	w, err := r.AddWorktree(t.Context(), "lane-0", "run-l1", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		agent string
+		lost  bool
+	}{
+		"an edit":            {"echo x >> lib/main.go", true},
+		"a commit":           {"cd lib; echo x >> main.go; git -c user.name=t -c user.email=t@example.com commit -qam own", true},
+		"a build":            {"echo o > lib/main.o", false},
+		"a commit of theirs": {"cd lib; git checkout -q HEAD~1", false},
+	} {
+		shIn(t, w.Dir, "git -c protocol.file.allow=always submodule --quiet update --init; "+c.agent)
+		_, err := w.CommitAll(t.Context(), "fix: edit")
+		if named := err != nil && strings.Contains(err.Error(), `"lib"`); named != c.lost || named != (err != nil) {
+			t.Errorf("CommitAll after %s in a submodule = %v", name, err)
+		}
+		if err := w.Advance(t.Context(), base); err != nil {
+			t.Fatal(err)
+		}
+		if left := shIn(t, w.Dir, "ls -A lib; git status --porcelain"); left != "" {
+			t.Errorf("after %s the next review finds %q", name, left)
+		}
 	}
 }
 

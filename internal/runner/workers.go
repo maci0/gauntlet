@@ -309,7 +309,9 @@ func (r *Runner) coordinateLanes(ctx context.Context) {
 				p.shared = true // the others take its share of the queue
 				r.wakeLanesLocked()
 				r.pendingMu.Unlock()
-				r.log("Cannot create worker %d: %v", next+1, err)
+				if ctx.Err() == nil {
+					r.log("Cannot create worker %d: %v", next+1, err)
+				}
 			}
 			continue
 		}

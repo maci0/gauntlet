@@ -403,6 +403,33 @@ func TestPullRebaseAbortsOnConflict(t *testing.T) {
 	}
 }
 
+// The user can be at work in the checkout a landing is pushed from: a rebase
+// that is theirs is not aborted, nor are their edits stashed.
+func TestPullRebaseLeavesTheUsersWork(t *testing.T) {
+	for name, work := range map[string]string{
+		"an open rebase": "echo 2 > g; git commit -qam two; GIT_SEQUENCE_EDITOR='sed -i.bak 1s/pick/edit/' git rebase -q -i HEAD~1 2>&1; echo mine > g",
+		"an edit":        "git config rebase.autoStash true; echo mine > main.go",
+		"a hidden edit":  "echo ours > main.go; git commit -qam two; git update-index --assume-unchanged conf; echo mine > conf",
+	} {
+		t.Run(name, func(t *testing.T) {
+			origin := newRepo(t)
+			shIn(t, origin.Dir, "echo 1 > conf; git add conf; git commit -qm conf")
+			dir := t.TempDir()
+			shIn(t, dir, "git clone -q '"+origin.Dir+"' .; git config user.email t@example.invalid; git config user.name t; echo 1 > g; git add g; git commit -qm one")
+			shIn(t, origin.Dir, "echo theirs > main.go; git commit -qam theirs")
+			shIn(t, dir, work)
+			const state = "git status --porcelain; git rev-parse HEAD; git rev-parse --abbrev-ref HEAD; git stash list; cat conf g main.go"
+			before := shIn(t, dir, state)
+			if err := Open(dir).PullRebase(t.Context()); err == nil {
+				t.Error("PullRebase went through")
+			}
+			if after := shIn(t, dir, state); after != before {
+				t.Errorf("the checkout was\n%s\nand is\n%s", before, after)
+			}
+		})
+	}
+}
+
 // A branch name carrying a refspec colon or a leading dash must never reach
 // push/fetch: joined into a refspec it would retarget it.
 func TestPushFetchRejectInvalidBranchNames(t *testing.T) {
@@ -740,6 +767,32 @@ func TestJobsTargetWaitsWhileAnotherWorktreeIsOnIt(t *testing.T) {
 	}
 	if got := gitOut(t, home.Dir, "rev-parse", "main"); got != landed {
 		t.Errorf("main = %s once no checkout is on it, want the landing %s", got, landed)
+	}
+}
+
+// Git puts a branch back when a rebase of it is aborted. What landed on it
+// meanwhile was on no other branch.
+func TestJobsTargetWaitsOutARebaseOfIt(t *testing.T) {
+	for _, backend := range []string{"merge", "apply"} {
+		t.Run(backend, func(t *testing.T) {
+			r := newRepo(t)
+			dir := filepath.Join(t.TempDir(), "rebasing")
+			shIn(t, r.Dir, "git worktree add -q -b target '"+dir+"'; echo ours > main.go; git commit -qam ours")
+			shIn(t, dir, "echo theirs > main.go; git commit -qam theirs; ! git rebase -q --"+backend+" main 2>&1")
+			shIn(t, r.Dir, "git switch -qc review target; echo x > landed.txt; git add -A; git commit -qm review; git switch -q main")
+
+			if mr := r.MergePinned(t.Context(), "target", "review", "land"); !mr.Merged {
+				t.Fatalf("MergePinned = %+v", mr)
+			}
+			shIn(t, dir, "git rebase --abort")
+			if err := r.AttachJobsTarget(t.Context(), "target"); err != nil {
+				t.Fatal(err)
+			}
+			if at, err := r.CheckedOutAt(t.Context(), "target"); err != nil || at != RealPath(dir) {
+				t.Errorf("target is checked out at %q, %v; want %s", at, err, dir)
+			}
+			gitIn(t, r.Dir, "cat-file", "-e", JobsTargetRef("target")+":landed.txt")
+		})
 	}
 }
 

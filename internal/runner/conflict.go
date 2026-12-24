@@ -237,7 +237,7 @@ func (r *Runner) resolveAndVerifyConflict(ctx context.Context, review string, pa
 func commitScope(ctx context.Context, wt *gitx.Worktree, paths []string) ([]string, error) {
 	scope, err := wt.CommitScope(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("cannot list the resolution's commit scope: %w", err)
+		return nil, err
 	}
 	out := slices.Clone(paths) // at most prompt.ConflictFileMax of them
 	for _, p := range scope {

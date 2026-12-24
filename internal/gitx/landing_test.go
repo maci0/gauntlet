@@ -53,6 +53,28 @@ func wantFiles(t *testing.T, r *Repo, ref string, files ...string) {
 	}
 }
 
+// The branch of a review is deleted once it landed, so a tag of its name must not
+// land instead.
+func TestLandingsTakeTheBranchAndNotATag(t *testing.T) {
+	ctx := t.Context()
+	r := landingRepo(t)
+	wt, err := r.AddWorktree(ctx, "a", "squash", gitOut(t, r.Dir, "rev-parse", "main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, r.Dir, "tag", "review", "main")
+	if paths, err := wt.SquashIn(ctx, "review"); err != nil || len(paths) > 0 {
+		t.Errorf("SquashIn = %q, %v", paths, err)
+	}
+	if changed, err := wt.CommitAll(ctx, "land"); err != nil || !changed {
+		t.Errorf("CommitAll after SquashIn = %v, %v", changed, err)
+	}
+	if mr := r.Merge(ctx, "review", "land"); !mr.Merged {
+		t.Errorf("Merge = %+v", mr)
+	}
+	wantFiles(t, r, "main", "review.txt")
+}
+
 // Whatever merge options and strategies are configured, every landing carries
 // the change it reports, and none loses what was there.
 func TestLandingsIgnoreConfiguredMergeOptions(t *testing.T) {

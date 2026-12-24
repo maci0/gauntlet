@@ -4,6 +4,7 @@
 package gitx
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -252,6 +253,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	if r == nil || !Available() {
 		return MergeResult{Detail: "git is not available"}
 	}
+	branch = "refs/heads/" + branch // a tag of that name would win
 	// The merge lands a review's lines in the tree Sample measures, so the
 	// cached sample describes a tree that no longer exists. Dropping it here
 	// rather than at the call sites: every path below, including the aborts
@@ -269,8 +271,12 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	if held != "" {
 		return MergeResult{Detail: "staged changes in the checkout are in the way, commit or unstage them: " + held}
 	}
+	merged, out, err := r.mergedCommit(ctx, branch)
+	if err != nil {
+		return MergeResult{Conflict: exitsWith(err, 1), Detail: mergeNarration(out, err)}
+	}
 	start := mergeStart()
-	out, err := r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--", branch)
+	out, err = r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--no-overwrite-ignore", "--", merged)
 	if err != nil {
 		// The index tells a conflict from a merge git refused or gave up on,
 		// and has to be read before the abort.
@@ -279,7 +285,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 		if mr.Conflict {
 			return withAbort(mr, r.abortMerge(ctx))
 		}
-		return withAbort(mr, r.takeBack(ctx, branch, start))
+		return withAbort(mr, r.takeBack(ctx, merged, start))
 	}
 	if err = r.commitIndex(ctx, message, nil); err != nil {
 		// Git fails over an empty commit too.
@@ -288,11 +294,45 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 		}
 	}
 	if err != nil {
+		if at, placeErr := r.place(); placeErr == nil {
+			// The user's next commit would open with it.
+			_ = os.Remove(filepath.Join(at.gitDir, "SQUASH_MSG"))
+		}
 		// The squash applied cleanly, so this is not a conflict for anyone to
-		// resolve.
-		return withAbort(MergeResult{Detail: err.Error()}, r.abortMerge(ctx))
+		// resolve. What the user staged meanwhile can be why the commit failed,
+		// and abortMerge would throw it away.
+		return withAbort(MergeResult{Detail: err.Error()}, r.takeBack(ctx, merged, start))
 	}
 	return MergeResult{Merged: true}
+}
+
+// mergedCommit returns a commit on HEAD with what a merge of branch adds, to
+// fast-forward to, or git's words on the conflict. A merge in the checkout
+// writes its conflicts there. It also stashes the user's edits, and puts them
+// back when it fails without the ones to a file marked assume-unchanged. Git
+// before 2.38 can do no other, and gets branch itself.
+func (r *Repo) mergedCommit(ctx context.Context, branch string) (commit string, out []byte, err error) {
+	if ahead, err := r.ahead(ctx, branch); ahead || err != nil {
+		return branch, nil, err
+	}
+	out, err = r.run(ctx, gitSlow, "merge-tree", "--write-tree", "HEAD", branch)
+	if exitsWith(err, 129) {
+		return branch, nil, nil
+	}
+	if err != nil {
+		return "", out, err
+	}
+	out, err = r.run(ctx, gitNormal, "commit-tree", "-p", "HEAD", "-m", "merge", strings.TrimSpace(string(out)))
+	return strings.TrimSpace(string(out)), nil, err
+}
+
+// ahead reports whether ref can be fast-forwarded to from HEAD.
+func (r *Repo) ahead(ctx context.Context, ref string) (bool, error) {
+	_, err := r.run(ctx, gitQuick, "merge-base", "--is-ancestor", "--", "HEAD", ref)
+	if exitsWith(err, 1) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // commitIndex commits what is staged. The caller gives up a branch or a checkout
@@ -337,9 +377,9 @@ func (r *Repo) headHolds(ctx context.Context, commit string) error {
 	return nil
 }
 
-// abortMerge takes back what a squash that conflicted or could not be committed
-// staged, so the next review does not inherit it. It takes back everything
-// staged; edits that are not stay, and a file that holds both fails the reset.
+// abortMerge takes back what a squash that conflicted in the checkout staged, so
+// the next review does not inherit it. It takes back everything staged; edits
+// that are not stay, and a file that holds both fails the reset.
 // `merge --abort` runs the same one, but not after a squash.
 func (r *Repo) abortMerge(ctx context.Context) error {
 	if out, err := r.run(context.WithoutCancel(ctx), gitNormal, "reset", "--merge", "HEAD", "--"); err != nil {
@@ -508,49 +548,56 @@ func (r *Repo) Push(ctx context.Context) error {
 	return nil
 }
 
-// abortRebase clears whatever a failed rebase left behind, so subsequent git
-// commands are not blocked by a mid-rebase state. Its failure is returned
-// rather than dropped, as abortMerge does: a tree left mid-rebase blocks
-// every later git command, and the caller is the only place left to say so.
-// A pull that failed before any rebase started has nothing to abort and
-// `rebase --abort` on it exits 128 naming the missing rebase, so the abort
-// runs only while git still holds rebase state.
-func (r *Repo) abortRebase(ctx context.Context) error {
-	cleanCtx := context.WithoutCancel(ctx)
+// rebaseDirs hold the state of an open rebase in the git directory, the second
+// also that of a git am.
+var rebaseDirs = []string{"rebase-merge", "rebase-apply"}
+
+func (r *Repo) rebaseOpen() (bool, error) {
 	at, err := r.place()
-	if err != nil {
-		return fmt.Errorf("cannot abort the failed rebase: %w", err)
-	}
-	inRebase := false
-	for _, state := range []string{"rebase-merge", "rebase-apply"} {
-		if _, err := os.Stat(filepath.Join(at.gitDir, state)); err == nil {
-			inRebase = true
-			break
-		}
-	}
-	if !inRebase {
-		return nil
-	}
-	if out, err := r.run(cleanCtx, gitNormal, "rebase", "--abort"); err != nil {
-		return withDetail(fmt.Errorf("cannot abort the failed rebase: git rebase --abort: %w", err), out)
-	}
-	return nil
+	return err == nil && slices.ContainsFunc(rebaseDirs, func(state string) bool {
+		return !gone(filepath.Join(at.gitDir, state))
+	}), err
 }
 
 // PullRebase integrates the upstream into the current branch, replaying
 // local work on top. A conflict is reported, never resolved: the caller
-// decides what divergence means.
+// decides what divergence means. The rebase is aborted then, and an abort that
+// fails is reported too: a tree left mid-rebase blocks every later git command.
+// One that was open before is the user's, and an abort would drop what they
+// have done in it.
 func (r *Repo) PullRebase(ctx context.Context) error {
 	if r == nil || !Available() {
 		return errGitUnavailable
 	}
+	if open, err := r.rebaseOpen(); open || err != nil {
+		return cmp.Or(err, errors.New("a rebase is in progress in the checkout"))
+	}
+	branch, branchErr := r.CurrentBranch(ctx)
+	tip, tipErr := r.Tip(ctx, "HEAD")
+	if err := errors.Join(branchErr, tipErr); err != nil {
+		return err
+	}
 	// A rebase rewrites the working tree, so a sample taken before it
 	// measures a tree this call replaces.
 	r.Invalidate()
-	if out, err := r.run(ctx, gitPush, "pull", "--rebase"); err != nil {
-		return errors.Join(withDetail(fmt.Errorf("git pull --rebase: %w", err), out), r.abortRebase(ctx))
+	out, err := r.run(ctx, gitPush, "pull", "--rebase")
+	if err == nil {
+		return nil
 	}
-	return nil
+	err = withDetail(fmt.Errorf("git pull --rebase: %w", err), out)
+	if open, openErr := r.rebaseOpen(); !open {
+		return errors.Join(err, openErr)
+	}
+	// Not git rebase --abort: it also resets the files marked assume-unchanged.
+	for _, undo := range [][]string{
+		{"reset", "--merge", tip, "--"}, {"symbolic-ref", "HEAD", "refs/heads/" + branch}, {"rebase", "--quit"},
+	} {
+		if out, undoErr := r.run(context.WithoutCancel(ctx), gitNormal, undo...); undoErr != nil {
+			undoErr = withDetail(fmt.Errorf("cannot abort the failed rebase: git %s: %w", undo[0], undoErr), out)
+			return errors.Join(err, undoErr)
+		}
+	}
+	return err
 }
 
 // FastForward moves the checked-out branch to tip, refusing anything that is
@@ -561,8 +608,11 @@ func (r *Repo) FastForward(ctx context.Context, tip string) error {
 	}
 	r.Invalidate()
 	start := mergeStart()
-	if out, err := r.run(ctx, gitSlow, "merge", "--ff-only", "--no-verify", "--", tip); err != nil {
+	if out, err := r.run(ctx, gitSlow, "merge", "--ff-only", "--no-verify", "--no-overwrite-ignore", "--", tip); err != nil {
 		err = withDetail(fmt.Errorf("git merge --ff-only: %w", err), out)
+		if ahead, aheadErr := r.ahead(ctx, tip); !ahead {
+			return errors.Join(err, aheadErr) // refused, with nothing written
+		}
 		return errors.Join(err, r.takeBack(ctx, tip, start))
 	}
 	return r.headHolds(ctx, tip)
@@ -978,7 +1028,7 @@ func (r *Repo) MergePinned(ctx context.Context, branch, reviewBranch, message st
 			mr.Detail = strings.TrimSpace(mr.Detail + fmt.Sprintf(" cannot remove landing checkout: %v", err))
 		}
 	}()
-	if mr = wt.sub.Merge(ctx, "refs/heads/"+reviewBranch, message); !mr.Merged {
+	if mr = wt.sub.Merge(ctx, reviewBranch, message); !mr.Merged {
 		return mr
 	}
 	tip, err := wt.sub.Tip(ctx, "HEAD")
@@ -1009,10 +1059,11 @@ func (r *Repo) updateRef(ctx context.Context, action, ref string, args ...string
 	return nil
 }
 
-// CheckedOutAt returns the directory of the checkout that is on branch, this
-// one or a linked worktree, and "" when none is. Moving the branch would leave
-// the index and files of that checkout behind, where they read as changes that
-// take the new commits back.
+// CheckedOutAt returns the directory of the checkout that is on branch or in a
+// rebase of it, this one or a linked worktree, and "" when none is. Moving the
+// branch would leave the index and files of that checkout behind, where they
+// read as changes that take the new commits back. A rebase refuses to finish on
+// a branch that moved, and puts it back when aborted, without those commits.
 func (r *Repo) CheckedOutAt(ctx context.Context, branch string) (string, error) {
 	cur, err := r.CurrentBranch(ctx)
 	if err != nil {
@@ -1029,7 +1080,16 @@ func (r *Repo) CheckedOutAt(ctx context.Context, branch string) (string, error) 
 	for line := range outLines(out) {
 		if path, ok := strings.CutPrefix(line, "worktree "); ok {
 			dir = path
-		} else if line == "branch refs/heads/"+branch {
+			continue
+		}
+		on, _ := strings.CutPrefix(line, "branch ")
+		if line == "detached" {
+			for _, state := range rebaseDirs {
+				rebased, _ := readRef(filepath.Join(gitDirOf(dir), state, "head-name"))
+				on = cmp.Or(rebased, on)
+			}
+		}
+		if on == "refs/heads/"+branch {
 			return dir, nil
 		}
 	}

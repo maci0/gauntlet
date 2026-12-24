@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // DiffStat reports the lines changed between two commits, measured inside
@@ -117,15 +119,23 @@ type ownArtifactChecker struct {
 	dirs map[string]string // parent directory -> resolved directory; "" = did not resolve
 }
 
+// newOwnArtifactChecker folds the accents of every path one way: git on macOS
+// composes those it prints.
 func newOwnArtifactChecker(ownArtifacts map[string]bool) ownArtifactChecker {
-	return ownArtifactChecker{set: ownArtifacts, dirs: map[string]string{}}
+	set := make(map[string]bool, len(ownArtifacts))
+	for p, own := range ownArtifacts {
+		set[norm.NFC.String(p)] = own
+	}
+	return ownArtifactChecker{set: set, dirs: map[string]string{}}
 }
+
+func (c ownArtifactChecker) has(p string) bool { return c.set[norm.NFC.String(p)] }
 
 func (c ownArtifactChecker) isOwn(p string) (bool, os.FileInfo) {
 	if len(c.set) == 0 {
 		return false, nil
 	}
-	if c.set[p] {
+	if c.has(p) {
 		return true, nil
 	}
 	// A symlinked final component can point anywhere, including an
@@ -137,7 +147,7 @@ func (c ownArtifactChecker) isOwn(p string) (bool, os.FileInfo) {
 	fi, err := os.Lstat(p)
 	if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 		real, err := filepath.EvalSymlinks(p)
-		return err == nil && c.set[real], fi
+		return err == nil && c.has(real), fi
 	}
 	dir := filepath.Dir(p)
 	realDir, ok := c.dirs[dir]
@@ -147,7 +157,7 @@ func (c ownArtifactChecker) isOwn(p string) (bool, os.FileInfo) {
 		}
 		c.dirs[dir] = realDir
 	}
-	return realDir != "" && c.set[filepath.Join(realDir, filepath.Base(p))], fi
+	return realDir != "" && c.has(filepath.Join(realDir, filepath.Base(p))), fi
 }
 
 // Status reports the working tree's changes, excluding the runner's own
