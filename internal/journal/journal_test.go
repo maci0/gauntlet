@@ -5,6 +5,7 @@ package journal
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
@@ -56,7 +57,7 @@ func TestRunIDKeepsTheWholeProcessID(t *testing.T) {
 		t.Fatalf("pids differing above bit 16 produced the same run id %q", a)
 	}
 	// A negative stated pid has no hex form: %x of -1 is "-1", so the id
-	// would read "<stamp>--1" and hexPID would refuse its tail. The clamp
+	// would read "<stamp>--1" and isHexTail would refuse its tail. The clamp
 	// reads as pid 0, which orders as the number it is.
 	if got := runIDFor(now, -1); got != stamp+"-0" {
 		t.Errorf("run id for pid -1 = %q, want %q", got, stamp+"-0")
@@ -67,45 +68,89 @@ func TestRunIDKeepsTheWholeProcessID(t *testing.T) {
 }
 
 // The listing, the prune window, and the quarantine window are all ordered by
-// run id, and the id's tail is the pid in unpadded hex. Two runs minted in the
-// same second therefore carry tails of different widths, and a text compare
-// files the wider one below the narrower one: pid 500 ("1f4") is a prefix of
-// pid 128000 ("1f400"), so the later process sorts as the older run. The
-// comparison has to read the tail as the number it is.
+// run id, whose tail is the pid in unpadded hex. Text puts pid 4096 ("1000")
+// below pid 4095 ("fff") of the same second, so the tail is read as a number.
 func TestRunIDOrderReadsThePIDAsANumber(t *testing.T) {
 	now := time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC)
-	early, late := runIDFor(now, 0x1f4), runIDFor(now, 0x1f400)
-	if early >= late {
-		t.Fatalf("the text order of %q and %q no longer shows the collision", early, late)
+	early, late := runIDFor(now, 0xfff), runIDFor(now, 0x1000)
+	if early <= late {
+		t.Fatalf("the text order of %q and %q no longer differs from the pids'", early, late)
 	}
-	if runIDOrder(early, late) >= 0 {
-		t.Errorf("pid 500 (%q) does not order before pid 128000 (%q) of the same second", early, late)
-	}
-	if runIDOrder(late, early) <= 0 {
-		t.Errorf("pid 128000 (%q) does not order after pid 500 (%q) of the same second", late, early)
-	}
-	// A later second still wins over a larger pid in an earlier one.
-	next := runIDFor(now.Add(time.Second), 1)
-	if runIDOrder(next, late) <= 0 {
-		t.Errorf("the later second %q does not order after the same-second pid %q", next, late)
-	}
-	// A hand-named journal carries no stamp and orders as the text it is, so a
-	// tree that mixes named and generated files still has a total order.
-	named := "hand-named-run"
-	if runIDOrder(named, early) <= 0 {
-		t.Errorf("%q does not order after the named journal %q", named, early)
+	const stamp = "20260825T131500Z-"
+	for _, tc := range []struct{ name, older, newer string }{
+		{"a wider pid", early, late},
+		{"pids of one width", stamp + "1f4", stamp + "1f5"},
+		{"capital digits", stamp + "9", stamp + "A"},
+		{"a wider pid after a capital", stamp + "F", stamp + "10"},
+		{"capital and small digits", stamp + "AB", stamp + "ac"},
+		{"leading zeros", stamp + "00f", stamp + "10"},
+		{"one pid spelled twice", stamp + "0001", stamp + "1"},
+		{"a pid past 64 bits", stamp + strings.Repeat("f", 16), stamp + "1" + strings.Repeat("0", 16)},
+		{"a later second", late, runIDFor(now.Add(time.Second), 1)},
+		// A hand-named journal has no stamp and orders as text.
+		{"a hand-named journal", early, "hand-named-run"},
+		// A tail that is not hex is no pid, and comes after every one.
+		{"a tail past the pid", early, early + "-zz"},
+		{"a tail text puts first", stamp + "a", stamp + "G"},
+		{"a digit's neighbors", stamp + "a", stamp + "1.2"},
+		{"tails that are no pids", stamp + "G", stamp + "zz"},
+	} {
+		if got := runIDOrder(tc.older, tc.newer); got >= 0 {
+			t.Errorf("%s: %q against %q orders %d, want before", tc.name, tc.older, tc.newer, got)
+		}
+		if got := runIDOrder(tc.newer, tc.older); got <= 0 {
+			t.Errorf("%s: %q against %q orders %d, want after", tc.name, tc.newer, tc.older, got)
+		}
 	}
 	if c := runIDOrder(early, early); c != 0 {
 		t.Errorf("an id is not equal to itself: %d", c)
 	}
 }
 
-// A journal whose name is not hex in the tail must not be read as a pid, or a
-// restore window would unlink a real run to keep a fixture.
-func TestRunIDOrderKeepsUnparsableTailsAsText(t *testing.T) {
-	a := runIDFor(time.Date(2026, 8, 25, 13, 15, 0, 0, time.UTC), 0x1f4)
-	if got := runIDOrder(a, a+"-zz"); got >= 0 {
-		t.Errorf("%q does not order before %q, whose tail is not a pid", a, a+"-zz")
+// A stamp is one time.Parse accepts, and orders as the time it names.
+func TestRunIDStampMatchesTimeParse(t *testing.T) {
+	const layout = "20060102T150405Z"
+	type parsed struct {
+		at    time.Time
+		stamp uint64
+	}
+	var all []parsed
+	check := func(s string) {
+		t.Helper()
+		at, err := time.Parse(layout, s)
+		stamp, ok := parseRunIDStamp(s + "-1f4")
+		if ok != (err == nil) {
+			t.Errorf("parseRunIDStamp(%q) = %t, time.Parse: %v", s, ok, err)
+		}
+		if ok {
+			all = append(all, parsed{at, stamp})
+		}
+	}
+	const base = "20240229T131500Z"
+	check(base)
+	for i := range base {
+		for _, c := range []byte("0123456789/:-TZt \xff") {
+			check(base[:i] + string([]byte{c}) + base[i+1:])
+		}
+	}
+	for _, at := range []int{4, 6, 9, 11, 13} { // month, day, hour, minute, second
+		for v := range 100 {
+			check(fmt.Sprintf("%s%02d%s", base[:at], v, base[at+2:]))
+		}
+	}
+	for _, year := range []string{"0000", "1900", "2000", "2023", "2100"} {
+		check(year + base[4:])
+	}
+	slices.SortFunc(all, func(a, b parsed) int { return a.at.Compare(b.at) })
+	for i, p := range all[1:] {
+		if prev := all[i]; cmp.Compare(prev.stamp, p.stamp) != prev.at.Compare(p.at) {
+			t.Errorf("stamps %d and %d do not order as %v and %v", prev.stamp, p.stamp, prev.at, p.at)
+		}
+	}
+	for _, id := range []string{"", base, base + "-", base + "+1f4"} {
+		if _, ok := parseRunIDStamp(id); ok {
+			t.Errorf("parseRunIDStamp(%q) took an id with no tail", id)
+		}
 	}
 }
 
