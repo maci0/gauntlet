@@ -172,12 +172,13 @@ back, so no cell is transcribed by hand.
   constraint, path, command, reference, status, and decision kept and
   machine-readable directives unchanged.
 - `uv run --isolated scripts/suggest-calibrate.py` scores the file-signal
-  suggester against past `--suggest-agent gauntlet` picks from the journal
-  under `GAUNTLET_HOME` (none recorded: exits `no --suggest runs recorded
-  yet`). Run before and after touching `internal/evidence/suggest.go`; read
+  suggester (`--suggest-agent gauntlet`, the default) against what agents
+  picked in past runs whose `--suggest-agent` named one, read from the journal
+  under `GAUNTLET_HOME` (none recorded: it says so and exits nonzero). Run
+  before and after touching `internal/evidence/suggest.go`; read
   recall/precision as movement, not a grade (agent pick is a reference, not
-  ground truth). `--detail` prints per-directory misses. Full rationale:
-  the script's docstring and [CONTRIBUTING.md](CONTRIBUTING.md).
+  ground truth). `--detail` prints per-directory misses. Full rationale: the
+  script's docstring and [CONTRIBUTING.md](CONTRIBUTING.md).
 - `assets/dashboard.png`/`launcher.png` (+ resized/WebP/AVIF variants and
   `site/public/` copies) are the README/site screenshots: regenerate with
   `make shots` (`scripts/shots.sh`) whenever the screen changes shape.
