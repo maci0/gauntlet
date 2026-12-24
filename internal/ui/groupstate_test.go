@@ -36,3 +36,24 @@ func TestPickerGroupHeaderNamesItsState(t *testing.T) {
 		t.Fatalf("a filtered group header does not match the open rows under it:\n%s", view)
 	}
 }
+
+// How many of a set's reviews are picked is the row's value. A long set name
+// at 80 columns took the count off the screen together with its meter.
+func TestPickerGroupHeaderKeepsItsCount(t *testing.T) {
+	const name = "perceived-performance"
+	for _, w := range []int{100, 80, 50} {
+		p := newPicker(PickConfig{Groups: []PickGroup{{Name: name, Reviews: []PickReview{
+			{Name: "a-review"}, {Name: "b-review"}}}}})
+		p.w, p.h, p.ready = w, 24, true
+		p.selected["a-review"] = true
+		var row string
+		for l := range strings.SplitSeq(stripANSI(p.View()), "\n") {
+			if strings.Contains(l, "▸ ") {
+				row = l
+			}
+		}
+		if !strings.Contains(row, "1/2") || !strings.Contains(row, name[:9]) {
+			t.Errorf("at %d columns the set row is %q, want its name and 1/2", w, row)
+		}
+	}
+}

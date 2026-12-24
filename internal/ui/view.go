@@ -429,7 +429,8 @@ func (m *model) writeActivityTitle(b *strings.Builder, pal *palette, _ int) int 
 	return 9 + 13 + 2 + 2 + (len(marker) - valStart)
 }
 
-// writeLanesTitle names the limit the lane meters are drawn against.
+// writeLanesTitle names the limit an attempt that starts now has, which is what
+// the lane meters are drawn against unless it was changed since they started.
 //
 // A meter's unlit remainder says a lane has most of its budget left, and the
 // elapsed column beside it says how long it has been running, but the limit
@@ -438,11 +439,12 @@ func (m *model) writeActivityTitle(b *strings.Builder, pal *palette, _ int) int 
 // with no timeout draws no meter, so it gets no segment either.
 func (m *model) writeLanesTitle(b *strings.Builder, pal *palette, w int) int {
 	b.WriteString("AGENTS")
-	if m.cfg.Timeout <= 0 {
+	timeout := m.limit("timeout", m.cfg.Timeout)
+	if timeout <= 0 {
 		return len("AGENTS")
 	}
 	var durBuf [40]byte
-	seg := humanize.AppendDuration(append(durBuf[:0], "timeout "...), m.cfg.Timeout)
+	seg := humanize.AppendDuration(append(durBuf[:0], "timeout "...), timeout)
 	if len("AGENTS")+2+len(seg) <= w {
 		b.WriteString("  ")
 		pal.text[paletteDim].writeBytes(b, seg)
@@ -506,8 +508,8 @@ func (m *model) writeLane(out *strings.Builder, pal *palette, l *laneState, hue 
 	if l.review != "" {
 		elapsed := m.now.Sub(l.start)
 		frac := 0.0
-		if m.cfg.Timeout > 0 && !l.step { // a step has a timeout of its own
-			frac = float64(elapsed) / float64(m.cfg.Timeout)
+		if l.timeout > 0 && !l.step { // a step has a timeout of its own
+			frac = float64(elapsed) / float64(l.timeout)
 		}
 		pal.text[paletteValue].writeColumn(out, l.runningName(c.review), c.review)
 		out.WriteByte(' ')
@@ -758,7 +760,7 @@ func motionHelpLine() string {
 	if still := motionStillNow(); still {
 		return renderPalette(paletteDim, "  motion: still (m toggles it; the screen stops repainting)")
 	}
-	return renderPalette(paletteDim, "  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 also stops the repainting ten times a second")
+	return renderPalette(paletteDim, "  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 starts a run with one")
 }
 
 // motionStillOverride is the m key's session answer: it only ever holds
@@ -1291,13 +1293,22 @@ func (m *model) writeFooter(out *strings.Builder, pal *palette) {
 	var thinkBytes []byte
 	var rateBuf [48]byte
 	var rateBytes []byte
-	if m.tokens > 0 || m.liveRate > 0 {
-		tokBytes = humanize.AppendCount(tokBuf[:0], m.tokens)
+	// Finished reviews and what the running ones have reported, as a lane row
+	// counts its own.
+	tokens, thinking, reported := m.tokens, m.thinking, m.tokens > 0
+	for _, key := range m.laneOrd {
+		l := m.lanes[key]
+		tokens = boundedToken(tokens, l.liveTokens)
+		thinking = boundedToken(thinking, l.liveThinking)
+		reported = reported || l.liveReported
+	}
+	if reported {
+		tokBytes = humanize.AppendCount(tokBuf[:0], tokens)
 		kinds[nSegs] = footerSegTok
 		widths[nSegs] = len(tokBytes) + len(" tok")
 		nSegs++
-		if m.thinking > 0 && m.tokens > 0 {
-			pct := humanize.Share(m.thinking, m.tokens)
+		if thinking > 0 && tokens > 0 {
+			pct := humanize.Share(thinking, tokens)
 			tb := append(thinkBuf[:0], "◌ "...)
 			numStart := len(tb)
 			tb = strconv.AppendInt(tb, int64(pct), 10)
@@ -1331,9 +1342,9 @@ func (m *model) writeFooter(out *strings.Builder, pal *palette) {
 	var budgetOver bool
 	var pctBuf [40]byte
 	var pctBytes []byte
-	if m.cfg.Budget > 0 {
+	if budget := m.limit("time-budget", m.cfg.Budget); budget > 0 {
 		var pctNum int64
-		budgetFrac, pctNum, budgetOver = budgetReading(m.now.Sub(m.cfg.Started), m.cfg.Budget)
+		budgetFrac, pctNum, budgetOver = budgetReading(m.now.Sub(m.cfg.Started), budget)
 		pb := strconv.AppendInt(pctBuf[:0], pctNum, 10)
 		if budgetOver {
 			pb = append(pb, "% over"...)
@@ -1538,22 +1549,14 @@ func (m *model) renderMinimal() string {
 		// three rows tall trimmed from the bottom is a tally and no way to
 		// leave, which is the dead end the fallback exists to avoid.
 		//
-		// What stays above it is the outcome, not the top of the list. The
-		// header is the first row, the tally the second, and trimming from
-		// the top kept the header and dropped the tally: a terminal two rows
-		// tall then showed the state and the keys with no reading of whether
-		// anything broke, which is the question the fallback exists to answer.
-		// The resize hint and the running-work rows are what a short terminal
-		// gives up first; the tally is the last of them to go.
-		keep := rows[:2]
-		rest := rows[2 : len(rows)-1]
-		room := max(m.h-2, 0)
-		if room < len(rest) {
-			rest = rest[len(rest)-room:]
-		}
-		rows = append(append(keep, rest...), rows[len(rows)-1])
-		if len(rows) > m.h {
-			rows = rows[len(rows)-m.h:]
+		// The resize hint goes first, then the running work, then the unmerged
+		// branches. Two rows hold the tally rather than the header: the state
+		// and the keys alone leave out whether anything broke, which is the
+		// question the fallback exists to answer.
+		keys := rows[len(rows)-1]
+		rows = append(rows[:m.h-1], keys)
+		if m.h == 2 {
+			rows[0] = tally.String()
 		}
 	}
 	for i, r := range rows {
@@ -1685,7 +1688,7 @@ func (m *model) helpLines() []string {
 	// that visibly does nothing. While the run could still move, the line
 	// names the stop the motion line below it states.
 	if !m.done {
-		lines = append(lines, "  m           hold the reasoning glyph still, and back again")
+		lines = append(lines, "  m           hold the screen still: no steady repaint, no turning glyph; and back again")
 	}
 	lines = append(lines,
 		"  ?, h        toggle this help",
@@ -1716,7 +1719,7 @@ func (m *model) helpLines() []string {
 		}
 		if m.conflictsDropped > 0 {
 			lines = append(lines, renderPalette(paletteDim,
-				"  and "+itoa(m.conflictsDropped)+" older one(s); every conflict is in the run summary and the journal"))
+				"  and "+itoa(m.conflictsDropped)+" older one(s); every conflict is in the journal"))
 		}
 	}
 	return lines
@@ -1908,7 +1911,9 @@ func helpPosition(start, rows, viewport int) string {
 	if rows <= viewport {
 		return ""
 	}
-	page := start/viewport + 1
+	// Counted from the last row shown: the last page starts inside the one
+	// before it when the text is no whole number of pages.
+	page := (start+viewport-1)/viewport + 1
 	pages := (rows + viewport - 1) / viewport
 	return "page " + itoa(page) + "/" + itoa(pages)
 }
@@ -2173,16 +2178,7 @@ func (m *model) conflictNames() string {
 	if len(shown) > conflictSummaryMax {
 		shown = shown[len(shown)-conflictSummaryMax:]
 	}
-	out := make([]string, 0, len(shown))
-	for _, c := range shown {
-		review, branch, ok := strings.Cut(c, " (")
-		if !ok {
-			out = append(out, c)
-			continue
-		}
-		out = append(out, reviewShort(review)+" ("+strings.TrimSuffix(branch, ")")+")")
-	}
-	line := strings.Join(out, ", ")
+	line := strings.Join(shown, ", ")
 	if m.conflictsDropped > 0 {
 		line = itoa(m.conflictsDropped) + " older, " + line
 	}

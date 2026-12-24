@@ -34,9 +34,11 @@ var (
 	// enough to read as empty. The light tone is not the 3.00:1 the palette
 	// floor lands on exactly, because a stroke with no margin above the floor
 	// is one rounding step from failing it.
-	cTrack    = adaptive("#7f8391", "#6c7086")
-	cBorder   = adaptive("#acb0be", "#45475a")
-	cRed      = adaptive("#d20f39", "#f38ba8")
+	cTrack  = adaptive("#7f8391", "#6c7086")
+	cBorder = adaptive("#acb0be", "#45475a")
+	// Latte's own red (#d20f39) is drawn as black on a terminal of 256 colors
+	// or fewer: the conversion takes the near-black gray for the closer tone.
+	cRed      = adaptive("#d20f2f", "#f38ba8")
 	cGreen    = adaptive("#327d22", "#a6e3a1")
 	cYellow   = adaptive("#996214", "#f9e2af")
 	cPeach    = adaptive("#bc4a08", "#fab387")

@@ -200,7 +200,7 @@ func TestControlsSearchNavigationAndNarrowLayout(t *testing.T) {
 		snap.Reviews[19].Label = "Café Review\x1b[31m\u202e"
 		snap.Reviews[19].Detail = "Detailed status\nAnother line"
 		return snap
-	})})
+	}), Control: func(string, runner.ControlCommand) error { return nil }})
 	m.Update(tea.WindowSizeMsg{Width: 24, Height: 5})
 	controlApply(t, m, controlPress(m, "c"))
 	controlPress(m, "shift+tab")
@@ -535,6 +535,59 @@ func TestReadOnlyControlsOfferNoActions(t *testing.T) {
 	m.Update(finishingMsg{})
 	if got := m.renderControls(); !strings.Contains(got, "Read-only") || strings.Contains(got, "Enter actions") {
 		t.Fatalf("read-only controls offer actions:\n%s", got)
+	}
+	controlPress(m, "4")
+	controlPress(m, "enter")
+	if got := m.renderControls(); m.controls.menu != nil || !strings.Contains(got, "Controls are read-only") {
+		t.Fatalf("enter opened a menu whose every action is refused:\n%s", got)
+	}
+}
+
+// The attempt timeout and the time budget can change while the run is on
+// screen. The title and the footer kept the limits the run was started with,
+// and a meter is drawn against the limit its own attempt got.
+func TestLiveLimitsReachTheScreen(t *testing.T) {
+	timeouts := map[string]string{"/src/a": "30m0s", "/src/b": "30m0s"}
+	cfg := demoConfig()
+	cfg.Dirs, cfg.Agents = []string{"/src/a", "/src/b"}, []string{"claude"}
+	cfg.Timeout, cfg.Budget = 30*time.Minute, 0
+	cfg.Controls = func(dir string) ControlState {
+		return ControlState{ControlSnapshot: runner.ControlSnapshot{Settings: []runner.ControlRow{
+			{ID: "timeout", State: timeouts[dir]}, {ID: "time-budget", State: "1h0m0s"}}}}
+	}
+	m := newModel(cfg)
+	m.w, m.h, m.ready = 160, 40, true
+	m.now = m.cfg.Started
+	apply := func(dir, timeout string) {
+		timeouts[dir] = timeout
+		controlApply(t, m, m.refreshControlDir(dir))
+	}
+	row := func(dir string) string {
+		for l := range strings.SplitSeq(stripANSI(m.View()), "\n") {
+			if strings.Contains(l, "claude @"+dir) {
+				return l
+			}
+		}
+		return ""
+	}
+	apply("/src/a", "30m0s")
+	apply("/src/b", "30m0s")
+	m.apply(runner.Event{Kind: runner.EvReviewStart, Dir: "/src/a", Agent: "claude", Review: "sec-review"})
+	apply("/src/a", "10m0s")
+	if view := stripANSI(m.View()); strings.Contains(view, "timeout 30m") || strings.Contains(view, "timeout 10m") {
+		t.Errorf("one timeout stands for directories that have two:\n%s", view)
+	}
+	apply("/src/b", "10m0s")
+	m.apply(runner.Event{Kind: runner.EvReviewStart, Dir: "/src/b", Agent: "claude", Review: "sec-review"})
+	m.now = m.now.Add(10 * time.Minute)
+	view := stripANSI(m.View())
+	for _, want := range []string{"timeout 10m00s", "budget 17%"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the screen does not show %q:\n%s", want, view)
+		}
+	}
+	if a, b := row("a"), row("b"); strings.Count(a, "▰") != 4 || strings.Contains(b, "▱") {
+		t.Errorf("a third of 30m and all of 10m are drawn as\n%s\n%s", a, b)
 	}
 }
 

@@ -57,6 +57,10 @@ type Config struct {
 	Timeout    time.Duration
 	Budget     time.Duration
 	Started    time.Time
+	// Results are the reviews that earlier processes of this run finished, by
+	// directory. A hot reload or a resume continues one run, and the screen
+	// counts all of it, as the summary does.
+	Results map[string][]runner.Result
 
 	// Now is the dashboard's clock: the model's first reading and the
 	// end-of-run stamp come from it, while the redraw ticks carry their own
@@ -259,7 +263,7 @@ const (
 // they are the ones just produced and least likely to have been dealt with,
 // and the count the bound dropped is stated wherever the list is drawn, so a
 // short list never reads as the whole run. Every conflict is in the journal
-// and in the end-of-run summary regardless.
+// regardless.
 const maxConflicts = 16
 
 // activityRateFull is the lines/s that reads as the top of the heat ramp on
@@ -311,11 +315,12 @@ type laneState struct {
 	// agent one per worker. fold derives the figures below from them.
 	runs []laneRun
 
-	// review, start and attempt are the longest-running review's, and more
-	// counts the others beside it. With step set they are a step's.
+	// review, start, timeout and attempt are the longest-running review's, and
+	// more counts the others beside it. With step set they are a step's.
 	review  string
 	step    bool
 	start   time.Time
+	timeout time.Duration
 	attempt int // 1, or which retry of this review is running
 	more    int
 	// liveTokens is what the running reviews have reported so far, and
@@ -338,6 +343,7 @@ type laneRun struct {
 	review       string
 	step         bool
 	start        time.Time
+	timeout      time.Duration // the attempt's limit, taken when it started
 	attempt      int
 	liveTokens   int
 	liveReported bool
@@ -374,13 +380,13 @@ func (m *model) endRun(ev runner.Event) {
 
 // fold derives the row's live figures from the reviews in flight.
 func (l *laneState) fold() {
-	l.review, l.step, l.start, l.attempt, l.more = "", false, time.Time{}, 0, 0
+	l.review, l.step, l.start, l.timeout, l.attempt, l.more = "", false, time.Time{}, 0, 0, 0
 	l.liveTokens, l.liveReported, l.liveThinking, l.tokenRate = 0, false, 0, 0
 	for _, r := range l.runs {
 		switch {
 		case r.review == "": // usage reported ahead of its review_start
 		case l.review == "":
-			l.review, l.step, l.start, l.attempt = r.review, r.step, r.start, r.attempt
+			l.review, l.step, l.start, l.timeout, l.attempt = r.review, r.step, r.start, r.timeout, r.attempt
 		default:
 			l.more++
 		}
@@ -598,6 +604,23 @@ func newModel(cfg Config) *model {
 			m.lane(a)
 		}
 	}
+	for _, dir := range cfg.Dirs {
+		for _, r := range cfg.Results[dir] {
+			ev := runner.Event{
+				Kind: runner.EvReviewEnd, Dir: dir, Review: r.Review, Agent: r.Agent.Label(), Branch: r.Branch,
+				Status: r.Status, Tokens: r.Tokens, Thinking: r.Thinking, Elapsed: r.Elapsed.Seconds(),
+			}
+			if r.Status == runner.StatusConflict { // it passed, and then its branch did not merge
+				ev.Status = runner.StatusOK
+				m.apply(ev)
+				ev.Kind, ev.Status = runner.EvMerge, runner.StatusConflict
+			}
+			m.apply(ev)
+			if r.HaveLines {
+				m.ins, m.del, m.haveLines = boundedToken(m.ins, r.Ins), boundedToken(m.del, r.Del), true
+			}
+		}
+	}
 	m.orderDirty = len(m.order) > 0 // pre-seeded rows are not in sorted yet
 	return m
 }
@@ -729,7 +752,13 @@ func (m *model) tick() tea.Cmd {
 	})
 }
 
-func (m *model) Init() tea.Cmd { return tea.Batch(m.tick(), m.refreshControls()) }
+func (m *model) Init() tea.Cmd {
+	cmds := []tea.Cmd{m.tick()}
+	for dir := range m.controlDirs {
+		cmds = append(cmds, m.refreshControlDir(dir))
+	}
+	return tea.Batch(cmds...)
+}
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -1076,10 +1105,12 @@ func (m *model) apply(ev runner.Event) {
 			m.loop = max(m.loop, ev.Loop)
 			break
 		}
-		m.loop = ev.Loop
 		// A new loop resets the grid: pending again, results kept in counters.
+		// The first one may continue a loop in which reviews already ended.
+		first := m.loop == 0
+		m.loop = ev.Loop
 		for _, r := range m.reviews {
-			if r.status != statusRunning {
+			if r.status != statusRunning && (!first || r.runs < ev.Loop) {
 				r.status = statusPending
 			}
 		}
@@ -1103,7 +1134,8 @@ func (m *model) apply(ev runner.Event) {
 			if len(l.runs) == 0 {
 				l.lastThinkAt = time.Time{}
 			}
-			*l.run(ev) = laneRun{worker: ev.Lane, agent: ev.Agent, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now}
+			*l.run(ev) = laneRun{worker: ev.Lane, agent: ev.Agent, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now,
+				timeout: m.controlDirs[ev.Dir].limit("timeout", m.cfg.Timeout)}
 			l.fold()
 			m.liveRate = m.aggregateRate()
 		}
@@ -1232,7 +1264,16 @@ func (m *model) apply(ev runner.Event) {
 		}
 		m.endRun(ev)
 		if ev.Status == runner.StatusConflict {
-			if entry := ev.Review + " (" + ev.Branch + ")"; !slices.Contains(m.conflicts, entry) {
+			entry := reviewShort(ev.Review) + " (" + ev.Branch + ")"
+			if !strings.HasPrefix(ev.Branch, "gauntlet/") {
+				// The --merge-into step: the work is on the first branch.
+				entry = ev.Review + " into " + ev.Branch
+			}
+			if len(m.cfg.Dirs) > 1 {
+				// The run cuts the same branch names in every directory.
+				entry += " @" + m.directoryTag(ev.Dir)
+			}
+			if entry = normalize.Display(entry); !slices.Contains(m.conflicts, entry) {
 				m.conflicts = append(m.conflicts, entry)
 				if len(m.conflicts) > maxConflicts {
 					m.conflicts = slices.Delete(m.conflicts, 0, 1)

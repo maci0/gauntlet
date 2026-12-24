@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
+	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/normalize"
 	"github.com/maci0/gauntlet/internal/runner"
 )
@@ -2151,6 +2152,28 @@ func TestLaneCountersNameTheOutputRate(t *testing.T) {
 	}
 }
 
+// A terminal of 256 colors gets the nearest one, and the conversion turns some
+// hues into a gray: a failure drawn in black reads as plain text. The tokens
+// that carry a hue have to keep one in the smaller palettes too.
+func TestThemeKeepsItsHuesInSmallPalettes(t *testing.T) {
+	tokens := append(slices.Clone(heatSteps[1:]), agentHues...)
+	for tool, hue := range brandHues {
+		if tool != "grok" { // a gray by design
+			tokens = append(tokens, hue)
+		}
+	}
+	for _, token := range append(tokens, cMark) {
+		for _, hex := range []string{token.Light, token.Dark} {
+			if c, ok := termenv.ANSI256.Color(hex).(termenv.ANSI256Color); !ok || c >= 232 {
+				t.Errorf("%s is drawn as gray %v with 256 colors", hex, c)
+			}
+			if c, ok := termenv.ANSI.Color(hex).(termenv.ANSIColor); !ok || c%8 == 0 || c%8 == 7 {
+				t.Errorf("%s is drawn as gray %v with 16 colors", hex, c)
+			}
+		}
+	}
+}
+
 func contrastRatio(t *testing.T, fg, bg string) float64 {
 	t.Helper()
 	a, b := wcagLuminance(t, fg), wcagLuminance(t, bg)
@@ -3426,6 +3449,30 @@ func TestMinimalViewNamesUnmergedBranches(t *testing.T) {
 	}
 }
 
+// Every directory of a run cuts the same branch names, so a conflict of the
+// same review in two of them is two branches, each named with its directory.
+// A --merge-into conflict is no worker's branch: it names what to merge where.
+func TestConflictNamesItsDirectoryAndTarget(t *testing.T) {
+	cfg := demoConfig()
+	cfg.Dirs = []string{"/src/left/api", "/src/right/api"}
+	m := newModel(cfg)
+	m.w, m.h, m.ready = 160, 10, true
+	for _, dir := range cfg.Dirs {
+		m.apply(runner.Event{Kind: runner.EvMerge, Dir: dir, Review: "sec (new)-review",
+			Branch: "gauntlet/x/sec", Status: runner.StatusConflict})
+	}
+	m.apply(runner.Event{Kind: runner.EvMerge, Dir: cfg.Dirs[0], Review: "main", Branch: "release",
+		Status: runner.StatusConflict})
+	want := "unmerged: 3, sec (new) (gauntlet/x/sec) @left/api, sec (new) (gauntlet/x/sec) @right/api, " +
+		"main into release @left/api"
+	if got := stripANSI(m.renderMinimal()); !strings.Contains(got, want) {
+		t.Errorf("the fallback does not hold %q:\n%s", want, got)
+	}
+	if got := stripANSI(strings.Join(m.helpLines(), "\n")); !strings.Contains(got, "  sec (new) (gauntlet/x/sec) @right/api\n") {
+		t.Errorf("the help page does not name the directory of a branch:\n%s", got)
+	}
+}
+
 // A conflict is a branch that stays on disk until a human takes it, so the
 // dashboard's list only grows and a run left going has no bound of its own.
 // The list is capped at maxConflicts and keeps the newest, and both places it
@@ -3852,11 +3899,15 @@ func TestHelpOverlaySaysWhichPageItIs(t *testing.T) {
 		t.Fatal("G did not scroll the overlay")
 	}
 	last := stripANSI(lastLine(renderHelpPage(lines, end, w, h, true)))
-	if strings.Contains(last, "page 1/") {
-		t.Fatalf("the bottom of the overlay still reads as the first page: %q", last)
+	if !strings.Contains(last, "page 5/5") {
+		t.Fatalf("the bottom of the overlay does not read as the last page: %q", last)
 	}
-	if !strings.Contains(last, "/5") {
-		t.Fatalf("the last page does not name the count of pages: %q", last)
+	// Two rows past the pane: the end overlaps the first page and is the
+	// second one all the same.
+	over := lines[:h+1]
+	bottom := stripANSI(lastLine(renderHelpPage(over, scrollHelp(0, "G", over, w, h), w, h, true)))
+	if !strings.Contains(bottom, "page 2/2") {
+		t.Fatalf("the end of a page that overlaps the one before it reads %q", bottom)
 	}
 	if short := stripANSI(lastLine(renderHelpPage(lines[:4], 0, w, h, true))); strings.Contains(short, "page") {
 		t.Fatalf("a help page that fits whole still claims a position: %q", short)
@@ -4143,6 +4194,62 @@ func TestLaneShowsNoTokenCountUntilUsageIsReported(t *testing.T) {
 	row = stripANSI(firstLine(m.renderLanes(120, 8)))
 	if !strings.Contains(row, "0 tok") {
 		t.Fatalf("a lane that reported zero hid it: %q", row)
+	}
+}
+
+// The footer's total counts what the running reviews have reported, as the lane
+// rows above it do: "0 tok" beside a live rate denies the tokens the rate
+// measures. The end of a review replaces its running figure, never adds to it.
+func TestFooterTotalCountsRunningReviews(t *testing.T) {
+	m := newModel(Config{Agents: []string{"claude", "codex"}})
+	m.w, m.h, m.ready = 120, 30, true
+	want := func(when, reading string) {
+		t.Helper()
+		if footer := stripANSI(m.renderFooter()); !strings.Contains(footer, reading) {
+			t.Fatalf("%s: footer %q, want %q", when, footer, reading)
+		}
+	}
+	if footer := stripANSI(m.renderFooter()); strings.Contains(footer, "tok") {
+		t.Fatalf("a run with no usage drew a token total: %q", footer)
+	}
+	start := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	for i, agent := range m.cfg.Agents {
+		m.apply(runner.Event{Kind: runner.EvReviewStart, Lane: i + 1, Agent: agent, Review: agent + "-review", Time: start})
+		m.apply(runner.Event{Kind: runner.EvUsage, Lane: i + 1, Agent: agent, Review: agent + "-review", Tokens: 1000, Thinking: 250, Time: start})
+	}
+	want("two running", "  2,000 tok  ◌ 25% think")
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Lane: 1, Agent: "claude", Review: "claude-review",
+		Status: runner.StatusOK, Tokens: 1500, Thinking: 250, Elapsed: 10, Time: start})
+	want("one finished", "  2,500 tok  ◌ 20% think")
+}
+
+// A hot reload and a resume continue a run whose reviews partly ended in an
+// earlier process. The new screen counts those, as the summary does, and does
+// not call one pending that the current loop will not run again.
+func TestDashboardCountsWhatEarlierProcessesFinished(t *testing.T) {
+	claude := agent.Spec{Tool: "claude"}
+	m := newModel(Config{
+		Dirs: []string{"/src/api"}, Agents: []string{"claude"}, Reviews: []string{"doc-review", "sec-review", "test-review"},
+		Results: map[string][]runner.Result{"/src/api": {
+			{Review: "doc-review", Agent: claude, Status: runner.StatusOK, Elapsed: 10 * time.Second, Tokens: 1000, Thinking: 250, HaveLines: true, Ins: 7, Del: 2},
+			{Review: "sec-review", Agent: claude, Status: runner.StatusConflict, Elapsed: 10 * time.Second, Tokens: 500, Branch: "gauntlet/l1-sec"},
+			{Review: "doc-review", Agent: claude, Status: runner.StatusOK, Elapsed: 10 * time.Second, Tokens: 500},
+		}},
+	})
+	m.w, m.h, m.ready = 130, 30, true
+	m.apply(runner.Event{Kind: runner.EvLoopStart, Dir: "/src/api", Loop: 2, Total: 3})
+	view := stripANSI(m.View())
+	for _, want := range []string{
+		"pass 2", "conflict 1", "3 done  1 fail  2,000 tok", "✓ doc ×2", "· sec", "· test",
+		"+7/-2 lines", "~66.7 tok/s avg", "1 unmerged",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the continued run lacks %q:\n%s", want, view)
+		}
+	}
+	m.apply(runner.Event{Kind: runner.EvLoopStart, Dir: "/src/api", Loop: 3, Total: 3})
+	if view := stripANSI(m.View()); !strings.Contains(view, "· doc") {
+		t.Errorf("the next loop does not reset the grid:\n%s", view)
 	}
 }
 

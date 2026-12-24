@@ -222,10 +222,6 @@ func (r *Reporter) handle(ev runner.Event) {
 		if r.outBuf.Cap() > 64*1024 {
 			r.outBuf = bytes.Buffer{}
 		}
-	case runner.EvMerge:
-		if ev.Status == runner.StatusConflict {
-			r.Logf(ev.Time, "%sMERGE CONFLICT: %s kept on %s", r.dirTag(ev), ev.Review, ev.Branch)
-		}
 	case runner.EvLoopEnd:
 		lines := ""
 		if ev.Ins != nil && ev.Del != nil {

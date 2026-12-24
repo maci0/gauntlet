@@ -443,10 +443,12 @@ func (m *model) controlKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		p.showPage(controlHistoryPage, p.snapshot.History)
 	case "enter":
 		row := p.selected()
-		if menu := p.choices(row); len(menu) > 0 {
-			p.menu, p.menuCursor, p.menuLabel = menu, 0, controlRowLabel(row)
-		} else {
+		if menu := p.choices(row); len(menu) == 0 {
 			p.feedback = "Select a row first"
+		} else if m.controlsReadOnly() {
+			p.feedback = "Controls are read-only"
+		} else {
+			p.menu, p.menuCursor, p.menuLabel = menu, 0, controlRowLabel(row)
 		}
 	case "f":
 		if p.tab == controlWorkers {
@@ -647,6 +649,29 @@ func (p *controlPanel) workerCount() (int, bool) {
 	}
 	n, err := strconv.Atoi(settingValue(row))
 	return n, err == nil && n >= 0
+}
+
+// limit is a duration setting as the directory's runner reports it, or started
+// until it has answered.
+func (p *controlPanel) limit(id string, started time.Duration) time.Duration {
+	if state := p.setting(id).State; state != "" {
+		if d, err := time.ParseDuration(state); err == nil {
+			return d
+		}
+	}
+	return started
+}
+
+// limit is that setting for the whole screen: 0 when directories differ, since
+// no one figure is true of them all.
+func (m *model) limit(id string, started time.Duration) time.Duration {
+	d := m.controls.limit(id, started)
+	for _, p := range m.controlDirs {
+		if p.limit(id, started) != d {
+			return 0
+		}
+	}
+	return d
 }
 
 func controlOption(action, target, prompt string) controlChoice {
