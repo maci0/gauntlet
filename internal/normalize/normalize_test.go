@@ -529,6 +529,9 @@ func TestDisplayStripsTerminalDrivingBytes(t *testing.T) {
 		// A complete sequence whose terminator never arrives still loses the
 		// whole thing: the ESC byte can never reach the terminal.
 		{"unterminated", "\x1b[31mno reset", "no reset"},
+		{"charset reset", "\x1b(B\x1b[mdone", "done"},
+		{"cursor and keypad", "\x1b7save\x1b8\x1b=x\x1b>", "savex"},
+		{"device control", "\x1bPq#0;2;0\x1b\\after\x1b_Gf=100;AAAA\x1b\\", "after"},
 		{"lone esc", "before\x1bafter", "beforeafter"},
 		// A raw 0x9b byte is not valid UTF-8, so it is repaired to U+FFFD
 		// rather than stripped as C1.

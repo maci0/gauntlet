@@ -11,9 +11,9 @@ import (
 )
 
 var refAnsiRe = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]" +
-	"|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)" +
-	"|\x1b\\][^\x07\x1b]*$" +
-	"|\x1b[@-Z\\\\-_]")
+	"|\x1b[\\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\\\|$)" +
+	"|\x1b[0-Z\\\\-_c]" +
+	"|\x1b[ -/]+[0-~]")
 
 func TestFusedANSIMatchesRegexReference(t *testing.T) {
 	cases := []string{
@@ -41,6 +41,11 @@ func TestFusedANSIMatchesRegexReference(t *testing.T) {
 		"\x1b]0;title\x1bXafter",
 		"\x1b@\x1bZ\x1b\\\x1b]\x1b^\x1b_",
 		"\x1b[\x1ba\x1b0\x1b~",
+		"\x1b(B\x1b[mdone",
+		"\x1b7save\x1b8\x1b=keys\x1b>\x1bcreset\x1btext",
+		"\x1b $[x\x1b(\x1b)é",
+		"\x1bPq#0;2;0;0;0\x1b\\after\x1b_Gf=100;AAAA\x1b\\after",
+		"\x1bPtmux;\x1b\x1b]0;t\x07\x1b\\after\x1b^rest",
 		"a\x1b]x\x07\tb\x1b[2Jc\xffd\u202ee",
 		"\x1b]0;\t\x07visible",
 		"prefix\x1b[31m\x1b]8;;https://example.com\x07link\x1b]8;;\x07\x1b[0msuffix",

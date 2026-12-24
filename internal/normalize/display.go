@@ -33,14 +33,15 @@ func Sanitize(s string) string {
 	return strip(s, i, " ", false)
 }
 
-// ansiSeqEnd returns the end index of the ANSI/OSC/single-char escape sequence
-// starting at s[i] == 0x1b, or i+1 when no sequence matches (dropping ESC).
-// Mirrors:
+// ansiSeqEnd returns the end index of the escape sequence starting at
+// s[i] == 0x1b, or i+1 when no sequence matches (dropping ESC). Mirrors:
 //
 //	\x1b\[[0-?]*[ -/]*[@-~]
-//	|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
-//	|\x1b\][^\x07\x1b]*$
-//	|\x1b[@-Z\\-_]
+//	|\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\|$)
+//	|\x1b[0-Z\\-_c]
+//	|\x1b[ -/]+[0-~]
+//
+// Any other letter after a lone ESC is text.
 func ansiSeqEnd(s string, i int) int {
 	n := len(s)
 	if i+1 >= n {
@@ -59,7 +60,7 @@ func ansiSeqEnd(s string, i int) int {
 			return j + 1
 		}
 		return i + 1
-	case ']':
+	case ']', 'P', 'X', '^', '_':
 		j := strings.IndexAny(s[i+2:], "\x07\x1b")
 		if j < 0 {
 			return n
@@ -70,12 +71,15 @@ func ansiSeqEnd(s string, i int) int {
 		if strings.HasPrefix(s[j:], "\x1b\\") {
 			return j + 2
 		}
-		// Unterminated OSC stopped by a non-ST ESC: the fourth alternative
-		// (\x1b[@-Z\\-_]) still consumes "\x1b]".
+		// A string stopped by any other ESC loses only its introducer.
 		return i + 2
 	default:
-		if c := s[i+1]; (c >= '@' && c <= 'Z') || (c >= '\\' && c <= '_') {
-			return i + 2
+		j := i + 1
+		for j < n && s[j] >= ' ' && s[j] <= '/' {
+			j++
+		}
+		if j < n && s[j] >= '0' && (s[j] <= '_' || s[j] == 'c' || j > i+1 && s[j] <= '~') {
+			return j + 1
 		}
 		return i + 1
 	}
