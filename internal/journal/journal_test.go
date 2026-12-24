@@ -1717,9 +1717,9 @@ func TestHistoryIgnoresUnfinishedReviews(t *testing.T) {
 		{"ev": "review_end", "dir": "/w", "review": "ok-review", "status": "ok"},
 		{"ev": "review_end", "dir": "/w", "review": "skip-review", "status": "skipped"},
 		{"ev": "review_end", "dir": "/w", "review": "declined-review", "status": "skipped", "prompt_sha256": "abc"},
-		{"ev": "review_end", "dir": "/w", "review": "fail-review", "status": "fail"},
-		{"ev": "review_end", "dir": "/w", "review": "timeout-review", "status": "timeout"},
-		{"ev": "review_end", "dir": "/w", "review": "interrupt-review", "status": "interrupted"},
+		{"ev": "review_end", "dir": "/w", "review": "fail-review", "status": "fail", "prompt_sha256": "abc"},
+		{"ev": "review_end", "dir": "/w", "review": "timeout-review", "status": "timeout", "prompt_sha256": "abc"},
+		{"ev": "review_end", "dir": "/w", "review": "interrupt-review", "status": "interrupted", "prompt_sha256": "abc"},
 		{"ev": "review_end", "dir": "/w", "review": "legacy-review"},
 	}
 	for _, e := range events {
@@ -3954,6 +3954,45 @@ func TestHistoryWeighsByTheRunsItCouldRead(t *testing.T) {
 	}
 	if got["sec-review"].Runs != 1 {
 		t.Fatalf("History = %+v, want the run it could read", got)
+	}
+}
+
+// A state directory restored somewhere else keeps the paths its rows recorded.
+// Such a run is read by its id, and one that cannot be read is named.
+func TestHistoryReadsARunWhosePathIsStale(t *testing.T) {
+	old := filepath.Join(t.TempDir(), "old")
+	t.Setenv("GAUNTLET_HOME", old)
+	at := time.Date(2026, 8, 25, 13, 0, 0, 0, time.UTC)
+	var ids []string
+	for i := range 2 {
+		start := at.Add(time.Duration(i) * time.Hour)
+		j, err := Open(NewRunID(start), start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.Write(map[string]any{"ev": "review_end", "ts": start, "dir": "/w", "review": "sec-review", "status": "ok"})
+		if err := j.Close(Summary{Dirs: []string{"/w"}, Start: start, End: start}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, j.runID)
+	}
+	home := filepath.Join(filepath.Dir(old), "restored")
+	if err := os.Rename(old, home); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAUNTLET_HOME", home)
+	if got, err := History("/w"); err != nil || got["sec-review"].Runs != 2 {
+		t.Fatalf("History = %+v, %v, want both runs", got, err)
+	}
+
+	// A link is a journal no reader follows.
+	replaceWithDeadLink(t, journalPath(ids[0]))
+	got, err := History("/w")
+	if err == nil || !strings.Contains(err.Error(), ids[0]) {
+		t.Errorf("History = %v, want an error naming run %s", err, ids[0])
+	}
+	if got["sec-review"].Runs != 1 {
+		t.Errorf("History = %+v, want the run it could read", got)
 	}
 }
 
