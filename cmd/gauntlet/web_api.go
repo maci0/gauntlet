@@ -647,10 +647,6 @@ func (s *webServer) launch(w http.ResponseWriter, r *http.Request, key string, s
 		writeWebError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if blocked != "" {
-		writeWebError(w, http.StatusBadRequest, blocked)
-		return
-	}
 	if argv == nil {
 		argv = built
 	}
@@ -686,9 +682,15 @@ func (s *webServer) launch(w http.ResponseWriter, r *http.Request, key string, s
 		writeWebError(w, http.StatusConflict, "a run is already in progress")
 		return
 	}
-	if _, err := parseFlagsMode(argv, false); err != nil {
+	// After the replay: a run that was accepted can have left the tree dirty.
+	if blocked == "" {
+		if _, err := parseFlagsMode(argv, false); err != nil {
+			blocked = err.Error()
+		}
+	}
+	if blocked != "" {
 		s.mu.Unlock()
-		writeWebError(w, http.StatusBadRequest, err.Error())
+		writeWebError(w, http.StatusBadRequest, blocked)
 		return
 	}
 	gate := runner.NewPauseGate()
