@@ -38,6 +38,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.70.0
+
 ### Changed
 
 - The README installs the latest release with one command, which runs
