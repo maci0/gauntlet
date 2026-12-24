@@ -1880,6 +1880,7 @@
       liveFeedKey = "";
       live.feedMissed = st.done.length + st.running.length > 0;
       live.worker = 0;
+      live.tab = "all";
       $("clearWorker").hidden = true;
       live.feedPaused = false;
       liveFeedPauseBtnEl.textContent = "Pause feed";
@@ -2442,6 +2443,8 @@
     live.es = new EventSource("/api/v1/runs/current/events");
     live.es.onopen = () => {
       live.lost = false;
+      // web_state brings the run back, unless the server is another one.
+      Object.assign(live, newRunState(), { runId: live.runId });
     };
     live.es.onmessage = (msg) => applyLiveEvent(JSON.parse(msg.data));
     live.es.onerror = () => {

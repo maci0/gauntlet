@@ -801,11 +801,16 @@ test("a token rate blends what each report measures", async () => {
 
 test("a launch from another tab replaces the last run", async () => {
   const page = new Page();
-  await page.send("start", "first ends", "last ends", "finish", "restart");
+  await page.send("start", "first ends", "last ends", "finish");
+  page.$("liveTabs").children[2].click();
+  assert.equal(page.reviews().length, 1);
+  await page.send("restart");
   assert.equal(page.text("liveRunId"), "run run-2");
   assert.equal(page.text("liveTitle"), "0 reviews finished");
   assert.equal(page.text("liveState"), "Running");
   assert.deepEqual([page.reviews(), page.agents()], [[], []]);
+  await page.send("start");
+  assert.deepEqual(page.reviews(), ["Running|doc-review|claude"], "the last run's filter stays");
 });
 
 test("a run being stopped says so, after a reload too", async () => {
@@ -886,6 +891,17 @@ test("of the pages out of sight only the last keeps its stream", async () => {
   assert.deepEqual(streams(), [true, false, true]);
   await pages[0].show(false);
   assert.deepEqual(streams(), [true, false, false]);
+});
+
+test("a server that came back without the run takes the run away", async () => {
+  const page = new Page();
+  page.$("navLive").click();
+  await page.send("start", "finish");
+  page.stream.readyState = 0;
+  page.stream.onerror();
+  await page.send("connect");
+  assert.equal(page.text("liveState"), "No run");
+  assert.equal(page.$("liveRerunBtn").hidden, true);
 });
 
 test("a dropped stream says so and stops the clocks", async () => {
