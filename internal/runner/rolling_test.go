@@ -5,8 +5,10 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -286,5 +288,45 @@ func TestCancelWhileWorkersAreSetUpIsNoFailure(t *testing.T) {
 		if said := logText(<-done); !ended || said != "" || r.Stats().CommitFails() != 0 {
 			t.Errorf("target %q: the run goes on = %t, commit failures = %d, log:\n%s", target, !ended, r.Stats().CommitFails(), said)
 		}
+	}
+}
+
+// The coordinator starts the workers of a resumed run, and one added to a run
+// that is going. A cancel under its git is no failure either.
+func TestCancelWhileAWorkerIsAddedIsNoFailure(t *testing.T) {
+	repo := testRepo(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	begun := filepath.Join(t.TempDir(), "begun")
+	shim := fakeAgent(t, t.TempDir(), "git", fmt.Sprintf(`
+for arg; do [ "$arg" != worktree ] || { touch %q; exec sleep 60; }; done
+exec %q "$@"`, begun, realGit))
+	t.Setenv("PATH", filepath.Dir(shim)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	reviews := []string{"a-review", "b-review"}
+	set, _ := promptSet(t, reviews...)
+	cfg := baseConfig(t, repo, set, reviews, "/bin/true")
+	cfg.Jobs, cfg.ResumeQueue = 2, reviews
+	cfg.ResumeControls = ControlHandoff{Workers: workersHandoff{Jobs: 2, Slots: []workerHandoff{{Enabled: true}, {Enabled: true}}}}
+	bus := NewBus()
+	done := make(chan []Event, 1)
+	go collect(bus.Subscribe(16), done)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	r, err := New(ctx, cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go cancelOnFile(ctx, cancel, begun)
+
+	r.runLanes(ctx, 2)
+
+	bus.Close()
+	if _, err := os.Stat(begun); err != nil {
+		t.Fatal("no worker was added: the test proved nothing")
+	}
+	if said := logText(<-done); strings.Contains(said, "Cannot create") {
+		t.Errorf("the log says\n%s", said)
 	}
 }
