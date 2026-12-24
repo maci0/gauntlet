@@ -941,6 +941,34 @@ func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 	syscall.Kill(pid, syscall.SIGKILL) // belt and braces; nothing outlives the test
 }
 
+// A lock that a killed git leaves in the checkout has the user's next command
+// refuse.
+func TestACanceledGitTakesItsLockAway(t *testing.T) {
+	r := newRepo(t)
+	in, hold, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer hold.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lock := filepath.Join(r.Dir, ".git", "index.lock")
+	go func() {
+		defer cancel()
+		for start := time.Now(); gone(lock) && time.Since(start) < 30*time.Second; {
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	// It takes the lock, and then waits for names.
+	if _, err := r.runIn(ctx, in, time.Minute, "update-index", "--stdin"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want a cancel", err)
+	}
+	if !gone(lock) {
+		t.Error("index.lock is still there")
+	}
+}
+
 // A grandchild that outlived a successful git call would hold the inherited
 // output pipes open, and Run waits for EOF on them: without WaitDelay one
 // lingering child parks this call, and with it the caller's mutexes, long

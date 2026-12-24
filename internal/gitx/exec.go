@@ -147,10 +147,13 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 	cmd.Env = gitEnv(append(extraEnv, r.commitDateEnv(args)...))
 	// The deadline kill takes the whole process group down, not just the git
 	// pid: git's own children (a hook, a merge driver) must not survive it as
-	// orphans. WaitDelay then bounds the wait on the output pipes such a
+	// orphans. It starts with SIGTERM, on which git removes the lock it holds:
+	// one left behind has every later git refuse, the user's own too. WaitDelay
+	// then bounds the wait on the output pipes such a
 	// child would still hold open. The same rules runProc and runIndexer
 	// enforce on their own children.
 	out, errBuf := runx.Bound(cmd, getGitOutputMax(), getWaitGrace())
+	cmd.Cancel = func() error { return runx.KillGroup(cmd, syscall.SIGTERM) }
 	if stdout != nil {
 		cmd.Stdout = stdout
 	}

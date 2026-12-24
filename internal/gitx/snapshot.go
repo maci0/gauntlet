@@ -337,7 +337,7 @@ func (r *Repo) unhide(ctx context.Context, index string) error {
 	if o.err != nil {
 		return o.err
 	}
-	if _, err := r.execGitEnv(ctx, nil, &list, append(slices.Clip(o.env), env...), gitQuick, o.argv([]string{"ls-files", "-v", "-z", "--", ":/"})...); err != nil {
+	if _, err := r.execGitEnv(ctx, nil, &list, append(slices.Clip(o.env), env...), gitNormal, o.argv([]string{"ls-files", "-v", "-z", "--", ":/"})...); err != nil {
 		return fmt.Errorf("git ls-files: %w", err)
 	}
 	if hidden.Len() == 0 {
