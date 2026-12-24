@@ -350,6 +350,24 @@ func TestLaunchTreeIgnoresScratch(t *testing.T) {
 	}
 }
 
+// What git cannot add is no reason to stop every stacked run in a checkout that
+// has it. A retry gives up instead: it would delete the file.
+func TestLaunchTreeLeavesOutWhatGitCannotAdd(t *testing.T) {
+	r := newRepo(t)
+	shIn(t, r.Dir, "git init -q empty; echo x > empty/x")
+	before, err := r.LaunchTree(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, "x\n", r.Dir, "zz.txt")
+	if after, err := r.LaunchTree(t.Context()); err != nil || after == before {
+		t.Errorf("LaunchTree = %s, %v after an edit, and was the same before", after, err)
+	}
+	if _, err := r.Snapshot(t.Context()); err == nil {
+		t.Error("Snapshot holds a file git cannot add")
+	}
+}
+
 // The run lock is at the root of the checkout, above a run started in a
 // subdirectory, and the notes written into it are not edits.
 func TestLaunchTreeIgnoresTheLockAboveIt(t *testing.T) {

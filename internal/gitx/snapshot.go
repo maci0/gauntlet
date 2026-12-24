@@ -287,9 +287,10 @@ func privateIndex(gitDir string, index *stateFile) (string, error) {
 
 // snapshotTree writes a tree of the current worktree, including untracked
 // files and excluding ignored ones, without changing the real index, and
-// returns the index it wrote it from. dropScratch removes .gauntlet and
-// .gauntlet.lock before the tree is written.
-func (r *Repo) snapshotTree(ctx context.Context, gitDir string, index *stateFile, dropScratch bool) (string, *stateFile, error) {
+// returns the index it wrote it from. launch leaves out .gauntlet,
+// .gauntlet.lock, and what git cannot add, an unreadable file or a repository
+// without a commit: Restore would delete such a file as the attempt's.
+func (r *Repo) snapshotTree(ctx context.Context, gitDir string, index *stateFile, launch bool) (string, *stateFile, error) {
 	r.sweepStaleSnapshots(gitDir)
 	tmp, err := privateIndex(gitDir, index)
 	if err != nil {
@@ -299,10 +300,14 @@ func (r *Repo) snapshotTree(ctx context.Context, gitDir string, index *stateFile
 	if err := r.unhide(ctx, tmp); err != nil {
 		return "", nil, err
 	}
-	if err := r.stageAll(ctx, tmp); err != nil {
+	var how []string
+	if launch {
+		how = append(how, "--ignore-errors")
+	}
+	if err := r.stageAll(ctx, tmp, how...); err != nil && !(launch && exitsWith(err, 1)) {
 		return "", nil, fmt.Errorf("cannot snapshot the worktree: %w", err)
 	}
-	if dropScratch {
+	if launch {
 		// One rm for both paths: --ignore-unmatch covers whichever of the
 		// two scratch names is absent, so a single process does the work
 		// two did on every LaunchTree call (twice per stacked review).
