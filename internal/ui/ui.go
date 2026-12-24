@@ -781,6 +781,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.done {
 			m.now = m.cfg.now()()
 			m.sampleActivity()
+			for _, l := range m.lanes {
+				l.lineRate = 0 // the frame stays, and nothing prints any more
+			}
 			m.done = true
 			return m, m.refreshControls()
 		}

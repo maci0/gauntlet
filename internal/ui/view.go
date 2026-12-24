@@ -401,13 +401,13 @@ func (m *model) writeActivityTitle(b *strings.Builder, pal *palette, _ int) int 
 	valStart := len(marker)
 	cur := 0.0
 	if m.outputSeen {
-		if len(m.activity) > 0 && m.activity[len(m.activity)-1] > 0 {
+		if len(m.activity) > 0 && m.activity[len(m.activity)-1] > 0 && !m.done {
 			cur = m.activity[len(m.activity)-1]
 			marker = appendRate(marker, cur)
 		} else {
 			// Output has arrived and the sampler has not filled a slot yet (or
-			// sampled zero): zero is the honest reading, and the empty chart
-			// below already says no history has been drawn.
+			// sampled zero, or the run has ended): zero is the honest reading,
+			// and the empty chart below already says no history has been drawn.
 			marker = append(marker, '0')
 		}
 	} else {

@@ -122,6 +122,24 @@ func TestCompletedDashboardFreezesClock(t *testing.T) {
 	}
 }
 
+// The finished screen stays open until a key closes it. Its last output sample
+// is the past: beside "idle" and "DONE" it claimed that lines still arrive.
+func TestCompletedDashboardShowsNoOutputRate(t *testing.T) {
+	now := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	m := newModel(Config{Agents: []string{"claude"}, Now: func() time.Time { return now }})
+	m.w, m.h, m.ready = 160, 30, true
+	m.apply(runner.Event{Kind: runner.EvOutput, Agent: "claude", Review: "sec-review", Text: "one line"})
+	now = now.Add(200 * time.Millisecond)
+	m.Update(tickMsg(now))
+	if view := stripANSI(m.View()); strings.Count(view, "5.0") != 2 {
+		t.Fatalf("a running dashboard does not name its output rate twice:\n%s", view)
+	}
+	m.Update(doneMsg{})
+	if view := stripANSI(m.View()); strings.Contains(view, "5.0") || !strings.Contains(view, "◆ 0") {
+		t.Fatalf("a finished dashboard still names an output rate:\n%s", view)
+	}
+}
+
 // TestAggregateRateSumsInLaneOrder pins the sum itself, not only its bits on
 // one event replay: every lane's rate enters exactly once, in laneOrd order,
 // starting from +0. The witness is two half-ulp lanes after 1.0: 1.0 + 2^-53
