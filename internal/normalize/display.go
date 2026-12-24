@@ -287,31 +287,31 @@ func clip(s string, max int) (string, bool) {
 func RedactHome(s string) string {
 	home, err := os.UserHomeDir()
 	home = strings.TrimRight(home, "/")
-	if err != nil || home == "" || !strings.Contains(s, home) {
+	if err != nil || home == "" {
+		return s
+	}
+	next := strings.Index(s, home)
+	if next < 0 {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
-	// b holds s[:done], and the path being read starts at s[start].
-	for start, done := 0, 0; ; {
-		i := strings.Index(s[done:], home)
-		if i < 0 {
-			b.WriteString(s[done:])
-			return b.String()
-		}
-		i += done
+	start, done := 0, 0 // b holds s[:done], and the path being read starts at s[start]
+	for ; next >= 0; next = strings.Index(s[done:], home) {
+		i := done + next
 		if before := strings.TrimRightFunc(s[done:i], inPath); before != "" {
 			start = done + len(before)
 		}
-		end := i + len(home)
-		if continuesName(s[end:]) || inRelativePath(s[:i], start) {
-			b.WriteString(s[done:end])
+		b.WriteString(s[done:i])
+		done = i + len(home)
+		if done < len(s) && s[done] != '/' && continuesName(s[done:]) || inRelativePath(s[:i], start) {
+			b.WriteString(home)
 		} else {
-			b.WriteString(s[done:i])
 			b.WriteByte('~')
 		}
-		done = end
 	}
+	b.WriteString(s[done:])
+	return b.String()
 }
 
 // inRelativePath reports whether s ends inside a relative path that starts at
