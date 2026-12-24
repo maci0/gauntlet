@@ -338,11 +338,7 @@ func (b *Bus) Subscribe(buffer int) <-chan Event {
 // the merge lock, where no publish may block. Everything else is a result and
 // is delivered and journaled.
 func Droppable(k Kind) bool {
-	switch k {
-	case EvOutput, EvUsage, EvStepStart, EvStepEnd:
-		return true
-	}
-	return false
+	return k == EvOutput || k == EvUsage || k == EvStepStart || k == EvStepEnd
 }
 
 // Publish delivers an event to every subscriber. Droppable kinds are skipped
