@@ -946,10 +946,16 @@ func (p *picker) reviewPanel(w, h int) string {
 			}
 			on := p.groupOn(r.group)
 			count := renderPalette(paletteDim, fmt.Sprintf("%d/%d", on, len(g.Reviews)))
-			name := renderPalette(paletteValue, g.Name) + renderPalette(paletteDim, " ("+state+")")
-			lines = append(lines, pickLine(cur, inner,
-				renderPalette(paletteDim, mark)+" "+name,
-				count+" "+meter(float64(on)/float64(max(len(g.Reviews), 1)), 6, &paletteNow().mark)))
+			left := renderPalette(paletteDim, mark) + " " + renderPalette(paletteValue, g.Name) +
+				renderPalette(paletteDim, " ("+state+")")
+			right := count + " " + meter(float64(on)/float64(max(len(g.Reviews), 1)), 6, &paletteNow().mark)
+			if cellWidth(left)+cellWidth(right)+1 > inner-2 {
+				// The count is what is picked, so the meter goes and then the
+				// end of the name.
+				right = count
+				left = clipEllipsis(left, inner-3-cellWidth(right))
+			}
+			lines = append(lines, pickLine(cur, inner, left, right))
 		case rowReview:
 			rev := r.review
 			name := reviewLabel(rev)
