@@ -1675,7 +1675,12 @@
     var now = monoNow();
     var tokens = ev.tokens || 0;
     liveLane(ev.agent);
-    // A retry on another agent starts without an end for the first.
+    // A retry starts without an end for the attempt it replaces, whose tokens
+    // no other event counts.
+    var replaced = live.runs.get(ev.lane || 0);
+    if (replaced) {
+      endReviews({ agent: replaced.agent, tokens: replaced.tokens }, 0);
+    }
     live.runs.delete(ev.lane || 0);
     live.runs.set(ev.lane || 0, {
       agent: ev.agent,
@@ -1706,9 +1711,9 @@
     });
   }
 
-  // Counts a review that ended runs times with one outcome. Publication metadata
-  // recovered without an agent has no status and no agent: it is no outcome, so
-  // only its tokens count, as on the terminal dashboard.
+  // Counts a review that ended runs times with one outcome. What has no status
+  // is no outcome, so only its tokens count: a step, an attempt that a retry
+  // replaced, or publication metadata recovered without an agent.
   function endReviews(ev, runs) {
     var lane = ev.agent ? liveLane(ev.agent) : { done: 0, failed: 0, tokens: 0 };
     lane.tokens += ev.tokens || 0;
@@ -1961,6 +1966,9 @@
         break;
       case "review_start":
         startReview(ev, 0);
+        break;
+      case "step_end":
+        endReviews(ev, 0);
         break;
       case "step_start":
         startStep(ev.text, ev.agent, ev.lane, ev.review, 0);

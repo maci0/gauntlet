@@ -86,10 +86,11 @@ var (
 	// What follows an "@" and names no host: the efforts the agent CLIs
 	// document ("claude:opus@high"), a model's date, a package's or an
 	// action's version or commit, and an image's pixel density. Two numbers
-	// or three are a version; four, or one, can be an address.
+	// or three are a version; four, or one, can be an address. A duration is
+	// that of a temporary jobs limit ("2@10m0s").
 	atVersionRe = lazyRegexp(`@(?:none|minimal|low|medium|high|xhigh|max|latest|[0-9]{8}|[0-9a-f]{40}` +
 		`|(?:v[0-9]+(?:\.[0-9]+)*|[0-9]+(?:\.[0-9]+){1,2})(?:-[0-9A-Za-z]+(?:\.[0-9]+)*)?` +
-		`|[1-4]x\.(?:png|jpe?g|gif|webp))$`)
+		`|[1-4]x\.(?:png|jpe?g|gif|webp)|(?:[0-9]+(?:\.[0-9]+)?(?:h|ms|m|s))+)$`)
 )
 
 // RedactEmails replaces email addresses in s with [redacted].

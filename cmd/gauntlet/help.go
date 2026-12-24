@@ -203,7 +203,7 @@ type helpEnvVar struct {
 // helpEnvVars is the environment section: every variable that changes
 // gauntlet's behavior. The color names are report's own constants.
 var helpEnvVars = []helpEnvVar{
-	{"TMPDIR", "absolute temporary directory added to sandbox writable roots alongside /tmp; relative values and a directory that does not exist grant nothing (make test ignores exported TMPDIR)", false},
+	{"TMPDIR", "absolute temporary directory that agents may write in the sandbox, in place of /tmp; relative values and a directory that does not exist grant nothing (make test ignores exported TMPDIR)", false},
 	{"XDG_DATA_HOME", "absolute XDG data root; its opencode subdirectory is writable by OpenCode in the sandbox", false},
 	{"XDG_STATE_HOME", "absolute XDG state root; its gauntlet subdirectory is the state tree unless GAUNTLET_HOME is set, and its opencode subdirectory is writable by OpenCode in the sandbox", false},
 	{"XDG_CACHE_HOME", "absolute XDG cache root; its opencode subdirectory is writable by OpenCode in the sandbox", false},

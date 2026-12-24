@@ -4255,6 +4255,12 @@ func TestFooterTotalCountsRunningReviews(t *testing.T) {
 	m.apply(runner.Event{Kind: runner.EvReviewEnd, Lane: 2, Agent: "claude", Review: "codex-review",
 		Status: runner.StatusOK, Tokens: 500, Elapsed: 10, Time: start})
 	want("the retry finished", "  3,000 tok  ◌ 16% think")
+	m.apply(runner.Event{Kind: runner.EvStepStart, Agent: "claude", Text: "commit", Time: start})
+	m.apply(runner.Event{Kind: runner.EvStepEnd, Agent: "claude", Text: "commit", Tokens: 1000, Thinking: 500, Time: start})
+	want("a commit step ended", "  4,000 tok  ◌ 25% think")
+	if row := stripANSI(m.renderLanes(120, 8)); !strings.Contains(row, "2 done  0 fail  3,000 tok") {
+		t.Fatalf("the row of the commit step's agent lacks its tokens:\n%s", row)
+	}
 }
 
 // A hot reload and a resume continue a run whose reviews partly ended in an
@@ -4264,24 +4270,24 @@ func TestDashboardCountsWhatEarlierProcessesFinished(t *testing.T) {
 	claude := agent.Spec{Tool: "claude"}
 	m := newModel(Config{
 		Dirs: []string{"/src/api"}, Agents: []string{"claude"}, Reviews: []string{"doc-review", "sec-review", "test-review"},
-		Results: map[string][]runner.Result{"/src/api": {
+		Carried: map[string]Carried{"/src/api": {Loops: 1, Tokens: 1000, Results: []runner.Result{
 			{Review: "doc-review", Agent: claude, Status: runner.StatusOK, Elapsed: 10 * time.Second, Tokens: 1000, Thinking: 250, HaveLines: true, Ins: 7, Del: 2},
 			{Review: "sec-review", Agent: claude, Status: runner.StatusConflict, Elapsed: 10 * time.Second, Tokens: 500, Branch: "gauntlet/l1-sec"},
 			{Review: "doc-review", Agent: claude, Status: runner.StatusOK, Elapsed: 10 * time.Second, Tokens: 500},
-		}},
+		}}},
 	})
 	m.w, m.h, m.ready = 130, 30, true
-	m.apply(runner.Event{Kind: runner.EvLoopStart, Dir: "/src/api", Loop: 2, Total: 3})
+	m.apply(runner.Event{Kind: runner.EvLoopStart, Dir: "/src/api", Loop: 1, Total: 3})
 	view := stripANSI(m.View())
 	for _, want := range []string{
-		"pass 2", "conflict 1", "3 done  1 fail  2,000 tok", "✓ doc ×2", "· sec", "· test",
+		"loop 2", "pass 2", "conflict 1", "3 done  1 fail  2,000 tok", "  3,000 tok  ◌ 8% think", "✓ doc ×2", "· sec", "· test",
 		"+7/-2 lines", "~66.7 tok/s avg", "1 unmerged",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("the continued run lacks %q:\n%s", want, view)
 		}
 	}
-	m.apply(runner.Event{Kind: runner.EvLoopStart, Dir: "/src/api", Loop: 3, Total: 3})
+	m.apply(runner.Event{Kind: runner.EvLoopStart, Dir: "/src/api", Loop: 2, Total: 3})
 	if view := stripANSI(m.View()); !strings.Contains(view, "· doc") {
 		t.Errorf("the next loop does not reset the grid:\n%s", view)
 	}

@@ -96,7 +96,10 @@ func TestWebPage(t *testing.T) {
 	step("usage", events(usage))
 	step("more usage", events(moreUsage))
 	step("last ends", events(lastEnd))
-	step("another agent retries", events(onLane(runner.EvReviewStart, 1), onAgent(onLane(runner.EvReviewStart, 1), "codex", 2)))
+	used := onLane(runner.EvUsage, 1)
+	used.Tokens = 5
+	step("another agent retries", events(onLane(runner.EvReviewStart, 1), used, onAgent(onLane(runner.EvReviewStart, 1), "codex", 2)))
+	step("open late, retrying", late)
 	step("retry passes", events(onAgent(firstEnd, "codex", 2)))
 	step("finish", func() { webRun.finish(1, "", now) })
 	step("restart", func() {
@@ -145,7 +148,7 @@ func TestWebPage(t *testing.T) {
 	})
 	now = now.Add(2 * time.Minute)
 	step("open late, resolving", late)
-	conflict.Kind = runner.EvStepEnd
+	conflict.Kind, conflict.Tokens = runner.EvStepEnd, 6
 	step("resolved", events(conflict))
 	step("committing", events(commit))
 	step("committed", events(runner.Event{Kind: runner.EvCommit, Dir: "/repo", Agent: "claude", Text: "commit", Status: runner.StatusOK}))

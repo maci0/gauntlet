@@ -189,6 +189,8 @@ func (t *webTally) apply(ev runner.Event, now time.Time) {
 		delete(t.steps, ev.Lane) // a dropped step_end is made up for by what follows it
 	}
 	switch ev.Kind {
+	case runner.EvStepEnd:
+		t.end(ev, "", 0)
 	case runner.EvRunStart:
 		t.total, t.agents = ev.Total, ev.Agents
 	case runner.EvLoopStart:
@@ -197,7 +199,11 @@ func (t *webTally) apply(ev runner.Event, now time.Time) {
 		if t.running == nil {
 			t.running = map[int]webReviewRunning{}
 		}
-		// A retry on another agent starts without an end for the first.
+		// A retry starts without an end for the attempt it replaces, whose tokens
+		// no other event counts.
+		if r, ok := t.running[ev.Lane]; ok {
+			t.end(runner.Event{Agent: r.Agent, Review: r.Review, Tokens: r.Tokens}, "", 0)
+		}
 		t.running[ev.Lane] = webReviewRunning{Agent: ev.Agent, Lane: ev.Lane, Review: ev.Review, Attempt: ev.Attempt, started: now}
 	case runner.EvStepStart:
 		if t.steps == nil {
@@ -223,8 +229,12 @@ func (t *webTally) apply(ev runner.Event, now time.Time) {
 	}
 }
 
-// end adds runs of ev's review to those its agent ended with status.
+// end adds runs of ev's review to those its agent ended with status. Tokens of
+// no review that ended have no status and no runs.
 func (t *webTally) end(ev runner.Event, status runner.Status, runs int) {
+	if runs == 0 && ev.Tokens <= 0 {
+		return
+	}
 	end := webReviewsDone{Agent: ev.Agent, Review: ev.Review, Status: status}
 	if i := slices.IndexFunc(t.done, func(d webReviewsDone) bool {
 		return d.Agent == end.Agent && d.Review == end.Review && d.Status == end.Status

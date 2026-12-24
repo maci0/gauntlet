@@ -1214,6 +1214,7 @@ func TestRedactEmails(t *testing.T) {
 		{"claude:sonnet@20240620@max", "claude:sonnet@20240620@max"},
 		{"got 'alice@max.(none)' alice@high.example alice@10.0.0.5", "got '[redacted]' [redacted] [redacted]"},
 		{"alice@7 alice@3232235777", "[redacted] [redacted]"},
+		{"jobs-for = 2@10m, then 3@1h30m0s, then 1@1.5h", "jobs-for = 2@10m, then 3@1h30m0s, then 1@1.5h"},
 		{"pin actions/checkout@v4, react@18.2.0 and python@3.12", "pin actions/checkout@v4, react@18.2.0 and python@3.12"},
 		{"go install tool@latest pkg@v2.0.0-rc.1", "go install tool@latest pkg@v2.0.0-rc.1"},
 		{"a@3d3c42e5aac5ba805825da76410c181273ba90b1", "a@3d3c42e5aac5ba805825da76410c181273ba90b1"},

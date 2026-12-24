@@ -122,12 +122,12 @@ func (r *Runner) boundedLaunch(ctx context.Context, lease *agentLease, step Even
 	started := r.now()
 	pr = r.runBilledProc(launchCtx, lease.spec, o)
 	lease.elapsed = max(r.now().Sub(started), 0)
-	step.Kind = EvStepEnd
-	r.bus.Publish(step)
 	spentTokens, overBudget := cap.spent()
 	poolSpent, overPoolBudget := poolCap.spent()
 	tokens := max(pr.Usage.Reported(), spentTokens, poolSpent, 0)
-	r.st.addTokens(tokens, max(pr.Usage.Thinking, 0))
+	step.Kind, step.Tokens, step.Thinking = EvStepEnd, tokens, max(pr.Usage.Thinking, 0)
+	r.bus.Publish(step)
+	r.st.addTokens(tokens, step.Thinking)
 	r.releaseAgent(lease, pr, tokens, overBudget || overPoolBudget)
 	r.wakeBudgetWaiters()
 	if overBudget {

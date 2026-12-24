@@ -108,6 +108,8 @@ func TestWebEventsOpenWithTheRunSoFar(t *testing.T) {
 		{Kind: runner.EvReviewStart, Dir: "/repo", Review: "sec-review", Agent: "claude", Lane: 1, Attempt: 1},
 		{Kind: runner.EvReviewEnd, Dir: "/repo", Review: "sec-review", Agent: "claude", Lane: 1, Status: runner.StatusOK, Tokens: 5},
 		{Kind: runner.EvUsage, Dir: "/repo", Review: "doc-review", Agent: "claude", Lane: 2, Tokens: 7},
+		{Kind: runner.EvStepStart, Dir: "/repo", Text: "commit", Agent: "codex"},
+		{Kind: runner.EvStepEnd, Dir: "/repo", Text: "commit", Agent: "codex", Tokens: 4},
 		{Kind: runner.EvStepStart, Dir: "/repo", Text: "conflict", Review: "sec-review", Agent: "codex", Lane: 1},
 	} {
 		srv.onRunEvent(ev)
@@ -119,7 +121,10 @@ func TestWebEventsOpenWithTheRunSoFar(t *testing.T) {
 	want := webStateFrame{
 		Ev: "web_state", RunID: "run-1", Argv: []string{"--once"}, ElapsedMS: 5000, Total: 3, Loop: 2,
 		Agents: []string{"claude"},
-		Done:   []webReviewsDone{{Agent: "claude", Review: "sec-review", Status: runner.StatusOK, Runs: 2, Tokens: 15}},
+		Done: []webReviewsDone{
+			{Agent: "claude", Review: "sec-review", Status: runner.StatusOK, Runs: 2, Tokens: 15},
+			{Agent: "codex", Tokens: 4},
+		},
 		Running: []webReviewRunning{{
 			Agent: "claude", Lane: 2,
 			Review: "doc-review", Attempt: 2, Tokens: 7, ElapsedMS: 5000,
@@ -156,7 +161,11 @@ func TestWebRetryOnAnotherAgentEndsTheFirstRun(t *testing.T) {
 		tally.apply(runner.Event{Kind: kind, Review: "sec-review", Agent: agent, Lane: 1, Attempt: attempt, Status: status}, now)
 	}
 	send(runner.EvReviewStart, "claude", 1, "")
+	tally.apply(runner.Event{Kind: runner.EvUsage, Review: "sec-review", Agent: "claude", Lane: 1, Tokens: 30}, now)
 	send(runner.EvReviewStart, "codex", 2, "")
+	if want := (webReviewsDone{Agent: "claude", Review: "sec-review", Tokens: 30}); len(tally.done) != 1 || tally.done[0] != want {
+		t.Fatalf("done = %+v, want the first attempt's tokens in %+v", tally.done, want)
+	}
 	if r := tally.running[1]; len(tally.running) != 1 || r.Agent != "codex" || r.Attempt != 2 {
 		t.Fatalf("running = %+v, want codex's second attempt alone", tally.running)
 	}

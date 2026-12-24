@@ -124,6 +124,35 @@ func TestLiveTimedActionsComposeAndRestoreLimits(t *testing.T) {
 	check(time.Second, false, true, false, 4)
 }
 
+// TestJobsForShowsWholeSeconds: the limit's row counts down in seconds,
+// rounded up, so a limit just set reads as it was typed.
+func TestJobsForShowsWholeSeconds(t *testing.T) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	bus := NewBus()
+	bus.SetClock(func() time.Time { return now })
+	r := &Runner{bus: bus, wallClock: func() time.Time { return now }}
+	setLive(t, r, "jobs-for", "2@10m")
+	for _, tt := range []struct {
+		advance time.Duration
+		want    string
+	}{
+		{0, "2@10m0s"},
+		{791 * time.Microsecond, "2@10m0s"},
+		{time.Second, "2@9m59s"},
+	} {
+		now = now.Add(tt.advance)
+		var got string
+		for _, row := range r.settingRows() {
+			if row.ID == "jobs-for" {
+				got = row.State
+			}
+		}
+		if got != tt.want {
+			t.Errorf("%s after the last look the limit reads %q, want %q", tt.advance, got, tt.want)
+		}
+	}
+}
+
 // TestResumeAtFollowsTheWallClockNotTheRunClock pins the split between
 // the two clocks: resume-at names a wall instant, so an NTP step carries
 // it even though the run clock (anchored start plus monotonic elapsed)

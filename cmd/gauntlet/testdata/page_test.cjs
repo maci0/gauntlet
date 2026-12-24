@@ -792,13 +792,18 @@ test("a retry on another agent ends the first agent's run", async () => {
   const page = new Page();
   await page.send("start", "first ends", "last ends", "another agent retries");
   assert.deepEqual(page.reviews(), ["Running|doc-review|codex ×2"]);
-  assert.match(page.agents()[0], /^claude\|—\|—\|/);
+  // Both ended reviews and the replaced attempt: 10 tokens, 0 and 5.
+  assert.match(page.agents()[0], /^claude\|—\|—\|2\|1\|15\|/);
+  const late = new Page();
+  await late.send("open late, retrying");
+  assert.equal(late.agents()[0], "claude|—|—|2|1|15|n/a");
+  assert.equal(late.text("statTok"), page.text("statTok"));
   await page.send("retry passes");
   assert.deepEqual(page.reviews(), ["Passed|doc-review|codex ×3"]);
 });
 
 test("an agent that resolves a conflict or commits is not idle", async () => {
-  const [idleClaude, idleCodex] = ["claude|—|—|1|0|10|n/a", "codex|—|—|0|0|n/a|n/a"];
+  const [idleClaude, idleCodex] = ["claude|—|—|1|0|10|n/a", "codex|—|—|0|0|6|n/a"];
   const page = new Page();
   await page.send("resolving");
   assert.deepEqual(page.agents(), [idleClaude, "codex|conflict: doc-review|00:00|0|0|n/a|n/a"]);

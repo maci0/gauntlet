@@ -83,7 +83,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   switch back. It used to commit and land on whatever was checked out.
 - Both dashboards show an agent that commits or resolves a conflict as at work.
   The event stream has `step_start` and `step_end` for it, and `web_state` has
-  `steps`.
+  `steps`. Their token totals include those steps, and the attempts a retry
+  replaced.
 - The web dashboard keeps the form over a reload of the page, shows a run being
   stopped as "Stopping", and marks the failures the runner reports in the feed.
 - The web dashboard starts a run only in the directories it has read. After a
@@ -161,9 +162,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 - An error of `gauntlet update` names the download once, without its signed address.
 - The dashboard draws the attempt timeout and the time budget the run has after a
   live change or a reload, and its footer counts the tokens of running reviews.
-- After a hot reload or a resume the dashboard counts the reviews, tokens, and
-  unmerged branches of the whole run, not only those since. A retry keeps the
-  tokens of the attempt it replaces.
+- After a hot reload or a resume the dashboard counts the reviews, tokens, loops,
+  and unmerged branches of the whole run, not only those since.
+- The controls show a temporary jobs limit (`2@10m0s`) in whole seconds, and it is
+  no longer redacted as an email address.
 - `gauntlet pick` runs a review once when two of the sets picked hold it.
 - An in-place retry names the tree that still holds the edits it undoes, yours
   among them.
@@ -239,6 +241,10 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   unreadable file, are no longer deleted with the review's checkout. They move to
   a directory under `.gauntlet/worktrees` that the failure names, and stay there
   until the next `--jobs` or `--stacked-prs` run.
+- Stopping a stacked run just after it commits a layer no longer makes the next
+  run repeat that review.
+- A disk that is full while a review lands is reported as a failure, not handed to
+  an agent as a merge conflict.
 - A stacked run that is resumed after a kill or a closed terminal keeps its last
   layer. A layer that fails to publish is no longer logged as the end of the
   stack.

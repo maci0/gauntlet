@@ -255,7 +255,8 @@ func (r *Runner) settingRows() []ControlRow {
 		resume = s.resumeAt.Format(time.RFC3339Nano)
 	}
 	if s.jobsFor > 0 && now.Before(s.jobsEnd) {
-		jobs = fmt.Sprintf("%d@%s", s.jobsFor, s.jobsEnd.Sub(now))
+		left := (s.jobsEnd.Sub(now) + time.Second - 1).Truncate(time.Second)
+		jobs = fmt.Sprintf("%d@%s", s.jobsFor, left)
 	}
 	memoryDetail := "Pressure signal: n/a"
 	if s.memoryKnown {

@@ -307,12 +307,13 @@ Phase 3 routes stay unadvertised until they exist.
 A `web_state` frame replaces whatever a client has counted: `run_id` (empty
 while the run starts), `argv`, `exit_code` (`null` until the run ends),
 `error` (why it failed when its reviews do not say, else empty), `elapsed_ms`, `total` (reviews per loop), `loop`, `agents`, `done`
-(`{agent, review, status, runs, tokens}` for each combination, latest last)
+(`{agent, review, status, runs, tokens}` for each combination, latest last; an
+empty `status` holds the tokens of steps and of attempts that a retry replaced),
 `running` (`{agent, lane, review, attempt, tokens, elapsed_ms}`, oldest
 first; `tokens` is 0 until the agent reports) and `steps` (`{agent, lane,
 step, review, elapsed_ms}`: an agent that commits, `step` `commit`, or resolves
 the conflict of `review`, `step` `conflict`). A live step comes as `step_start`
-and `step_end`, with the step in `text`. A `review_end` that is
+and `step_end`, with the step in `text` and its `tokens` on `step_end`. A `review_end` that is
 `interrupted` with no `prompt_sha256` ends a review that never started; `done`
 leaves those out. A `merge` or `pull_request` that names an `agent` with a
 `status` other than `ok` overturns that agent's `ok` for the review: its work did

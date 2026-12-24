@@ -478,6 +478,7 @@ func (r *Runner) runReviewAttempt(ctx context.Context, review string, loopNo, la
 	spentTokens, overBudget := cap.spent()
 	poolSpent, overPoolBudget := poolCap.spent()
 	res.Tokens = max(res.Tokens, spentTokens, poolSpent)
+	usage.report(res.Tokens, res.Thinking) // a retry's start is all that follows a replaced attempt
 	r.releaseAgent(&lease, pr, res.Tokens, overBudget || overPoolBudget)
 	r.st.addTokens(res.Tokens, res.Thinking)
 	res.tallied = true

@@ -43,6 +43,15 @@ func SetMonochrome() {
 	lipgloss.SetColorProfile(termenv.Ascii)
 }
 
+// Carried is what earlier processes of a run did in one directory.
+type Carried struct {
+	Loops   int // finished; the runner numbers its own from 1 again
+	Results []runner.Result
+	// Tokens and Thinking are the spend no result accounts for: commit and
+	// conflict steps, and attempts that a retry replaced.
+	Tokens, Thinking int
+}
+
 // Config describes the run the dashboard is watching.
 type Config struct {
 	Controls   func(dir string) ControlState
@@ -57,10 +66,10 @@ type Config struct {
 	Timeout    time.Duration
 	Budget     time.Duration
 	Started    time.Time
-	// Results are the reviews that earlier processes of this run finished, by
-	// directory. A hot reload or a resume continues one run, and the screen
-	// counts all of it, as the summary does.
-	Results map[string][]runner.Result
+	// Carried is what earlier processes of this run did, by directory. A hot
+	// reload or a resume continues one run, and the screen counts all of it, as
+	// the summary does.
+	Carried map[string]Carried
 
 	// Now is the dashboard's clock: the model's first reading and the
 	// end-of-run stamp come from it, while the redraw ticks carry their own
@@ -613,7 +622,10 @@ func newModel(cfg Config) *model {
 		}
 	}
 	for _, dir := range cfg.Dirs {
-		for _, r := range cfg.Results[dir] {
+		carried := cfg.Carried[dir]
+		m.tokens = boundedToken(m.tokens, carried.Tokens)
+		m.thinking = boundedToken(m.thinking, carried.Thinking)
+		for _, r := range carried.Results {
 			ev := runner.Event{
 				Kind: runner.EvReviewEnd, Dir: dir, Review: r.Review, Agent: r.Agent.Label(), Branch: r.Branch,
 				Status: r.Status, Tokens: r.Tokens, Thinking: r.Thinking, Elapsed: r.Elapsed.Seconds(),
@@ -1111,6 +1123,10 @@ func (m *model) runningOn(review string) string {
 
 func (m *model) apply(ev runner.Event) {
 	switch ev.Kind {
+	case runner.EvLoopStart, runner.EvLoopEnd:
+		ev.Loop += m.cfg.Carried[ev.Dir].Loops
+	}
+	switch ev.Kind {
 	case runner.EvLoopStart:
 		if len(m.cfg.Dirs) > 1 {
 			m.loop = max(m.loop, ev.Loop)
@@ -1163,6 +1179,10 @@ func (m *model) apply(ev runner.Event) {
 		}
 	case runner.EvStepEnd, runner.EvCommit:
 		m.endRun(ev)
+		if l := m.lane(m.laneKey(ev)); l != nil && ev.Kind == runner.EvStepEnd {
+			l.tokens, m.tokens = boundedToken(l.tokens, ev.Tokens), boundedToken(m.tokens, ev.Tokens)
+			l.thinkTokens, m.thinking = boundedToken(l.thinkTokens, ev.Thinking), boundedToken(m.thinking, ev.Thinking)
+		}
 
 	case runner.EvUsage:
 		if l := m.lane(m.laneKey(ev)); l != nil {

@@ -123,6 +123,8 @@ type Event struct {
 	Ins *int `json:"ins,omitempty"`
 	Del *int `json:"del,omitempty"`
 
+	// Tokens is what the review used: so far on EvUsage, in all on EvReviewEnd,
+	// which leaves out the attempts a retry replaced. On EvStepEnd, the step's.
 	Tokens int `json:"tokens,omitempty"`
 	// Thinking is the reasoning share of Tokens, when the agent reports it.
 	Thinking int `json:"thinking,omitempty"`
