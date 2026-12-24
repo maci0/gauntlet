@@ -33,14 +33,15 @@ func Sanitize(s string) string {
 	return strip(s, i, " ", false)
 }
 
-// ansiSeqEnd returns the end index of the ANSI/OSC/single-char escape sequence
-// starting at s[i] == 0x1b, or i+1 when no sequence matches (dropping ESC).
-// Mirrors:
+// ansiSeqEnd returns the end index of the escape sequence starting at
+// s[i] == 0x1b, or i+1 when no sequence matches (dropping ESC). Mirrors:
 //
 //	\x1b\[[0-?]*[ -/]*[@-~]
-//	|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
-//	|\x1b\][^\x07\x1b]*$
-//	|\x1b[@-Z\\-_]
+//	|\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\|$)
+//	|\x1b[0-Z\\-_c]
+//	|\x1b[ -/]+[0-~]
+//
+// Any other letter after a lone ESC is text.
 func ansiSeqEnd(s string, i int) int {
 	n := len(s)
 	if i+1 >= n {
@@ -59,7 +60,7 @@ func ansiSeqEnd(s string, i int) int {
 			return j + 1
 		}
 		return i + 1
-	case ']':
+	case ']', 'P', 'X', '^', '_':
 		j := strings.IndexAny(s[i+2:], "\x07\x1b")
 		if j < 0 {
 			return n
@@ -70,12 +71,15 @@ func ansiSeqEnd(s string, i int) int {
 		if strings.HasPrefix(s[j:], "\x1b\\") {
 			return j + 2
 		}
-		// Unterminated OSC stopped by a non-ST ESC: the fourth alternative
-		// (\x1b[@-Z\\-_]) still consumes "\x1b]".
+		// A string stopped by any other ESC loses only its introducer.
 		return i + 2
 	default:
-		if c := s[i+1]; (c >= '@' && c <= 'Z') || (c >= '\\' && c <= '_') {
-			return i + 2
+		j := i + 1
+		for j < n && s[j] >= ' ' && s[j] <= '/' {
+			j++
+		}
+		if j < n && s[j] >= '0' && (s[j] <= '_' || s[j] == 'c' || j > i+1 && s[j] <= '~') {
+			return j + 1
 		}
 		return i + 1
 	}
@@ -278,40 +282,63 @@ func clip(s string, max int) (string, bool) {
 // A home of "/", or one this process cannot resolve, is left alone: replacing
 // every separator would shorten nothing and mangle the text. An occurrence is
 // rewritten only where it ends a path component, so "/home/alice" does not
-// shorten the unrelated "/home/alicia".
+// shorten the unrelated "/home/alicia", and not inside a relative path: a home
+// of "/root" leaves "cmd/root/main.go" alone.
 func RedactHome(s string) string {
 	home, err := os.UserHomeDir()
 	home = strings.TrimRight(home, "/")
 	if err != nil || home == "" {
 		return s
 	}
-	i := strings.Index(s, home)
-	if i < 0 {
+	next := strings.Index(s, home)
+	if next < 0 {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for ; i >= 0; i = strings.Index(s, home) {
-		b.WriteString(s[:i])
-		s = s[i+len(home):]
-		if s != "" && s[0] != '/' && continuesName(s) {
+	start, done := 0, 0 // b holds s[:done], and the path being read starts at s[start]
+	for ; next >= 0; next = strings.Index(s[done:], home) {
+		i := done + next
+		if before := strings.TrimRightFunc(s[done:i], inPath); before != "" {
+			start = done + len(before)
+		}
+		b.WriteString(s[done:i])
+		done = i + len(home)
+		if done < len(s) && s[done] != '/' && continuesName(s[done:]) || inRelativePath(s[:i], start) {
 			b.WriteString(home)
 		} else {
 			b.WriteByte('~')
 		}
 	}
-	b.WriteString(s)
+	b.WriteString(s[done:])
 	return b.String()
+}
+
+// inRelativePath reports whether s ends inside a relative path that starts at
+// s[start:]. An option letter ("-C/home/alice"), a climb out of the tree, and
+// what follows an escape sequence are not one.
+func inRelativePath(s string, start int) bool {
+	path := s[start:]
+	return path != "" && path[0] != '/' && path[0] != '-' && !strings.HasPrefix(path, "..") &&
+		(start == 0 || strings.IndexByte(" \t\n\"'`(,:=", s[start-1]) >= 0)
+}
+
+func inPath(r rune) bool {
+	return r == '/' || r == '.' || r == '-' || isNameRune(r)
 }
 
 // continuesName reports whether the path component before s goes on in s. A dot
 // or a dash belongs to it only when more follows: a sentence may end in a path.
 func continuesName(s string) bool {
 	r, size := utf8.DecodeRuneInString(strings.TrimLeft(s, ".-"))
+	return size > 0 && isNameRune(r)
+}
+
+func isNameRune(r rune) bool {
 	if r < utf8.RuneSelf {
-		return size > 0 && isWordByte(byte(r))
+		return isWordByte(byte(r))
 	}
-	return size > 0 && !unicode.IsPunct(r) && !unicode.IsSpace(r)
+	return !unicode.IsPunct(r) && !unicode.IsSpace(r)
 }
 
 // maxPendingBytes caps the partial line a DisplayWriter holds while waiting

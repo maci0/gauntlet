@@ -293,7 +293,8 @@ def sizes_table(
         label, before = rows["base"][n]
         _, after = rows["cand"][n]
         if isinstance(before, str) or isinstance(after, str):
-            lines.append([f"{n:,}", "N/A", "", "", "", "", str(before)])
+            reason = before if isinstance(before, str) else str(after)
+            lines.append([f"{n:,}", "N/A", "", "", "", "", reason])
             continue
         line = [f"{n:,}", label, show(before, "ns/op"), show(after, "ns/op")]
         if label == "M":

@@ -529,6 +529,9 @@ func TestDisplayStripsTerminalDrivingBytes(t *testing.T) {
 		// A complete sequence whose terminator never arrives still loses the
 		// whole thing: the ESC byte can never reach the terminal.
 		{"unterminated", "\x1b[31mno reset", "no reset"},
+		{"charset reset", "\x1b(B\x1b[mdone", "done"},
+		{"cursor and keypad", "\x1b7save\x1b8\x1b=x\x1b>", "savex"},
+		{"device control", "\x1bPq#0;2;0\x1b\\after\x1b_Gf=100;AAAA\x1b\\", "after"},
 		{"lone esc", "before\x1bafter", "beforeafter"},
 		// A raw 0x9b byte is not valid UTF-8, so it is repaired to U+FFFD
 		// rather than stripped as C1.
@@ -1139,6 +1142,10 @@ func TestRedactHome(t *testing.T) {
 		{"partial then bare", home + "backup and " + home, home + "backup and ~"},
 		{"partial twice", home + "backup " + home + "backup2", home + "backup " + home + "backup2"},
 		{"whole then partial", "src " + home + "/a " + home + "backup", "src ~/a " + home + "backup"},
+		{"glued option", "-C" + home + "/x -I" + home + " --dir=" + home, "-C~/x -I~ --dir=~"},
+		{"longer absolute path", "/mnt" + home + "/x file://host" + home + " ../.." + home, "/mnt~/x file://host~ ../..~"},
+		{"after an escape", "\x1b[31m" + home + ` "a\n` + home + `"`, "\x1b[31m~ \"a\\n~\""},
+		{"inside a relative path", "fix(etc" + home + "/x): see a" + home + home + " " + home, "fix(etc" + home + "/x): see a" + home + home + " ~"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := RedactHome(tt.in); got != tt.want {
@@ -1151,6 +1158,19 @@ func TestRedactHome(t *testing.T) {
 // A changed $HOME must not answer stale, and an unresolved or root home must
 // not redact. TestRedactHome exercises one home only, so a memo that ignored
 // the change would pass it.
+func TestRedactHomeKeepsRepositoryPaths(t *testing.T) {
+	t.Setenv("HOME", "/root")
+	for in, want := range map[string]string{
+		"cmd/root/main.go: reads /root/.netrc":       "cmd/root/main.go: reads ~/.netrc",
+		"fix(internal/root): drop `web/root/a.ts`":   "fix(internal/root): drop `web/root/a.ts`",
+		"--path=cmd/root,docs HEAD:x/root/root/y.go": "--path=cmd/root,docs HEAD:x/root/root/y.go",
+	} {
+		if got := RedactHome(in); got != want {
+			t.Errorf("RedactHome(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestRedactHomeMemoFollowsChangedHome(t *testing.T) {
 	homeA := filepath.Join(t.TempDir(), "alice")
 	homeB := filepath.Join(t.TempDir(), "bob")
@@ -1194,6 +1214,11 @@ func TestRedactEmails(t *testing.T) {
 		{"claude:sonnet@20240620@max", "claude:sonnet@20240620@max"},
 		{"got 'alice@max.(none)' alice@high.example alice@10.0.0.5", "got '[redacted]' [redacted] [redacted]"},
 		{"alice@7 alice@3232235777", "[redacted] [redacted]"},
+		{"pin actions/checkout@v4, react@18.2.0 and python@3.12", "pin actions/checkout@v4, react@18.2.0 and python@3.12"},
+		{"go install tool@latest pkg@v2.0.0-rc.1", "go install tool@latest pkg@v2.0.0-rc.1"},
+		{"a@3d3c42e5aac5ba805825da76410c181273ba90b1", "a@3d3c42e5aac5ba805825da76410c181273ba90b1"},
+		{"assets/icon@2x.png alice@2x.com", "assets/icon@2x.png [redacted]"},
+		{"alice@v2.example.com alice@1.2.3-a.example.com", "[redacted] [redacted]"},
 		{"", ""},
 	} {
 		if got := RedactEmails(tt.in); got != tt.want {

@@ -20,7 +20,7 @@ Review the following:
 
 1. Authority and what crosses
 - (state) No stated authority per kind of state; a client deciding an outcome (a hit, a pickup, an item count) that the host applies unchecked; a gameplay value the owning client may write (a transform, a network variable) with no host bound, unless the topology gives that state to its peer
-- (state) A remote call any peer may invoke acting on an object with no check of sender or owner (Mirror `requiresAuthority = false`, Netcode for GameObjects `RequireOwnership = false`, Godot `@rpc("any_peer")` with no `get_remote_sender_id()` check)
+- (state) A remote call any peer may invoke acting on an object with no check of sender or owner (Mirror `requiresAuthority = false`, Netcode for GameObjects `RequireOwnership = false` or, from 2.7, `[Rpc]` with no `InvokePermission` (default `Everyone`), Godot `@rpc("any_peer")` with no `get_remote_sender_id()` check)
 - (state) A lasting change (a door opened, a score, an item taken) sent only as a one-off event or remote call and held in no replicated state, so a late joiner or a client that lost it never gets it; a reliable remote call sent every step or frame
 - (snapshot) One update assembled from state read at different steps, or one step's state split into messages the receiver must regather with no "received whole"
 - (state) Per-object replication: dirty bits not set again when the packet carrying them is lost; priorities that do not accumulate, so a low-priority object starves

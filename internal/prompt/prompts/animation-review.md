@@ -112,7 +112,7 @@ Instructions:
 - Proven, not guessed: frame-rate independence needs a test at two step sizes; timing pinned against retiming needs a test that changes the clip. Without one, a finding's Confidence is at most likely; a cosmetic clock no outcome reads is judged from code.
 - Trace each finding from the gameplay outcome to what times it; name the call where they meet. Events, cues or flipbooks declared in data that no code fires or advances: list them once in the Authority Map; sections 5 and 10 judge the code that does.
 - In auto-fix mode make only categorically safe, verified changes that change no timing, each with a test that failed before: normalize a component-wise rotation blend with the hemisphere flip, clamp sampling where the format says to, reject non-finite or unordered keys through an existing error path, retire an attachment whose parent is gone. Leave as findings anything that changes when something happens (event intervals, pause, timer wraps, advance rates), root motion, state machines and other blend changes. Never edit clip, rig or state-machine assets.
-- If available, use: `rg` for event, notify and completion callbacks; `gltf_validator` on files in the tree; the repository's unit tests, as the run rule allows. Never install tools.
+- If available, use: `rg` for event, notify and completion callbacks; `gltf_validator -o` on files in the tree (to stdout); the repository's unit tests, as the run rule allows. Never install tools.
 
 For each finding include:
 - Title
