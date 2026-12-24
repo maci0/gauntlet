@@ -390,6 +390,35 @@ echo 'RESULT: no-changes'`)
 	}
 }
 
+// What the user writes while an attempt runs, or while its retry waits, goes
+// with the attempt's own edits. The log names the tree that still has it.
+func TestInPlaceRetryNamesTheEditsItUndoes(t *testing.T) {
+	setRetryDelays(time.Millisecond, time.Millisecond)
+	t.Cleanup(func() { setRetryDelays(5*time.Second, 2*time.Minute) })
+	repo := testRepo(t)
+	set, _ := promptSet(t, "a-review", "b-review")
+	bin := fakeAgent(t, t.TempDir(), "claude", `
+if mkdir "$(dirname "$0")/failed" 2>/dev/null; then exit 1; fi
+if mkdir "$(dirname "$0")/again" 2>/dev/null; then echo mine > mine.txt; exit 1; fi
+echo 'RESULT: no-changes'`)
+	cfg := baseConfig(t, repo, set, []string{"a-review", "b-review"}, bin)
+	cfg.Retries = 2
+
+	r, events := runRecorded(t, cfg)
+
+	const hint = "undoes every edit since it started, by anyone: git restore --source="
+	log := logText(events)
+	_, rest, _ := strings.Cut(log, hint)
+	tree, _, _ := strings.Cut(rest, " ")
+	if r.Stats().Counts().OK != 2 || strings.Count(log, hint) != 1 {
+		t.Fatalf("counts = %+v, want one line for the one attempt that left an edit:\n%s", r.Stats().Counts(), log)
+	}
+	gitOut(t, repo, "restore", "--source="+tree, "mine.txt")
+	if got, err := os.ReadFile(filepath.Join(repo, "mine.txt")); string(got) != "mine\n" {
+		t.Errorf("mine.txt = %q, %v, want it back", got, err)
+	}
+}
+
 // A resolver that commits, or leaves its work on another branch, leaves
 // nothing on the branch to merge, the state of a resolution that kept only the
 // target's side. Reading it as that one deleted the review's branch with its

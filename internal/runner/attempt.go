@@ -848,9 +848,15 @@ func (r *Runner) resetForRetrySnap(ctx context.Context, review string, loopNo, l
 		return false
 	}
 	left, _ := r.repo.Tip(ctx, "HEAD")
+	// Nothing tells what the user wrote meanwhile from what the attempt did.
+	files, _ := r.repo.LaunchTree(ctx)
 	if err := r.repo.Restore(ctx, snap); err != nil {
 		r.logReview(loopNo, laneIdx, review, "Cannot restore the tree for %s before the retry: %v", review, err)
 		return false
+	}
+	if start, err := r.repo.LaunchTree(ctx); err == nil && files != "" && files != start {
+		r.logReview(loopNo, laneIdx, review, "The retry of %s undoes every edit since it started, by anyone: git restore --source=%s PATH brings a file back",
+			review, files)
 	}
 	if start, err := r.repo.Tip(ctx, "HEAD"); err == nil && left != "" && left != start {
 		r.logReview(loopNo, laneIdx, review, "The retry of %s starts from %s again, without what was committed since: git branch NAME %s keeps it",
