@@ -339,7 +339,7 @@ Durations are whole days, hours, minutes, and seconds, largest unit first:
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `-r, --reviews LIST` | all | Reviews and/or set names to run. The `-review` suffix is optional (`sec` means `sec-review`). Naming one twice runs it twice per loop. Repeatable. |
+| `-r, --reviews LIST` | all | Reviews and/or set names to run. The `-review` suffix is optional (`sec` means `sec-review`). Naming one twice, also through two sets that share it, runs it twice per loop. Repeatable. |
 | `-x, --exclude LIST` | none | Reviews and/or sets to skip. Repeatable. |
 | `--append TEXT` | none | Append a custom instruction to every review prompt. It remains subject to the ground rules and containment. Capped at 4 KiB: the text is pasted into every review prompt, so a longer value is refused rather than dispatched. Also shown by `--show-prompt`. |
 | `--paths LIST` | whole tree | Scope every review to these paths, relative to the reviewed directory. An entry may be a single file (`scripts/bolide.py`), a directory (everything under it), or a glob; comma-separated and repeatable. The agent still works from the full repository for context (the scope is prompt-enforced, not mechanical) but is told to report findings on and modify only the listed paths. An explicit empty `--paths` is refused, as is an entry that is absolute, climbs out with `..`, names `.` or `~`, carries a line break, a backtick, or more than 200 characters: the entries are pasted into the prompt as instructions, so one that is not a path is refused where the operator can see it. |
