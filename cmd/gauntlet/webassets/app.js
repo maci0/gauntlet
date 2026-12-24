@@ -2457,12 +2457,29 @@
     };
   }
 
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      connectLive();
-    }
+  // A browser opens six connections to one server, and a stream keeps one: a
+  // seventh page and every button on the others would wait for good. So of the
+  // pages out of sight only the last to go keeps its stream, for its title. It
+  // takes the lock from the page before.
+  var hidings = 0;
+  function onVisibility() {
+    connectLive();
     renderLive();
-  });
+    if (!document.hidden) {
+      return;
+    }
+    var hiding = ++hidings;
+    navigator.locks
+      .request("stream", { steal: true }, () => new Promise(() => {}))
+      .catch(() => {
+        if (document.hidden && hiding === hidings) {
+          live.es?.close();
+          live.es = null;
+          document.title = "gauntlet";
+        }
+      });
+  }
+  document.addEventListener("visibilitychange", onVisibility);
 
   var panel = $("liveControls"),
     row = $("controlRow"),
@@ -3119,7 +3136,7 @@
   renderBlocked();
 
   renderSection(sectionFromHash());
-  connectLive();
+  onVisibility();
   // Independent (config with no dir asks the server for its start directory,
   // the same value meta reports), so neither waits for the other.
   loadMeta();

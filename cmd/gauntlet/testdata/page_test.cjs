@@ -306,6 +306,19 @@ function parseInto(root, source) {
   assert.equal(at, root, `index.html leaves <${at.tag}> open`);
 }
 
+// The one lock of the pages of a server. Whoever steals it fails the holder.
+let unlock = () => {};
+const locks = {
+  request: (_, { steal }, hold) => {
+    assert.ok(steal);
+    unlock();
+    hold();
+    return new Promise((_, reject) => {
+      unlock = () => reject(new Error("stolen"));
+    });
+  },
+};
+
 // Page is one tab: the document, and the clock, requests and event stream that
 // its tests drive.
 class Page {
@@ -316,7 +329,7 @@ class Page {
   sent = []; // [path, body] of each POST
   answers = new Map(); // path to response data, in place of the server's
   focused = null;
-  navigator = {};
+  navigator = { locks };
 
   // before is the page a reload replaces.
   constructor(before) {
@@ -854,6 +867,25 @@ test("a page out of sight draws nothing until it is back", async () => {
   assert.equal(page.text("statDone"), "0");
   await page.show(true);
   assert.equal(page.text("statDone"), "1");
+});
+
+test("of the pages out of sight only the last keeps its stream", async () => {
+  const pages = [new Page(), new Page(), new Page()];
+  for (const page of pages) {
+    await page.send("start");
+    await page.show(false);
+  }
+  const streams = () => pages.map((page) => page.stream.readyState === 1);
+  assert.deepEqual(streams(), [false, false, true]);
+  assert.equal(pages[0].document.title, "gauntlet");
+  assert.match(pages[2].document.title, /^\(0 of 3\) Running/);
+
+  await pages[0].show(true);
+  await pages[0].send("open late");
+  assert.equal(pages[0].text("liveTitle"), "1 of 3 reviews finished");
+  assert.deepEqual(streams(), [true, false, true]);
+  await pages[0].show(false);
+  assert.deepEqual(streams(), [true, false, false]);
 });
 
 test("a dropped stream says so and stops the clocks", async () => {

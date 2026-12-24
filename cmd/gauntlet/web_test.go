@@ -890,7 +890,7 @@ func TestWebShellCompressesAndDefersLogos(t *testing.T) {
 	// Startup fetches meta and config together: each is independent (config
 	// with no dir asks for the server start directory), so queueing them
 	// waits on both in turn. The run comes with the event stream.
-	if !strings.Contains(string(js), "connectLive();\n  // Independent") ||
+	if !strings.Contains(string(js), "onVisibility();\n  // Independent") ||
 		!strings.Contains(string(js), "  loadMeta();\n  loadConfig();\n") {
 		t.Error("app.js lost the parallel startup fetches")
 	}

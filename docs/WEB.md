@@ -212,7 +212,9 @@ review + attempt and `+N` for the others it runs in parallel, time on it,
 done/failed, tokens, tok/s), a Reviews list
 (Passed/Failed/Timed out/Skipped/Unmerged/Interrupted, ×runs, filter chips with tallies, "N not started"), and the Feed
 (retained lines, `!` error mark on what an agent or the runner reports as
-failed, repeat counts; all / results-and-errors filter, pause button). The tab title carries progress and outcome.
+failed, repeat counts; all / results-and-errors filter, pause button). The tab title carries progress and outcome. Of the pages out of
+sight only the last to go has one: a browser opens six connections to a server,
+and each page that follows the run holds one.
 A run that fails before or beside its reviews (the directory is locked by
 another run, a base cannot be fetched) gives its reason under the pill.
 Controls: **Pause**/**Resume**, **Finish current reviews, then stop**
