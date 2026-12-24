@@ -68,7 +68,7 @@ func FuzzHistoryGate(f *testing.F) {
 		_, after, anchored := bytes.Cut(line, evJSON)
 		if !anchored {
 			want := bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
-				bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON)
+				bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) || bytes.Contains(line, loopEndJSON)
 			if got != want {
 				t.Fatalf("historyGate(%q) = %v, want whole-line fallback %v", line, got, want)
 			}
@@ -119,7 +119,7 @@ func FuzzHistoryGate(f *testing.F) {
 			}
 		}
 
-		// The decoded counted kinds are exactly the four the tally reads,
+		// The decoded counted kinds are exactly the five the tally reads,
 		// and an anchored line whose decode is one of them under its own
 		// anchor must pass.
 		if ev, ok := decodeEv(line); ok && isCountedKind(ev) {
@@ -143,7 +143,7 @@ func decodeEv(line []byte) (string, bool) {
 
 func isCountedKind(ev string) bool {
 	switch ev {
-	case "review_end", "merge", "pull_request", "run_start":
+	case "review_end", "merge", "pull_request", "run_start", "loop_end":
 		return true
 	}
 	return false
@@ -160,6 +160,7 @@ func anchoredCountedKind(after []byte) (string, bool) {
 		{mergeJSON, "merge"},
 		{pullRequestJSON, "pull_request"},
 		{runStartJSON, "run_start"},
+		{loopEndJSON, "loop_end"},
 	} {
 		if bytes.HasPrefix(after, k.j[1:]) {
 			return k.ev, true

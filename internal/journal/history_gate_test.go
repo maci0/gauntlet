@@ -18,7 +18,7 @@ import (
 func TestHistoryGateMatchesWholeLineReference(t *testing.T) {
 	fallback := func(line []byte) bool {
 		return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
-			bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON)
+			bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) || bytes.Contains(line, loopEndJSON)
 	}
 	cases := []struct {
 		line string
@@ -28,6 +28,7 @@ func TestHistoryGateMatchesWholeLineReference(t *testing.T) {
 		{`{"ev":"merge","review":"sec-review"}`, true},
 		{`{"ev":"pull_request","review":"sec-review"}`, true},
 		{`{"ev":"run_start"}`, true},
+		{`{"ev":"loop_end"}`, true},
 		{`{"ev":"log","msg":"hello"}`, false},
 		{`{"ev":"output","msg":"review_end"}`, false},
 		// Anchored miss with a counted kind named in a later field: the
@@ -64,7 +65,7 @@ func TestHistoryGateMatchesWholeLineReference(t *testing.T) {
 	}
 	// Every counted kind the tally reads must pass the gate when anchored,
 	// or History silently undercounts that kind.
-	for _, kind := range []string{"review_end", "merge", "pull_request", "run_start"} {
+	for _, kind := range []string{"review_end", "merge", "pull_request", "run_start", "loop_end"} {
 		line := []byte(`{"ev":"` + kind + `"}`)
 		if !historyGate(line) {
 			t.Errorf("historyGate(%q) = false, want true for counted kind %q", line, kind)

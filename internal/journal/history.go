@@ -245,8 +245,8 @@ var pullRequestJSON = []byte(`"pull_request"`)
 // successor's replayed ending from a review scheduled twice.
 var runStartJSON = []byte(`"run_start"`)
 
-// loopEndJSON gates for loop_end lines: summarizeFile counts them, and no
-// other reader does.
+// loopEndJSON gates for loop_end lines: summarizeFile counts them, and both it
+// and History take a review repeated after one for a new pass.
 var loopEndJSON = []byte(`"loop_end"`)
 
 // summarizeTSJSON gates the timestamp-only pass in summarizeFile: a summary's
@@ -269,10 +269,11 @@ var evJSON = []byte(`"ev":"`)
 func historyGate(line []byte) bool {
 	if _, kind, ok := bytes.Cut(line, evJSON); ok {
 		return bytes.HasPrefix(kind, reviewEndJSON[1:]) || bytes.HasPrefix(kind, mergeJSON[1:]) ||
-			bytes.HasPrefix(kind, pullRequestJSON[1:]) || bytes.HasPrefix(kind, runStartJSON[1:])
+			bytes.HasPrefix(kind, pullRequestJSON[1:]) || bytes.HasPrefix(kind, runStartJSON[1:]) ||
+			bytes.HasPrefix(kind, loopEndJSON[1:])
 	}
 	return bytes.Contains(line, reviewEndJSON) || bytes.Contains(line, mergeJSON) ||
-		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON)
+		bytes.Contains(line, pullRequestJSON) || bytes.Contains(line, runStartJSON) || bytes.Contains(line, loopEndJSON)
 }
 
 // History reports, per review, how a directory's own past runs went: how often
@@ -337,7 +338,14 @@ func History(dir string) (map[string]ReviewHistory, error) {
 				satInc(&proc)
 				return
 			}
-			if e.Review == "" || e.Dir == "" || !same.is(e.Dir) {
+			if e.Dir == "" || !same.is(e.Dir) {
+				return
+			}
+			if e.Ev == "loop_end" {
+				clear(ended) // see summarizeFile
+				return
+			}
+			if e.Review == "" {
 				return
 			}
 			// count before the comparison: both figures are journal-chosen,

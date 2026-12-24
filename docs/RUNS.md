@@ -591,7 +591,9 @@ successor re-recorded is one diff and not two.
 A `review_end` repeated under the same directory, loop, review, and branch is
 counted once only when the repeat is a replay: an ending a hot-reload successor
 wrote after a `run_start` of its own, closing a review its predecessor was
-already interrupted on. A review scheduled twice is weight and runs twice, and
+already interrupted on. A `loop_end` settles what its directory did before it:
+loop numbers restart at 1 in a successor, so a key repeated after one is a new
+pass. A review scheduled twice is weight and runs twice, and
 in place its two passes share every one of those fields, so the process and
 the instant on the ending are what tell them apart: a pass that ran inside the
 process already writing the journal is counted, an ending arriving from a later

@@ -46,3 +46,50 @@ func TestHistoryCountsAReplayedReviewEndOnce(t *testing.T) {
 		t.Fatalf("perf-review in /w/replay = %+v, want Runs:2 (scheduled twice)", h)
 	}
 }
+
+// A successor starts again at loop 1, so its reviews carry the keys of the
+// loops its predecessor finished. They are passes of their own: only what the
+// loop cut short had already done can arrive again.
+func TestReviewsOfALoopAfterAReloadAreCounted(t *testing.T) {
+	t.Setenv("GAUNTLET_HOME", t.TempDir())
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	id := NewRunID(start)
+	j, err := Open(id, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := start
+	write := func(ev, review string, loop int) {
+		at = at.Add(time.Minute)
+		j.Write(historyEvent{Ev: ev, TS: at, Dir: "/w", Review: review, Loop: loop, Status: "ok", Ins: 1})
+	}
+	write("run_start", "", 0)
+	write("review_end", "a", 1)
+	write("review_end", "b", 1)
+	write("loop_end", "", 1)
+	write("review_end", "a", 2)
+	write("run_start", "", 0) // the second loop goes on as the first here
+	write("review_end", "b", 1)
+	write("loop_end", "", 1)
+	write("review_end", "a", 2)
+	write("review_end", "b", 2)
+	write("loop_end", "", 2)
+	if err := j.CloseQuiet(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := summarizeFile(id, j.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Reviews != 6 || s.OK != 6 || s.Loops != 3 {
+		t.Errorf("rebuilt row = %d reviews, %d ok, %d loops, want 6, 6, 3", s.Reviews, s.OK, s.Loops)
+	}
+	got, err := History("/w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ReviewHistory{Runs: 3, Changed: 3}
+	if got["a"] != want || got["b"] != want {
+		t.Errorf("history = %+v, want %+v for both reviews", got, want)
+	}
+}

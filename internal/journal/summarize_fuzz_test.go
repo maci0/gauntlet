@@ -90,14 +90,17 @@ func FuzzSummarizeTotals(f *testing.F) {
 		if s.Thinking > s.Tokens {
 			t.Fatalf("Thinking %d exceeds Tokens %d for %q", s.Thinking, s.Tokens, data)
 		}
-		// LinesMeasured is set by any event carrying either field, counted
-		// or not: a del-only (or ins-only) line is measured even when the
+		// LinesMeasured is set by any folded event carrying either field,
+		// counted or not: a del-only (or ins-only) line is measured even when the
 		// count it carries saturates to zero below.
 		measured := false
 		for line := range strings.SplitSeq(string(data), "\n") {
-			// A line counts only if it decodes as an event at all: a
-			// wrong-typed field ({"ev":10,"del":0}) fails the whole
-			// line, and summarizeFile skips it wholesale, del and all.
+			// A line counts only if it is an event that can carry lines: one
+			// of another kind, or of none ({"del":0}), is not decoded, and a
+			// wrong-typed field ({"ev":10,"del":0}) fails the whole line.
+			if classifySummarizeLine([]byte(line)) != summarizeDecode {
+				continue
+			}
 			var e indexEvent
 			if err := json.Unmarshal([]byte(line), &e); err != nil {
 				continue
