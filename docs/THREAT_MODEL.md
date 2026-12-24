@@ -7,7 +7,7 @@ bypassed or auto-approved. This document is the systemic view; individual
 vulnerability findings belong to sec-review and are recorded here only as
 threats.
 
-Last reviewed: 2026-12-23 against commit 7f4c3571
+Last reviewed: 2026-12-23 against commit 269449be
 
 ## Risk-ranked summary
 

@@ -1,7 +1,7 @@
 # Performance
 
-What the CLI costs, measured on the code of `779f0eb6` against v1.69.0
-(`5c620089`). A development reference: no number here is a promise.
+What the CLI costs, measured on the code of `b1cabb75` against v1.69.0
+(`226cf154`). A development reference: no number here is a promise.
 
 ## How it is measured
 
