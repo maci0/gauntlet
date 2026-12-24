@@ -4174,6 +4174,32 @@ func TestLaneShowsNoTokenCountUntilUsageIsReported(t *testing.T) {
 	}
 }
 
+// The footer's total counts what the running reviews have reported, as the lane
+// rows above it do: "0 tok" beside a live rate denies the tokens the rate
+// measures. The end of a review replaces its running figure, never adds to it.
+func TestFooterTotalCountsRunningReviews(t *testing.T) {
+	m := newModel(Config{Agents: []string{"claude", "codex"}})
+	m.w, m.h, m.ready = 120, 30, true
+	want := func(when, reading string) {
+		t.Helper()
+		if footer := stripANSI(m.renderFooter()); !strings.Contains(footer, reading) {
+			t.Fatalf("%s: footer %q, want %q", when, footer, reading)
+		}
+	}
+	if footer := stripANSI(m.renderFooter()); strings.Contains(footer, "tok") {
+		t.Fatalf("a run with no usage drew a token total: %q", footer)
+	}
+	start := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
+	for i, agent := range m.cfg.Agents {
+		m.apply(runner.Event{Kind: runner.EvReviewStart, Lane: i + 1, Agent: agent, Review: agent + "-review", Time: start})
+		m.apply(runner.Event{Kind: runner.EvUsage, Lane: i + 1, Agent: agent, Review: agent + "-review", Tokens: 1000, Thinking: 250, Time: start})
+	}
+	want("two running", "  2,000 tok  ◌ 25% think")
+	m.apply(runner.Event{Kind: runner.EvReviewEnd, Lane: 1, Agent: "claude", Review: "claude-review",
+		Status: runner.StatusOK, Tokens: 1500, Thinking: 250, Elapsed: 10, Time: start})
+	want("one finished", "  2,500 tok  ◌ 20% think")
+}
+
 // Two near-maximum durations in a replayed journal must saturate the
 // dashboard agent time, not wrap it negative.
 func TestAgentTimeSaturatesInsteadOfWrapping(t *testing.T) {

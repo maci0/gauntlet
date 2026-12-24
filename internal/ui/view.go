@@ -1293,13 +1293,22 @@ func (m *model) writeFooter(out *strings.Builder, pal *palette) {
 	var thinkBytes []byte
 	var rateBuf [48]byte
 	var rateBytes []byte
-	if m.tokens > 0 || m.liveRate > 0 {
-		tokBytes = humanize.AppendCount(tokBuf[:0], m.tokens)
+	// Finished reviews and what the running ones have reported, as a lane row
+	// counts its own.
+	tokens, thinking, reported := m.tokens, m.thinking, m.tokens > 0
+	for _, key := range m.laneOrd {
+		l := m.lanes[key]
+		tokens = boundedToken(tokens, l.liveTokens)
+		thinking = boundedToken(thinking, l.liveThinking)
+		reported = reported || l.liveReported
+	}
+	if reported {
+		tokBytes = humanize.AppendCount(tokBuf[:0], tokens)
 		kinds[nSegs] = footerSegTok
 		widths[nSegs] = len(tokBytes) + len(" tok")
 		nSegs++
-		if m.thinking > 0 && m.tokens > 0 {
-			pct := humanize.Share(m.thinking, m.tokens)
+		if thinking > 0 && tokens > 0 {
+			pct := humanize.Share(thinking, tokens)
 			tb := append(thinkBuf[:0], "◌ "...)
 			numStart := len(tb)
 			tb = strconv.AppendInt(tb, int64(pct), 10)
