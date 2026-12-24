@@ -1086,7 +1086,7 @@ func TestAdoptStackWorktreeFollowsSymlinkedRepo(t *testing.T) {
 	if _, err := linked.AddStackWorktree(ctx, branch, "run", base); err != nil {
 		t.Fatal(err)
 	}
-	got, err := linked.AdoptStackWorktree(ctx, "run")
+	got, err := linked.AdoptStackWorktree("run")
 	if err != nil {
 		t.Fatalf("adopting through the symlink: %v", err)
 	}
@@ -1111,7 +1111,7 @@ func TestGitMayComposeTheAccentsOfAPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeGit(t, `case " $* " in *" list "*) "`+git+`" "$@" | sed "$(printf 's/e\314\201/\303\251/g')"; exit ;; esac`)
-	if w, err := r.AdoptStackWorktree(ctx, "run"); w == nil || err != nil {
+	if w, err := r.AdoptStackWorktree("run"); w == nil || err != nil {
 		t.Errorf("AdoptStackWorktree = %v, %v", w, err)
 	}
 

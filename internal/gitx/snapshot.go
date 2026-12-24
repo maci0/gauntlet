@@ -372,10 +372,9 @@ func (r *Repo) runIndex(ctx context.Context, index string, timeout time.Duration
 }
 
 // staleSnapshotAge is how old a leftover snapshot index must be before the
-// next snapshot sweeps it. The window that creates one closes when the process
-// does, so anything older belongs to a write that never finished; the age
-// keeps a concurrent run's in-flight index safe, the same rule
-// gauntlethome.StaleTempAge follows.
+// next snapshot sweeps it. It has the time of the index it was copied from, so
+// its age does not tell one in use: the lock on the checkout does, which lets no
+// other run take a snapshot of it.
 const staleSnapshotAge = time.Hour
 
 // sweepStaleSnapshots removes the gauntlet-snap-* index files a killed process

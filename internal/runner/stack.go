@@ -421,8 +421,9 @@ func (r *Runner) publishStackLayer(ctx context.Context, loopNo, scheduleIndex in
 	// CommitAll only sees the stack checkout. A review that exited 0 after
 	// writing the launch tree, or after naming files it did not commit, is
 	// not a layer that changed nothing: recording it as one is how a pass
-	// reports every review passed and opens no pull request.
-	if err := r.launchCheckoutChanged(ctx, launchBefore); err != nil {
+	// reports every review passed and opens no pull request. A cancel is no
+	// change: the commit keeps the name a later run recovers it by.
+	if err := r.launchCheckoutChanged(context.WithoutCancel(ctx), launchBefore); err != nil {
 		if changed {
 			// Out of the names a later run recovers and publishes.
 			kept := gitx.LaneBranch(tag+"-kept", gitx.BranchSlug(review))
@@ -827,7 +828,7 @@ func (r *Runner) stackFailureStops(err error) bool {
 // the operator was told was left on disk.
 func (r *Runner) openStackWorktree(ctx context.Context, branch, parentTip string) (*gitx.Worktree, error) {
 	if r.holdStackCheckout {
-		wt, err := r.repo.AdoptStackWorktree(ctx, r.cfg.RunID)
+		wt, err := r.repo.AdoptStackWorktree(r.cfg.RunID)
 		if err != nil {
 			return nil, err
 		}

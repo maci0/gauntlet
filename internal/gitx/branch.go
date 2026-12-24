@@ -273,7 +273,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	}
 	merged, out, err := r.mergedCommit(ctx, branch)
 	if err != nil {
-		return MergeResult{Conflict: exitsWith(err, 1), Detail: mergeNarration(out, err)}
+		return MergeResult{Conflict: out != nil && exitsWith(err, 1), Detail: mergeNarration(out, err)}
 	}
 	start := mergeStart()
 	out, err = r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--no-overwrite-ignore", "--", merged)
