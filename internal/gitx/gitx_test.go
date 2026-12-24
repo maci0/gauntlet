@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 func TestBranchSlug(t *testing.T) {
@@ -1079,6 +1081,32 @@ func TestAdoptStackWorktreeFollowsSymlinkedRepo(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("symlink checkout was not adopted")
+	}
+}
+
+// Git on macOS prints and records the composed spelling of a path whose
+// directory has the decomposed one. This git does it anywhere.
+func TestGitMayComposeTheAccentsOfAPath(t *testing.T) {
+	ctx := t.Context()
+	r := Open(filepath.Join(t.TempDir(), "cafe\u0301"))
+	shIn(t, filepath.Dir(r.Dir), "git init -q -b main '"+r.Dir+"'; cd '"+r.Dir+
+		"'; git config user.name t; git config user.email t@example.invalid; echo x > x; git add x; git commit -qm x")
+	base := gitOut(t, r.Dir, "rev-parse", "HEAD")
+	if _, err := r.AddStackWorktree(ctx, StackLoopProvisionalBranch(base, 1, 0, "sec-review"), "run", base); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeGit(t, `case " $* " in *" list "*) "`+git+`" "$@" | sed "$(printf 's/e\314\201/\303\251/g')"; exit ;; esac`)
+	if w, err := r.AdoptStackWorktree(ctx, "run"); w == nil || err != nil {
+		t.Errorf("AdoptStackWorktree = %v, %v", w, err)
+	}
+
+	log := filepath.Join(r.Dir, "run.log")
+	if own, _ := newOwnArtifactChecker(map[string]bool{log: true}).isOwn(norm.NFC.String(log)); !own {
+		t.Error("a file of the run is taken for the user's")
 	}
 }
 

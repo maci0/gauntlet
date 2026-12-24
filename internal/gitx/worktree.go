@@ -413,7 +413,7 @@ func (r *Repo) AddStackWorktree(ctx context.Context, branch, tag, base string) (
 // place. It returns nil when that directory is not there. A directory that
 // is there but is not a registered worktree is an error: the caller must
 // not replace it, because replacing it deletes the checkout.
-func (r *Repo) AdoptStackWorktree(ctx context.Context, tag string) (*Worktree, error) {
+func (r *Repo) AdoptStackWorktree(_ context.Context, tag string) (*Worktree, error) {
 	if err := r.beginWorktreeAdd("git is required for stacked PRs"); err != nil {
 		return nil, err
 	}
@@ -429,38 +429,18 @@ func (r *Repo) AdoptStackWorktree(ctx context.Context, tag string) (*Worktree, e
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("stack worktree %s is not a directory", dir)
 	}
-	out, err := r.run(ctx, gitQuick, "worktree", "list", "--porcelain")
+	at, err := r.place()
 	if err != nil {
 		return nil, err
 	}
-	if !worktreeListed(string(out), dir) {
+	// By identity: git on macOS composes the accents of a path it prints or
+	// records.
+	w := newWorktree(r, dir, "", "")
+	records, _ := os.Stat(filepath.Join(at.commonDir, "worktrees"))
+	if in, _ := os.Stat(filepath.Dir(w.gitDir)); gone(w.gitDir) || !os.SameFile(in, records) {
 		return nil, fmt.Errorf("stack worktree %s is not registered", dir)
 	}
-	w := newWorktree(r, dir, "", "")
-	if at, err := r.place(); err != nil || RealPath(filepath.Dir(w.gitDir)) != RealPath(filepath.Join(at.commonDir, "worktrees")) {
-		return nil, errors.Join(fmt.Errorf("stack worktree %s has lost its .git file", dir), err)
-	}
 	return w, nil
-}
-
-// worktreeListed reports whether porcelain names dir. Git prints the path
-// after resolving symlinks, so comparing the path this process built misses a
-// checkout that is the same directory.
-func worktreeListed(porcelain, dir string) bool {
-	want := RealPath(dir)
-	for line := range strings.SplitSeq(porcelain, "\n") {
-		rest, ok := strings.CutPrefix(line, "worktree ")
-		if !ok {
-			continue
-		}
-		// Git prints the resolved path, so the spelling a caller built
-		// usually matches byte for byte; only a miss pays EvalSymlinks
-		// per line, once per worktree in the list.
-		if rest == want || RealPath(rest) == want {
-			return true
-		}
-	}
-	return false
 }
 
 // AddSnapshotWorktree cuts a read-only view of one commit, detached so no
