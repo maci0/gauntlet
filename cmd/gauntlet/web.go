@@ -593,8 +593,8 @@ func (s *webServer) authorized(r *http.Request) bool {
 	if slices.ContainsFunc(r.CookiesNamed(s.cookieName()), func(c *http.Cookie) bool { return webTokenEqual(c.Value, s.token) }) {
 		return true
 	}
-	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	return strings.EqualFold(scheme, "Bearer") && webTokenEqual(token, s.token)
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && webTokenEqual(token, s.token)
 }
 
 // A page left open across a restart, or a bookmark, gets here with no token.
