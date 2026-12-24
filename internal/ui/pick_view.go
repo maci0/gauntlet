@@ -652,28 +652,15 @@ func (p *picker) renderNarrow() string {
 		keys = slices.Insert(keys, 2, "esc clear")
 	}
 	rows = append(rows, renderPalette(paletteDim, fitSegments(keys, "  ", p.w)))
-	if p.h > 0 && len(rows) > p.h {
-		// A terminal too short for the whole view keeps the command it
-		// composes and the keys that act on it. The wordmark and the notice
-		// are what go: without the keys there is no way out of this screen,
-		// and without the command there is nothing to run. A one-row terminal
-		// has room for one of them, and takes the keys, the way the
-		// dashboard's fallback does: two rows on one line scroll, and what
-		// scrolls away is whatever the terminal felt like keeping.
-		keys := rows[len(rows)-1]
-		if p.h == 1 {
-			rows = []string{keys}
-		} else {
-			keep := []string{command, keys}
-			// The count is what says whether the filter matched, and it is
-			// the one row this view has for it. It stays while there is a
-			// row to spare, ahead of the wordmark the trim throws away. The
-			// prefix already holds it once the trim keeps three rows or more.
-			if p.filter != "" && p.h == 3 {
-				keep = []string{command, renderPalette(paletteInfo, p.filterSummary()), keys}
-			}
-			rows = append(rows[:max(p.h-len(keep), 0):len(rows)-1], keep...)
+	for drop := 0; p.h > 0 && len(rows) > p.h; drop++ {
+		// The notice goes first, then the wordmark, a warning, and the filter's
+		// count. The keys stay last, being the way out of this screen, and the
+		// command, which is what they run, next to last.
+		i := 1
+		if drop == 1 || len(rows) == 2 {
+			i = 0
 		}
+		rows = slices.Delete(rows, i, i+1)
 	}
 	for i, r := range rows {
 		rows[i] = clipEllipsis(r, p.w)
