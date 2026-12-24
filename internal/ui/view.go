@@ -336,7 +336,7 @@ func (m *model) stateLabel() (string, paletteStyle) {
 		// answer lives on the header for one keystroke, next to the
 		// state it changes nothing about.
 		return "● " + m.deadMsg, paletteWarn
-	case m.done:
+	case m.done && !m.reloading:
 		return "● DONE", paletteDim
 	case m.finishing:
 		return "● FINISHING", paletteWarn

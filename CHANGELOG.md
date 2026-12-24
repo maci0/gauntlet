@@ -164,6 +164,8 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   live change or a reload, and its footer counts the tokens of running reviews.
 - After a hot reload or a resume the dashboard counts the reviews, tokens, loops,
   and unmerged branches of the whole run, not only those since.
+- The dashboard's header reads "DONE" when a run ends after one `q`, not "q AGAIN
+  TO STOP", and a hot reload no longer flashes "DONE".
 - The controls show a temporary jobs limit (`2@10m0s`) in whole seconds, and it is
   no longer redacted as an email address.
 - `gauntlet pick` runs a review once when two of the sets picked hold it.

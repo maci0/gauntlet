@@ -2911,6 +2911,23 @@ func TestAgentRowNamesTheStepItRuns(t *testing.T) {
 	}
 }
 
+// A q pressed once asks to stop a run. A run that ends meanwhile has nothing left
+// to stop, and one that ends for a hot reload is not done.
+func TestTheHeaderOfARunThatEnds(t *testing.T) {
+	for want, before := range map[string]tea.Msg{
+		"● DONE":      tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")},
+		"● RELOADING": eventMsg{Kind: runner.EvReload, Text: "Reloading"},
+	} {
+		m := newModel(demoConfig())
+		m.w, m.h, m.ready = 120, 40, true
+		m.Update(before)
+		m.Update(doneMsg{})
+		if got, _ := m.stateLabel(); got != want {
+			t.Errorf("the header reads %q, want %q", got, want)
+		}
+	}
+}
+
 // The help overlay owns the screen while it is up: a key acting on the hidden
 // dashboard would change state nobody can see, so it answers only its closing
 // keys and every other key is inert until the view is back.

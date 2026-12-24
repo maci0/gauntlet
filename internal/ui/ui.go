@@ -804,7 +804,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for _, l := range m.lanes {
 				l.lineRate = 0 // the frame stays, and nothing prints any more
 			}
-			m.done = true
+			m.done, m.quitArmed = true, false // nothing is left to stop
 			return m, m.refreshControls()
 		}
 		return m, nil
