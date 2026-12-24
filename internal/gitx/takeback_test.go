@@ -217,6 +217,15 @@ func TestMergeWithoutMergeTree(t *testing.T) {
 	wantFiles(t, r, "main", "review.txt")
 }
 
+// A disk that takes no commit exits like a conflict, which no agent can resolve.
+func TestMergeThatCannotBeWrittenIsNoConflict(t *testing.T) {
+	r := landingRepo(t)
+	fakeGit(t, `for arg; do [ "$arg" != commit-tree ] || { echo "error: unable to write file" >&2; exit 1; }; done`)
+	if mr := r.Merge(t.Context(), "review", "land"); mr.Merged || mr.Conflict || !strings.Contains(mr.Detail, "unable to write") {
+		t.Errorf("Merge = %+v, want a failure that is no conflict", mr)
+	}
+}
+
 // The user can stage a file while a review lands, and hold the lock its commit
 // needs. The review is taken back alone.
 func TestMergeGivenUpKeepsWhatTheUserStagedMeanwhile(t *testing.T) {
