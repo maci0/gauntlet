@@ -636,6 +636,10 @@ test("a number that is not one starts nothing", async () => {
   }
   await page.type("usageLimit", "80.5");
   assert.match(page.text("argvPreview"), / --usage-limit 80\.5$/);
+  // Past what the server holds: refused, not dropped, which would lift the limit.
+  await page.type("tokenBudget", "1e20");
+  assert.match(page.text("blockedMsg"), /tokenBudget/);
+  assert.equal(page.$("launchBtn").disabled, true);
 });
 
 test("nothing runs in a directory that was typed but not read", async () => {

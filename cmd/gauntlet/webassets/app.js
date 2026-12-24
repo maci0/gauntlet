@@ -215,11 +215,11 @@
     }
   }
 
-  // The integer in a number field, or fallback for an empty one and for one past
-  // 2^53, which has lost digits. Not parseInt, which reads 1e3 as 1.
+  // The integer in a number field, or fallback for an empty one. The server
+  // refuses one too large for it. Not parseInt, which reads 1e3 as 1.
   function parseIntOr(value, fallback) {
     var n = value === "" ? Number.NaN : Number(value);
-    return Number.isSafeInteger(n) ? n : fallback;
+    return Number.isInteger(n) ? n : fallback;
   }
 
   function splitTrimmed(value, sep) {
