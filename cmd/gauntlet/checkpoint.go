@@ -203,7 +203,7 @@ func cmdResumeAt(out io.Writer, pal report.Palette, runID string, asJSON bool) i
 	}
 	cp, err := readCheckpoint(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return failExit("not_found", fmt.Sprintf("run %s has no checkpoint: it ended on its own, or never recorded a result (see: gauntlet resume)", runID))
+		return failExit("not_found", fmt.Sprintf("run %s has no checkpoint: it ended on its own, or has recorded no result yet (see: gauntlet resume)", runID))
 	}
 	if err != nil {
 		return failExit("failed", err.Error())
