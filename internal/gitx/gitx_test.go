@@ -943,6 +943,17 @@ func TestRunDeadlineKillsTheProcessGroup(t *testing.T) {
 	syscall.Kill(pid, syscall.SIGKILL) // belt and braces; nothing outlives the test
 }
 
+// Go reports a working directory that is gone as the program being gone.
+func TestGitInADirectoryThatIsGoneSaysSo(t *testing.T) {
+	r := newRepo(t)
+	if err := os.RemoveAll(r.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Tip(t.Context(), "HEAD"); err == nil || !strings.HasSuffix(err.Error(), "the directory "+r.Dir+" is gone") {
+		t.Errorf("Tip = %v, want the directory named", err)
+	}
+}
+
 // A lock that a killed git leaves in the checkout has the user's next command
 // refuse.
 func TestACanceledGitTakesItsLockAway(t *testing.T) {

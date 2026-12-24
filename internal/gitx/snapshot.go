@@ -148,7 +148,7 @@ func (r *Repo) Snapshot(ctx context.Context) (Snapshot, error) {
 // nothing to restore from, and the checkout throws away the working state
 // those objects are the only copy of. Reporting it first leaves the tree as
 // the attempt left it, which is the state the caller has to fall back on.
-func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
+func (r *Repo) Restore(ctx context.Context, s Snapshot) (err error) {
 	if r == nil || !Available() {
 		return errGitUnavailable
 	}
@@ -158,6 +158,11 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 	if err := r.verifySnapshot(ctx, s); err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%w; git restore --source=%s :/ writes the files", err, s.fullTree)
+		}
+	}()
 	gitDir, err := r.stateDir()
 	if err != nil {
 		return err
@@ -171,7 +176,7 @@ func (r *Repo) Restore(ctx context.Context, s Snapshot) error {
 	checkOut := func() error {
 		_, err := r.runIndex(ctx, index, gitNormal, "read-tree", "-u", "--reset", "--no-sparse-checkout", s.fullTree)
 		if err != nil {
-			return fmt.Errorf("git read-tree: %w; git restore --source=%s :/ writes the files", err, s.fullTree)
+			return fmt.Errorf("git read-tree: %w", err)
 		}
 		return nil
 	}

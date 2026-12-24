@@ -206,6 +206,41 @@ func assertRestored(t *testing.T, r *Repo, head, main, wip, staged string, wantM
 	}
 }
 
+// What an attempt destroyed is only in the snapshot's tree. A restore that
+// cannot start, on a full disk for one, says how to get it from there.
+func TestRestoreThatCannotStartNamesTheTree(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a directory of any mode")
+	}
+	r := newRepo(t)
+	main := filepath.Join(r.Dir, "main.go")
+	if err := os.WriteFile(main, []byte("package mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := r.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(main); err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(r.Dir, ".git")
+	if err := os.Chmod(gitDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err = r.Restore(t.Context(), snap)
+	if err := os.Chmod(gitDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "git restore --source="+snap.fullTree+" :/ writes the files") {
+		t.Fatalf("Restore = %v, want the command that writes the files", err)
+	}
+	gitIn(t, r.Dir, "restore", "--source="+snap.fullTree, ":/")
+	if got := readFile(t, main); got != "package mine\n" {
+		t.Errorf("main.go = %q, want the user's edit", got)
+	}
+}
+
 // A snapshot's trees are unreachable, so a gc that prunes them leaves a
 // snapshot nothing can be restored from. Restore checks the trees before
 // any step touches the tree, so a pruned snapshot is reported with the
