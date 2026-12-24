@@ -207,11 +207,9 @@
   // A role="switch" checkbox must carry aria-checked in step with its
   // checked state; the native state alone is not exposed on the switch
   // role in every browser, so a screen reader announces no on/off (4.1.2).
-  function syncSwitches(root) {
-    var scope = root || document;
-    var switches = scope.querySelectorAll('input[role="switch"]');
-    for (var i = 0; i < switches.length; i++) {
-      switches[i].setAttribute("aria-checked", switches[i].checked ? "true" : "false");
+  function syncSwitches() {
+    for (var el of document.querySelectorAll('input[role="switch"]')) {
+      el.setAttribute("aria-checked", el.checked ? "true" : "false");
     }
   }
 
@@ -310,14 +308,7 @@
   }
 
   function clampJobs(n) {
-    var v = Number.isNaN(n) ? 1 : n;
-    if (v < 1) {
-      v = 1;
-    }
-    if (currentCpus > 0 && v > currentCpus) {
-      v = currentCpus;
-    }
-    return v;
+    return Math.max(Math.min(n, currentCpus || n), 1);
   }
 
   // The first number the browser rejects, in its words. Such a field reads as
@@ -1071,14 +1062,14 @@
       // Name which narrowing hid every row, and give the way out on the
       // same line: clearing the search alone still hides rows a set chip
       // holds back, so the recovery clears both.
-      var emptWhy = [];
+      var why = [];
       if (rawQuery) {
-        emptWhy.push(`search “${reviewFilterEl.value.trim()}”`);
+        why.push(`search “${reviewFilterEl.value.trim()}”`);
       }
       if (activeSet) {
-        emptWhy.push(`set “${activeSet}”`);
+        why.push(`set “${activeSet}”`);
       }
-      reviewsEmptyTextEl.textContent = `No review matches${emptWhy.length ? ` (${emptWhy.join(" and ")})` : ""}.`;
+      reviewsEmptyTextEl.textContent = `No review matches${why.length ? ` (${why.join(" and ")})` : ""}.`;
       reviewsClearFilterEl.hidden = !(rawQuery || activeSet);
     }
     for (var c = 0; c < setChipButtons.length; c++) {
@@ -1108,19 +1099,19 @@
 
   function markSelectedRow(entry) {
     selectedEntry = entry;
-    for (var i = 0; i < reviewEntries.length; i++) {
-      var isSelected = reviewEntries[i] === entry;
-      reviewEntries[i].rowEl.classList.toggle("selected", isSelected);
+    for (var { rowEl, nameEl } of reviewEntries) {
+      var isSelected = rowEl === entry?.rowEl;
+      rowEl.classList.toggle("selected", isSelected);
       // The selected row was carried by the inset bar and background
       // alone: a screen reader heard a row that looked chosen with no
       // chosen state (SC 4.1.2, 1.4.1). Expose it on the row and on its
       // name button, the control that moves focus into the detail.
       if (isSelected) {
-        reviewEntries[i].rowEl.setAttribute("aria-current", "true");
-        reviewEntries[i].nameEl.setAttribute("aria-current", "true");
+        rowEl.setAttribute("aria-current", "true");
+        nameEl.setAttribute("aria-current", "true");
       } else {
-        reviewEntries[i].rowEl.removeAttribute("aria-current");
-        reviewEntries[i].nameEl.removeAttribute("aria-current");
+        rowEl.removeAttribute("aria-current");
+        nameEl.removeAttribute("aria-current");
       }
     }
   }
@@ -1336,13 +1327,8 @@
     var text = `${lead}, shared across ${s.agents}, ${s.pace}. ${s.changes}`;
     // aria-live: rebuild only when the sentence changes, or every live
     // event re-announces it.
-    if (runSummaryEl.textContent === text + s.unsafe.map((u) => ` ${u}`).join("")) {
-      renderRail();
-      return;
-    }
-    runSummaryEl.textContent = text;
-    for (var i = 0; i < s.unsafe.length; i++) {
-      runSummaryEl.appendChild(mkEl("span", "bad", ` ${s.unsafe[i]}`));
+    if (runSummaryEl.textContent !== text + s.unsafe.map((u) => ` ${u}`).join("")) {
+      runSummaryEl.replaceChildren(text, ...s.unsafe.map((u) => mkEl("span", "bad", ` ${u}`)));
     }
     renderRail();
   }
@@ -2128,21 +2114,18 @@
   }
 
   function buildLiveTabs() {
-    for (var i = 0; i < LIVE_TABS.length; i++) {
-      var btn = mkBtn("", LIVE_TABS[i][1]);
+    LIVE_TABS.forEach(([key, label]) => {
+      var btn = mkBtn("", label);
       var n = mkEl("span", "n");
       n.setAttribute("aria-hidden", "true");
       btn.appendChild(n);
-      btn.addEventListener(
-        "click",
-        ((key) => () => {
-          live.tab = key;
-          renderLiveReviews();
-        })(LIVE_TABS[i][0]),
-      );
+      btn.addEventListener("click", () => {
+        live.tab = key;
+        renderLiveReviews();
+      });
       liveTabsEl.appendChild(btn);
-      liveTabButtons[LIVE_TABS[i][0]] = { el: btn, n: n };
-    }
+      liveTabButtons[key] = { el: btn, n: n };
+    });
   }
 
   // Rows already built, keyed by review name, as the feed keeps its rows: a
@@ -2665,9 +2648,7 @@
       controlStatus.textContent = `${choice.Label}: press Apply again to confirm, or change the action to cancel.`;
       return;
     }
-    confirming = null;
-    apply.textContent = "Apply";
-    apply.classList.remove("unsafe");
+    disarmControlConfirm();
     // A refresh still under way would put the old menu back.
     revision++;
     sending = true;
@@ -2929,7 +2910,6 @@
       return;
     }
     selectedEntry.toggleEl.checked = detailIncludeEl.checked;
-    syncSwitches(reviewDetailEl);
     refreshReviews();
   });
   function closeDetail() {
@@ -2949,12 +2929,7 @@
     }
     closeDetail();
   });
-  agentRowsEl.addEventListener("change", renderRail);
-
-  targetBranchEl.addEventListener("change", () => {
-    renderBranchCommands();
-    scheduleArgvPreview();
-  });
+  targetBranchEl.addEventListener("change", renderBranchCommands);
   $("branchCopyBtn").addEventListener("click", () =>
     withCurrentCommand(() => {
       if (branchCmdPreEl.textContent) {
@@ -3078,11 +3053,9 @@
       liveFeedPauseBtnEl.textContent = `Feed paused (${fmtCount(waiting)} shown lines): Resume feed`;
     } else {
       liveFeedPauseBtnEl.textContent = "Pause feed";
-    }
-    liveFeedPauseBtnEl.setAttribute("aria-pressed", live.feedPaused ? "true" : "false");
-    if (!live.feedPaused) {
       renderLiveFeed();
     }
+    liveFeedPauseBtnEl.setAttribute("aria-pressed", live.feedPaused ? "true" : "false");
   });
 
   launchBtnEl.addEventListener("click", () => withCurrentCommand(startRun));
@@ -3128,22 +3101,9 @@
   buildLiveTabs();
   restoreForm();
   syncSwitches();
-  // logos.js is async: when it lands after agent marks were drawn with
-  // the fallback, swap the vendor SVGs in. When the table is already
-  // here (cached, it ran before this module) every mark took its logo
-  // directly and there is nothing to upgrade.
-  if (!window.LOGO_SVG) {
-    var upgradeMarkWraps = () => {
-      if (window.LOGO_SVG) {
-        upgradeMarks();
-      }
-    };
-    if (document.readyState === "complete") {
-      upgradeMarkWraps();
-    } else {
-      window.addEventListener("load", upgradeMarkWraps, { once: true });
-    }
-  }
+  // logos.js is async: when it lands after agent marks were drawn with the
+  // fallback, swap the vendor SVGs in.
+  window.addEventListener("load", upgradeMarks);
 
   updateSuggestPreviewState();
   renderBlocked();

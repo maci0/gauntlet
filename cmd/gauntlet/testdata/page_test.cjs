@@ -351,7 +351,7 @@ class Page {
     });
     const view = new Element(this, "#window");
     let hash = "";
-    const location = (this.location = {
+    this.location = {
       get hash() {
         return hash;
       },
@@ -359,10 +359,10 @@ class Page {
         hash = `#${name}`;
         page.after(0, () => view.fire("hashchange"));
       },
-    });
+    };
     const window = {
       document: this.document,
-      location,
+      location: this.location,
       navigator: this.navigator,
       performance: {
         now: () => this.now,
@@ -681,8 +681,8 @@ test("a prompt directory brings its reviews, and a new one joins only a full lis
   const write = (name) => writeFileSync(join(dir, `${name}-review.md`), `Review the ${name}.\n`);
   const page = new Page();
   await page.run(1000);
-  const ticks = () =>
-    page.$("reviewGroups").querySelectorAll("input").map((box) => box.checked);
+  const boxes = () => page.$("reviewGroups").querySelectorAll("input");
+  const ticks = () => boxes().map((box) => box.checked);
   write("a");
   write("b");
   await page.type("promptDir", dir);
@@ -693,9 +693,8 @@ test("a prompt directory brings its reviews, and a new one joins only a full lis
   write("c");
   await page.reloadConfig();
   assert.deepEqual(ticks(), [true, true, true]);
-  const first = page.$("reviewGroups").querySelector("input");
-  first.checked = false;
-  first.fire("change");
+  boxes()[0].checked = false;
+  boxes()[0].fire("change");
   write("d");
   await page.reloadConfig();
   assert.deepEqual(ticks(), [false, true, true, false]);
