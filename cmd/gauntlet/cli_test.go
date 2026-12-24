@@ -381,7 +381,7 @@ func TestTrimCellsStaysInsideItsColumnBudget(t *testing.T) {
 	}
 }
 
-// padCells fills to a column count, which is what keeps a listing's second
+// PadCells fills to a column count, which is what keeps a listing's second
 // column in one place regardless of what the first one holds.
 func TestPadCellsFillsToColumns(t *testing.T) {
 	for _, s := range []string{"abc", "héllo", "日本語", "aé日"} {

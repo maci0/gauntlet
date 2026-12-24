@@ -151,11 +151,11 @@ func TestSplitShardsTieBreakIndependentOfListingOrder(t *testing.T) {
 }
 
 // TestScopeForHandsEachLaneItsOwnBand pins the per-band state the banded
-// split relies on: laneScope is keyed by lane, and scopeFor must return
+// split relies on: laneScope is keyed by lane, and reviewScope must return
 // exactly the registering lane's scope, never another lane's and never
 // the operator's --paths while a band is registered. The disjoint-scope
 // run tests read this seam only through logged scopes and prompt
-// bodies, so a scopeFor that ignored the lane key (every lane reading
+// bodies, so a reviewScope that ignored the lane key (every lane reading
 // lane 0's band, or all lanes falling back to --paths) would overlap
 // every copy's work while those logs still look right. Two bands are
 // forced, and a lane with no registration reads --paths, so the

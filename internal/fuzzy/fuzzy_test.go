@@ -784,7 +784,7 @@ func TestComparator(t *testing.T) {
 // Every plain name up to length three over one representative of each class
 // plus its edges covers each adjacent-class pair in both orders, a trailing
 // hyphen/digit/letter switch, and the empty name; a shortcut that widened
-// plainName to a class collation orders differently (a capital, an
+// charPlain to a class collation orders differently (a capital, an
 // underscore) would move a name the shortcut's own lists never contain, so
 // the non-plain lists below pin the guard from the other side: with one
 // such name present the whole list must collate, not byte-sort.

@@ -529,8 +529,7 @@ const arrowFold = "fold"
 // as rendered, and its form with the arrow keys' long action swapped for
 // arrowFold ("" when the segment has no such swap, so tight renders it
 // verbatim). Rendering once per frame instead of once per (tight, gap)
-// attempt is the cut; the bytes are the old joinKeys' either way, since the swap
-// only ever replaced that one action word. It reports whether every segment
+// attempt is the cut. It reports whether every segment
 // fitted; the first is always written, since a lone segment that overflows
 // is clipped rather than leaving the line blank.
 func joinSegs(pairs [][2]string, gap string, w int, tight bool) (string, bool) {
@@ -539,7 +538,7 @@ func joinSegs(pairs [][2]string, gap string, w int, tight bool) (string, bool) {
 	// that fits over the line and drop it. Widths are carried as a running
 	// total rather than re-measuring each joined prefix: lipgloss.Width walks
 	// graphemes, so re-joining and re-measuring on every step was O(n^2) in
-	// segments, the same trap footerLegend already avoids.
+	// segments.
 	var b strings.Builder
 	gapW, outW := cellWidth(gap), 0
 	for i, pr := range pairs {

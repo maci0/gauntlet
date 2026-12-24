@@ -14,7 +14,7 @@ const pathListLimit = 3
 
 // safePaths renders worktree paths for an error or log line. They come from
 // git status against a possibly hostile tree: a file name may carry escape,
-// control, or bidi characters that survive unquoteC's decoding, so anything
+// control, or bidi characters, which git's -z output leaves raw, so anything
 // headed for a message that is not sanitized downstream (a returned error the
 // caller prints raw) is stripped here. Matching and own-artifact comparison
 // still see the exact paths; only display text passes through this.

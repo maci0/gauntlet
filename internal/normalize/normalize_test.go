@@ -608,7 +608,7 @@ func TestClipKeepsGraphemesIntact(t *testing.T) {
 }
 
 // FirstClusterCap is the byte-cap sibling Clip's tests cannot cover: it
-// backs capInstruction, the only bound on a code-built --append pasted
+// is the only bound on a code-built --append pasted
 // into every prompt. Its contract differs from Clip's in both units
 // (bytes, not code points) and degenerate caps (max<=0 returns s whole,
 // where Clip returns ""). Replacing its walk with the rune-boundary cut

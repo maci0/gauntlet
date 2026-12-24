@@ -1634,7 +1634,7 @@ func TestWebBusyDisableKeepsFocusAndErrorsNameTheirField(t *testing.T) {
 
 // A modal opened over a busy-disabled trigger restores focus to <body> on
 // close (SC 2.4.3): the confirm and result dialogs return focus to a live
-// run control through closeDialog instead of relying on that restore.
+// run control themselves instead of relying on that restore.
 func TestWebDialogsReturnFocusToARunControl(t *testing.T) {
 	js, err := webAssets.ReadFile("webassets/app.js")
 	if err != nil {

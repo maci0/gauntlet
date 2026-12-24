@@ -12,7 +12,7 @@ import (
 
 // A negative agentTime accumulator is no duration: folding a timed
 // review into it takes that review's duration, as runner.addElapsed
-// and report.addSaturatingDuration read the pair, rather than
+// reads the pair, rather than
 // subtracting a phantom and reading as no rate at all. m.agentTime
 // starts at zero and only this fold writes it, so a negative value
 // arrives only from a hand-seeded model — the fold must not preserve it.

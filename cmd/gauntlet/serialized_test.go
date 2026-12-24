@@ -82,7 +82,7 @@ func TestSerializedKeepsLinesWholeUnderAMultiWriter(t *testing.T) {
 	}
 }
 
-// TestDirsFanOutRunsEveryDirectoryOnce pins the --dirs fan-out in cmdRun
+// TestDirsFanOutRunsEveryDirectoryOnce pins the --dirs fan-out in run
 // (main.go): one goroutine per directory, each running its own runner
 // against its own tree. Every directory must run exactly once, and the
 // three runs must overlap, so a sequential fallback or a loop that

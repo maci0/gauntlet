@@ -1172,7 +1172,7 @@ func requireModule(line string) (moduleReq, bool) {
 	return moduleReq{path: fields[0], version: fields[1]}, true
 }
 
-// cachedImports returns a file's import paths, parsed once per
+// importsCache holds each file's import paths, parsed once per
 // (size, mtime) as in repoFileCache: the import-graph tests each walked
 // and re-parsed the whole tree, and the parse, not the walk's listing,
 // was the repeated cost. The FileSet is shared package state; its
@@ -1182,8 +1182,8 @@ var (
 	importsCache = map[string]repoFileEntry{}
 )
 
-// cachedImportPaths is cachedImports' body under repoFileCache's key:
-// the entry's body is the newline-joined import list, so no second
+// cachedImportPaths returns a file's import paths. The cached entry's
+// body is the newline-joined import list, so no second
 // cache shape is needed. An empty import list caches as "" and a
 // strings.Split of "" would invent one empty import, so only a non-empty
 // body is split.
@@ -1239,14 +1239,8 @@ type goFileEntry struct {
 
 // goFileListCache holds each root's .go file listing: several contract
 // tests walk the same tree, and WalkDir's stat-per-entry was paid per
-// test. The listing is rebuilt when the root's own directory stats
-// change is not a sound proxy (a file added in a subdirectory leaves
-// ancestors untouched), so the cache is keyed only for the process and
-// guarded by the same (size, mtime) discipline as repoFileCache through
-// cachedGoFileList's caller-visible contract: a listing miss rewalks.
-// Tests that plant scratch trees use their own roots, which never
-// collide with the module root's cached listing in content because the
-// key is the root itself.
+// test. An entry stands for the whole process, so a test that plants files
+// lists a root of its own.
 var goFileListCache = map[string][]goFileEntry{}
 
 func goFileList(root string) ([]goFileEntry, error) {

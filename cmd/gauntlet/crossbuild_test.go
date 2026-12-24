@@ -15,7 +15,7 @@ import (
 // build for windows, with their windows branches failing closed. The
 // rest of the tree (journal flock, selfupdate exec) is deliberately
 // POSIX-only and is not claimed here. Vet runs too, so a POSIX-only test
-// file (Setpgid, Mkfifo, adoptRegular) cannot silently break the claim
+// file (Setpgid, Mkfifo) cannot silently break the claim
 // again: the build alone never compiled the tests.
 func TestWindowsCrossBuildResolvesLeafPackages(t *testing.T) {
 	root := moduleRoot(t)

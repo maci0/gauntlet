@@ -195,8 +195,7 @@ func satAdd[T ~int | ~int64](a, b, limit T) T {
 
 // addElapsed saturates total+d at maxDuration. d is assumed positive; a
 // non-positive d leaves total unchanged. A negative total is no duration
-// either: it reads as zero and takes d, as report's
-// addSaturatingDuration reads the same pair, rather than staying
+// either: it reads as zero and takes d, rather than staying
 // negative on the first timed result folded into a hand-seeded Stats.
 func addElapsed(total, d time.Duration) time.Duration {
 	return satAdd(total, d, maxDuration)

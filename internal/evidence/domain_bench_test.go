@@ -268,10 +268,10 @@ func probeDomainDisjuncts(b *testing.B, seedHead []byte) {
 		// behavior through business+operation/constructor, so dropping
 		// any one of these routes costs the timed loop its walk while
 		// both marks still stand. Each row closes every sibling route.
-		// tacticalPath alone: a model keyword on a tactical segment, no
+		// isTacticalPath alone: a model keyword on a tactical segment, no
 		// suffix, business word, @ or aggregate.
 		{name: "tactical path only", rel: "aggregates/x.go", head: "package x\ntype T struct{}\n", wantModel: 1, wantBehav: 0},
-		// aggregateAnnotation alone: @Aggregate with a model keyword, no
+		// hasAggregateAnnotation alone: @Aggregate with a model keyword, no
 		// suffix, business word, tactical segment or aggregate identifier.
 		{name: "aggregate annotation only", rel: "src/patron.java", head: "package x\n@Aggregate\nclass Patron {}\n", wantModel: 1, wantBehav: 0},
 		// isDomainArrow alone, on its two paths: model+state+rejection

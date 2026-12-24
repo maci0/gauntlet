@@ -1751,8 +1751,8 @@ func FuzzPeelArgs(f *testing.F) {
 	f.Fuzz(func(t *testing.T, line string) {
 		argv := strings.Fields(line)
 		// Both shapers resplit attached values before they look for a word,
-		// so the words they are answerable for are the expanded ones. Fuzz
-		// ExpandAttachedValues already pins the expansion itself.
+		// so the words they are answerable for are the expanded ones.
+		// FuzzExpandAttachedValues already pins the expansion itself.
 		dummy, _ := buildFlagSet(&options{})
 		argv = expandAttachedValues(dummy, argv)
 

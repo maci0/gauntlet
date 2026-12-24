@@ -8,9 +8,8 @@ import (
 	"time"
 )
 
-// A negative elapsed accumulator is no duration — the same reading
-// report's addSaturatingDuration gives a negative accumulator, and
-// runner's addSaturating/addBounded now give a negative count — so
+// A negative elapsed accumulator is no duration, as a negative count is none
+// to addSaturating and addBounded, so
 // folding a positive duration into it takes the addend rather than
 // subtracting a phantom. Before the fix addElapsed(-10s, 3s) stayed
 // negative and read downstream (TokensPerSec, the report average) as

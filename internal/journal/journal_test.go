@@ -2590,8 +2590,8 @@ func TestSummarizeFileTakesIsolatedLinesFromPullRequest(t *testing.T) {
 
 // An isolated review publishes its own diffstat on review_end *and* on the
 // merge (or pull_request) that landed it, both under the same
-// {dir, review, branch, loop} key: publishReviewEnd and publishMerge (and
-// publishPullRequest) attach the same res.Ins/res.Del. The two are separate
+// {dir, review, branch, loop} key: all three
+// attach the same res.Ins/res.Del. The two are separate
 // tallies in summarizeFile (the review case adds unconditionally, the
 // publication case adds under its own `counted` map), so the same diff is
 // summed once per event and a --jobs run reports twice the lines it changed.
@@ -3138,7 +3138,7 @@ func TestReconstructedRowBucketsUnknownStatus(t *testing.T) {
 }
 
 // FuzzDecodeEvents covers the two decoders a run journal is read through:
-// indexEvent, which summarizesFile turns into a Summary, and historyEvent,
+// indexEvent, which summarizeFile turns into a Summary, and historyEvent,
 // which History counts from. Both read a file a killed process left half
 // written, so the pair assertions matter: a field that drifts between the two
 // structs (a wrong JSON tag, a widened type) makes the history signal disagree
@@ -3249,7 +3249,7 @@ func FuzzDecodeEvents(f *testing.F) {
 // process reading the history reconstructs the missing row from the journal
 // on disk. When the run then Closes, the index must still hold one row for
 // it, carrying the Close's own fields, or a second execution of the same
-// ending leaves a duplicate that only dedupeRunIDs hides from the listing.
+// ending leaves a duplicate that only the listing hides.
 func TestIndexHoldsOneRowWhenAStillRunningRunCloses(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GAUNTLET_HOME", home)

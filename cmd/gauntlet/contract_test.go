@@ -31,7 +31,7 @@ import (
 // The flags snapshot rides on TestHelpMatchesTheRealFlags: helpGroups is
 // already proven equal to the registered flag set, so pinning help pins what
 // a consumer can type. The environment snapshot rides on helpEnvVars, whose
-// color names are compile-time tied to what colorEnabled reads.
+// color names are the constants report.ColorEnabled reads.
 
 // goldenFlagNames is every flag name (long and short) consumers can pass.
 var goldenFlagNames = []string{

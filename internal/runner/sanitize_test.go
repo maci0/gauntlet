@@ -10,8 +10,8 @@ import (
 )
 
 // Paths from git status against a hostile tree can carry escape sequences,
-// control bytes, and bidi overrides once unquoteC has decoded their C-style
-// quoting. They end up inside errors the caller prints raw, so safePaths must
+// control bytes, and bidi overrides raw, since the runner asks git not to
+// quote them. They end up inside errors the caller prints raw, so safePaths must
 // strip everything able to drive or spoof a terminal while leaving visible
 // text alone.
 func TestSafePathsStripsHostileBytes(t *testing.T) {
