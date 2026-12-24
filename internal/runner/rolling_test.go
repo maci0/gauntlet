@@ -92,9 +92,13 @@ func TestLoopOpenedAheadThatRanNothingIsNotCounted(t *testing.T) {
 	repo := testRepo(t)
 	names := []string{"a-review", "b-review"}
 	set, _ := promptSet(t, names...)
-	finishing := filepath.Join(t.TempDir(), "finishing")
+	started, finishing := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "finishing")
+	// Lane 0 waits for lane 1's review: the finish would drop one not started.
 	bin := fakeAgent(t, t.TempDir(), "claude", `
-case "$PWD" in *lane-1*) while [ ! -e "`+finishing+`" ]; do sleep 0.02; done ;; esac
+case "$PWD" in
+*lane-1*) : > "`+started+`"; while [ ! -e "`+finishing+`" ]; do sleep 0.02; done ;;
+*) while [ ! -e "`+started+`" ]; do sleep 0.02; done ;;
+esac
 echo "RESULT: no-changes"`)
 	cfg := baseConfig(t, repo, set, names, bin)
 	cfg.Jobs, cfg.MaxLoops, cfg.Timeout = 2, 2, 20*time.Second
