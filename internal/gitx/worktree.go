@@ -433,26 +433,17 @@ func (r *Repo) AdoptStackWorktree(ctx context.Context, tag string) (*Worktree, e
 		return nil, fmt.Errorf("stack worktree %s is not registered", dir)
 	}
 	w := newWorktree(r, dir, "", "")
-	if at, err := r.place(); err != nil || RealPath(filepath.Dir(w.gitDir)) != RealPath(filepath.Join(at.commonDir, "worktrees")) {
+	if at, err := r.place(); err != nil || !sameDir(filepath.Dir(w.gitDir), filepath.Join(at.commonDir, "worktrees")) {
 		return nil, errors.Join(fmt.Errorf("stack worktree %s has lost its .git file", dir), err)
 	}
 	return w, nil
 }
 
-// worktreeListed reports whether porcelain names dir. Git prints the path
-// after resolving symlinks, so comparing the path this process built misses a
-// checkout that is the same directory.
+// worktreeListed reports whether porcelain names dir. Git prints the path it
+// resolved, which can spell the same directory in another way.
 func worktreeListed(porcelain, dir string) bool {
-	want := RealPath(dir)
 	for line := range strings.SplitSeq(porcelain, "\n") {
-		rest, ok := strings.CutPrefix(line, "worktree ")
-		if !ok {
-			continue
-		}
-		// Git prints the resolved path, so the spelling a caller built
-		// usually matches byte for byte; only a miss pays EvalSymlinks
-		// per line, once per worktree in the list.
-		if rest == want || RealPath(rest) == want {
+		if listed, ok := strings.CutPrefix(line, "worktree "); ok && sameDir(listed, dir) {
 			return true
 		}
 	}
@@ -510,7 +501,6 @@ func (r *Repo) forgetGone() error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	root := filepath.Join(RealPath(r.Dir), filepath.FromSlash(worktreeRoot))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -520,7 +510,8 @@ func (r *Repo) forgetGone() error {
 		if !filepath.IsAbs(dotGit) { // worktree.useRelativePaths
 			dotGit = filepath.Join(record, dotGit)
 		}
-		if dir := filepath.Dir(dotGit); filepath.Dir(dir) == root && gone(dir) {
+		dir := filepath.Dir(dotGit)
+		if repo, ours := strings.CutSuffix(filepath.Dir(dir), "/"+worktreeRoot); ours && sameDir(repo, r.Dir) && gone(dir) {
 			err = errors.Join(err, removeTree(record))
 		}
 	}

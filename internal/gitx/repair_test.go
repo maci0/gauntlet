@@ -211,6 +211,38 @@ func TestPruneKeepsTheUsersWorktrees(t *testing.T) {
 	}
 }
 
+// Git records the path it resolved, which can spell the repository's in another
+// way: on macOS it composes accents. A link gives it a second one anywhere.
+func TestCheckoutsAreFoundUnderAnotherSpelling(t *testing.T) {
+	ctx := t.Context()
+	r := newRepo(t)
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(r.Dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	respell := func(w *Worktree) {
+		dotGit := filepath.Join(strings.Replace(w.Dir, r.Dir, alias, 1), ".git")
+		put(t, dotGit+"\n", w.gitDir, "gitdir")
+	}
+	w, err := r.AddStackWorktree(ctx, "layer", "s1", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	respell(w)
+	if again, err := r.AdoptStackWorktree(ctx, "s1"); err != nil || again == nil {
+		t.Fatalf("the stack checkout is not found again: %v", err)
+	}
+	if err := os.RemoveAll(w.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.forgetGone(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(w.gitDir); !os.IsNotExist(err) {
+		t.Errorf("the record of a checkout that is gone stayed: %v", err)
+	}
+}
+
 func TestOpenDirsFollowsNoLink(t *testing.T) {
 	outside := t.TempDir()
 	if err := os.Chmod(outside, 0o755); err != nil {

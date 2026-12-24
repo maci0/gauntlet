@@ -767,24 +767,16 @@ esac`)
 func runUntilFirstPR(t *testing.T, cfg Config) *Runner {
 	t.Helper()
 	bus := NewBus()
-	events := bus.Subscribe(0)
-	r, err := New(context.Background(), cfg, bus)
+	defer bus.Close()
+	drain(bus)
+	var r *Runner
+	// On the runner's own goroutine, before it takes the next review.
+	cfg.OnProgress = func() { r.RequestStop() }
+	r, err := New(t.Context(), cfg, bus)
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
-	go func() {
-		stopped := false
-		for ev := range events {
-			if !stopped && ev.Kind == EvPullRequest {
-				stopped = true
-				r.RequestStop()
-			}
-		}
-	}()
-	go func() { r.Run(context.Background()); close(done) }()
-	<-done
-	bus.Close()
+	r.Run(t.Context())
 	return r
 }
 

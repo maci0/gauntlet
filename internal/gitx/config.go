@@ -389,10 +389,15 @@ func (g *guard) build(r *Repo) {
 
 // holds reports whether the .git entry of top, a directory or a file that
 // names one, leads to gitDir.
-func holds(top, gitDir string) bool {
-	found, err := os.Stat(gitDirOf(top))
-	want, wantErr := os.Stat(gitDir)
-	return err == nil && wantErr == nil && os.SameFile(found, want)
+func holds(top, gitDir string) bool { return sameDir(gitDirOf(top), gitDir) }
+
+// sameDir reports whether two paths lead to one directory. Paths git printed
+// or recorded are compared with it and not by spelling: git resolves links,
+// and on macOS composes accents the file system keeps decomposed.
+func sameDir(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
 // gitDirOf is the .git entry of top, or what it names if it is a file.
