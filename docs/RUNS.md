@@ -492,14 +492,15 @@ review passed, but its work did not land. The high-volume `output` and `usage` e
 written to the journal: their final counts ride on `review_end`, and a
 `jq` query over a journal never sees them. Neither are `step_start` and
 `step_end`, which tell a dashboard that an agent commits or resolves a
-conflict: the `log` lines and `commit` or `merge` keep the outcome. The `text` field and the `args` on
-an index row are written with the home directory shortened to `~` and email addresses
-replaced with `[redacted]`, because git errors and path errors reach them
-carrying the absolute path of the reviewed tree, and this is the copy that
-leaves the machine. `gauntlet show` applies the same shortening and email
-redaction to the `text` and `agent` fields it replays.
+conflict: the `log` lines and `commit` or `merge` keep the outcome. Every
+free-text field of an event except `dir`, and the `agents` and `args` of an
+index row, are written with the home directory shortened to `~` and email
+addresses replaced with `[redacted]`, because git errors and path errors reach
+them carrying the absolute path of the reviewed tree, and this is the copy that
+leaves the machine. `gauntlet show` redacts them again as it replays them, for
+a journal an older release wrote.
 
-An `args` argument is stripped of credentials before it is written: a value
+The same fields are stripped of credentials before they are written: a value
 assigned to a name that says it is one, the value after a flag that names one
 (`--agent-cmd 'agent=cli --api-key sk-…'`, the spelling the agent CLIs
 document), a token carrying a published fixed prefix, and the userinfo of a

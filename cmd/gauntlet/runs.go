@@ -676,7 +676,7 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 	// Such a run has a journal, so it is not a miss, and silence would read
 	// as a replay. Both formats fail, with the note on stderr.
 	if events == 0 {
-		return failExit("failed", fmt.Sprintf("run %s recorded no events: it was interrupted before its first event was written", runID))
+		return failExit("failed", fmt.Sprintf("run %s has recorded no events: its first review is still running, or it was cut off before that ended", runID))
 	}
 	return exitOK
 }
