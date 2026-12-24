@@ -3426,6 +3426,30 @@ func TestMinimalViewNamesUnmergedBranches(t *testing.T) {
 	}
 }
 
+// Every directory of a run cuts the same branch names, so a conflict of the
+// same review in two of them is two branches, each named with its directory.
+// A --merge-into conflict is no worker's branch: it names what to merge where.
+func TestConflictNamesItsDirectoryAndTarget(t *testing.T) {
+	cfg := demoConfig()
+	cfg.Dirs = []string{"/src/left/api", "/src/right/api"}
+	m := newModel(cfg)
+	m.w, m.h, m.ready = 160, 10, true
+	for _, dir := range cfg.Dirs {
+		m.apply(runner.Event{Kind: runner.EvMerge, Dir: dir, Review: "sec (new)-review",
+			Branch: "gauntlet/x/sec", Status: runner.StatusConflict})
+	}
+	m.apply(runner.Event{Kind: runner.EvMerge, Dir: cfg.Dirs[0], Review: "main", Branch: "release",
+		Status: runner.StatusConflict})
+	want := "unmerged: 3, sec (new) (gauntlet/x/sec) @left/api, sec (new) (gauntlet/x/sec) @right/api, " +
+		"main into release @left/api"
+	if got := stripANSI(m.renderMinimal()); !strings.Contains(got, want) {
+		t.Errorf("the fallback does not hold %q:\n%s", want, got)
+	}
+	if got := stripANSI(strings.Join(m.helpLines(), "\n")); !strings.Contains(got, "  sec (new) (gauntlet/x/sec) @right/api\n") {
+		t.Errorf("the help page does not name the directory of a branch:\n%s", got)
+	}
+}
+
 // A conflict is a branch that stays on disk until a human takes it, so the
 // dashboard's list only grows and a run left going has no bound of its own.
 // The list is capped at maxConflicts and keeps the newest, and both places it

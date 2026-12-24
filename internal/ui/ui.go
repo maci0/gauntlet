@@ -259,7 +259,7 @@ const (
 // they are the ones just produced and least likely to have been dealt with,
 // and the count the bound dropped is stated wherever the list is drawn, so a
 // short list never reads as the whole run. Every conflict is in the journal
-// and in the end-of-run summary regardless.
+// regardless.
 const maxConflicts = 16
 
 // activityRateFull is the lines/s that reads as the top of the heat ramp on
@@ -1232,7 +1232,16 @@ func (m *model) apply(ev runner.Event) {
 		}
 		m.endRun(ev)
 		if ev.Status == runner.StatusConflict {
-			if entry := ev.Review + " (" + ev.Branch + ")"; !slices.Contains(m.conflicts, entry) {
+			entry := reviewShort(ev.Review) + " (" + ev.Branch + ")"
+			if !strings.HasPrefix(ev.Branch, "gauntlet/") {
+				// The --merge-into step: the work is on the first branch.
+				entry = ev.Review + " into " + ev.Branch
+			}
+			if len(m.cfg.Dirs) > 1 {
+				// The run cuts the same branch names in every directory.
+				entry += " @" + m.directoryTag(ev.Dir)
+			}
+			if entry = normalize.Display(entry); !slices.Contains(m.conflicts, entry) {
 				m.conflicts = append(m.conflicts, entry)
 				if len(m.conflicts) > maxConflicts {
 					m.conflicts = slices.Delete(m.conflicts, 0, 1)

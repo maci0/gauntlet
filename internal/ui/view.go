@@ -1716,7 +1716,7 @@ func (m *model) helpLines() []string {
 		}
 		if m.conflictsDropped > 0 {
 			lines = append(lines, renderPalette(paletteDim,
-				"  and "+itoa(m.conflictsDropped)+" older one(s); every conflict is in the run summary and the journal"))
+				"  and "+itoa(m.conflictsDropped)+" older one(s); every conflict is in the journal"))
 		}
 	}
 	return lines
@@ -2173,16 +2173,7 @@ func (m *model) conflictNames() string {
 	if len(shown) > conflictSummaryMax {
 		shown = shown[len(shown)-conflictSummaryMax:]
 	}
-	out := make([]string, 0, len(shown))
-	for _, c := range shown {
-		review, branch, ok := strings.Cut(c, " (")
-		if !ok {
-			out = append(out, c)
-			continue
-		}
-		out = append(out, reviewShort(review)+" ("+strings.TrimSuffix(branch, ")")+")")
-	}
-	line := strings.Join(out, ", ")
+	line := strings.Join(shown, ", ")
 	if m.conflictsDropped > 0 {
 		line = itoa(m.conflictsDropped) + " older, " + line
 	}
