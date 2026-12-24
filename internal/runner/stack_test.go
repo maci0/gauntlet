@@ -1326,6 +1326,47 @@ func TestStackSetupFailureAfterCancelCountsAsInterrupted(t *testing.T) {
 	}
 }
 
+// A cancel between a layer's commit and its push is not an edit of the launch
+// checkout: the commit has to stay where a later run looks for it.
+func TestCancelBeforeThePushKeepsALayerRecoverable(t *testing.T) {
+	repo, _ := stackRepo(t)
+	fakeGH(t)
+	cfg := stackConfig(t, repo, []string{"a-review"}, "exit 1")
+	bus := NewBus()
+	drain(bus)
+	defer bus.Close()
+	r, err := New(context.Background(), cfg, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	base := gitOut(t, repo, "rev-parse", "main")
+	branch := gitx.StackLoopProvisionalBranch(base, 1, 0, "a-review")
+	wt, err := r.openStackWorktree(ctx, branch, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.repo.LaunchTree(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Dir, "fixed.txt"), []byte("fixed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	res := Result{Review: "a-review", Status: StatusOK, Subject: "fix: the layer"}
+	r.publishStackLayer(ctx, 1, 0, queued{review: "a-review", seq: -1}, branch, wt, &res,
+		"main", base, 1, before, &stackProbe{})
+
+	if res.Status != StatusInterrupted {
+		t.Fatalf("status = %s (%s), want interrupted", res.Status, res.Detail)
+	}
+	if got := gitOut(t, repo, "log", "-1", "--format=%s", "refs/heads/"+branch); got != "fix: the layer" {
+		t.Fatalf("%s holds %q, want the layer's commit", branch, got)
+	}
+}
+
 // A setup failure is recorded into the stats, and the run's summary is written
 // from those stats. The journal has to carry the same outcome: `gauntlet runs`
 // rebuilds a run from its events wherever the index has a hole, so a result
