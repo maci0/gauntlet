@@ -826,7 +826,7 @@ func (w *Worktree) CommitAll(ctx context.Context, message string) (bool, error) 
 	}
 	staged, err := sub.stagedEntries(ctx)
 	if err == nil {
-		addErr = errors.Join(addErr, sub.unstageRepositories(ctx, staged))
+		addErr = errors.Join(addErr, sub.unstageRepositories(ctx, staged), sub.submoduleWork(ctx, staged))
 	}
 	if err != nil || len(staged) == 0 {
 		return false, errors.Join(addErr, err)
@@ -887,17 +887,57 @@ func (r *Repo) unstageRepositories(ctx context.Context, staged map[string]string
 	if len(found) == 0 {
 		return nil
 	}
-	slices.Sort(found)
 	if _, err := r.runIn(ctx, strings.NewReader(strings.Join(found, "\x00")+"\x00"), gitNormal,
 		"update-index", "-z", "--force-remove", "--stdin"); err != nil {
 		return fmt.Errorf("git update-index: %w", err)
 	}
-	quoted := make([]string, len(found))
-	for i, path := range found {
+	for _, path := range found {
 		delete(staged, path)
+	}
+	return fmt.Errorf("a commit cannot hold the files of a repository inside the checkout: %s", quotedList(found))
+}
+
+func quotedList(paths []string) string {
+	slices.Sort(paths)
+	quoted := make([]string, len(paths))
+	for i, path := range paths {
 		quoted[i] = strconv.Quote(path)
 	}
-	return fmt.Errorf("a commit cannot hold the files of a repository inside the checkout: %s", nameList(quoted))
+	return nameList(quoted)
+}
+
+// submoduleWork fails over a submodule that holds what no commit of the checkout
+// can, and what goes with it: edits, or a commit none of its remotes has.
+func (r *Repo) submoduleWork(ctx context.Context, staged map[string]string) error {
+	lost, err := r.changedSubmodules(ctx, "untracked")
+	for path, entry := range staged {
+		if !strings.HasPrefix(entry, ":160000 160000 ") {
+			continue
+		}
+		sub := r.subRepo(filepath.Join(r.Dir, path))
+		if out, _ := sub.run(ctx, gitQuick, "for-each-ref", "--count=1", "--contains=HEAD", "refs/remotes"); len(out) == 0 {
+			lost = append(lost, path)
+		}
+	}
+	if len(lost) > 0 {
+		err = errors.Join(err, fmt.Errorf("a commit cannot hold the work inside a submodule: %s", quotedList(lost)))
+	}
+	return err
+}
+
+// changedSubmodules lists the submodules checked out otherwise than the index
+// has them. ignore is what does not count, as for --ignore-submodules.
+func (r *Repo) changedSubmodules(ctx context.Context, ignore string) (paths []string, err error) {
+	if gone(filepath.Join(r.Dir, ".gitmodules")) {
+		return nil, nil
+	}
+	changed, err := r.changedEntries(ctx, "--ignore-submodules="+ignore)
+	for path, entry := range changed {
+		if strings.HasPrefix(entry, ":160000 160000 ") {
+			paths = append(paths, path)
+		}
+	}
+	return paths, err
 }
 
 // commitAllReason is the reflog reason of a CommitAll commit, where git itself
@@ -1065,10 +1105,15 @@ func (w *Worktree) CommitScope(ctx context.Context) ([]string, error) {
 // stagedEntries maps every path the index holds otherwise than HEAD to the
 // modes and object ids of both, without the paths of a conflict.
 func (r *Repo) stagedEntries(ctx context.Context) (map[string]string, error) {
-	out, err := r.run(ctx, gitNormal, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev",
-		"--ignore-submodules=none")
+	return r.changedEntries(ctx, "--cached", "--ignore-submodules=none")
+}
+
+// changedEntries is stagedEntries for the files as well: without "--cached" it
+// has what they hold otherwise than the index.
+func (r *Repo) changedEntries(ctx context.Context, how ...string) (map[string]string, error) {
+	out, err := r.run(ctx, gitNormal, append([]string{"diff", "--raw", "-z", "--no-renames", "--no-abbrev"}, how...)...)
 	if err != nil {
-		return nil, fmt.Errorf("cannot read what is staged: %w", err)
+		return nil, fmt.Errorf("cannot read what changed: %w", err)
 	}
 	entries := map[string]string{}
 	fields := splitNUL(out)
@@ -1228,7 +1273,17 @@ func (r *Repo) cleanHere(ctx context.Context, branch, commit string) error {
 	if err := r.forceCheckout(ctx, branch, commit); err != nil {
 		return err
 	}
-	return r.cleanUntracked(ctx, "", "-ffd")
+	if err := r.cleanUntracked(ctx, "", "-ffd"); err != nil {
+		return err
+	}
+	// Neither looks into a submodule. An empty directory is what a new checkout
+	// has for one.
+	changed, err := r.changedSubmodules(ctx, "none")
+	for _, path := range changed {
+		dir := filepath.Join(r.Dir, path)
+		err = errors.Join(err, removeTree(dir), os.Mkdir(dir, ownerOnly))
+	}
+	return err
 }
 
 // cleanUntracked removes every untracked file that no ignore rule covers, over
@@ -1321,7 +1376,7 @@ func (w *Worktree) Remove(context.Context) error {
 // It takes wtMu like every other worktree-bookkeeping command: deleting a
 // branch walks the registered worktrees (a branch checked out anywhere has to
 // survive), and reading that metadata while a checkout is being added or removed
-// fails the way the wtMu comment on Repo describes. The failure would be swallowed here, leaving the branch stranded.
+// fails the way the wtMu comment on Repo describes.
 //
 // A branch that outlives its review is a leftover the operator has to find and
 // delete by hand, so the error is returned rather than dropped: the wrapped
