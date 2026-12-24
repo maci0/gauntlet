@@ -1214,6 +1214,11 @@ func TestRedactEmails(t *testing.T) {
 		{"claude:sonnet@20240620@max", "claude:sonnet@20240620@max"},
 		{"got 'alice@max.(none)' alice@high.example alice@10.0.0.5", "got '[redacted]' [redacted] [redacted]"},
 		{"alice@7 alice@3232235777", "[redacted] [redacted]"},
+		{"pin actions/checkout@v4, react@18.2.0 and python@3.12", "pin actions/checkout@v4, react@18.2.0 and python@3.12"},
+		{"go install tool@latest pkg@v2.0.0-rc.1", "go install tool@latest pkg@v2.0.0-rc.1"},
+		{"a@3d3c42e5aac5ba805825da76410c181273ba90b1", "a@3d3c42e5aac5ba805825da76410c181273ba90b1"},
+		{"assets/icon@2x.png alice@2x.com", "assets/icon@2x.png [redacted]"},
+		{"alice@v2.example.com alice@1.2.3-a.example.com", "[redacted] [redacted]"},
 		{"", ""},
 	} {
 		if got := RedactEmails(tt.in); got != tt.want {

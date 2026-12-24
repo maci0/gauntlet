@@ -18,7 +18,6 @@ package normalize
 import (
 	"math"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,6 +82,14 @@ var (
 	// and end alphanumeric, so a sentence-ending dot or a trailing
 	// separator is not taken for part of the address.
 	emailRe = lazyRegexp(`[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?:\.\(none\))?`)
+
+	// What follows an "@" and names no host: the efforts the agent CLIs
+	// document ("claude:opus@high"), a model's date, a package's or an
+	// action's version or commit, and an image's pixel density. Two numbers
+	// or three are a version; four, or one, can be an address.
+	atVersionRe = lazyRegexp(`@(?:none|minimal|low|medium|high|xhigh|max|latest|[0-9]{8}|[0-9a-f]{40}` +
+		`|(?:v[0-9]+(?:\.[0-9]+)*|[0-9]+(?:\.[0-9]+){1,2})(?:-[0-9A-Za-z]+(?:\.[0-9]+)*)?` +
+		`|[1-4]x\.(?:png|jpe?g|gif|webp))$`)
 )
 
 // RedactEmails replaces email addresses in s with [redacted].
@@ -91,20 +98,12 @@ func RedactEmails(s string) string {
 		return s
 	}
 	return emailRe().ReplaceAllStringFunc(s, func(m string) string {
-		// "claude:opus@high" and "sonnet@20240620" name an agent's effort and
-		// a model's version: redacted, every such agent would read the same.
-		switch host := m[strings.LastIndexByte(m, '@')+1:]; {
-		case len(host) == len("20240620") && strings.Trim(host, "0123456789") == "":
-		case slices.Contains(efforts, host):
-		default:
-			return "[redacted]"
+		if atVersionRe().MatchString(m) {
+			return m
 		}
-		return m
+		return "[redacted]"
 	})
 }
-
-// efforts are the reasoning efforts the agent CLIs document.
-var efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // Config tunes one Normalizer. The zero value is usable: no rate limiting.
 type Config struct {
