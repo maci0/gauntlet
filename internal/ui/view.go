@@ -760,7 +760,7 @@ func motionHelpLine() string {
 	if still := motionStillNow(); still {
 		return renderPalette(paletteDim, "  motion: still (m toggles it; the screen stops repainting)")
 	}
-	return renderPalette(paletteDim, "  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 also stops the repainting ten times a second")
+	return renderPalette(paletteDim, "  motion: m toggles a still screen; GAUNTLET_NO_ANIMATION=1 starts a run with one")
 }
 
 // motionStillOverride is the m key's session answer: it only ever holds
@@ -1679,7 +1679,7 @@ func (m *model) helpLines() []string {
 	// that visibly does nothing. While the run could still move, the line
 	// names the stop the motion line below it states.
 	if !m.done {
-		lines = append(lines, "  m           hold the reasoning glyph still, and back again")
+		lines = append(lines, "  m           hold the screen still: no steady repaint, no turning glyph; and back again")
 	}
 	lines = append(lines,
 		"  ?, h        toggle this help",
