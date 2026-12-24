@@ -701,6 +701,33 @@ test("a prompt directory brings its reviews, and a new one joins only a full lis
   assert.deepEqual(ticks(), [false, true, true, false]);
 });
 
+test("suggestions for a repository left meanwhile are not offered", async () => {
+  const page = new Page();
+  await page.run(1000);
+  const data = { suggestions: [{ name: "a-review", reason: "", weight: 1 }], error: "" };
+  page.answers.set("/api/v1/config/suggest-preview", data);
+  page.$("suggestPreviewBtn").click();
+  await page.settle();
+  assert.equal(page.$("suggestResults").hidden, false);
+
+  const answer = page.fetch;
+  let release;
+  page.fetch = (path, options) =>
+    path.endsWith("/suggest-preview")
+      ? new Promise((done) => {
+          release = () => done(answer.call(page, path, options));
+        })
+      : answer.call(page, path, options);
+  page.$("suggestPreviewBtn").click();
+  page.$("dirInput").value = mkdtempSync(join(process.argv[2], "other-"));
+  await page.reloadConfig();
+  release();
+  await page.run(0);
+  assert.equal(page.$("suggestResults").hidden, true);
+  assert.equal(page.text("suggestStatus"), "");
+  assert.equal(page.$("suggestPreviewBtn").disabled, false);
+});
+
 test("the skip link keeps the section", async () => {
   const page = new Page();
   await page.run(1000);

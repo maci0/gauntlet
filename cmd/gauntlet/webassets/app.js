@@ -1523,6 +1523,9 @@
     })
       .then(
         (data) => {
+          if (state.dir !== currentConfigDir) {
+            return; // another repository has loaded since
+          }
           clearPendingSuggestions();
           for (var suggestion of data.suggestions) {
             var includeEl = mkCheck(`Include ${suggestion.name}`, true);
