@@ -379,7 +379,10 @@ Rules the runner enforces:
 4. **Merges are serialized** in completion order. By default they land in
    the launch checkout, and only while it is on the branch the run started on
    (`strayed`, `internal/runner/loop.go`): a squash onto another branch would
-   carry the run's whole branch there. With `--jobs-target`, Git squashes in
+   carry the run's whole branch there. That checkout is only fast-forwarded to
+   a merge made outside it (git 2.38 or later): a conflict never shows in the
+   user's files, and a file git ignores or was told to take for unchanged is
+   not overwritten. With `--jobs-target`, Git squashes in
    a detached scratch checkout of the target tip. The local branch moves to
    the result only when no checkout, the launch one or a linked worktree, is on
    it or in a rebase of it, and the branch is still an ancestor of the landed

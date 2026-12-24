@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -270,8 +271,12 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	if held != "" {
 		return MergeResult{Detail: "staged changes in the checkout are in the way, commit or unstage them: " + held}
 	}
+	merged, out, err := r.mergedCommit(ctx, branch)
+	if err != nil {
+		return MergeResult{Conflict: exitsWith(err, 1), Detail: mergeNarration(out, err)}
+	}
 	start := mergeStart()
-	out, err := r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--", branch)
+	out, err = r.run(ctx, gitSlow, "merge", "--ff", "--squash", "--no-verify", "--no-overwrite-ignore", "--", merged)
 	if err != nil {
 		// The index tells a conflict from a merge git refused or gave up on,
 		// and has to be read before the abort.
@@ -280,7 +285,7 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 		if mr.Conflict {
 			return withAbort(mr, r.abortMerge(ctx))
 		}
-		return withAbort(mr, r.takeBack(ctx, branch, start))
+		return withAbort(mr, r.takeBack(ctx, merged, start))
 	}
 	if err = r.commitIndex(ctx, message, nil); err != nil {
 		// Git fails over an empty commit too.
@@ -289,12 +294,45 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 		}
 	}
 	if err != nil {
+		if at, placeErr := r.place(); placeErr == nil {
+			// The user's next commit would open with it.
+			_ = os.Remove(filepath.Join(at.gitDir, "SQUASH_MSG"))
+		}
 		// The squash applied cleanly, so this is not a conflict for anyone to
 		// resolve. What the user staged meanwhile can be why the commit failed,
 		// and abortMerge would throw it away.
-		return withAbort(MergeResult{Detail: err.Error()}, r.takeBack(ctx, branch, start))
+		return withAbort(MergeResult{Detail: err.Error()}, r.takeBack(ctx, merged, start))
 	}
 	return MergeResult{Merged: true}
+}
+
+// mergedCommit returns a commit on HEAD with what a merge of branch adds, to
+// fast-forward to, or git's words on the conflict. A merge in the checkout
+// writes its conflicts there. It also stashes the user's edits, and puts them
+// back when it fails without the ones to a file marked assume-unchanged. Git
+// before 2.38 can do no other, and gets branch itself.
+func (r *Repo) mergedCommit(ctx context.Context, branch string) (commit string, out []byte, err error) {
+	if ahead, err := r.ahead(ctx, branch); ahead || err != nil {
+		return branch, nil, err
+	}
+	out, err = r.run(ctx, gitSlow, "merge-tree", "--write-tree", "HEAD", branch)
+	if exitsWith(err, 129) {
+		return branch, nil, nil
+	}
+	if err != nil {
+		return "", out, err
+	}
+	out, err = r.run(ctx, gitNormal, "commit-tree", "-p", "HEAD", "-m", "merge", strings.TrimSpace(string(out)))
+	return strings.TrimSpace(string(out)), nil, err
+}
+
+// ahead reports whether ref can be fast-forwarded to from HEAD.
+func (r *Repo) ahead(ctx context.Context, ref string) (bool, error) {
+	_, err := r.run(ctx, gitQuick, "merge-base", "--is-ancestor", "--", "HEAD", ref)
+	if exitsWith(err, 1) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // commitIndex commits what is staged. The caller gives up a branch or a checkout
@@ -339,9 +377,9 @@ func (r *Repo) headHolds(ctx context.Context, commit string) error {
 	return nil
 }
 
-// abortMerge takes back what a squash that conflicted staged, so the next review
-// does not inherit it. It takes back everything staged; edits that are not stay,
-// and a file that holds both fails the reset.
+// abortMerge takes back what a squash that conflicted in the checkout staged, so
+// the next review does not inherit it. It takes back everything staged; edits
+// that are not stay, and a file that holds both fails the reset.
 // `merge --abort` runs the same one, but not after a squash.
 func (r *Repo) abortMerge(ctx context.Context) error {
 	if out, err := r.run(context.WithoutCancel(ctx), gitNormal, "reset", "--merge", "HEAD", "--"); err != nil {
@@ -559,8 +597,11 @@ func (r *Repo) FastForward(ctx context.Context, tip string) error {
 	}
 	r.Invalidate()
 	start := mergeStart()
-	if out, err := r.run(ctx, gitSlow, "merge", "--ff-only", "--no-verify", "--", tip); err != nil {
+	if out, err := r.run(ctx, gitSlow, "merge", "--ff-only", "--no-verify", "--no-overwrite-ignore", "--", tip); err != nil {
 		err = withDetail(fmt.Errorf("git merge --ff-only: %w", err), out)
+		if ahead, aheadErr := r.ahead(ctx, tip); !ahead {
+			return errors.Join(err, aheadErr) // refused, with nothing written
+		}
 		return errors.Join(err, r.takeBack(ctx, tip, start))
 	}
 	return r.headHolds(ctx, tip)

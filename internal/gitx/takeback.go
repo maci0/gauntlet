@@ -36,15 +36,15 @@ func (r *Repo) takeBack(ctx context.Context, ref string, start time.Time) error 
 	if err != nil {
 		return err
 	}
-	tree, changes, err := r.mergeChanges(ctx, ref)
+	changes, err := r.mergeChanges(ctx, ref)
 	if err != nil {
 		return fmt.Errorf("part of it may be left in the checkout: %w", err)
 	}
-	if staged, err := r.stagedAll(ctx, tree, changes); err != nil {
+	if staged, err := r.stagedAll(ctx, ref, changes); err != nil {
 		return fmt.Errorf("part of it may be left in the checkout: %w", err)
 	} else if staged {
 		// The files are all written too. What else the user staged stays.
-		if _, err := r.run(ctx, gitSlow, "read-tree", "-m", "-u", tree, "HEAD"); err != nil {
+		if _, err := r.run(ctx, gitSlow, "read-tree", "-m", "-u", ref, "HEAD"); err != nil {
 			return fmt.Errorf("it is left in the checkout, staged: %w", err)
 		}
 		return nil
@@ -109,33 +109,24 @@ type mergeChange struct {
 	submodule bool
 }
 
-// mergeChanges is the tree a merge of ref makes and what that changes in HEAD's.
-// Git before 2.38 can tell only for a fast-forward.
-func (r *Repo) mergeChanges(ctx context.Context, ref string) (tree string, changes []mergeChange, err error) {
-	tree = ref
-	if _, err := r.run(ctx, gitQuick, "merge-base", "--is-ancestor", "--", "HEAD", ref); exitsWith(err, 1) {
-		out, err := r.run(ctx, gitSlow, "merge-tree", "--write-tree", "--no-messages", "HEAD", ref)
-		if exitsWith(err, 129) {
-			return "", nil, errors.New("git before 2.38 cannot tell")
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		tree = strings.TrimSpace(string(out))
-	} else if err != nil {
-		return "", nil, err
+// mergeChanges is what a fast-forward to ref changes in HEAD's tree.
+func (r *Repo) mergeChanges(ctx context.Context, ref string) (changes []mergeChange, err error) {
+	if ahead, err := r.ahead(ctx, ref); err != nil {
+		return nil, err
+	} else if !ahead {
+		return nil, errors.New("git before 2.38 cannot tell")
 	}
 	out, err := r.run(ctx, gitNormal, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev",
-		"--end-of-options", "HEAD", tree, "--")
+		"--end-of-options", "HEAD", ref, "--")
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	// ":<old mode> <new mode> <old id> <new id> <status>", then the path.
 	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	for i := 0; i+1 < len(fields); i += 2 {
 		meta := strings.Fields(fields[i])
 		if len(meta) != 5 {
-			return "", nil, fmt.Errorf("unexpected git diff-tree output %q", fields[i])
+			return nil, fmt.Errorf("unexpected git diff-tree output %q", fields[i])
 		}
 		c := mergeChange{path: fields[i+1], old: meta[2], blob: meta[3], added: meta[4] == "A",
 			submodule: meta[0] == ":160000" || meta[1] == "160000"}
@@ -147,14 +138,14 @@ func (r *Repo) mergeChanges(ctx context.Context, ref string) (tree string, chang
 		}
 		changes = append(changes, c)
 	}
-	return tree, changes, nil
+	return changes, nil
 }
 
 // stagedAll reports whether the index holds every one of the changes that lead to
-// tree. Git replaces the index as a whole, once all files are written.
-func (r *Repo) stagedAll(ctx context.Context, tree string, changes []mergeChange) (bool, error) {
+// ref. Git replaces the index as a whole, once all files are written.
+func (r *Repo) stagedAll(ctx context.Context, ref string, changes []mergeChange) (bool, error) {
 	out, err := r.run(ctx, gitNormal, "diff-index", "--cached", "--name-only", "-z", "--no-renames",
-		"--ignore-submodules=none", "--end-of-options", tree, "--")
+		"--ignore-submodules=none", "--end-of-options", ref, "--")
 	if err != nil {
 		return false, err
 	}
@@ -191,7 +182,11 @@ func (r *Repo) wrote(ctx context.Context, root *os.Root, c mergeChange, fi fs.Fi
 			continue
 		}
 		var err error
-		if blobs[i], err = r.run(ctx, gitNormal, "cat-file", "blob", id); err != nil {
+		how := []string{"cat-file", "--filters", "--path=" + c.path, id} // core.autocrlf
+		if link {
+			how = []string{"cat-file", "blob", id}
+		}
+		if blobs[i], err = r.run(ctx, gitNormal, how...); err != nil {
 			return false, err
 		}
 	}

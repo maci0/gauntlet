@@ -6,6 +6,7 @@ package gitx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -91,10 +92,12 @@ func entries(t *testing.T, dir string) []string {
 // A merge git gives up on halfway leaves nothing of the review in the user's
 // checkout, where the next commit would take it. The user's files stay.
 func TestMergeGivenUpLeavesTheCheckoutAsItWas(t *testing.T) {
-	for _, moved := range []bool{false, true} {
-		name := map[bool]string{false: "fast-forward", true: "merge"}[moved]
+	for name, moved := range map[string]bool{"fast-forward": false, "merge": true, "line ends": true} {
 		t.Run(name, func(t *testing.T) {
 			r := brokenLanding(t, moved)
+			if name == "line ends" {
+				shIn(t, r.Dir, "git config core.autocrlf true; chmod 755 shut; git ls-files | xargs rm; git checkout -q -- .; chmod 555 shut")
+			}
 			put(t, "mine\n", r.Dir, "mine.txt")
 			put(t, "edited\n", r.Dir, "other.txt")
 			before, status := entries(t, r.Dir), gitOut(t, r.Dir, "status", "--porcelain")
@@ -169,6 +172,51 @@ func TestMergeGivenUpAfterTheIndexLeavesNothingStaged(t *testing.T) {
 	}
 }
 
+// A merge git refuses or gives up on leaves the user's files alone, those it
+// says nothing about as well.
+func TestMergeGivenUpKeepsHiddenFiles(t *testing.T) {
+	for name, hide := range map[string]string{
+		"marked unchanged, in the way": "git update-index --assume-unchanged changed.txt; echo mine > changed.txt",
+		"marked unchanged, beside it":  "git update-index --assume-unchanged other.txt; echo mine > other.txt",
+		"ignored, in the way":          "echo zz.txt > .git/info/exclude; echo mine > zz.txt",
+	} {
+		for _, moved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, moved %t", name, moved), func(t *testing.T) {
+				r := brokenLanding(t, moved)
+				shIn(t, r.Dir, hide)
+				if strings.HasSuffix(name, "in the way") {
+					shIn(t, r.Dir, "chmod 755 shut")
+				}
+				before := entries(t, r.Dir)
+				time.Sleep(30 * time.Millisecond)
+				if mr := r.Merge(t.Context(), "review", "land"); mr.Merged || mr.Conflict {
+					t.Errorf("Merge = %+v, want a refusal", mr)
+				}
+				if got := entries(t, r.Dir); !slices.Equal(got, before) {
+					t.Errorf("the checkout holds\n%q\nwant\n%q", got, before)
+				}
+			})
+		}
+	}
+}
+
+// Git before 2.38 has only the merge in the checkout.
+func TestMergeWithoutMergeTree(t *testing.T) {
+	r := landingRepo(t)
+	fakeGit(t, `for arg; do [ "$arg" != merge-tree ] || exit 129; done`)
+	before := entries(t, r.Dir)
+	if mr := r.Merge(t.Context(), "clash", "land"); !mr.Conflict || !strings.HasPrefix(mr.Detail, "CONFLICT") {
+		t.Errorf("Merge = %+v, want a conflict", mr)
+	}
+	if got := entries(t, r.Dir); !slices.Equal(got, before) {
+		t.Errorf("the checkout holds\n%q\nwant\n%q", got, before)
+	}
+	if err := landReview(r); err != nil {
+		t.Error(err)
+	}
+	wantFiles(t, r, "main", "review.txt")
+}
+
 // The user can stage a file while a review lands, and hold the lock its commit
 // needs. The review is taken back alone.
 func TestMergeGivenUpKeepsWhatTheUserStagedMeanwhile(t *testing.T) {
@@ -185,6 +233,9 @@ func TestMergeGivenUpKeepsWhatTheUserStagedMeanwhile(t *testing.T) {
 	}
 	if got := gitOut(t, r.Dir, "status", "--porcelain"); got != "A  mine.txt" {
 		t.Errorf("status is %q, want the user's file staged alone", got)
+	}
+	if !gone(filepath.Join(r.Dir, ".git", "SQUASH_MSG")) {
+		t.Error("the user's next commit opens with the message of the merge")
 	}
 }
 
