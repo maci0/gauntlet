@@ -149,9 +149,8 @@ func (r *Repo) execGitEnv(ctx context.Context, stdin io.Reader, stdout io.Writer
 	// pid: git's own children (a hook, a merge driver) must not survive it as
 	// orphans. It starts with SIGTERM, on which git removes the lock it holds:
 	// one left behind has every later git refuse, the user's own too. WaitDelay
-	// then bounds the wait on the output pipes such a
-	// child would still hold open. The same rules runProc and runIndexer
-	// enforce on their own children.
+	// then bounds the wait on the output pipes such a child would still hold
+	// open. The same rules runProc and runIndexer enforce on their own children.
 	out, errBuf := runx.Bound(cmd, getGitOutputMax(), getWaitGrace())
 	cmd.Cancel = func() error { return runx.KillGroup(cmd, syscall.SIGTERM) }
 	if stdout != nil {

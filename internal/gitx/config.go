@@ -100,8 +100,9 @@ var inertValues = map[string]string{
 }
 
 // landingValues maps each key that has a merge, a rebase, or a commit do
-// something other than its command line says, and still succeed, to a value that does not. They
-// hold whoever set the key: what lands is read off the exit status.
+// something other than its command line says, and still succeed, to a value that
+// does not. They hold whoever set the key: what lands is read off the exit
+// status.
 var landingValues = map[string]string{
 	// More arguments for every merge into the branch, --squash or -s ours too.
 	"branch.mergeoptions": "",
