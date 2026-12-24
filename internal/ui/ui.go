@@ -311,11 +311,12 @@ type laneState struct {
 	// agent one per worker. fold derives the figures below from them.
 	runs []laneRun
 
-	// review, start and attempt are the longest-running review's, and more
-	// counts the others beside it. With step set they are a step's.
+	// review, start, timeout and attempt are the longest-running review's, and
+	// more counts the others beside it. With step set they are a step's.
 	review  string
 	step    bool
 	start   time.Time
+	timeout time.Duration
 	attempt int // 1, or which retry of this review is running
 	more    int
 	// liveTokens is what the running reviews have reported so far, and
@@ -338,6 +339,7 @@ type laneRun struct {
 	review       string
 	step         bool
 	start        time.Time
+	timeout      time.Duration // the attempt's limit, taken when it started
 	attempt      int
 	liveTokens   int
 	liveReported bool
@@ -374,13 +376,13 @@ func (m *model) endRun(ev runner.Event) {
 
 // fold derives the row's live figures from the reviews in flight.
 func (l *laneState) fold() {
-	l.review, l.step, l.start, l.attempt, l.more = "", false, time.Time{}, 0, 0
+	l.review, l.step, l.start, l.timeout, l.attempt, l.more = "", false, time.Time{}, 0, 0, 0
 	l.liveTokens, l.liveReported, l.liveThinking, l.tokenRate = 0, false, 0, 0
 	for _, r := range l.runs {
 		switch {
 		case r.review == "": // usage reported ahead of its review_start
 		case l.review == "":
-			l.review, l.step, l.start, l.attempt = r.review, r.step, r.start, r.attempt
+			l.review, l.step, l.start, l.timeout, l.attempt = r.review, r.step, r.start, r.timeout, r.attempt
 		default:
 			l.more++
 		}
@@ -729,7 +731,13 @@ func (m *model) tick() tea.Cmd {
 	})
 }
 
-func (m *model) Init() tea.Cmd { return tea.Batch(m.tick(), m.refreshControls()) }
+func (m *model) Init() tea.Cmd {
+	cmds := []tea.Cmd{m.tick()}
+	for dir := range m.controlDirs {
+		cmds = append(cmds, m.refreshControlDir(dir))
+	}
+	return tea.Batch(cmds...)
+}
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -1103,7 +1111,8 @@ func (m *model) apply(ev runner.Event) {
 			if len(l.runs) == 0 {
 				l.lastThinkAt = time.Time{}
 			}
-			*l.run(ev) = laneRun{worker: ev.Lane, agent: ev.Agent, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now}
+			*l.run(ev) = laneRun{worker: ev.Lane, agent: ev.Agent, review: ev.Review, start: m.now, attempt: ev.Attempt, lastAt: m.now,
+				timeout: m.controlDirs[ev.Dir].limit("timeout", m.cfg.Timeout)}
 			l.fold()
 			m.liveRate = m.aggregateRate()
 		}

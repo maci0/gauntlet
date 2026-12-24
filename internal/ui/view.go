@@ -429,7 +429,8 @@ func (m *model) writeActivityTitle(b *strings.Builder, pal *palette, _ int) int 
 	return 9 + 13 + 2 + 2 + (len(marker) - valStart)
 }
 
-// writeLanesTitle names the limit the lane meters are drawn against.
+// writeLanesTitle names the limit an attempt that starts now has, which is what
+// the lane meters are drawn against unless it was changed since they started.
 //
 // A meter's unlit remainder says a lane has most of its budget left, and the
 // elapsed column beside it says how long it has been running, but the limit
@@ -438,11 +439,12 @@ func (m *model) writeActivityTitle(b *strings.Builder, pal *palette, _ int) int 
 // with no timeout draws no meter, so it gets no segment either.
 func (m *model) writeLanesTitle(b *strings.Builder, pal *palette, w int) int {
 	b.WriteString("AGENTS")
-	if m.cfg.Timeout <= 0 {
+	timeout := m.limit("timeout", m.cfg.Timeout)
+	if timeout <= 0 {
 		return len("AGENTS")
 	}
 	var durBuf [40]byte
-	seg := humanize.AppendDuration(append(durBuf[:0], "timeout "...), m.cfg.Timeout)
+	seg := humanize.AppendDuration(append(durBuf[:0], "timeout "...), timeout)
 	if len("AGENTS")+2+len(seg) <= w {
 		b.WriteString("  ")
 		pal.text[paletteDim].writeBytes(b, seg)
@@ -506,8 +508,8 @@ func (m *model) writeLane(out *strings.Builder, pal *palette, l *laneState, hue 
 	if l.review != "" {
 		elapsed := m.now.Sub(l.start)
 		frac := 0.0
-		if m.cfg.Timeout > 0 && !l.step { // a step has a timeout of its own
-			frac = float64(elapsed) / float64(m.cfg.Timeout)
+		if l.timeout > 0 && !l.step { // a step has a timeout of its own
+			frac = float64(elapsed) / float64(l.timeout)
 		}
 		pal.text[paletteValue].writeColumn(out, l.runningName(c.review), c.review)
 		out.WriteByte(' ')
@@ -1331,9 +1333,9 @@ func (m *model) writeFooter(out *strings.Builder, pal *palette) {
 	var budgetOver bool
 	var pctBuf [40]byte
 	var pctBytes []byte
-	if m.cfg.Budget > 0 {
+	if budget := m.limit("time-budget", m.cfg.Budget); budget > 0 {
 		var pctNum int64
-		budgetFrac, pctNum, budgetOver = budgetReading(m.now.Sub(m.cfg.Started), m.cfg.Budget)
+		budgetFrac, pctNum, budgetOver = budgetReading(m.now.Sub(m.cfg.Started), budget)
 		pb := strconv.AppendInt(pctBuf[:0], pctNum, 10)
 		if budgetOver {
 			pb = append(pb, "% over"...)
