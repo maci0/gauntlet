@@ -188,7 +188,7 @@ func Check(ctx context.Context, repo string) (*Release, error) {
 	setGitHubAuth(req)
 	resp, err := client.Load().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", url, err)
+		return nil, requestError(url, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
@@ -227,7 +227,7 @@ func checkViaRedirect(ctx context.Context, repo string) (*Release, error) {
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", latest, err)
+		return nil, requestError(latest, err)
 	}
 	resp.Body.Close()
 	loc, err := resp.Location()
@@ -497,7 +497,7 @@ func getAssetOnce(ctx context.Context, url string) (*http.Response, error) {
 	setGitHubAuth(req)
 	resp, err := client.Load().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", url, err)
+		return nil, requestError(url, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		err := responseError(resp, url)
@@ -538,6 +538,15 @@ func transient(err error) bool {
 func assetBackoff(attempt int) time.Duration {
 	half := (assetRetryBase << attempt) / 2
 	return half + rand.N(half+1)
+}
+
+// requestError names the URL asked for, once. The client's own error names the
+// one it reached, which after a redirect to an asset host carries a signature.
+func requestError(asked string, err error) error {
+	if sent, ok := errors.AsType[*url.Error](err); ok {
+		err = sent.Err
+	}
+	return fmt.Errorf("%s: %w", asked, err)
 }
 
 func responseError(resp *http.Response, url string) error {
