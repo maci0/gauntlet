@@ -84,6 +84,9 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   `steps`.
 - The web dashboard keeps the form over a reload of the page, shows a run being
   stopped as "Stopping", and marks the failures the runner reports in the feed.
+- The web dashboard starts a run only in the directories it has read. After a
+  change to the repository or the prompt directory, choose **Reload config**,
+  which now lists the reviews of the prompt directory too.
 - The CLI no longer starts git's automatic garbage collection in a reviewed
   repository, and removes only the records of its own worktrees.
 - The bundled reviews no longer hold outdated or contradictory claims, among
@@ -113,7 +116,20 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
   dashboards, not as passed, and the summary names the branch and the reason.
 - The dashboard shows running agents first when it cannot list all of them.
 - A number the web launcher cannot read is refused by name. A decimal in "Fixes
-  per review" used to lift the limit, and in a budget it was dropped.
+  per review" used to lift the limit, and in a budget it was dropped, as was one
+  past 2^53.
+- More than six tabs of the web dashboard no longer block each other.
+- A launch that the web dashboard repeats because the answer was lost gets that
+  answer, also when the run has changed the checkout since.
+- A cookie of another server on this machine no longer locks a browser out of the
+  web dashboard.
+- The web dashboard no longer shows the run of a server that was replaced, offers
+  suggestions for a repository it has left, or keeps the filter of one run for the
+  next.
+- Long agent names stay inside their columns in the web dashboard, and its skip
+  link keeps the section.
+- A prompt file that `--reviews` cannot name, for a comma or a leading space in
+  its name, is ignored with a warning instead of listed.
 - `make install` replaces the binary with a complete copy instead of writing
   into it.
 - An agent definition given to one launch of the web dashboard ends with it. The
