@@ -41,7 +41,7 @@ search), Mintlify/Plane (described option rows, danger zone), Snowflake
 - The server lives as long as the process. With no run active it serves
   Configure. Launch starts the run in-process through the same bus the
   TUI subscribes to; the Run screen follows that run. When the run ends
-  the server stays up on Configure for the next run. A second
+  the server stays up for the next run. A second
   launch against the same tree contends on `.gauntlet.lock` and loses with
   the same exit 75 shape as the CLI. It never runs a second writer.
 - Finish and stop are the TUI operations under other names: graceful
@@ -119,9 +119,8 @@ rail (Reviews, Agents, Options) and a pinned launch bar.
   `prompt.Compose` would send that agent (same composition as
   `--show-prompt`, including current timeout/yolo/fix-limit/paths/append settings),
   rendered escaped.
-  Toggles are instant and client-side; nothing reaches the server until
-  Start run, where the argv builder re-derives `-r`/`-x` with pick's
-  emission rules (all-on and no suggest ⇒ omit `-r`; set names where the
+  Toggles are instant and client-side; the server's argv builder, asked at each
+  change, re-derives `-r`/`-x` with pick's emission rules (all-on and no suggest ⇒ omit `-r`; set names where the
   group is a real set; repeats are weights, preserved if the user ever
   builds them).
   - **Suggest** (a disclosure above the list): **Preview suggestions** is
@@ -253,7 +252,7 @@ controls](CLI.md#runtime-controls) for timing, values and export limits.
 
 ### History
 
-In v1, because the journal APIs already exist:
+Phase 3, on the journal APIs that already exist:
 
 - Runs table from `journal.Recent`/`Summary` (the `runs --json` document):
   id, dirs, agents, ok/failed/timeouts/skipped/conflicts buckets, tokens,
