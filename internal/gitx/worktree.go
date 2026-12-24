@@ -1033,6 +1033,16 @@ func (w *Worktree) CommitScope(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 	}
+	// Editing files leaves the index as the merge did. Without this a reset in
+	// the checkout reads as a resolution that wants none of the work.
+	undone := w.unmarked != nil && len(out) == 0
+	for path := range w.merged {
+		_, held := staged[path]
+		undone = undone || !held
+	}
+	if undone {
+		return nil, errors.New("the merge was undone in the index")
+	}
 	var scope []string
 	for _, entry := range splitNUL(out) {
 		if len(entry) < 4 {
