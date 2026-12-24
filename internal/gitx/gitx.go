@@ -293,12 +293,20 @@ func (r *Repo) subRepo(dir string) *Repo {
 // InGitDir reports whether the directory is a bare repository or the .git of a
 // checkout, or lies in one.
 func (r *Repo) InGitDir() bool {
-	at, err := r.place()
-	if err != nil || at.top != "" {
-		return false
+	has := func(dir, name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
 	}
-	rel, err := filepath.Rel(RealPath(at.gitDir), RealPath(r.Dir))
-	return err == nil && filepath.IsLocal(rel)
+	for dir := RealPath(r.Dir); ; dir = filepath.Dir(dir) {
+		switch {
+		case has(dir, ".git"):
+			return false
+		case has(dir, "HEAD") && has(dir, "objects") && has(dir, "refs"):
+			return true
+		case dir == filepath.Dir(dir):
+			return false
+		}
+	}
 }
 
 // CheckoutRoot is the root of the git checkout that holds dir, or "" outside
