@@ -289,8 +289,9 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) MergeResult {
 	}
 	if err != nil {
 		// The squash applied cleanly, so this is not a conflict for anyone to
-		// resolve.
-		return withAbort(MergeResult{Detail: err.Error()}, r.abortMerge(ctx))
+		// resolve. What the user staged meanwhile can be why the commit failed,
+		// and abortMerge would throw it away.
+		return withAbort(MergeResult{Detail: err.Error()}, r.takeBack(ctx, branch, start))
 	}
 	return MergeResult{Merged: true}
 }
@@ -337,9 +338,9 @@ func (r *Repo) headHolds(ctx context.Context, commit string) error {
 	return nil
 }
 
-// abortMerge takes back what a squash that conflicted or could not be committed
-// staged, so the next review does not inherit it. It takes back everything
-// staged; edits that are not stay, and a file that holds both fails the reset.
+// abortMerge takes back what a squash that conflicted staged, so the next review
+// does not inherit it. It takes back everything staged; edits that are not stay,
+// and a file that holds both fails the reset.
 // `merge --abort` runs the same one, but not after a squash.
 func (r *Repo) abortMerge(ctx context.Context) error {
 	if out, err := r.run(context.WithoutCancel(ctx), gitNormal, "reset", "--merge", "HEAD", "--"); err != nil {

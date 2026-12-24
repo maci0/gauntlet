@@ -169,6 +169,25 @@ func TestMergeGivenUpAfterTheIndexLeavesNothingStaged(t *testing.T) {
 	}
 }
 
+// The user can stage a file while a review lands, and hold the lock its commit
+// needs. The review is taken back alone.
+func TestMergeGivenUpKeepsWhatTheUserStagedMeanwhile(t *testing.T) {
+	r := landingRepo(t)
+	put(t, "mine\n", r.Dir, "mine.txt")
+	before := entries(t, r.Dir)
+	fakeGit(t, `for arg; do [ "$arg" != commit ] || { git add mine.txt; echo "index.lock: File exists" >&2; exit 128; }; done`)
+
+	if err := landReview(r); err == nil || !strings.Contains(err.Error(), "index.lock") || strings.Contains(err.Error(), "left") {
+		t.Errorf("landing = %v, want a failure over the lock with nothing left", err)
+	}
+	if got := entries(t, r.Dir); !slices.Equal(got, before) {
+		t.Errorf("the checkout holds\n%q\nwant\n%q", got, before)
+	}
+	if got := gitOut(t, r.Dir, "status", "--porcelain"); got != "A  mine.txt" {
+		t.Errorf("status is %q, want the user's file staged alone", got)
+	}
+}
+
 func landReview(r *Repo) error {
 	if mr := r.Merge(context.Background(), "review", "land"); !mr.Merged {
 		return errors.New(mr.Detail)
