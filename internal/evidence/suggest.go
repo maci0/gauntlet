@@ -1978,8 +1978,8 @@ func openPeek(root *os.Root, rel string) (*os.File, error) {
 // passWeight maps accumulated evidence to repeat priority, not confidence.
 // The cutoffs were calibrated on training projects with ordinal reference
 // weights. Incomplete reads and repeatedly unproductive reviews stay at one.
-// ponytail: evidence cannot establish critical consequences; revisit these
-// cutoffs when held-out repeat-value agreement stops improving.
+// Evidence cannot establish critical consequences; revisit these cutoffs when
+// held-out repeat-value agreement stops improving.
 func (s scored) passWeight(h journal.ReviewHistory, complete bool) int {
 	switch {
 	case !complete || historyWeight(h) == historyPenalty:
