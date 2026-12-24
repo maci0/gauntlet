@@ -292,8 +292,9 @@ def sizes_table(
     for n in (10**p for p in POWERS):
         label, before = rows["base"][n]
         _, after = rows["cand"][n]
-        if missing := [value for value in (before, after) if isinstance(value, str)]:
-            lines.append([f"{n:,}", "N/A", "", "", "", "", missing[0]])
+        if isinstance(before, str) or isinstance(after, str):
+            reason = before if isinstance(before, str) else str(after)
+            lines.append([f"{n:,}", "N/A", "", "", "", "", reason])
             continue
         line = [f"{n:,}", label, show(before, "ns/op"), show(after, "ns/op")]
         if label == "M":
