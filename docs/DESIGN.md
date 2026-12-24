@@ -282,7 +282,8 @@ the unit of safe parallelism is **the directory**, not the agent.
   to the base commit, an in-place review restores a snapshot of the working
   tree (including the user's uncommitted files), the index, and a merge in
   progress, taken as the attempt launched, after any wait for an agent or a
-  pause.
+  pause. The restore also undoes what anyone else wrote or committed since
+  then: the log names the tree and the commit that still hold it.
   A missing snapshot or failed restoration blocks both retries and agent
   fallback rather than applying another attempt to unknown state. So does an
   in-place checkout that is on another branch by then: the user can be at work
