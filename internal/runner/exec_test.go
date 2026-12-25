@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -942,17 +943,33 @@ func TestChildMetrics(t *testing.T) {
 // a review in a run gives it.
 func agentLines(tb testing.TB, n int, now func() time.Time, sink func(normalize.Line)) procOpts {
 	tb.Helper()
-	var text strings.Builder
-	for i := range n {
-		fmt.Fprintf(&text, "internal/pkg/file%d.go: checked the bounds before copy %d\n", i, i)
-	}
-	return agentPrints(tb, text.String(), now, sink)
+	return agentWrites(tb, func(w *bufio.Writer) error {
+		for i := range n {
+			if _, err := fmt.Fprintf(w, "internal/pkg/file%d.go: checked the bounds before copy %d\n", i, i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, now, sink)
 }
 
-func agentPrints(tb testing.TB, text string, now func() time.Time, sink func(normalize.Line)) procOpts {
+func agentWrites(tb testing.TB, write func(*bufio.Writer) error, now func() time.Time, sink func(normalize.Line)) procOpts {
 	tb.Helper()
 	path := filepath.Join(tb.TempDir(), "lines.txt")
-	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+	f, err := os.Create(path)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	w := bufio.NewWriter(f)
+	if err := write(w); err != nil {
+		_ = f.Close()
+		tb.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		_ = f.Close()
+		tb.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
 		tb.Fatal(err)
 	}
 	return procOpts{
@@ -1166,8 +1183,15 @@ func BenchmarkAgentOutput(b *testing.B) {
 	event := `{"type":"assistant","message":{"content":[{"type":"text","text":"` +
 		strings.Repeat("read the file again ", 10_000) + "\"}]}}\n"
 	for name, o := range map[string]procOpts{
-		"lines":  agentLines(b, 200_000, now, sink),
-		"events": agentPrints(b, strings.Repeat(event, 100), now, sink),
+		"lines": agentLines(b, 200_000, now, sink),
+		"events": agentWrites(b, func(w *bufio.Writer) error {
+			for range 100 {
+				if _, err := w.WriteString(event); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, now, sink),
 	} {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()

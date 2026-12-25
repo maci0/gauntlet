@@ -286,6 +286,19 @@ func firstUsageOffset[S ~string | ~[]byte](s S) int {
 		oP = uint64('o') * lo
 		kP = uint64('k') * lo
 	)
+	if len(s) < 16 {
+		for i := 0; i+3 < len(s); i++ {
+			if s[i]|0x20 == 'o' {
+				if s[i+1]|0x20 == 'k' && s[i+2]|0x20 == 'e' && s[i+3]|0x20 == 'n' {
+					return i
+				}
+				if s[i+1] == 0xE2 && matchOkenAt(s, i) {
+					return i
+				}
+			}
+		}
+		return -1
+	}
 	i := 0
 	for i+15 <= len(s) {
 		w0 := binary.LittleEndian.Uint64([]byte(s[i : i+8]))

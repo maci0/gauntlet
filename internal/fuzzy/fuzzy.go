@@ -129,26 +129,30 @@ func Sort(names []string) {
 	case charUpper:
 		slices.SortFunc(names, compareASCIINames)
 	default:
-		// One lock for the whole sort, and one sort key per element.
-		type collatedItem struct {
-			name       string
-			start, end int
+		// One lock for key generation, and one sort key per element.
+		scratch := sortScratchPool.Get().(*sortScratch)
+		if cap(scratch.items) < len(names) {
+			scratch.items = make([]collatedItem, len(names))
+		} else {
+			scratch.items = scratch.items[:len(names)]
 		}
+		scratch.arena = scratch.arena[:0]
+
 		collatorMu.Lock()
-		defer collatorMu.Unlock()
 		if collator == nil {
 			collator = collate.New(language.Und)
 		}
-		var buf collate.Buffer
-		items := make([]collatedItem, len(names))
-		arena := make([]byte, 0, len(names)*16)
 		for i, name := range names {
-			buf.Reset()
-			key := collator.KeyFromString(&buf, name)
-			start := len(arena)
-			arena = append(arena, key...)
-			items[i] = collatedItem{name: name, start: start, end: len(arena)}
+			scratch.buf.Reset()
+			key := collator.KeyFromString(&scratch.buf, name)
+			start := len(scratch.arena)
+			scratch.arena = append(scratch.arena, key...)
+			scratch.items[i] = collatedItem{name: name, start: start, end: len(scratch.arena)}
 		}
+		collatorMu.Unlock()
+
+		arena := scratch.arena
+		items := scratch.items
 		slices.SortFunc(items, func(a, b collatedItem) int {
 			if v := bytes.Compare(arena[a.start:a.end], arena[b.start:b.end]); v != 0 {
 				return v
@@ -157,6 +161,12 @@ func Sort(names []string) {
 		})
 		for i, item := range items {
 			names[i] = item.name
+		}
+		clear(items)
+		if cap(items) <= maxPooledSortItems && cap(arena) <= maxPooledSortArena {
+			scratch.items = items[:0]
+			scratch.arena = arena[:0]
+			sortScratchPool.Put(scratch)
 		}
 	}
 }
@@ -206,6 +216,26 @@ var (
 	collatorMu sync.Mutex
 	collator   *collate.Collator
 )
+
+const (
+	maxPooledSortItems = 1024
+	maxPooledSortArena = 64 << 10
+)
+
+type collatedItem struct {
+	name       string
+	start, end int
+}
+
+type sortScratch struct {
+	buf   collate.Buffer
+	items []collatedItem
+	arena []byte
+}
+
+var sortScratchPool = sync.Pool{
+	New: func() any { return new(sortScratch) },
+}
 
 // collateNames needs collatorMu.
 func collateNames(a, b string) int {

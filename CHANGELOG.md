@@ -38,6 +38,15 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.74.0
+
+### Changed
+
+- Collated fuzzy sorting pools its collation buffer and key arena with bounded caps (`SortCollator` drops from 18.4 KB / 15 allocs to 1.0 KB / 8 allocs, 3.3x faster than 1.71.0).
+- Usage gating adds a short-line fast path before the SWAR stride (restoring short uppercase hits to ~6 ns and pushing `ParseUsage` to 2.3–2.4 GB/s).
+- Stream-JSON string scanning splits the ASCII fast path from non-ASCII validation and returns zero-copy substrings from immutable inputs (`DecoderLines/utf8` and `DecoderParseString` drop to 0 allocations, 14–33% faster).
+- Agent output benchmark setup streams fixture lines through a buffered writer instead of growing intermediate strings.
+
 ## 1.73.0
 
 ### Changed

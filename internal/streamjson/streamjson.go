@@ -180,11 +180,12 @@ type found struct {
 // The first fragments live in the scanner itself rather than behind a slice of
 // it, which would put every scanner on the heap.
 type jsonScanner struct {
-	b     []byte
-	got   found
-	n     int // fragments held
-	first [8]fragment
-	more  []fragment
+	b         []byte
+	immutable bool
+	got       found
+	n         int // fragments held
+	first     [8]fragment
+	more      []fragment
 }
 
 func (s *jsonScanner) add(text span, thinking bool) {
@@ -242,12 +243,16 @@ func (s *jsonScanner) join(thinking bool) string {
 // This runs once per output line, so the line is scanned in place: only
 // recognized text and thinking values allocate strings.
 func Parse(line []byte) (Event, bool) {
+	return parse(line, false)
+}
+
+func parse(line []byte, immutable bool) (Event, bool) {
 	if n := len(line); n == 0 || line[0] != '{' || line[n-1] != '}' {
 		if line = bytes.TrimSpace(line); len(line) == 0 || line[0] != '{' {
 			return Event{}, false
 		}
 	}
-	s := jsonScanner{b: line}
+	s := jsonScanner{b: line, immutable: immutable}
 	if s.object(0, 0, false) != len(line) {
 		return Event{}, false
 	}
@@ -465,27 +470,45 @@ func (s *jsonScanner) lower(v span) string {
 // str reads the string literal whose opening quote is at pos, checking its
 // escapes. The span ends at -1 when it is not one.
 func (s *jsonScanner) str(pos int) span {
+	const (
+		lo   = 0x0101010101010101
+		hi   = 0x8080808080808080
+		qXor = lo * 2
+		qSub = lo * '!'
+		bXor = lo * '\\'
+	)
 	b := s.b
 	pos++
 	v := span{start: pos}
 	last := len(b) - 8
 	wide := uint64(0) // all ones once a byte that is not ASCII no longer stops the scan
 	for {
-		for pos <= last {
-			// The high bit of each byte that is not ASCII, that is below '!' once
-			// the flipped bit swaps the quote and the space, or that is a
-			// backslash. Borrows can set it wrongly only above the first one.
-			const lo, hi = 0x0101010101010101, 0x8080808080808080
-			w := binary.LittleEndian.Uint64(b[pos : pos+8])
-			if mask := (w | (w ^ lo*2 - lo*'!') | (w ^ lo*'\\' - lo)) &^ (w & wide) & hi; mask != 0 {
-				if pos += bits.TrailingZeros64(mask) >> 3; b[pos] == '"' {
-					v.end = pos
-					return v
+		if wide == 0 {
+			for pos <= last {
+				w := binary.LittleEndian.Uint64(b[pos:])
+				if mask := (w | (w ^ qXor - qSub) | (w ^ bXor - lo)) & hi; mask != 0 {
+					if pos += bits.TrailingZeros64(mask) >> 3; b[pos] == '"' {
+						v.end = pos
+						return v
+					}
+					goto slow
 				}
-				break
+				pos += 8
 			}
-			pos += 8
+		} else {
+			for pos <= last {
+				w := binary.LittleEndian.Uint64(b[pos:])
+				if mask := (w | (w ^ qXor - qSub) | (w ^ bXor - lo)) &^ (w & wide) & hi; mask != 0 {
+					if pos += bits.TrailingZeros64(mask) >> 3; b[pos] == '"' {
+						v.end = pos
+						return v
+					}
+					break
+				}
+				pos += 8
+			}
 		}
+	slow:
 		for pos < len(b) && b[pos] == '\\' {
 			v.esc = true
 			if pos+1 == len(b) {
@@ -539,6 +562,9 @@ func hexVal(c byte) rune {
 func (s *jsonScanner) decode(v span) string {
 	raw := s.b[v.start:v.end]
 	if !v.esc && (!v.nonASCII || utf8.Valid(raw)) {
+		if s.immutable && (len(raw)*2 >= len(s.b) || len(s.b)-len(raw) <= 256) {
+			return unsafe.String(unsafe.SliceData(raw), len(raw))
+		}
 		return string(raw)
 	}
 	text := s.appendText(make([]byte, 0, len(raw)), v)
@@ -874,17 +900,21 @@ func joinLines(head, tail string) string {
 
 // ParseString is Parse for a line the caller already holds as a string, as
 // the output pump does: converting it to []byte copied every streamed line
-// once before the decoder read it. The string view is borrowed only for the
-// call, which copies what it keeps into the returned Event's strings, so the
-// caller may reuse or drop its line immediately.
+// once before the decoder read it. Unescaped text that covers at least half
+// the line or leaves at most 256 bytes of wrapper may share the line's
+// immutable backing storage; shorter text in a much larger line is copied.
 func (d *Decoder) ParseString(line string) (Event, bool) {
-	return d.Parse(unsafe.Slice(unsafe.StringData(line), len(line)))
+	return d.parse(unsafe.Slice(unsafe.StringData(line), len(line)), true)
 }
 
 // Parse reads one record. ok is false when the line is not JSON at all, which
 // is how a caller knows to treat it as plain text.
 func (d *Decoder) Parse(line []byte) (Event, bool) {
-	ev, ok := Parse(line)
+	return d.parse(line, false)
+}
+
+func (d *Decoder) parse(line []byte, immutable bool) (Event, bool) {
+	ev, ok := parse(line, immutable)
 	if !ok {
 		return Event{}, false
 	}
