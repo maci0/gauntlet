@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"net/http"
@@ -80,16 +81,44 @@ func decodeWebJSON(w http.ResponseWriter, r *http.Request, v any, errPrefix stri
 // shape identically, but STRICTLY: a type error inside either shape is a
 // 400, never a silent fall-through to an all-zero state (which would
 // launch the default directory with unlimited loops).
+// topLevelHasState scans only the top-level object keys to detect the
+// {"state": {...}} wrapper without allocating a map[string]json.RawMessage.
+func topLevelHasState(body []byte) (bool, error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.ReadToken()
+	if err != nil {
+		return false, err
+	}
+	if tok.Kind() == 'n' {
+		return false, nil
+	}
+	if tok.Kind() != '{' {
+		return false, fmt.Errorf("expected JSON object")
+	}
+	for dec.PeekKind() == '"' {
+		name, err := dec.ReadToken()
+		if err != nil {
+			return false, err
+		}
+		if name.String() == "state" {
+			return true, nil
+		}
+		if err := dec.SkipValue(); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 func decodeWebState(w http.ResponseWriter, r *http.Request) (webState, bool) {
 	body, ok := readWebBody(w, r)
 	if !ok {
 		return webState{}, false
 	}
-	var probe map[string]json.RawMessage
-	err := json.Unmarshal(body, &probe)
+	wrapped, err := topLevelHasState(body)
 	var st webState
 	if err == nil {
-		if _, wrapped := probe["state"]; wrapped {
+		if wrapped {
 			var cw struct {
 				State webState `json:"state"`
 			}

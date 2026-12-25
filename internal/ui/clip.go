@@ -142,8 +142,9 @@ func writeClipNarrowW(out *strings.Builder, s string, w int) int {
 		// one cell per byte, so its width is its length and needs no
 		// grapheme measurement. The check comes first, verbatim: the
 		// width it replaces was reassigned for exactly these tokens.
+		isASCII := tok[0] >= 0x20 && tok[0] <= 0x7e
 		var cw int
-		if tok[0] >= 0x20 && tok[0] <= 0x7e {
+		if isASCII {
 			cw = len(tok)
 		} else {
 			cw = cellWidth(tok)
@@ -154,7 +155,7 @@ func writeClipNarrowW(out *strings.Builder, s string, w int) int {
 			// byte-cut at the cell budget for ASCII, the path rows
 			// actually take, rather than dropping the run's fitting
 			// prefix with the run.
-			if strings.IndexByte(tok, 0x1b) < 0 && visibleASCII(tok) {
+			if isASCII {
 				if keep := w - visible; keep > 0 {
 					out.WriteString(tok[:keep])
 					visible += keep
@@ -184,23 +185,24 @@ func escapeEnd(s string, i int) int {
 	case '[': // CSI sequence
 		j++
 		for j < len(s) {
-			r, size := utf8.DecodeRuneInString(s[j:])
-			j += size
-			if r >= '@' && r <= '~' {
+			b := s[j]
+			j++
+			if b >= '@' && b <= '~' {
 				break
 			}
 		}
 	case ']': // OSC sequence
 		j++
 		for j < len(s) {
-			r, size := utf8.DecodeRuneInString(s[j:])
-			if r == 0x07 || r == 0x1b {
-				if r == 0x07 {
-					j += size
-				}
+			b := s[j]
+			if b == 0x07 {
+				j++
 				break
 			}
-			j += size
+			if b == 0x1b {
+				break
+			}
+			j++
 		}
 	default:
 		_, size := utf8.DecodeRuneInString(s[j:])

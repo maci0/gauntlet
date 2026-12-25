@@ -519,6 +519,17 @@ type Journal struct {
 // an id prefix with a directory misses by one day for every run in that
 // window. Rendering stays free to convert to local at display time.
 func Open(runID string, now time.Time) (*Journal, error) {
+	return open(runID, now, true)
+}
+
+// OpenFresh creates the journal file for a newly minted run ID without
+// scanning existing date shards for a prior journal. Hot-reload continuations
+// should use Open so a reload across UTC midnight follows the existing file.
+func OpenFresh(runID string, now time.Time) (*Journal, error) {
+	return open(runID, now, false)
+}
+
+func open(runID string, now time.Time, locate bool) (*Journal, error) {
 	if !ValidRunID(runID) {
 		return nil, fmt.Errorf("invalid run id: %q", runID)
 	}
@@ -532,10 +543,12 @@ func Open(runID string, now time.Time) (*Journal, error) {
 	// clock. That would split one run's event stream over two files, and a
 	// replay by id would find only the newer half, so follow the file the run
 	// already has when there is one.
-	if prev, ok, err := locateRun(runID); err != nil {
-		return nil, fmt.Errorf("cannot locate existing journal for %s: %w", runID, err)
-	} else if ok {
-		path = prev
+	if locate {
+		if prev, ok, err := locateRun(runID); err != nil {
+			return nil, fmt.Errorf("cannot locate existing journal for %s: %w", runID, err)
+		} else if ok {
+			path = prev
+		}
 	}
 	dir := filepath.Dir(path)
 	if err := gauntlethome.MkdirAllPrivateDurable(dir); err != nil {

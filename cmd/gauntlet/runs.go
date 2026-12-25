@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/humanize"
@@ -538,8 +539,12 @@ func startCell(t time.Time, loc *time.Location) string {
 // UnmarshalText is the exact inverse of how encoding/json wrote it;
 // Parse(RFC3339Nano) is not.
 func showTime(s string) string {
+	return showTimeBytes([]byte(s))
+}
+
+func showTimeBytes(b []byte) string {
 	var t time.Time
-	if err := t.UnmarshalText([]byte(s)); err != nil || t.IsZero() {
+	if err := t.UnmarshalText(b); err != nil || t.IsZero() {
 		return ""
 	}
 	return humanize.Clock(t)
@@ -585,15 +590,21 @@ func redactJSON(v jsontext.Value, redact func(string) string) jsontext.Value {
 
 // jsonString decodes v, "" when it is not a string.
 func jsonString(v jsontext.Value) string {
+	return string(jsonStringBytes(v))
+}
+
+func jsonStringBytes(v jsontext.Value) []byte {
 	if v.Kind() != '"' {
-		return ""
+		return nil
 	}
 	if bytes.IndexByte(v, '\\') < 0 {
-		return string(v[1 : len(v)-1])
+		return v[1 : len(v)-1]
 	}
 	s, _ := jsontext.AppendUnquote(nil, v)
-	return string(s)
+	return s
 }
+
+const showKindPad = "             "
 
 // cmdShow replays one run's journal: a timestamp, the event kind, and the
 // remaining fields, or with JSON one object per event. The encoder's HTML
@@ -627,10 +638,10 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 			switch {
 			case !asJSON && string(name) == `"ts"`:
 				value, _ := dec.ReadValue()
-				ts, line = showTime(jsonString(value)), line[:start]
+				ts, line = showTimeBytes(jsonStringBytes(value)), line[:start]
 			case !asJSON && string(name) == `"ev"`:
 				value, _ := dec.ReadValue()
-				kind, line = normalize.Sanitize(jsonString(value)), line[:start]
+				kind, line = normalize.Sanitize(string(jsonStringBytes(value))), line[:start]
 			default:
 				redact := showRedact[string(name)]
 				value, _ := dec.ReadValue()
@@ -645,9 +656,31 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		// bytes but not bidi overrides or other formatting characters.
 		safe := normalize.Sanitize(string(line))
 		if asJSON {
-			_, werr = fmt.Fprintln(bw, safe)
+			_, werr = bw.WriteString(safe)
+			if werr == nil {
+				werr = bw.WriteByte('\n')
+			}
 		} else {
-			_, werr = fmt.Fprintf(bw, "%s  %-13s %s\n", ts, kind, safe)
+			if _, werr = bw.WriteString(ts); werr == nil {
+				_, werr = bw.WriteString("  ")
+			}
+			if werr == nil {
+				_, werr = bw.WriteString(kind)
+			}
+			if werr == nil {
+				if pad := len(showKindPad) - utf8.RuneCountInString(kind); pad > 0 {
+					_, werr = bw.WriteString(showKindPad[:pad])
+				}
+			}
+			if werr == nil {
+				werr = bw.WriteByte(' ')
+			}
+			if werr == nil {
+				_, werr = bw.WriteString(safe)
+			}
+			if werr == nil {
+				werr = bw.WriteByte('\n')
+			}
 		}
 	})
 	if flushErr := bw.Flush(); err == nil && werr == nil && flushErr != nil {

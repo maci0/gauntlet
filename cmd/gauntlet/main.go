@@ -774,7 +774,12 @@ func runArgs(argv []string) (code int) {
 		}
 	}
 
-	jrnl, err := journal.Open(runID, now)
+	var jrnl *journal.Journal
+	if resumed {
+		jrnl, err = journal.Open(runID, now)
+	} else {
+		jrnl, err = journal.OpenFresh(runID, now)
+	}
 	if err != nil {
 		// These lines are the only record that this machine keeps none.
 		fmt.Fprintf(os.Stderr, "Warning: cannot write run journal: %v\n", err)

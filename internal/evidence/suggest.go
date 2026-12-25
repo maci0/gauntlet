@@ -1451,10 +1451,14 @@ func scan(dir string, declared []string, now func() time.Time) (signals, error) 
 			specsName:   memoBool{set: true},
 		},
 	}
+	var candidates []file
 	for _, rel := range paths {
-		record(&s, rel)
+		f := recordFile(&s, rel)
+		if sourceExts[f.ext] || manifestNames[f.name] || testConfig(f.name) {
+			candidates = append(candidates, f)
+		}
 	}
-	peekErr := peek(root, paths, &s, declared)
+	peekErr := peekFiles(root, candidates, &s, declared)
 	if repo == nil {
 		return s, errors.Join(err, peekErr)
 	}
@@ -1493,6 +1497,11 @@ const churnTimeout = 10 * time.Second
 
 // record files one path into the signal sets.
 func record(s *signals, rel string) {
+	recordFile(s, rel)
+}
+
+// recordFile files one path into the signal sets and returns the folded file metadata.
+func recordFile(s *signals, rel string) file {
 	f := fileAt(rel)
 	if !f.fixture {
 		s.goTests = s.goTests || f.name == "go.mod"
@@ -1528,7 +1537,7 @@ func record(s *signals, rel string) {
 		}
 	}
 	if sample {
-		return
+		return f
 	}
 	switch f.ext {
 	case ".uproject", ".uplugin", ".yyp":
@@ -1538,6 +1547,7 @@ func record(s *signals, rel string) {
 	}
 	s.engineRoot = s.engineRoot || f.name == "project.godot" || f.name == "game.project" ||
 		strings.HasSuffix("/"+f.lower, "/projectsettings/projectversion.txt")
+	return f
 }
 
 // listTree returns the tree's files relative to root, and the git handle that
@@ -1637,15 +1647,45 @@ func firstSorted(paths []string, n int) []string {
 	return first[:n]
 }
 
+// firstSortedFiles returns at least the n files fuzzy.Comparator puts first by
+// rel path, in its order.
+func firstSortedFiles(files []file, n int) []file {
+	compare := fuzzy.Comparator()
+	less := func(a, b file) int { return compare(a.rel, b.rel) }
+	if len(files) <= 2*n {
+		slices.SortFunc(files, less)
+		return files
+	}
+	first := slices.Clone(files[:n])
+	slices.SortFunc(first, less)
+	for _, f := range files[n:] {
+		if compare(f.rel, first[n-1].rel) < 0 {
+			if first = append(first, f); len(first) == 2*n {
+				slices.SortFunc(first, less)
+				first = first[:n]
+			}
+		}
+	}
+	slices.SortFunc(first, less)
+	return first[:n]
+}
+
 // peek reads source and package/build manifest heads for capability markers.
 // A bounded read keeps this a scan rather than an indexing pass. Opens are
 // rooted at the reviewed tree, so a FIFO or escaping path is skipped.
 // Imports and package fields share the same file/head budget as literal marks.
 func peek(root string, paths []string, s *signals, declared []string) error {
-	paths = slices.DeleteFunc(paths, func(rel string) bool {
+	var files []file
+	for _, rel := range paths {
 		name := foldKey(path.Base(rel))
-		return !sourceExts[path.Ext(name)] && !manifestNames[name] && !testConfig(name)
-	})
+		if sourceExts[path.Ext(name)] || manifestNames[name] || testConfig(name) {
+			files = append(files, fileAt(rel))
+		}
+	}
+	return peekFiles(root, files, s, declared)
+}
+
+func peekFiles(root string, files []file, s *signals, declared []string) error {
 	dir, err := os.OpenRoot(root)
 	if err != nil {
 		// A root the process cannot open turns every content rule off, so the
@@ -1666,16 +1706,17 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 	// different first files, and reading different heads of one tree would
 	// propose a different set. Files that cannot be read spend no budget, so
 	// the order covers twice the budget, and all of the tree if that runs out.
-	order := firstSorted(paths, 2*peekMaxFiles)
+	order := firstSortedFiles(files, 2*peekMaxFiles)
 	for i := 0; read < peekMaxFiles; i++ {
 		if i == len(order) {
-			if i == len(paths) {
+			if i == len(files) {
 				break
 			}
-			fuzzy.Sort(paths)
-			order = paths
+			compare := fuzzy.Comparator()
+			slices.SortFunc(files, func(a, b file) int { return compare(a.rel, b.rel) })
+			order = files
 		}
-		f, err := openPeek(dir, order[i])
+		f, err := openPeek(dir, order[i].rel)
 		if err != nil {
 			continue
 		}
@@ -1689,7 +1730,7 @@ func peek(root string, paths []string, s *signals, declared []string) error {
 		read++
 		// Trimmed to the last complete rune, so the head is one well-formed
 		// text value to every scan below.
-		h.scan(fileAt(order[i]), headText(buf[:n]))
+		h.scan(order[i], headText(buf[:n]))
 	}
 	return nil
 }
@@ -1898,6 +1939,21 @@ func compileMarks(entries []markEntry) *markTable {
 				row[col] |= 1
 			}
 			queue = append(queue, child)
+		}
+	}
+	totalEnds := 0
+	for _, list := range t.ends {
+		totalEnds += len(list)
+	}
+	if totalEnds > 0 {
+		flat := make([]int32, 0, totalEnds)
+		for s, list := range t.ends {
+			if len(list) == 0 {
+				continue
+			}
+			start := len(flat)
+			flat = append(flat, list...)
+			t.ends[s] = flat[start:len(flat):len(flat)]
 		}
 	}
 	return t

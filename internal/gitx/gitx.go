@@ -131,7 +131,8 @@ type Repo struct {
 	// that vanish or leave the untracked set are dropped so the cap is the
 	// live working set. The table stops admitting new keys at
 	// lineCountCacheMax rather than dropping that set.
-	lineCounts map[string]lineCount
+	lineCounts   map[string]lineCount
+	lineCountGen uint64
 
 	// own is what every git call here runs under (config.go), unless shared
 	// takes its place.
@@ -175,6 +176,7 @@ type lineCount struct {
 	size    int64
 	modTime time.Time
 	lines   int
+	gen     uint64
 }
 
 // lineCountCacheMax bounds the table. A var so tests can shrink it;

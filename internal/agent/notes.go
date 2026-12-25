@@ -4,7 +4,7 @@
 package agent
 
 import (
-	"slices"
+	"bytes"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -23,11 +23,6 @@ type FileNote struct {
 	Note string
 }
 
-// fileNoteRe finds the per-file report lines. The payload after "PATH:" is
-// "<file>: <note>"; a line without the second separator names a file and
-// describes nothing, and is dropped rather than guessed at.
-var fileNoteRe = lazyRegexp(`(?im)^[ \t]*PATH:[ \t]*(.+?)[ \t]*$`)
-
 // fileNoteMax bounds one note and filePathMax one path, in code points
 // after cleanReportedLine. Both are untrusted agent output headed for a PR
 // body, which bounds them again for display; these caps keep a hostile line
@@ -38,6 +33,31 @@ const (
 	fileNotesMax = 64
 )
 
+// trimPrefixLine checks whether line starts with optional spaces/tabs,
+// lowerPrefix (under Go regexp (?i) folding), and optional spaces/tabs,
+// returning the remaining payload.
+func trimPrefixLine(line []byte, lowerPrefix string) ([]byte, bool) {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	end, ok := matchFoldedAt(line, i, lowerPrefix)
+	if !ok {
+		return nil, false
+	}
+	for end < len(line) && (line[end] == ' ' || line[end] == '\t') {
+		end++
+	}
+	return line[end:], true
+}
+
+func trimRightHTabSpace(b []byte) []byte {
+	for len(b) > 0 && (b[len(b)-1] == ' ' || b[len(b)-1] == '\t') {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
 // ParseFileNotes returns the per-file descriptions a review printed, in first
 // appearance order, the last note winning when a file is reported twice: an
 // agent that revises itself means the later line. The count is capped; a
@@ -45,11 +65,26 @@ const (
 // to orient anyone anyway.
 func ParseFileNotes(tail []byte) []FileNote {
 	var notes []FileNote
-	index := make(map[string]int)
-	// Spans rather than FindAllSubmatch, which copies every payload ahead of
-	// the ": " cut that drops the lines without one.
-	for _, m := range fileNoteRe().FindAllSubmatchIndex(tail, -1) {
-		path, note, ok := strings.Cut(string(tail[m[2]:m[3]]), ": ")
+	var index map[string]int
+	for pos := 0; pos < len(tail); {
+		nl := bytes.IndexByte(tail[pos:], '\n')
+		var line []byte
+		if nl < 0 {
+			line = tail[pos:]
+			pos = len(tail)
+		} else {
+			line = tail[pos : pos+nl]
+			pos += nl + 1
+		}
+		payload, ok := trimPrefixLine(line, "path:")
+		if !ok {
+			continue
+		}
+		payload = trimRightHTabSpace(payload)
+		if len(payload) == 0 {
+			continue
+		}
+		path, note, ok := strings.Cut(string(payload), ": ")
 		if !ok {
 			continue
 		}
@@ -65,6 +100,9 @@ func ParseFileNotes(tail []byte) []FileNote {
 		// site that pairs a printed path with a git-reported one composes both
 		// sides for the same reason (see runner's noteKey).
 		key := fuzzy.NFC(path)
+		if index == nil {
+			index = make(map[string]int)
+		}
 		if at, seen := index[key]; seen {
 			notes[at].Note = note
 			continue
@@ -78,12 +116,6 @@ func ParseFileNotes(tail []byte) []FileNote {
 	return notes
 }
 
-// subjectRe finds the commit subject a review prints for the change it made.
-// The runner writes the commit in worktree mode, and only the agent knows
-// what the change was: without this the history reads "automated fixes" forty
-// times over.
-var subjectRe = lazyRegexp(`(?im)^[ \t]*SUBJECT:[ \t]*(.+?)[ \t]*$`)
-
 // subjectMax bounds a commit subject. Git wraps a longer one badly, and the
 // line is agent output, which is untrusted text headed for a file people read.
 const subjectMax = 100
@@ -92,41 +124,57 @@ const subjectMax = 100
 // printed none. The last one wins: an agent that revises itself means the
 // later line.
 func ParseSubject(tail []byte) string {
-	for _, m := range slices.Backward(subjectRe().FindAllSubmatchIndex(tail, -1)) {
-		if s := cleanReportedLine(string(tail[m[2]:m[3]]), subjectMax); s != "" {
-			return s
+	for end := len(tail); end >= 0; {
+		start := bytes.LastIndexByte(tail[:end], '\n') + 1
+		if payload, ok := trimPrefixLine(tail[start:end], "subject:"); ok {
+			payload = trimRightHTabSpace(payload)
+			if len(payload) > 0 {
+				if s := cleanReportedLine(string(payload), subjectMax); s != "" {
+					return s
+				}
+			}
 		}
+		if start == 0 {
+			break
+		}
+		end = start - 1
 	}
 	return ""
 }
-
-// resultRe finds the outcome lines a review prints.
-var resultRe = lazyRegexp(`(?im)^[ \t]*RESULT:[ \t]*(.*?)[ \t\r]*$`)
-
-// skipRe matches the outcome the suffix tells a review to print when its
-// subject does not exist in the tree: 'RESULT: skipped (reason)'.
-var skipRe = lazyRegexp(`(?is)^skipped(.*)$`)
 
 // ParseSkip reports whether a review declined to run and the reason it gave.
 // The last RESULT line decides, so a review that printed the skip line and
 // then did the work and reported it is not a skip. The reason may be empty.
 func ParseSkip(tail []byte) (reason string, ok bool) {
-	results := resultRe().FindAllSubmatchIndex(tail, -1)
-	if len(results) == 0 {
+	var payload []byte
+	found := false
+	for end := len(tail); end >= 0; {
+		start := bytes.LastIndexByte(tail[:end], '\n') + 1
+		if p, match := trimPrefixLine(tail[start:end], "result:"); match {
+			payload = bytes.TrimRight(p, " \t\r")
+			found = true
+			break
+		}
+		if start == 0 {
+			break
+		}
+		end = start - 1
+	}
+	if !found {
 		return "", false
 	}
-	last := results[len(results)-1]
-	m := skipRe().FindStringSubmatch(string(tail[last[2]:last[3]]))
-	if m == nil {
+	after, match := matchFoldedAt(payload, 0, "skipped")
+	if !match {
 		return "", false
 	}
+	rest := string(payload[after:])
 	// A separator must follow, not a longer word ("skippedness"): the opening
 	// paren of the reason, a colon, or any space the Unicode tables know. An
 	// agent that renders the space as a non-breaking one is still printing the
 	// protocol line.
 	separator := func(r rune) bool { return r == ':' || unicode.IsSpace(r) }
-	reason = strings.TrimLeftFunc(m[1], separator)
-	if reason == m[1] && reason != "" && reason[0] != '(' {
+	reason = strings.TrimLeftFunc(rest, separator)
+	if reason == rest && reason != "" && reason[0] != '(' {
 		return "", false
 	}
 	if strings.HasPrefix(reason, "(") && strings.HasSuffix(reason, ")") {

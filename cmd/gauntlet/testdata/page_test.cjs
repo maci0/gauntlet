@@ -115,6 +115,12 @@ class Element {
   }
   insertBefore(node, ref) {
     const child = typeof node === "string" ? new Text(node) : node;
+    if (child.tag === "#fragment") {
+      for (const part of [...child.childNodes]) {
+        this.insertBefore(part, ref);
+      }
+      return child;
+    }
     child.parentElement?.removeChild(child);
     this.childNodes.splice(ref ? this.childNodes.indexOf(ref) : this.childNodes.length, 0, child);
     child.parentElement = this;
@@ -345,6 +351,7 @@ class Page {
       getElementById: (id) => this.root.inside.find((el) => el.attrs.get("id") === id) ?? null,
       createElement: (tag) => new Element(this, tag),
       createElementNS: (_, tag) => new Element(this, tag),
+      createDocumentFragment: () => new Element(this, "#fragment"),
     });
     Object.defineProperty(this.document, "activeElement", {
       get: () => (this.focused?.offsetParent ? this.focused : body),

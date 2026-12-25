@@ -8,6 +8,7 @@
 package fuzzy
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math/bits"
 	"slices"
@@ -62,17 +63,24 @@ func NFC(s string) string {
 // itself, without allocating.
 func FoldKey(s string) string {
 	firstUpper := -1
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 0x80 {
-			return NFC(strings.ToLower(NFC(s)))
+	for i := 0; i < len(s); {
+		w := word(s, i)
+		k := bits.TrailingZeros64((w|upperBits(w))&highBits) / 8
+		i += k
+		if k == 8 || i >= len(s) {
+			continue
 		}
-		if firstUpper < 0 && 'A' <= c && c <= 'Z' {
-			firstUpper = i
+		if s[i] >= utf8.RuneSelf {
+			return NFC(strings.ToLower(norm.NFC.String(s)))
 		}
+		firstUpper = i
+		break
 	}
 	if firstUpper < 0 {
 		return s
+	}
+	if !IsASCII(s[firstUpper+1:]) {
+		return NFC(strings.ToLower(norm.NFC.String(s)))
 	}
 	if len(s) <= 64 {
 		var buf [64]byte
@@ -121,10 +129,35 @@ func Sort(names []string) {
 	case charUpper:
 		slices.SortFunc(names, compareASCIINames)
 	default:
-		// One lock for the whole sort, not one per comparison.
+		// One lock for the whole sort, and one sort key per element.
+		type collatedItem struct {
+			name       string
+			start, end int
+		}
 		collatorMu.Lock()
 		defer collatorMu.Unlock()
-		slices.SortFunc(names, collateNames)
+		if collator == nil {
+			collator = collate.New(language.Und)
+		}
+		var buf collate.Buffer
+		items := make([]collatedItem, len(names))
+		arena := make([]byte, 0, len(names)*16)
+		for i, name := range names {
+			buf.Reset()
+			key := collator.KeyFromString(&buf, name)
+			start := len(arena)
+			arena = append(arena, key...)
+			items[i] = collatedItem{name: name, start: start, end: len(arena)}
+		}
+		slices.SortFunc(items, func(a, b collatedItem) int {
+			if v := bytes.Compare(arena[a.start:a.end], arena[b.start:b.end]); v != 0 {
+				return v
+			}
+			return strings.Compare(a.name, b.name)
+		})
+		for i, item := range items {
+			names[i] = item.name
+		}
 	}
 }
 
@@ -234,16 +267,45 @@ func Suggest(want string, candidates []string) string {
 		return Closest(want, candidates)
 	}
 	match, stem := "", ""
+	ambiguous := false
+	var matched []string // populated only when candidates diverge
 	for _, c := range candidates {
-		if f := FoldKey(c); strings.HasPrefix(f, key) && (match == "" || len(f) < len(stem)) {
+		f := FoldKey(c)
+		if !strings.HasPrefix(f, key) {
+			continue
+		}
+		if match == "" {
 			match, stem = c, f
+			continue
+		}
+		if len(f) < len(stem) {
+			if !strings.HasPrefix(stem, f) {
+				if !ambiguous {
+					ambiguous = true
+					matched = append(matched, stem)
+				}
+			}
+			match, stem = c, f
+			if ambiguous {
+				matched = append(matched, f)
+			}
+		} else if !strings.HasPrefix(f, stem) {
+			if !ambiguous {
+				ambiguous = true
+				matched = append(matched, stem)
+			}
+			matched = append(matched, f)
 		}
 	}
-	if match == "" || slices.ContainsFunc(candidates, func(c string) bool {
-		f := FoldKey(c)
-		return strings.HasPrefix(f, key) && !strings.HasPrefix(f, stem)
-	}) {
+	if match == "" {
 		return Closest(want, candidates)
+	}
+	if ambiguous {
+		for _, f := range matched {
+			if !strings.HasPrefix(f, stem) {
+				return Closest(want, candidates)
+			}
+		}
 	}
 	return match
 }
@@ -332,6 +394,12 @@ func word(s string, i int) (w uint64) {
 // ASCII, that is a lowercase letter.
 func lowerBits(w uint64) uint64 {
 	return ((w + 0x1f1f1f1f1f1f1f1f) &^ (w + 0x0505050505050505)) & highBits
+}
+
+// upperBits sets the high bit of each byte of w, up to its first byte past
+// ASCII, that is an uppercase letter.
+func upperBits(w uint64) uint64 {
+	return ((w + 0x3f3f3f3f3f3f3f3f) &^ (w + 0x2525252525252525)) & highBits
 }
 
 // IsASCII reports whether s is all bytes below 0x80.

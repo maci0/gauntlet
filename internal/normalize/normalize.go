@@ -256,7 +256,11 @@ func (n *Normalizer) allow() bool {
 // clean strips escapes and control characters and reports whether anything
 // informative is left.
 func clean(raw string) (string, bool) {
-	s := strings.TrimRightFunc(raw, func(r rune) bool { return r == '\r' || r == '\n' })
+	end := len(raw)
+	for end > 0 && (raw[end-1] == '\r' || raw[end-1] == '\n') {
+		end--
+	}
+	s := raw[:end]
 	if i := firstNonPrintableASCII(s); i < len(s) {
 		// A carriage return rewrites the line in place: only the last segment
 		// is what the terminal would have shown.
@@ -272,7 +276,9 @@ func clean(raw string) (string, bool) {
 	if rest := anchoredStart(lead, gutterRunes); rest != "" && len(rest) < len(lead) {
 		s = rest
 	}
-	s = strings.TrimRightFunc(s, unicode.IsSpace)
+	if len(s) > 0 && (s[len(s)-1] <= ' ' || s[len(s)-1] >= 0x80) {
+		s = strings.TrimRightFunc(s, unicode.IsSpace)
+	}
 	// Decoration holds no ASCII letter, and nearly every other line does.
 	if !hasASCIILetter(s) {
 		for _, noise := range [...]string{punctRunes, spinnerRunes, boxRunes} {
@@ -355,7 +361,7 @@ func anchoredStart(s, symbols string) string {
 	for len(s) > 0 {
 		c := s[0]
 		if c < 0x80 {
-			if c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' || strings.IndexByte(symbols, c) >= 0 {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' || (symbols != "" && strings.IndexByte(symbols, c) >= 0) {
 				s = s[1:]
 				continue
 			}

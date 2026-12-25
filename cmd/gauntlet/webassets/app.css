@@ -986,6 +986,7 @@ body.has-detail[data-mode="configure"] .stage {
   border-top: 1px solid var(--line);
   max-height: 46vh;
   overflow-y: auto;
+  contain: layout style;
 }
 .run-reviews li {
   display: grid;
@@ -1033,6 +1034,7 @@ body.has-detail[data-mode="configure"] .stage {
   border: 1px solid var(--line);
   background: var(--panel);
   font: 0.8rem / 1.55 var(--mono);
+  contain: layout style;
 }
 .feed li {
   display: grid;

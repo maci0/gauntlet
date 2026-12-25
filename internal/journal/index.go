@@ -242,7 +242,7 @@ func marshalIndexLine(s Summary) ([]byte, error) {
 // A row already naming the run is dropped and the new one written after the
 // rest, so the index holds one row per run however often the ending arrives.
 // The caller holds the index lock.
-func appendIndexLocked(s Summary) error {
+func appendIndexLocked(s Summary) (err error) {
 	// A row naming no run can never be listed, deduplicated, or pruned.
 	if s.RunID == "" {
 		return errors.New("index row has no run id")
@@ -251,26 +251,64 @@ func appendIndexLocked(s Summary) error {
 	if err != nil {
 		return err
 	}
-	named, err := indexNamesRun(s.RunID)
+	f, created, err := openIndexForAppend()
 	if err != nil {
 		return err
 	}
-	if !named {
-		return appendRowsLocked(func(w io.Writer) error {
+	defer func() {
+		if f != nil {
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+		}
+	}()
+	if created {
+		return appendToOpenLocked(f, true, func(w io.Writer) error {
 			_, err := w.Write(line)
 			return err
 		})
 	}
-	return replaceRowLocked(s.RunID, line)
+	needle := runIDNeedle(s.RunID)
+	named, err := containsNeedle(f, needle)
+	if err != nil {
+		return err
+	}
+	if !named {
+		return appendToOpenLocked(f, false, func(w io.Writer) error {
+			_, err := w.Write(line)
+			return err
+		})
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	err = replaceRowFromLocked(f, s.RunID, needle, line)
+	cerr := f.Close()
+	f = nil
+	if err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // replaceRowLocked rewrites the index without the rows naming runID and with
 // line, nil for none, after the rest. The caller holds the index lock.
 func replaceRowLocked(runID string, line []byte) error {
-	needle := runIDNeedle(runID)
+	f, _, err := safefile.OpenRead(indexPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return replaceRowFromLocked(f, runID, runIDNeedle(runID), line)
+}
+
+func replaceRowFromLocked(r io.Reader, runID string, needle, line []byte) error {
 	return commitIndex(func(w io.Writer) error {
 		var werr error
-		err := scanIndexLines(func(row []byte) bool {
+		err := scanLines(r, indexLineMax, func(row []byte) bool {
 			if !namesRun(row, needle, runID) {
 				werr = writeLine(w, row)
 			}
@@ -296,6 +334,10 @@ func appendRowsLocked(write func(io.Writer) error) (err error) {
 			err = cerr
 		}
 	}()
+	return appendToOpenLocked(f, created, write)
+}
+
+func appendToOpenLocked(f *os.File, created bool, write func(io.Writer) error) error {
 	// os.File.Write reports how much of the line it wrote and returns an
 	// error for the rest, and the bytes it did write stay in the file. The
 	// next append starts at the end of the file, so the fragment would be

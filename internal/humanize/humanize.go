@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Seconds decodes the elapsed seconds that a journal and an event stream store as
@@ -197,7 +198,14 @@ func Plural(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
 	}
-	return Count(n) + " " + many
+	var buf [26]byte
+	num := AppendCount(buf[:0], n)
+	var b strings.Builder
+	b.Grow(len(num) + 1 + len(many))
+	b.Write(num)
+	b.WriteByte(' ')
+	b.WriteString(many)
+	return b.String()
 }
 
 // Share is part as a whole-number percentage of whole, truncated, and held
@@ -240,13 +248,24 @@ func ListOf(items []string, limit, total int) string {
 // ShellWord is s as one word of a command line: quoted where a POSIX shell would
 // split or expand it, so a command shown to a reader pastes back as it ran.
 func ShellWord(s string) string {
-	special := func(r rune) bool {
-		return !unicode.In(r, unicode.L, unicode.M, unicode.N) && !strings.ContainsRune("@%_+=:,./-", r)
+	if s == "" {
+		return "''"
 	}
-	if s != "" && !strings.ContainsFunc(s, special) {
-		return s
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x80 {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+				strings.IndexByte("@%_+=:,./-", c) >= 0) {
+				return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+			}
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if !unicode.In(r, unicode.L, unicode.M, unicode.N) {
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		}
+		i += sz - 1
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return s
 }
 
 // ShortestTail is the fewest last elements of dir that no other of dirs ends in,

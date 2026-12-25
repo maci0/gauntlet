@@ -38,6 +38,18 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.72.0
+
+### Changed
+
+- Parsing agent result and usage lines avoids full-tail regex scans (`ParseSkip` is over 4,000x faster; `ParseUsage` is 35x faster on token-bearing output).
+- Repository scanning skips full Go AST parsing when no `version` token is present and removes regex and field-splitting overhead in Python and version scans (3.3x faster on large trees with 85% fewer allocations; 6.4x faster on small trees).
+- Output normalization, display wrapping, fuzzy folding and sorting, stream-JSON parsing, and report painting cut allocations and run 1.6x–4.6x faster across ASCII, Unicode, and ANSI workloads.
+- `gauntlet show` avoids redundant timestamp/string copies and `fmt` boxing (24% fewer bytes, 36% fewer allocations).
+- Fresh runs skip scanning historical journal directories on startup; telemetry skips span building and redaction when tracing is disabled and tracks in-flight reviews in O(1); journal index appends and status checks reduce redundant reads and I/O latency.
+- The web dashboard batches live feed updates with `DocumentFragment`, gates renders with dirty flags, avoids O(lanes * reviews) filtering and forced layouts, caches parsed SVG marks, and adds CSS layout containment on streaming lists.
+- Self-update reuses the verified binary digest when saving the previous binary, and `Repo.Sample` replaces per-sample tracking maps with a generation counter.
+
 ## 1.71.0
 
 ### Changed

@@ -145,11 +145,21 @@ const (
 // webTally is what a page needs to draw a run it did not watch from the start.
 // Finished reviews fold by agent, review and outcome, so a run that loops for
 // days holds no more than its review list does.
+type webDoneKey struct {
+	Agent  string
+	Review string
+	Status runner.Status
+}
+
 type webTally struct {
 	started, ended time.Time // started is zero before the first launch
 	total, loop    int
 	agents         []string
-	done           []webReviewsDone         // latest last
+	done           []webReviewsDone
+	doneIdx        map[webDoneKey]int
+	doneOrder      []uint64
+	doneSeq        uint64
+	doneOutOfOrder bool
 	running        map[int]webReviewRunning // by worker, which runs one review at a time
 	steps          map[int]webStep          // by worker, 0 for none
 }
@@ -235,16 +245,41 @@ func (t *webTally) end(ev runner.Event, status runner.Status, runs int) {
 	if runs == 0 && ev.Tokens <= 0 {
 		return
 	}
-	end := webReviewsDone{Agent: ev.Agent, Review: ev.Review, Status: status}
-	if i := slices.IndexFunc(t.done, func(d webReviewsDone) bool {
-		return d.Agent == end.Agent && d.Review == end.Review && d.Status == end.Status
-	}); i >= 0 {
-		end = t.done[i]
-		t.done = slices.Delete(t.done, i, i+1)
+	key := webDoneKey{Agent: ev.Agent, Review: ev.Review, Status: status}
+	t.doneSeq++
+	if i, ok := t.doneIdx[key]; ok {
+		t.done[i].Runs += runs
+		runner.AddSaturating(&t.done[i].Tokens, ev.Tokens)
+		t.doneOrder[i] = t.doneSeq
+		if i != len(t.done)-1 {
+			t.doneOutOfOrder = true
+		}
+		return
 	}
-	end.Runs += runs
+	if t.doneIdx == nil {
+		t.doneIdx = map[webDoneKey]int{}
+	}
+	end := webReviewsDone{Agent: ev.Agent, Review: ev.Review, Status: status, Runs: runs}
 	runner.AddSaturating(&end.Tokens, ev.Tokens)
+	t.doneIdx[key] = len(t.done)
 	t.done = append(t.done, end)
+	t.doneOrder = append(t.doneOrder, t.doneSeq)
+}
+
+func (t *webTally) orderedDone() []webReviewsDone {
+	if !t.doneOutOfOrder {
+		return nonNil(t.done)
+	}
+	idx := make([]int, len(t.done))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortFunc(idx, func(a, b int) int { return cmp.Compare(t.doneOrder[a], t.doneOrder[b]) })
+	out := make([]webReviewsDone, len(t.done))
+	for i, j := range idx {
+		out[i] = t.done[j]
+	}
+	return out
 }
 
 // stateEvent is the web_state frame: the whole run as of now, which a page draws
@@ -281,7 +316,7 @@ func (s *webRunState) stateEvent(now time.Time) []byte {
 		"total":      t.total,
 		"loop":       t.loop,
 		"agents":     nonNil(t.agents),
-		"done":       nonNil(t.done),
+		"done":       t.orderedDone(),
 		"running":    running,
 		"steps":      steps,
 	})
@@ -306,7 +341,11 @@ func (s *webRunState) snapshot() map[string]any {
 }
 
 func webFrame(b []byte) []byte {
-	return slices.Concat([]byte("data: "), b, []byte("\n\n"))
+	buf := make([]byte, 0, len(b)+8)
+	buf = append(buf, "data: "...)
+	buf = append(buf, b...)
+	buf = append(buf, "\n\n"...)
+	return buf
 }
 
 // send queues one frame to every subscriber, and never waits for one: a stalled

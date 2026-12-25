@@ -383,7 +383,11 @@ func TestDocumentedRollbackChecksTheCopy(t *testing.T) {
 			if err := os.WriteFile(target, []byte("old binary"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := keepPrevious(target); err != nil {
+			sum, err := fileSum(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := keepPrevious(target, sum); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(target, []byte("new binary"), 0o755); err != nil {

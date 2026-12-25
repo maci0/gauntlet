@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // An actual source import is stronger evidence than a dependency declaration.
@@ -89,8 +91,134 @@ func spacedAfter(b, word []byte) bool {
 	}
 }
 
+// mayContainVersion reports whether b holds "version" under strings.EqualFold
+// (ASCII case folding plus U+017F LATIN SMALL LETTER LONG S for s).
+func mayContainVersion(b []byte) bool {
+	for i := 0; i+6 < len(b); i++ {
+		if b[i]|0x20 != 'v' || b[i+1]|0x20 != 'e' || b[i+2]|0x20 != 'r' {
+			continue
+		}
+		j := i + 3
+		if b[j]|0x20 == 's' {
+			j++
+		} else if j+1 < len(b) && b[j] == 0xC5 && b[j+1] == 0xBF {
+			j += 2
+		} else {
+			continue
+		}
+		if j+2 < len(b) && b[j]|0x20 == 'i' && b[j+1]|0x20 == 'o' && b[j+2]|0x20 == 'n' {
+			return true
+		}
+	}
+	return false
+}
+
+func isRegSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+}
+
+func skipRegSpace(b []byte, i int) int {
+	for i < len(b) && isRegSpace(b[i]) {
+		i++
+	}
+	return i
+}
+
+// hasModuleVersionAt matches moduleVersion's grammar anchored at b[i:].
+func hasModuleVersionAt(b []byte, i int) bool {
+	rest := b[i:]
+	var after int
+	switch {
+	case bytes.HasPrefix(rest, impPyVersion):
+		after = skipRegSpace(b, i+len(impPyVersion))
+	case bytes.HasPrefix(rest, impExport):
+		j := skipRegSpace(b, i+len(impExport))
+		if j == i+len(impExport) || !bytes.HasPrefix(b[j:], impConst) {
+			return false
+		}
+		j += len(impConst)
+		k := skipRegSpace(b, j)
+		if k == j {
+			return false
+		}
+		if bytes.HasPrefix(b[k:], impVersionUpper) || bytes.HasPrefix(b[k:], impVersionLower) {
+			after = skipRegSpace(b, k+len(impVersionLower))
+		} else {
+			return false
+		}
+	default:
+		return false
+	}
+	if after >= len(b) || b[after] != '=' {
+		return false
+	}
+	j := skipRegSpace(b, after+1)
+	if j >= len(b) || (b[j] != '"' && b[j] != '\'') {
+		return false
+	}
+	j++
+	start := j
+	for j < len(b) && b[j] != '"' && b[j] != '\'' && b[j] != '\r' && b[j] != '\n' {
+		j++
+	}
+	return j > start && j < len(b) && (b[j] == '"' || b[j] == '\'')
+}
+
+// hasModuleVersion matches `(?m)^(?:__version__\s*=|export\s+const\s+(?:VERSION|version)\s*=)\s*["'][^"'\r\n]+["']`
+// without running the regexp engine.
+func hasModuleVersion(b []byte) bool {
+	for i := 0; i < len(b); {
+		if (b[i] == '_' || b[i] == 'e') && hasModuleVersionAt(b, i) {
+			return true
+		}
+		nl := bytes.IndexByte(b[i:], '\n')
+		if nl < 0 {
+			return false
+		}
+		i += nl + 1
+	}
+	return false
+}
+
+// nextField returns the next whitespace-delimited field in b and the remaining
+// slice, matching bytes.Fields without allocating a slice of fields.
+func nextField(b []byte) (field, rest []byte) {
+	for len(b) > 0 {
+		if b[0] < utf8.RuneSelf {
+			if b[0] == ' ' || b[0] == '\t' || b[0] == '\n' || b[0] == '\v' || b[0] == '\f' || b[0] == '\r' {
+				b = b[1:]
+				continue
+			}
+			break
+		}
+		r, size := utf8.DecodeRune(b)
+		if !unicode.IsSpace(r) {
+			break
+		}
+		b = b[size:]
+	}
+	if len(b) == 0 {
+		return nil, nil
+	}
+	for i := 0; i < len(b); {
+		if b[i] < utf8.RuneSelf {
+			if b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\v' || b[i] == '\f' || b[i] == '\r' {
+				return b[:i], b[i:]
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(b[i:])
+		if unicode.IsSpace(r) {
+			return b[:i], b[i:]
+		}
+		i += size
+	}
+	return b, nil
+}
+
 func markReleaseVersion(s *signals, b []byte, isTest bool) {
-	if !isTest && s.mark["release"] == 0 && hasModuleVersionDelim(b) && moduleVersion().Match(b) {
+	if !isTest && s.mark["release"] == 0 && hasModuleVersion(b) {
 		s.setMark("release")
 	}
 }
@@ -98,21 +226,26 @@ func markReleaseVersion(s *signals, b []byte, isTest bool) {
 // Line-scan needles for sourceImports, built once: []byte("/*") per
 // line would allocate per line over up to 2000 heads.
 var (
-	impBlockOpen   = []byte("/*")
-	impBlockClose  = []byte("*/")
-	impLineComment = []byte("//")
-	impHash        = []byte("#")
-	impDocQuotes   = [][]byte{[]byte(`"""`), []byte(`'''`), []byte("`")}
-	impNewline     = []byte{'\n'}
-	impComma       = []byte(",")
-	impEqual       = []byte("=")
-	impFrom        = []byte("from")
-	impImport      = []byte("import")
-	impImportType  = []byte("import type ")
-	impPytestSect  = []byte("[pytest]")
-	impRequire     = []byte("require(")
-	impUse         = []byte("use")
-	impCrate       = []byte("crate")
+	impBlockOpen    = []byte("/*")
+	impBlockClose   = []byte("*/")
+	impLineComment  = []byte("//")
+	impHash         = []byte("#")
+	impDocQuotes    = [][]byte{[]byte(`"""`), []byte(`'''`), []byte("`")}
+	impNewline      = []byte{'\n'}
+	impComma        = []byte(",")
+	impEqual        = []byte("=")
+	impFrom         = []byte("from")
+	impImport       = []byte("import")
+	impImportType   = []byte("import type ")
+	impPytestSect   = []byte("[pytest]")
+	impRequire      = []byte("require(")
+	impUse          = []byte("use")
+	impCrate        = []byte("crate")
+	impPyVersion    = []byte("__version__")
+	impExport       = []byte("export")
+	impConst        = []byte("const")
+	impVersionUpper = []byte("VERSION")
+	impVersionLower = []byte("version")
 )
 
 // imported marks the subject module stands for. A fixture's import runs no test
@@ -141,7 +274,7 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 		// AllErrors keeps the complete imports and top-level declarations before
 		// a cut-off body. When no declaration can set a mark still unset, the
 		// parse stops after the import block.
-		needDecls := !isTest && (s.mark["library"] == 0 && atRoot || (s.mark["release"] == 0 && bytes.IndexByte(head, '=') >= 0))
+		needDecls := !isTest && (s.mark["library"] == 0 && atRoot || (s.mark["release"] == 0 && bytes.IndexByte(head, '=') >= 0 && mayContainVersion(head)))
 		mode := parser.ImportsOnly | parser.AllErrors
 		if needDecls {
 			mode = parser.AllErrors | parser.SkipObjectResolution
@@ -233,14 +366,21 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 		if ext == ".py" {
 			markReleaseVersion(s, line, isTest)
 			// The forms are `import x` and `from x import y`.
-			if bytes.Contains(trim, impImport) {
-				fields := bytes.Fields(trim)
-				if len(fields) >= 3 && bytes.Equal(fields[0], impFrom) && bytes.Equal(fields[2], impImport) {
-					imported(s, string(fields[1]), f.fixture)
-				} else if len(fields) >= 2 && bytes.Equal(fields[0], impImport) {
-					for module := range bytes.SplitSeq(bytes.TrimPrefix(trim, impImport), impComma) {
-						if parts := bytes.Fields(module); len(parts) > 0 {
-							imported(s, string(parts[0]), f.fixture)
+			if bytes.HasPrefix(trim, impFrom) {
+				f0, r0 := nextField(trim)
+				if bytes.Equal(f0, impFrom) {
+					f1, r1 := nextField(r0)
+					f2, _ := nextField(r1)
+					if len(f1) > 0 && bytes.Equal(f2, impImport) {
+						imported(s, string(f1), f.fixture)
+					}
+				}
+			} else if bytes.HasPrefix(trim, impImport) {
+				f0, r0 := nextField(trim)
+				if bytes.Equal(f0, impImport) && len(r0) > 0 {
+					for module := range bytes.SplitSeq(r0, impComma) {
+						if tok, _ := nextField(module); len(tok) > 0 {
+							imported(s, string(tok), f.fixture)
 						}
 					}
 				}

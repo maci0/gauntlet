@@ -235,6 +235,10 @@ func dirLabel(dir string, w int) string {
 	if dir == "" || w <= 0 {
 		return ""
 	}
+	return dirLabelFromShort(dirLabelShort(dir), w)
+}
+
+func dirLabelShort(dir string) string {
 	dir = normalize.Sanitize(dir)
 	if home := homeNormalized(); home.ok {
 		// Compare in NFC: the home path the OS reports and the directory a
@@ -249,6 +253,13 @@ func dirLabel(dir string, w int) string {
 		} else if rest, ok := strings.CutPrefix(ndir, home.norm+string(os.PathSeparator)); ok {
 			dir = "~" + string(os.PathSeparator) + rest
 		}
+	}
+	return dir
+}
+
+func dirLabelFromShort(dir string, w int) string {
+	if dir == "" || w <= 0 {
+		return ""
 	}
 	if visibleASCII(dir) {
 		if len(dir) <= w {

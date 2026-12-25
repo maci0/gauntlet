@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/rivo/uniseg"
 )
@@ -90,43 +91,66 @@ func ansiSeqEnd(s string, i int) int {
 // its ESC. s[:i] is known to be printable ASCII.
 func strip(s string, i int, tab string, ansi bool) string {
 	var b strings.Builder
-	kept := 0 // s[:kept] is written
-	for i < len(s) {
-		c := s[i]
+	if _, changed := stripTo(&b, s, 0, 0, len(s), i, tab, ansi); !changed {
+		return s
+	}
+	return b.String()
+}
+
+// stripTo appends doc[start:end] (with doc[start:start+i] known printable ASCII)
+// to b when it contains something to strip or rewrite, first writing doc[kept:start].
+// Returns the updated kept index and whether anything changed.
+func stripTo(b *strings.Builder, doc string, kept, start, end, i int, tab string, ansi bool) (int, bool) {
+	line := doc[start:end]
+	lineKept := 0
+	changed := false
+	for i < len(line) {
+		c := line[i]
 		if c >= ' ' && c <= '~' {
 			i++
 			continue
 		}
 		r, size := rune(c), 1
 		if c >= utf8.RuneSelf {
-			r, size = utf8.DecodeRuneInString(s[i:])
+			// Valid 2-byte UTF-8 with lead byte 0xC3..0xD7 decodes to U+00C0..U+05FF,
+			// which contains no controls and no Cf runes (U+00AD is 0xC2 0xAD;
+			// U+0600 starts at 0xD8 0x80).
+			if c >= 0xc3 && c <= 0xd7 && i+1 < len(line) && line[i+1]&0xc0 == 0x80 {
+				i += 2
+				continue
+			}
+			r, size = utf8.DecodeRuneInString(line[i:])
 			if !isControl(r) && (r != utf8.RuneError || size > 1) {
 				i += size
 				continue
 			}
 		}
-		if kept == 0 {
-			b.Grow(len(s))
+		if !changed {
+			changed = true
+			if kept == 0 {
+				b.Grow(len(doc))
+			}
+			b.WriteString(doc[kept:start])
 		}
-		if kept < i {
-			b.WriteString(s[kept:i])
+		if lineKept < i {
+			b.WriteString(line[lineKept:i])
 		}
 		i += size
 		switch {
 		case r == '\t':
 			b.WriteString(tab)
 		case r == 0x1b && ansi:
-			i = ansiSeqEnd(s, i-1)
+			i = ansiSeqEnd(line, i-1)
 		case r == utf8.RuneError:
 			b.WriteString("\ufffd")
 		}
-		kept = i
+		lineKept = i
 	}
-	if kept == 0 {
-		return s
+	if !changed {
+		return kept, false
 	}
-	b.WriteString(s[kept:])
-	return b.String()
+	b.WriteString(line[lineKept:])
+	return end, true
 }
 
 // Display makes untrusted text safe to write to a terminal while leaving every
@@ -150,22 +174,27 @@ func Display(s string) string {
 // a stray byte; a prompt is a document, and Display's contract would fold the
 // whole thing onto a single line.
 func Document(s string) string {
+	i := firstNonDisplayASCII(s)
+	if i == len(s) {
+		return s
+	}
 	var b strings.Builder
 	kept := 0 // s[:kept] is written
-	for start := 0; start < len(s); {
+	start := strings.LastIndexByte(s[:i], '\n') + 1
+	lineI := i - start
+	for start < len(s) {
 		end := len(s)
-		if i := strings.IndexByte(s[start:], '\n'); i >= 0 {
-			end = start + i
+		if j := strings.IndexByte(s[start:], '\n'); j >= 0 {
+			end = start + j
 		}
-		if text := Display(s[start:end]); text != s[start:end] {
-			if kept == 0 {
-				b.Grow(len(s))
-			}
-			b.WriteString(s[kept:start])
-			b.WriteString(text)
-			kept = end
+		if lineI < 0 {
+			lineI = firstNonPrintableASCII(s[start:end])
+		}
+		if lineI < end-start {
+			kept, _ = stripTo(&b, s, kept, start, end, lineI, " ", true)
 		}
 		start = end + 1
+		lineI = -1
 	}
 	if kept == 0 {
 		return s
@@ -193,28 +222,47 @@ func Repair(s string) string {
 // unpaired surrogate or a dangling byte becomes U+FFFD. Any other text comes
 // back as it is, so a NUL in the result means neither encoding.
 func DecodeText(s string) string {
-	var order binary.ByteOrder = binary.LittleEndian
+	bigEndian := false
 	switch {
 	case strings.HasPrefix(s, "\xff\xfe"):
 		s = s[2:]
 	case strings.HasPrefix(s, "\xfe\xff"):
-		s, order = s[2:], binary.BigEndian
+		s, bigEndian = s[2:], true
 	case len(s) >= 4 && s[0] != 0 && s[1] == 0 && s[2] != 0 && s[3] == 0:
 	case len(s) >= 4 && s[0] == 0 && s[1] != 0 && s[2] == 0 && s[3] != 0:
-		order = binary.BigEndian
+		bigEndian = true
 	default:
 		return strings.TrimPrefix(s, "\xef\xbb\xbf")
 	}
-	b := []byte(s)
-	units := make([]uint16, len(b)/2)
-	for i := range units {
-		units[i] = order.Uint16(b[2*i:])
+	readUnit := func(i int) rune {
+		if bigEndian {
+			return rune(uint16(s[i])<<8 | uint16(s[i+1]))
+		}
+		return rune(uint16(s[i]) | uint16(s[i+1])<<8)
 	}
-	text := string(utf16.Decode(units))
-	if len(b)%2 == 1 {
-		text += "\ufffd"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i+1 < len(s); {
+		u := readUnit(i)
+		i += 2
+		if utf16.IsSurrogate(u) {
+			if i+1 < len(s) {
+				if r := utf16.DecodeRune(u, readUnit(i)); r != utf8.RuneError {
+					u = r
+					i += 2
+				} else {
+					u = utf8.RuneError
+				}
+			} else {
+				u = utf8.RuneError
+			}
+		}
+		b.WriteRune(u)
 	}
-	return text
+	if len(s)%2 == 1 {
+		b.WriteString("\ufffd")
+	}
+	return b.String()
 }
 
 // Truncate cuts s to at most w code points of content, without splitting a
@@ -408,12 +456,7 @@ func (w *DisplayWriter) Write(p []byte) (int, error) {
 // displayClean reports whether Document would return these lines unchanged
 // because every byte is printable ASCII or a line break.
 func displayClean(lines []byte) bool {
-	for _, c := range lines {
-		if (c < ' ' || c > '~') && c != '\n' {
-			return false
-		}
-	}
-	return true
+	return firstNonDisplayASCII(unsafe.String(unsafe.SliceData(lines), len(lines))) == len(lines)
 }
 
 // Flush writes back a partial line the child left unterminated, which is the
@@ -429,12 +472,12 @@ func (w *DisplayWriter) emit(cut int) error {
 	if cut == 0 {
 		return nil
 	}
-	text := Document(string(w.held[:cut]))
+	text := Document(unsafe.String(unsafe.SliceData(w.held), cut))
+	_, err := io.WriteString(w.dst, text)
 	w.held = append(w.held[:0], w.held[cut:]...)
 	if len(w.held) == 0 && cap(w.held) > maxRetainedHeld {
 		w.held = nil
 	}
-	_, err := io.WriteString(w.dst, text)
 	return err
 }
 
@@ -510,6 +553,35 @@ func firstNonPrintableASCII(s string) int {
 	}
 	for ; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] > 0x7e {
+			return i
+		}
+	}
+	return len(s)
+}
+
+// firstNonDisplayASCII returns the byte index of the first byte outside
+// printable ASCII (0x20..0x7e) and LF ('\n'), or len(s) when every byte is
+// safe for Document verbatim.
+func firstNonDisplayASCII(s string) int {
+	const (
+		lo = 0x0101010101010101
+		hi = 0x8080808080808080
+	)
+	i := 0
+	for i+8 <= len(s) {
+		w := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
+		if mask := (w | (w - lo*0x20) | (w + lo)) & hi; mask != 0 {
+			k := bits.TrailingZeros64(mask) >> 3
+			if s[i+k] != '\n' {
+				return i + k
+			}
+			i += k + 1
+			continue
+		}
+		i += 8
+	}
+	for ; i < len(s); i++ {
+		if (s[i] < 0x20 || s[i] > 0x7e) && s[i] != '\n' {
 			return i
 		}
 	}

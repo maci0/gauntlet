@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"bytes"
 	"math"
 	"regexp"
 	"sync"
@@ -49,24 +50,143 @@ func lazyRegexp(expr string) func() *regexp.Regexp {
 	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
 }
 
+type usagePat struct {
+	re   func() *regexp.Regexp
+	gate func([]byte) int // earliest offset where re can match, or -1
+}
+
 // Best-effort counters for headless agent output. Each family is tried in
 // order and every match is collected; the max wins because cumulative per-turn
 // prints only ever grow within one run.
 var (
-	outputTokenRes = []func() *regexp.Regexp{
-		lazyRegexp(`"(?:output_tokens|completion_tokens|outputTokens|completionTokens)"\s*:\s*(\d[\d,_]*)`),
-		lazyRegexp(`(?im)^Output tokens?:\s*(\d[\d,_]*)`),
+	outputTokenRes = []usagePat{
+		{
+			re:   lazyRegexp(`"(?:output_tokens|completion_tokens|outputTokens|completionTokens)"\s*:\s*(\d[\d,_]*)`),
+			gate: firstIndexAny(outputTokenKeys),
+		},
+		{
+			re:   lazyRegexp(`(?im)^Output tokens?:\s*(\d[\d,_]*)`),
+			gate: func(b []byte) int { return findLinePrefix(b, "output token") },
+		},
 	}
-	thinkingTokenRes = []func() *regexp.Regexp{
-		lazyRegexp(`"(?:thinking_tokens|reasoning_tokens|reasoning_output_tokens|thoughtsTokenCount|thinkingTokens)"\s*:\s*(\d[\d,_]*)`),
+	thinkingTokenRes = []usagePat{
+		{
+			re:   lazyRegexp(`"(?:thinking_tokens|reasoning_tokens|reasoning_output_tokens|thoughtsTokenCount|thinkingTokens)"\s*:\s*(\d[\d,_]*)`),
+			gate: firstIndexAny(thinkingTokenKeys),
+		},
 	}
-	totalTokenRes = []func() *regexp.Regexp{
-		lazyRegexp(`"(?:total_tokens|totalTokens|totalTokenCount)"\s*:\s*(\d[\d,_]*)`),
+	totalTokenRes = []usagePat{
+		{
+			re:   lazyRegexp(`"(?:total_tokens|totalTokens|totalTokenCount)"\s*:\s*(\d[\d,_]*)`),
+			gate: firstIndexAny(totalTokenKeys),
+		},
 		// codex exec's end-of-run summary ("tokens used: 12,345", session total).
-		lazyRegexp(`(?i)\btokens used\b[^\d\n]{0,20}(\d[\d,_]*)`),
-		lazyRegexp(`(?im)^Total tokens?:\s*(\d[\d,_]*)`),
+		{
+			re:   lazyRegexp(`(?i)\btokens used\b[^\d\n]{0,20}(\d[\d,_]*)`),
+			gate: func(b []byte) int { return findWordPhrase(b, "tokens used") },
+		},
+		{
+			re:   lazyRegexp(`(?im)^Total tokens?:\s*(\d[\d,_]*)`),
+			gate: func(b []byte) int { return findLinePrefix(b, "total token") },
+		},
+	}
+	outputTokenKeys = [][]byte{
+		[]byte(`"output_tokens"`),
+		[]byte(`"completion_tokens"`),
+		[]byte(`"outputTokens"`),
+		[]byte(`"completionTokens"`),
+	}
+	thinkingTokenKeys = [][]byte{
+		[]byte(`"thinking_tokens"`),
+		[]byte(`"reasoning_tokens"`),
+		[]byte(`"reasoning_output_tokens"`),
+		[]byte(`"thoughtsTokenCount"`),
+		[]byte(`"thinkingTokens"`),
+	}
+	totalTokenKeys = [][]byte{
+		[]byte(`"total_tokens"`),
+		[]byte(`"totalTokens"`),
+		[]byte(`"totalTokenCount"`),
 	}
 )
+
+func firstIndexAny(keys [][]byte) func([]byte) int {
+	return func(b []byte) int {
+		best := -1
+		for _, k := range keys {
+			if i := bytes.Index(b, k); i >= 0 && (best < 0 || i < best) {
+				best = i
+			}
+		}
+		return best
+	}
+}
+
+func isRegWordByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c|0x20 >= 'a' && c|0x20 <= 'z') || c == '_'
+}
+
+// matchFoldedAt reports whether b[off:] starts with the lowercase ASCII word
+// under Go regexp's (?i) folding (ASCII case, U+212A for k, U+017F for s).
+func matchFoldedAt(b []byte, off int, lower string) (end int, ok bool) {
+	j := off
+	for i := range len(lower) {
+		if j >= len(b) {
+			return 0, false
+		}
+		want := lower[i]
+		c := b[j]
+		if want >= 'a' && want <= 'z' {
+			if c|0x20 == want {
+				j++
+				continue
+			}
+			if want == 'k' && j+2 < len(b) && c == 0xE2 && b[j+1] == 0x84 && b[j+2] == 0xAA {
+				j += 3
+				continue
+			}
+			if want == 's' && j+1 < len(b) && c == 0xC5 && b[j+1] == 0xBF {
+				j += 2
+				continue
+			}
+			return 0, false
+		}
+		if c != want {
+			return 0, false
+		}
+		j++
+	}
+	return j, true
+}
+
+func findLinePrefix(text []byte, lower string) int {
+	first := lower[0]
+	for i := 0; i < len(text); {
+		if text[i]|0x20 == first {
+			if _, ok := matchFoldedAt(text, i, lower); ok {
+				return i
+			}
+		}
+		nl := bytes.IndexByte(text[i:], '\n')
+		if nl < 0 {
+			return -1
+		}
+		i += nl + 1
+	}
+	return -1
+}
+
+func findWordPhrase(text []byte, lower string) int {
+	first := lower[0]
+	for i := range len(text) {
+		if text[i]|0x20 == first && (i == 0 || !isRegWordByte(text[i-1])) {
+			if end, ok := matchFoldedAt(text, i, lower); ok && (end == len(text) || !isRegWordByte(text[end])) {
+				return i
+			}
+		}
+	}
+	return -1
+}
 
 // ParseUsage extracts token usage from an agent's output tail.
 //
@@ -120,18 +240,23 @@ func mayCarryUsage[S ~string | ~[]byte](s S) bool {
 // It is an int64 because it does not fit an int on a 32-bit target.
 const maxPlausible int64 = 1 << 40
 
-func maxMatch(pats []func() *regexp.Regexp, text []byte) int {
+func maxMatch(pats []usagePat, text []byte) int {
 	best := -1
 	for _, pat := range pats {
-		p := pat()
+		base := pat.gate(text)
+		if base < 0 {
+			continue
+		}
+		sub := text[base:]
+		p := pat.re()
 		// Scan match by match instead of FindAllSubmatchIndex over the
 		// whole tail: a chatty tail can carry many usage-shaped lines,
 		// and materialising every span cost an allocation per match
 		// before the max was even computed. Every pattern here consumes
 		// at least one byte (it ends in digits), so advancing past the
 		// whole match cannot stall.
-		for off := 0; off < len(text); {
-			m := p.FindSubmatchIndex(text[off:])
+		for off := 0; off < len(sub); {
+			m := p.FindSubmatchIndex(sub[off:])
 			if m == nil {
 				break
 			}
@@ -141,20 +266,20 @@ func maxMatch(pats []func() *regexp.Regexp, text []byte) int {
 			// A sign is not part of the digits the pattern starts on, so
 			// "-1" would otherwise be read as one token counted. A negative
 			// count is not a measurement, whatever the agent meant by it.
-			if start > 0 && (text[start-1] == '-' || text[start-1] == '+') {
+			if start > 0 && (sub[start-1] == '-' || sub[start-1] == '+') {
 				continue
 			}
-			if end < len(text) {
-				next := text[end]
+			if end < len(sub) {
+				next := sub[end]
 				// A digit run glued to a letter, a percent sign, or a
 				// fraction is not the count: "12k" is not 12 tokens, "0x10"
 				// not zero, and "45%" and "1.9" are no counts at all.
 				if next == '%' || next|0x20 >= 'a' && next|0x20 <= 'z' ||
-					next == '.' && end+1 < len(text) && text[end+1] >= '0' && text[end+1] <= '9' {
+					next == '.' && end+1 < len(sub) && sub[end+1] >= '0' && sub[end+1] <= '9' {
 					continue
 				}
 			}
-			best = max(best, parseCount(text[start:end]))
+			best = max(best, parseCount(sub[start:end]))
 		}
 	}
 	return best

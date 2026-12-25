@@ -231,12 +231,16 @@ func (r *Repo) Sample(ctx context.Context, ownArtifacts map[string]bool) (Stats,
 		live = append(live, liveEntry{path: p, fi: fi})
 	}
 	if len(r.lineCounts) > 0 {
-		keep := make(map[string]struct{}, len(live))
-		for _, e := range live {
-			keep[e.path] = struct{}{}
+		r.lineCountGen++
+		gen := r.lineCountGen
+		for _, le := range live {
+			if e, ok := r.lineCounts[le.path]; ok {
+				e.gen = gen
+				r.lineCounts[le.path] = e
+			}
 		}
-		for p := range r.lineCounts {
-			if _, ok := keep[p]; !ok {
+		for p, e := range r.lineCounts {
+			if e.gen != gen {
 				delete(r.lineCounts, p)
 			}
 		}
@@ -306,7 +310,7 @@ func (r *Repo) countLines(path string, li os.FileInfo) (n int, ok bool) {
 		r.lineCounts = make(map[string]lineCount)
 	}
 	if _, exists := r.lineCounts[path]; exists || len(r.lineCounts) < getLineCountCacheMax() {
-		r.lineCounts[path] = lineCount{size: li.Size(), modTime: li.ModTime(), lines: n}
+		r.lineCounts[path] = lineCount{size: li.Size(), modTime: li.ModTime(), lines: n, gen: r.lineCountGen}
 	}
 	return n, true
 }

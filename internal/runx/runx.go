@@ -547,7 +547,19 @@ func secretFlagEnd(s string, k int) (end int, nonASCII bool) {
 	if end == len(s) || !isSpace(s[end]) {
 		return -1, false
 	}
-	switch strings.ToLower(s[k:end]) {
+	var buf [16]byte
+	n := end - k
+	if n == 0 || n > len(buf) {
+		return -1, false
+	}
+	for i := range n {
+		c := s[k+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	switch string(buf[:n]) {
 	case "api-key", "api_key", "apikey", "auth-token", "auth_token", "authtoken",
 		"access-token", "access_token", "accesstoken", "bearer-token", "bearer_token", "bearertoken",
 		"bot-token", "bot_token", "bottoken", "auth", "credential", "credentials",

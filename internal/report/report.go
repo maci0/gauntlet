@@ -215,7 +215,17 @@ func (r *Reporter) handle(ev runner.Event) {
 		r.outBuf.WriteString(r.prefix(ev))
 		r.writePainted(ev.LineKind, ev.Text)
 		if ev.Repeat > 1 {
-			r.outBuf.WriteString(" " + r.Pal.Dim("(x"+strconv.Itoa(ev.Repeat)+")"))
+			r.outBuf.WriteByte(' ')
+			if r.Pal.On {
+				r.outBuf.WriteString(ansiDim)
+			}
+			var numBuf [20]byte
+			r.outBuf.WriteString("(x")
+			r.outBuf.Write(strconv.AppendInt(numBuf[:0], int64(ev.Repeat), 10))
+			r.outBuf.WriteByte(')')
+			if r.Pal.On {
+				r.outBuf.WriteString(ansiReset)
+			}
 		}
 		r.outBuf.WriteByte('\n')
 		_, _ = r.Out.Write(r.outBuf.Bytes())
@@ -265,6 +275,7 @@ func (r *Reporter) writePainted(k normalize.Kind, text string) {
 		return
 	}
 	style := ""
+	bang := false
 	switch k {
 	case normalize.DiffAdd:
 		style = ansiGreen
@@ -276,13 +287,16 @@ func (r *Reporter) writePainted(k normalize.Kind, text string) {
 		style = ansiThink
 	case normalize.Error:
 		style = ansiRed
-		text = "!" + text
+		bang = true
 	}
 	if style == "" {
 		r.outBuf.WriteString(text)
 		return
 	}
 	r.outBuf.WriteString(style)
+	if bang {
+		r.outBuf.WriteByte('!')
+	}
 	r.outBuf.WriteString(text)
 	r.outBuf.WriteString(ansiReset)
 }

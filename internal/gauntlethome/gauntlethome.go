@@ -271,7 +271,7 @@ const StaleTempAge = 24 * time.Hour
 // WriteFileAtomic is WriteStreamAtomic for data already in memory, at the mode
 // CreateTemp chooses.
 func WriteFileAtomic(dir, prefix, path string, data []byte) error {
-	return WriteStreamAtomic(dir, prefix, path, 0, func(w io.Writer) error {
+	return writeStreamAtomic(dir, prefix, path, 0, false, func(w io.Writer) error {
 		_, err := w.Write(data)
 		return err
 	})
@@ -284,6 +284,10 @@ func WriteFileAtomic(dir, prefix, path string, data []byte) error {
 // whole new one, never a truncated one. A non-zero perm is applied to the
 // temp file before the rename; zero keeps the mode CreateTemp chose.
 func WriteStreamAtomic(dir, prefix, path string, perm os.FileMode, write func(io.Writer) error) error {
+	return writeStreamAtomic(dir, prefix, path, perm, true, write)
+}
+
+func writeStreamAtomic(dir, prefix, path string, perm os.FileMode, buffered bool, write func(io.Writer) error) error {
 	tmp, err := NewTempFile(dir, prefix, nil)
 	if err != nil {
 		return err
@@ -298,12 +302,18 @@ func WriteStreamAtomic(dir, prefix, path string, perm os.FileMode, write func(io
 			return err
 		}
 	}
-	w := bufio.NewWriter(tmp)
-	if err := write(w); err != nil {
-		return err
-	}
-	if err := w.Flush(); err != nil {
-		return err
+	if buffered {
+		w := bufio.NewWriter(tmp)
+		if err := write(w); err != nil {
+			return err
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	} else {
+		if err := write(tmp); err != nil {
+			return err
+		}
 	}
 	if err := tmp.Sync(); err != nil {
 		return err

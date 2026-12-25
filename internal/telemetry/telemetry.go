@@ -114,7 +114,8 @@ type Telemetry struct {
 	// first leaks for the life of the process.
 	started bool
 
-	open map[openKey]*openReview // touched by Consume only
+	open        map[openKey]*openReview // touched by Consume only
+	openRunning int64                   // running entries in open; touched by Consume only
 
 	mu    sync.Mutex
 	spans []span
@@ -210,6 +211,9 @@ func FromEnv(version string) (*Telemetry, error) {
 	// ignored without a word. The agents inherit every OTEL_* variable, and
 	// what only they can act on (logs, propagators) passes.
 	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "OTEL_") {
+			continue
+		}
 		name, value, _ := strings.Cut(kv, "=")
 		if strings.TrimSpace(value) == "" {
 			continue
@@ -640,6 +644,7 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 			k := openKey{base, ev.SpanID, ev.Attempt}
 			if _, dup := t.open[k]; !dup {
 				t.open[k] = newOpenReview(ev.SpanID, ev)
+				t.openRunning++
 			}
 		case runner.EvUsage:
 			if _, o, ok := t.findOpen(base, ev); ok {
@@ -650,12 +655,19 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 				continue // narration
 			}
 			if _, o, ok := t.findOpen(base, ev); ok {
+				was := o.running()
 				o.failed = ev
+				if was && !o.running() {
+					t.openRunning--
+				}
 			}
 		case runner.EvReviewEnd:
 			t.endRetried(base, ev.Attempt)
 			k, o, found := t.findOpen(base, ev)
 			if found {
+				if o.running() {
+					t.openRunning--
+				}
 				delete(t.open, k)
 			} else {
 				o = newOpenReview(newID(8), ev)
@@ -670,22 +682,22 @@ func (t *Telemetry) Consume(events <-chan runner.Event) {
 			// A directory's reviews have all ended by its loop_end or run_end:
 			// an entry left for it is an attempt whose end never arrived (a
 			// panic past publishReviewEnd, a cancelled launch).
-			maps.DeleteFunc(t.open, func(k openKey, _ *openReview) bool {
-				return k.base.dir == ev.Dir && (ev.Kind == runner.EvRunEnd || k.base.loop == ev.Loop)
+			maps.DeleteFunc(t.open, func(k openKey, o *openReview) bool {
+				if k.base.dir == ev.Dir && (ev.Kind == runner.EvRunEnd || k.base.loop == ev.Loop) {
+					if o.running() {
+						t.openRunning--
+					}
+					return true
+				}
+				return false
 			})
 		default:
 			continue
 		}
-		var running int64
-		for _, o := range t.open {
-			if o.running() {
-				running++
-			}
-		}
 		// Only this goroutine writes inFlight, so it may read it unlocked.
-		if running != t.inFlight {
+		if t.openRunning != t.inFlight {
 			t.mu.Lock()
-			t.inFlight = running
+			t.inFlight = t.openRunning
 			t.mu.Unlock()
 		}
 	}
@@ -699,12 +711,16 @@ func newOpenReview(spanID string, ev runner.Event) *openReview {
 // before attempt, whose start or end shows they were retried. They have no end
 // event of their own and do not count as reviews.
 func (t *Telemetry) endRetried(base reviewKey, attempt int) {
+	tracing := t.Tracing()
 	for k, o := range t.open {
 		base.agent = k.base.agent // another agent may have taken over
 		if o.running() || k.base != base || k.attempt >= attempt {
 			continue
 		}
 		delete(t.open, k)
+		if !tracing {
+			continue
+		}
 		o.failed.Tokens, o.failed.Thinking = o.tokens, o.thinking
 		s := t.attemptSpan(o, o.failed)
 		t.mu.Lock()
@@ -755,19 +771,32 @@ func (t *Telemetry) downstream(ev runner.Event) {
 	if !ev.Status.Failed() {
 		return
 	}
-	step := map[runner.Kind]string{
-		runner.EvMerge:       "merge",
-		runner.EvPullRequest: "pull_request",
-		runner.EvCommit:      "commit",
-	}[ev.Kind]
+	var step string
+	switch ev.Kind {
+	case runner.EvMerge:
+		step = "merge"
+	case runner.EvPullRequest:
+		step = "pull_request"
+	case runner.EvCommit:
+		step = "commit"
+	}
+	agent := agentLabel(ev.Agent)
+	review := reviewName(ev.Review)
+	p := point{agent, review, step + ":" + string(ev.Status)}
+	if !t.Tracing() {
+		t.mu.Lock()
+		t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
+		t.mu.Unlock()
+		return
+	}
 	attrs := []kv{
 		str("gen_ai.operation.name", step),
-		str("gauntlet.review", reviewName(ev.Review)),
+		str("gauntlet.review", review),
 		str("gauntlet.status", string(ev.Status)),
 		str("gauntlet.step", step),
 	}
 	if ev.Agent != "" {
-		attrs = append(attrs, str("gen_ai.agent.name", agentLabel(ev.Agent)))
+		attrs = append(attrs, str("gen_ai.agent.name", agent))
 	}
 	if ev.Branch != "" {
 		attrs = append(attrs, str("gauntlet.branch", agentLabel(ev.Branch)))
@@ -780,11 +809,10 @@ func (t *Telemetry) downstream(ev runner.Event) {
 	}
 	s := span{
 		TraceID: t.traceID, SpanID: newID(8), ParentSpanID: t.runSpanID, TraceState: t.traceState,
-		Name: step + " " + reviewName(ev.Review), Kind: spanKindInternal,
+		Name: step + " " + review, Kind: spanKindInternal,
 		Start: nanos(ev.Time), End: nanos(ev.Time), Attributes: attrs,
 		Status: &spanStatus{Code: statusCodeError, Message: spanErrorMessage(ev.Text)},
 	}
-	p := point{agentLabel(ev.Agent), reviewName(ev.Review), step + ":" + string(ev.Status)}
 	t.mu.Lock()
 	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: 1, at: ev.Time})
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
@@ -915,15 +943,23 @@ func (t *Telemetry) attemptSpan(o *openReview, ev runner.Event) span {
 
 func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	t.addTokens(o, ev)
-	s := t.attemptSpan(o, ev)
+	tracing := t.Tracing()
+	var s span
+	if tracing {
+		s = t.attemptSpan(o, ev)
+	}
 	p := point{o.agent, o.review, string(ev.Status)}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.queue(s)
+	if tracing {
+		t.queue(s)
+	}
 	t.reviews[p] = saturatingAdd64(t.reviews[p], 1)
 	// Kept before the measurableElapsed guard: an untimed attempt still
 	// counts in reviews above, and its span is the pivot an operator needs.
-	t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: 1, at: ev.Time})
+	if tracing {
+		t.setLastSpanLocked(p, exemplar{traceID: t.traceID, spanID: s.SpanID, value: 1, at: ev.Time})
+	}
 	// An unmeasured attempt (an unlaunched review, a folded summary) is
 	// counted above and left out of the durations, whose count is the number
 	// of timed reviews.
@@ -940,7 +976,9 @@ func (t *Telemetry) endReview(o *openReview, ev runner.Event) {
 	h.sum += ev.Elapsed
 	i, _ := slices.BinarySearch(durationBounds, ev.Elapsed)
 	h.buckets[i] = saturatingAdd64(h.buckets[i], 1)
-	h.exemplar = exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time}
+	if tracing {
+		h.exemplar = exemplar{traceID: t.traceID, spanID: s.SpanID, value: ev.Elapsed, at: ev.Time}
+	}
 }
 
 // measurableElapsed reports whether a float64-seconds elapsed is a
@@ -1385,9 +1423,26 @@ func (v kvValue) MarshalJSON() ([]byte, error) {
 		b = append(b, `"}`...)
 		return b, nil
 	}
+	if isSimpleJSONString(v.StringValue) {
+		b := make([]byte, 0, len(`{"stringValue":""}`)+len(v.StringValue))
+		b = append(b, `{"stringValue":"`...)
+		b = append(b, v.StringValue...)
+		b = append(b, `"}`...)
+		return b, nil
+	}
 	return json.Marshal(struct {
 		StringValue string `json:"stringValue"`
 	}{v.StringValue})
+}
+
+func isSimpleJSONString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
 }
 
 func str(k, v string) kv { return kv{Key: k, Value: kvValue{StringValue: v}} }

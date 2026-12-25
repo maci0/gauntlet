@@ -10,7 +10,13 @@
 
 package journal
 
-import "github.com/maci0/gauntlet/internal/safefile"
+import (
+	"runtime"
+	"sync"
+	"sync/atomic"
+
+	"github.com/maci0/gauntlet/internal/safefile"
+)
 
 // Status is the state tree read as a whole: the journals, the index built
 // from them, and the pruned journals still recoverable.
@@ -75,13 +81,43 @@ func Inspect() (Status, error) {
 		Disagreed: len(journals) + len(named) - 2*agreed,
 		Pruned:    len(held),
 	}
-	for _, list := range [][]namedJournal{journals, held} {
-		for _, j := range list {
-			if truncated(j.path()) {
-				st.Truncated++
+	total := len(journals) + len(held)
+	workers := min(runtime.GOMAXPROCS(0), 8, total)
+	if workers <= 1 {
+		for _, list := range [][]namedJournal{journals, held} {
+			for _, j := range list {
+				if truncated(j.path()) {
+					st.Truncated++
+				}
 			}
 		}
+		return st, nil
 	}
+	var next, truncCount atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= total {
+					return
+				}
+				var j namedJournal
+				if idx < len(journals) {
+					j = journals[idx]
+				} else {
+					j = held[idx-len(journals)]
+				}
+				if truncated(j.path()) {
+					truncCount.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	st.Truncated = int(truncCount.Load())
 	return st, nil
 }
 

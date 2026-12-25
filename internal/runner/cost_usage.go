@@ -72,26 +72,31 @@ func mightBeTerminalEnvelope(line string) bool {
 	if i >= len(line) || line[i] != '{' {
 		return false
 	}
-	return hasTypeValue(line[i:], `"result"`) || hasTypeValue(line[i:], `"turn.completed"`)
+	return hasTypeValue(line[i:])
 }
 
-// hasTypeValue reports whether line holds val, a quoted JSON string, as the
-// value of a "type" key.
-func hasTypeValue(line, val string) bool {
+// hasTypeValue reports whether line holds "result" or "turn.completed" as the
+// value of a "type" key (case-insensitively, with optional JSON whitespace
+// around ':').
+func hasTypeValue(line string) bool {
 	const space, key = " \t\r\n", `"type"`
-	for off := 0; ; off += len(val) {
-		i := strings.Index(line[off:], val)
-		if i < 0 {
+	const valResult, valTurn = `"result"`, `"turn.completed"`
+	for off := 0; off < len(line); {
+		colon := strings.IndexByte(line[off:], ':')
+		if colon < 0 {
 			return false
 		}
-		off += i
-		if head, ok := strings.CutSuffix(strings.TrimRight(line[:off], space), ":"); ok {
-			head = strings.TrimRight(head, space)
-			if n := len(head) - len(key); n >= 0 && strings.EqualFold(head[n:], key) {
+		colon += off
+		head := strings.TrimRight(line[:colon], space)
+		if n := len(head) - len(key); n >= 0 && head[n] == '"' && head[len(head)-1] == '"' && strings.EqualFold(head[n:], key) {
+			tail := strings.TrimLeft(line[colon+1:], space)
+			if strings.HasPrefix(tail, valResult) || strings.HasPrefix(tail, valTurn) {
 				return true
 			}
 		}
+		off = colon + 1
 	}
+	return false
 }
 
 func (b streamBilling) report() billingReport {

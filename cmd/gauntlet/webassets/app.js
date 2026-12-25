@@ -313,11 +313,20 @@
 
   // The first number the browser rejects, in its words. Such a field reads as
   // empty or 0, and 0 lifts a limit. Jobs corrects itself.
+  var numberInputs = null;
   function badNumber() {
-    for (var el of document.querySelectorAll('input[type="number"]')) {
-      if (el !== jobsEl && !el.validity.valid) {
-        var label = document.querySelector(`label[for="${el.getAttribute("id")}"]`);
-        return `${label.textContent}: ${el.validationMessage}`;
+    if (!numberInputs) {
+      numberInputs = [];
+      for (var el of document.querySelectorAll('input[type="number"]')) {
+        numberInputs.push({
+          el: el,
+          label: document.querySelector(`label[for="${el.getAttribute("id")}"]`),
+        });
+      }
+    }
+    for (var item of numberInputs) {
+      if (item.el !== jobsEl && !item.el.validity.valid) {
+        return `${item.label.textContent}: ${item.el.validationMessage}`;
       }
     }
     return "";
@@ -361,7 +370,7 @@
     return serverBlocked || clientBlockedText();
   }
 
-  function renderBlocked() {
+  function renderBlocked(withRail = true) {
     var text = effectiveBlockedText();
     if (!configLoaded && !text) {
       text = configFailed
@@ -375,7 +384,7 @@
     launchBtnEl.disabled = !!text || launchBusy;
     dryRunBtnEl.disabled = !!text || launchBusy || dryRunBusy || !configLoaded;
     liveRerunBtnEl.disabled = launchBusy;
-    renderSummary();
+    renderSummary(withRail);
   }
 
   function collectState() {
@@ -845,18 +854,39 @@
     }
     return wrap;
   }
+  var logoSvgCache = new Map();
+  function rewriteLogoIds(node, prefix) {
+    if (node.attributes) {
+      for (var i = 0; i < node.attributes.length; i++) {
+        var attr = node.attributes[i];
+        if (attr.value.includes("lobe-icons-")) {
+          attr.value = attr.value.split("lobe-icons-").join(prefix);
+        }
+      }
+    }
+    for (var child = node.firstElementChild; child; child = child.nextElementSibling) {
+      rewriteLogoIds(child, prefix);
+    }
+  }
   function logoSvg(tool) {
     var logos = window.LOGO_SVG || {};
     if (!Object.hasOwn(logos, tool)) {
       return null;
     }
-    var text = String(logos[tool]).split("lobe-icons-").join(`m${++markSeq}-`);
-    var root = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
-    if (root?.nodeName !== "svg") {
-      return null;
+    var raw = String(logos[tool]);
+    var cached = logoSvgCache.get(tool);
+    if (!cached || cached.raw !== raw) {
+      var root = new DOMParser().parseFromString(raw, "image/svg+xml").documentElement;
+      if (root?.nodeName !== "svg") {
+        return null;
+      }
+      var template = document.importNode(root, true);
+      template.setAttribute("aria-hidden", "true");
+      cached = { raw: raw, el: template };
+      logoSvgCache.set(tool, cached);
     }
-    var svg = document.importNode(root, true);
-    svg.setAttribute("aria-hidden", "true");
+    var svg = cached.el.cloneNode(true);
+    rewriteLogoIds(svg, `m${++markSeq}-`);
     return svg;
   }
   function fallbackMarkSvg() {
@@ -1022,9 +1052,18 @@
   }
 
   function refreshReviews() {
-    var on = selectedReviewCount();
+    var on = 0;
+    var shown = 0;
     var total = reviewEntries.length;
-    var shown = reviewEntries.filter((e) => !e.rowEl.hidden).length;
+    for (var i = 0; i < total; i++) {
+      var e = reviewEntries[i];
+      if (e.toggleEl.checked) {
+        on++;
+      }
+      if (!e.rowEl.hidden) {
+        shown++;
+      }
+    }
     setText(
       $("reviewCount"),
       !total
@@ -1321,7 +1360,7 @@
     return first.toLocaleUpperCase() + s.slice(first.length);
   }
 
-  function renderSummary() {
+  function renderSummary(withRail = true) {
     var s = summaryParts();
     var lead = sentenceCase(s.reviews);
     var text = `${lead}, shared across ${s.agents}, ${s.pace}. ${s.changes}`;
@@ -1330,7 +1369,9 @@
     if (runSummaryEl.textContent !== text + s.unsafe.map((u) => ` ${u}`).join("")) {
       runSummaryEl.replaceChildren(text, ...s.unsafe.map((u) => mkEl("span", "bad", ` ${u}`)));
     }
-    renderRail();
+    if (withRail) {
+      renderRail();
+    }
   }
 
   function confirmRow(term, text) {
@@ -1818,16 +1859,24 @@
       row.remove();
       liveFeedRows.delete(seq);
     }
+    var frag = null;
     for (var line of live.feed) {
       if (line.seq > liveFeedDrawn && liveFeedMatches(line)) {
         var li = document.createElement("li");
         li.setAttribute("data-k", line.kind);
         li.append(mkEl("span", "who", line.review), mkEl("span", "txt", feedLineText(line)));
         liveFeedRows.set(line.seq, li);
-        liveFeedEl.appendChild(li);
+        if (!frag) {
+          frag = document.createDocumentFragment();
+        }
+        frag.appendChild(li);
       }
     }
+    if (frag) {
+      liveFeedEl.appendChild(frag);
+    }
     liveFeedDrawn = liveFeedSeq;
+    return !!frag || rebuild;
   }
 
   function renderLiveFeed() {
@@ -1837,11 +1886,12 @@
     // A changed filter or worker is a new list, and so is another run's feed,
     // which clears the key.
     var key = `${live.feedFilter}|${live.worker}`;
+    var drew = false;
     if (key !== liveFeedKey || liveFeedDrawn !== liveFeedSeq) {
-      drawLiveFeed(key !== liveFeedKey);
+      drew = drawLiveFeed(key !== liveFeedKey);
       liveFeedKey = key;
     }
-    if (liveFeedFollow) {
+    if (liveFeedFollow && drew) {
       liveFeedEl.scrollTop = liveFeedEl.scrollHeight;
     }
     // A narrowed feed that matches nothing is blank under a heading that
@@ -1923,18 +1973,23 @@
       switchSection("live");
     }
     live.greeted = true;
-    renderBlocked();
+    renderBlocked(false);
     renderLive();
   }
 
   // A dropped step_end is made up for by what follows it.
   var AFTER_STEP = ["step_end", "review_start", "commit", "merge"];
+  var liveFeedDirty = false;
+  var liveAgentsDirty = false;
+  var liveReviewsDirty = false;
+  var liveFullDirty = false;
 
   function applyLiveEvent(ev) {
     if (AFTER_STEP.includes(ev.ev)) {
       live.steps.delete(ev.lane || 0);
     }
-    switch (ev.ev) {
+    var kind = ev.ev;
+    switch (kind) {
       case "web_state":
         applyLiveState(ev);
         break;
@@ -2013,8 +2068,19 @@
         });
         break;
     }
+    if (kind === "output" || kind === "log") {
+      liveFeedDirty = true;
+    } else if (kind === "usage") {
+      liveAgentsDirty = true;
+      liveFullDirty = true;
+    } else {
+      liveFeedDirty = true;
+      liveAgentsDirty = true;
+      liveReviewsDirty = true;
+      liveFullDirty = true;
+    }
     // Out of sight only the tab title is drawn, which these never change.
-    if (runShown() || (ev.ev !== "output" && ev.ev !== "usage")) {
+    if (runShown() || (kind !== "output" && kind !== "usage")) {
       scheduleLiveRender();
     }
   }
@@ -2055,11 +2121,26 @@
   }
 
   function renderLiveAgents() {
+    var byAgent = new Map();
+    for (var r of live.runs.values()) {
+      var list = byAgent.get(r.agent);
+      if (list) {
+        list.push(r);
+      } else {
+        byAgent.set(r.agent, [r]);
+      }
+    }
+    for (var s of live.steps.values()) {
+      var slist = byAgent.get(s.agent);
+      if (slist) {
+        slist.push(s);
+      } else {
+        byAgent.set(s.agent, [s]);
+      }
+    }
     for (var lane of live.lanes.values()) {
       var ui = laneRow(lane);
-      var runs = [...live.runs.values(), ...live.steps.values()].filter(
-        (run) => run.agent === lane.agent,
-      );
+      var runs = byAgent.get(lane.agent) || [];
       var oldest = runs[0];
       var work = "—";
       if (oldest) {
@@ -2269,6 +2350,15 @@
   // Nothing is drawn behind Configure or in a background tab, where it paints
   // nothing anyone can see: the next visible render draws from state, which
   // renderSection and the visibilitychange listener supply.
+  function isHidden(el) {
+    for (var n = el; n; n = n.parentElement) {
+      if (n.hidden) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function runShown() {
     return currentSection === "live" && !document.hidden;
   }
@@ -2278,7 +2368,15 @@
     if (liveRenderTimer) return;
     liveRenderTimer = setTimeout(() => {
       liveRenderTimer = null;
-      renderLive();
+      if (liveFullDirty || liveAgentsDirty || liveReviewsDirty) {
+        liveFeedDirty = liveAgentsDirty = liveReviewsDirty = liveFullDirty = false;
+        renderLive();
+      } else if (liveFeedDirty) {
+        liveFeedDirty = false;
+        if (runShown()) {
+          renderLiveFeed();
+        }
+      }
     }, 120);
   }
 
@@ -2389,7 +2487,7 @@
     // leave the obvious next action a tab click away with nothing on
     // screen saying so.
     liveRerunBtnEl.hidden = !hasRun || live.running;
-    if (controlFocused && (focused.disabled || !focused.offsetParent)) {
+    if (controlFocused && (focused.disabled || isHidden(focused))) {
       (!live.running ? liveBackBtnEl : live.stopping ? liveStatusEl : liveStopBtnEl).focus();
     }
 

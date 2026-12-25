@@ -547,9 +547,10 @@ const (
 // any case, and every Unicode space separates like ASCII ones, since models
 // print U+00A0 or U+3000 as readily. The name ends at the first space or
 // colon, so it can carry no protocol structure of its own, and holds only what
-// a review's stem may. An available name that itself holds one is read whole.
-// The line is composed first, as discovery composes the names: an agent that
-// decomposed a name it copied must still match (see fuzzy.NFC).
+// a review's stem may. An available name (already NFC-normalized) that itself
+// holds one is read whole. The line is composed first, as discovery composes
+// the names: an agent that decomposed a name it copied must still match (see
+// fuzzy.NFC).
 func cutSuggestion(line string, available []string) (name, text string, ok bool) {
 	const label = "RELEVANT:"
 	line = strings.TrimSpace(line)
@@ -562,7 +563,6 @@ func cutSuggestion(line string, available []string) (name, text string, ok bool)
 		name = line[:end]
 	}
 	for _, a := range available {
-		a = fuzzy.NFC(a)
 		rest, ok := strings.CutPrefix(line, a)
 		if ok && len(a) > len(name) && (rest == "" || strings.IndexFunc(rest, endsName) == 0) {
 			name = a
@@ -581,12 +581,15 @@ func endsName(r rune) bool { return r == ':' || unicode.IsSpace(r) }
 // discovered review at most once, so the catalog bounds them.
 func ParseSuggestions(out string, available []string) (picked []Suggestion, unknown []string, dropped int) {
 	known := make(map[string]bool, len(available))
-	for _, a := range available {
-		known[fuzzy.NFC(a)] = true
+	normAvailable := make([]string, len(available))
+	for i, a := range available {
+		a = fuzzy.NFC(a)
+		normAvailable[i] = a
+		known[a] = true
 	}
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(out, "\n") {
-		name, text, ok := cutSuggestion(line, available)
+		name, text, ok := cutSuggestion(line, normAvailable)
 		if !ok {
 			continue
 		}

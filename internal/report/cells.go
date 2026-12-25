@@ -57,6 +57,8 @@ func Cells(s string) int {
 		for i < len(s) && s[i] >= 0x20 && s[i] <= 0x7e {
 			i++
 		}
+		var nextR rune
+		var nextSz, nextW int
 		if i > 0 {
 			if i == len(s) {
 				return width + i
@@ -66,12 +68,13 @@ func Cells(s string) int {
 				s = s[i:]
 				state = -1
 			} else {
-				var nextFast bool
 				if ambig1 {
-					r, _ := utf8.DecodeRuneInString(s[i:])
-					nextFast = fastRuneWidth(r) > 0
+					r, sz := utf8.DecodeRuneInString(s[i:])
+					if w := fastRuneWidth(r); w > 0 {
+						nextR, nextSz, nextW = r, sz, w
+					}
 				}
-				if !nextFast {
+				if nextW == 0 {
 					i--
 				}
 				if i > 0 {
@@ -82,8 +85,12 @@ func Cells(s string) int {
 			}
 		}
 		if ambig1 && s[0] >= 0x80 {
-			r, sz := utf8.DecodeRuneInString(s)
-			if w := fastRuneWidth(r); w > 0 {
+			r, sz, w := nextR, nextSz, nextW
+			if w == 0 {
+				r, sz = utf8.DecodeRuneInString(s)
+				w = fastRuneWidth(r)
+			}
+			if w > 0 {
 				advanced := false
 				for {
 					if len(s) == sz {
@@ -193,14 +200,16 @@ func TrimCells(s string, w int) string {
 		for i < maxScan && rest[i] >= 0x20 && rest[i] <= 0x7e {
 			i++
 		}
+		var nextSz, nextCW int
 		if i > 0 {
 			if i < len(rest) && rest[i] >= 0x80 {
-				var nextFast bool
 				if ambig1 {
-					r, _ := utf8.DecodeRuneInString(rest[i:])
-					nextFast = fastRuneWidth(r) > 0
+					r, sz := utf8.DecodeRuneInString(rest[i:])
+					if cw := fastRuneWidth(r); cw > 0 {
+						nextSz, nextCW = sz, cw
+					}
 				}
-				if !nextFast {
+				if nextCW == 0 {
 					i--
 				}
 			}
@@ -220,8 +229,13 @@ func TrimCells(s string, w int) string {
 			}
 		}
 		if ambig1 && rest[0] >= 0x80 {
-			r, sz := utf8.DecodeRuneInString(rest)
-			if cw := fastRuneWidth(r); cw > 0 {
+			sz, cw := nextSz, nextCW
+			if cw == 0 {
+				var r rune
+				r, sz = utf8.DecodeRuneInString(rest)
+				cw = fastRuneWidth(r)
+			}
+			if cw > 0 {
 				advanced := false
 				for {
 					nextASCII := len(rest) == sz || rest[sz] < 0x80

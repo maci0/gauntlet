@@ -71,6 +71,9 @@ func (m *model) View() string {
 	// been handed and then every row of them again to pad to it, and a profile
 	// of a busy frame put a third of its CPU there.
 	pal := paletteNow()
+	m.frameMotionOff = motionOff()
+	m.frameMotionSet = true
+	defer func() { m.frameMotionSet = false }()
 	f := &pal.frame
 	edge := frameEdge(f, inner+2)
 	title := &pal.text[paletteTitle].format
@@ -291,7 +294,11 @@ func (m *model) writeHeader(out *strings.Builder, pal *palette) {
 	if len(m.cfg.Dirs) == 1 {
 		room := m.w - leftW - rightW - 4
 		if room >= 4 {
-			piece := dirLabel(m.cfg.Dirs[0], room)
+			if m.dirRaw != m.cfg.Dirs[0] {
+				m.dirRaw = m.cfg.Dirs[0]
+				m.dirShort = dirLabelShort(m.dirRaw)
+			}
+			piece := dirLabelFromShort(m.dirShort, room)
 			out.WriteString("  ")
 			pal.text[paletteDim].write(out, piece)
 			leftW += 2 + cellWidthUpTo(piece, room)
@@ -571,7 +578,14 @@ func (m *model) writeLaneRows(out *strings.Builder, pal *palette, innerW, innerH
 	}
 	idle := room - busy
 	cols := laneColumnsFor(innerW, len(m.cfg.Dirs))
-	still := motionStillNow()
+	still := motionStillOverride.Load()
+	if !still {
+		if m.frameMotionSet {
+			still = m.frameMotionOff
+		} else {
+			still = motionOff()
+		}
+	}
 	for _, key := range m.laneOrd {
 		l := m.lanes[key]
 		switch {
@@ -1829,7 +1843,7 @@ func (m *model) appendFooterKeys(keys []keyHint, scrollable bool) []keyHint {
 	// motionOff is three env reads; the label only matters when the m
 	// segment is actually appended below, and only against a held
 	// override. Both gates verbatim.
-	if !m.done && motionStillOverride.Load() && !motionOff() {
+	if !m.done && motionStillOverride.Load() && !(m.frameMotionSet && m.frameMotionOff || !m.frameMotionSet && motionOff()) {
 		still = "motion"
 	}
 	if scrollable {
@@ -2132,8 +2146,9 @@ func trim(s string, w int) string {
 		// opening byte printable ASCII: walkTokens' run, one byte per cell.
 		// The check comes first, verbatim: the width it replaces was
 		// reassigned for exactly these tokens.
+		isASCII := tok[0] >= 0x20 && tok[0] <= 0x7e
 		var cw int
-		if tok[0] >= 0x20 && tok[0] <= 0x7e {
+		if isASCII {
 			cw = len(tok)
 		} else {
 			cw = uniseg.StringWidth(tok)
@@ -2141,7 +2156,7 @@ func trim(s string, w int) string {
 		if visible+cw > w-1 { // the cut reserves one cell for the ellipsis
 			// The fitting prefix of an over-long ASCII run is kept, the
 			// same bytes the per-byte walk kept before runs were tokens.
-			if visibleASCII(tok) {
+			if isASCII {
 				if keep := w - 1 - visible; keep > 0 {
 					b.WriteString(tok[:keep])
 				}
@@ -2152,7 +2167,8 @@ func trim(s string, w int) string {
 		b.WriteString(tok)
 		return true
 	})
-	return b.String() + "…"
+	b.WriteString("…")
+	return b.String()
 }
 
 func clampi(v, lo, hi int) int {

@@ -486,12 +486,16 @@ type model struct {
 	// holds, so reviewCellWidth resumes at the first unmeasured name
 	// instead of re-checking every cached name on every frame. Names only
 	// append to order, so the measured prefix never shrinks.
-	cellMeasured int
-	feedView     []feedLine // feed through the current filter, while feedDirty is false
-	feedViewBuf  []feedLine // double-capacity backing buffer for amortized-O(1) feedView eviction
-	feedLane     int
-	feedDir      string
-	feedDirty    bool // the feed or the filter changed; feedView must be rebuilt
+	cellMeasured   int
+	dirRaw         string // m.cfg.Dirs[0] corresponding to dirShort
+	dirShort       string // sanitized, home-shortened dir label cached across frames
+	frameMotionOff bool   // motionOff snapshot for the current View call
+	frameMotionSet bool
+	feedView       []feedLine // feed through the current filter, while feedDirty is false
+	feedViewBuf    []feedLine // double-capacity backing buffer for amortized-O(1) feedView eviction
+	feedLane       int
+	feedDir        string
+	feedDirty      bool // the feed or the filter changed; feedView must be rebuilt
 
 	feed    []feedLine
 	feedBuf []feedLine // double-capacity backing buffer for amortized-O(1) feed eviction

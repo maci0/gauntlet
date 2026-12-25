@@ -358,7 +358,7 @@ func applyTo(ctx context.Context, rel *Release, self string) (string, error) {
 		if err := os.Chmod(tmpName, 0o755); err != nil {
 			return err
 		}
-		if err := keepPrevious(self); err != nil {
+		if err := keepPrevious(self, installed); err != nil {
 			return err
 		}
 		if err := os.Rename(tmpName, self); err != nil {
@@ -384,7 +384,7 @@ const PreviousSuffix = ".previous"
 // keepPrevious copies self to self+PreviousSuffix, atomically, before the
 // rename that would destroy it. A copy that cannot be written aborts the
 // update: no install is better than one with no way back.
-func keepPrevious(self string) error {
+func keepPrevious(self, digest string) error {
 	prev := self + PreviousSuffix
 	fi, err := os.Stat(self)
 	if err != nil {
@@ -396,10 +396,8 @@ func keepPrevious(self string) error {
 	}
 	defer in.Close()
 	dir := filepath.Dir(self)
-	var digest string
 	if err := gauntlethome.WriteStreamAtomic(dir, ".gauntlet-update-", prev, fi.Mode().Perm(), func(w io.Writer) error {
-		var cerr error
-		digest, _, cerr = hashCopy(w, in)
+		_, cerr := io.Copy(w, in)
 		return cerr
 	}); err != nil {
 		return fmt.Errorf("cannot keep %s for rollback: %w", prev, err)
@@ -445,13 +443,18 @@ func validateAssetURL(raw string) error {
 // "github.com".
 func foldHost(host string) string {
 	host = strings.TrimSuffix(host, ".")
-	b := []byte(host)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + ('a' - 'A')
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 'A' && host[i] <= 'Z' {
+			b := []byte(host)
+			for ; i < len(b); i++ {
+				if b[i] >= 'A' && b[i] <= 'Z' {
+					b[i] += 'a' - 'A'
+				}
+			}
+			return string(b)
 		}
 	}
-	return string(b)
+	return host
 }
 
 func isAllowedHost(host string) bool {

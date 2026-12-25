@@ -195,6 +195,9 @@ func (s *jsonScanner) add(text span, thinking bool) {
 	if s.n < len(s.first) {
 		s.first[s.n] = f
 	} else {
+		if s.more == nil {
+			s.more = make([]fragment, 0, 8)
+		}
 		s.more = append(s.more[:s.n-len(s.first)], f)
 	}
 	s.n++
@@ -807,7 +810,10 @@ func (h *held) take(fragment string) string {
 		}
 		lines := fragment[:i]
 		if len(h.pending) > 0 {
-			lines = string(h.pending) + lines
+			buf := make([]byte, len(h.pending)+len(lines))
+			n := copy(buf, h.pending)
+			copy(buf[n:], lines)
+			lines = unsafe.String(unsafe.SliceData(buf), len(buf))
 			h.resetPending()
 		}
 		h.pending = append(h.pending, fragment[i+1:]...)
