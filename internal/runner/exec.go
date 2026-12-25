@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/normalize"
@@ -501,10 +502,24 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		pipe.held = append(pipe.held, heldLines{norm, emit})
 		return norm
 	}
-	newStreamSink := func(name string, pipe *agentPipe) (handle func(line string), flush func()) {
+	newStreamSink := func(name string, pipe *agentPipe) (handle func(line string), handleBytes func(line []byte) bool, flushTail func(), flush func()) {
 		var norm *normalize.Normalizer
 		if o.Sink != nil {
 			norm = newNorm(pipe, emitSink)
+		}
+		var tailBuf []byte
+		flushTail = func() {
+			if len(tailBuf) > 0 {
+				tail.WriteLine(unsafe.String(unsafe.SliceData(tailBuf), len(tailBuf)-1))
+				tailBuf = tailBuf[:0]
+			}
+		}
+		writeTail := func(line string) {
+			if tailBuf == nil {
+				tailBuf = make([]byte, 0, 64<<10)
+			}
+			tailBuf = append(tailBuf, line...)
+			tailBuf = append(tailBuf, '\n')
 		}
 		// A stream may deliver its text as fragments, so each stream keeps the
 		// decoder that joins them into lines for its own stream.
@@ -530,6 +545,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			// escaped string where the anchors match nothing, which lost every
 			// streamed subject and note.
 			if ev.Text != "" {
+				flushTail()
 				tail.WriteLine(ev.Text)
 			}
 			if norm == nil {
@@ -547,15 +563,35 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				push(l)
 			}
 		}
+		handleBytes = func(line []byte) bool {
+			if !o.Stream || len(line) == 0 || !mayStartJSONObject(line[0]) {
+				return false
+			}
+			ev, ok := dec.Parse(line)
+			if !ok {
+				return false
+			}
+			if name == "stdout" && o.ACPPrompt == nil && o.settleCost != nil {
+				streamCost.readBytes(o.Tool, line)
+			}
+			reportEnvelope(agent.Usage{
+				Output:   pick(ev.Usage.Output),
+				Thinking: pick(ev.Usage.Thinking),
+				Total:    pick(ev.Usage.Total),
+			})
+			show(ev)
+			return true
+		}
 		handle = func(line string) {
-			if name == "stdout" && o.Stream && o.ACPPrompt == nil && o.settleCost != nil {
+			maybeJSON := o.Stream && len(line) > 0 && mayStartJSONObject(line[0])
+			if maybeJSON && name == "stdout" && o.ACPPrompt == nil && o.settleCost != nil {
 				streamCost.read(o.Tool, line)
 			}
 			// In stream mode the agent emits JSON events, which carry usage and
 			// separate reasoning from visible output. A line that is not JSON
 			// (a warning, a crash) still goes through text normalization, so
 			// nothing is swallowed.
-			if o.Stream {
+			if maybeJSON {
 				if ev, ok := dec.ParseString(line); ok {
 					reportEnvelope(agent.Usage{
 						Output:   pick(ev.Usage.Output),
@@ -566,7 +602,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 					return
 				}
 			}
-			tail.WriteLine(line)
+			writeTail(line)
 			observe(line)
 			if norm == nil {
 				return
@@ -579,16 +615,17 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			}
 		}
 		flush = func() {
+			flushTail()
 			// A fragmented stream can end on a piece with no line break after it.
 			show(dec.Flush())
 			pipe.flush()
 		}
-		return handle, flush
+		return handle, handleBytes, flushTail, flush
 	}
 	pump := func(name string, r *os.File) {
 		pipe := &agentPipe{pipe: r, now: o.Now}
-		handle, flush := newStreamSink(name, pipe)
-		if err := scanLines(pipe, handle); err != nil {
+		handle, handleBytes, flushTail, flush := newStreamSink(name, pipe)
+		if err := scanLinesBytes(pipe, handle, handleBytes, flushTail); err != nil {
 			recordStreamErr(fmt.Errorf("reading %s of %s: %w", name, o.Argv[0], err))
 		}
 		flush()
@@ -599,7 +636,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		acpDone = finished
 		wg.Go(func() {
 			pipe := &agentPipe{pipe: outR, now: o.Now}
-			handle, flushText := newStreamSink("stdout", pipe)
+			handle, _, _, flushText := newStreamSink("stdout", pipe)
 			splitter := newLineSplitter(handle)
 			emitTool := func(l normalize.Line) {
 				l.Kind = normalize.Tool
@@ -866,11 +903,19 @@ func (p *agentPipe) Now() time.Time {
 // lines already handled stand either way; what the error adds is the fact
 // that the tail is incomplete.
 func scanLines(r io.Reader, handle func(line string)) error {
+	return scanLinesBytes(r, handle, nil, nil)
+}
+
+func scanLinesBytes(r io.Reader, handle func(line string), handleBytes func(line []byte) bool, afterRead func()) error {
 	lines := newLineSplitter(handle)
+	lines.handleBytes = handleBytes
 	buf := make([]byte, 64<<10)
 	for {
 		n, err := r.Read(buf)
 		lines.Write(buf[:n])
+		if afterRead != nil {
+			afterRead()
+		}
 		if err != nil {
 			lines.Flush()
 			if errors.Is(err, io.EOF) {
@@ -881,14 +926,23 @@ func scanLines(r io.Reader, handle func(line string)) error {
 	}
 }
 
+// mayStartJSONObject reports whether a line starting with byte b could be a
+// JSON object after trimming leading whitespace. ASCII printable bytes other
+// than '{' are rejected before calling streamjson.Decoder.Parse or
+// streamBilling.read.
+func mayStartJSONObject(b byte) bool {
+	return b == '{' || b <= ' ' || b >= 0x80
+}
+
 // lineSplitter splits streamed text chunks on '\n' and hands each line to
 // handle without its trailing '\r'. A line past maxLineBytes arrives in bounded
 // chunks, each ending at a rune start so no character is split across two; a
 // final line without a newline arrives on Flush.
 type lineSplitter struct {
-	limit  int
-	handle func(string)
-	buf    []byte
+	limit       int
+	handle      func(string)
+	handleBytes func([]byte) bool
+	buf         []byte
 }
 
 func newLineSplitter(handle func(string)) *lineSplitter {
@@ -896,6 +950,27 @@ func newLineSplitter(handle func(string)) *lineSplitter {
 		limit:  getMaxLineBytes(),
 		handle: handle,
 	}
+}
+
+func (ls *lineSplitter) emitBytes(b []byte) {
+	if ls.handleBytes != nil && ls.handleBytes(b) {
+		return
+	}
+	ls.handle(string(b))
+}
+
+func (ls *lineSplitter) emitJoinedBytes(seg []byte) {
+	if len(seg) > 0 && seg[len(seg)-1] == '\r' {
+		seg = seg[:len(seg)-1]
+	} else if len(seg) == 0 {
+		ls.buf = trimTrailingCR(ls.buf)
+	}
+	ls.buf = append(ls.buf, seg...)
+	drained := ls.drainOverLimit()
+	if len(ls.buf) > 0 || !drained {
+		ls.emitBytes(ls.buf)
+	}
+	ls.buf = resetLineBuf(ls.buf)
 }
 
 func (ls *lineSplitter) WriteString(s string) {
@@ -916,7 +991,7 @@ func (ls *lineSplitter) WriteString(s string) {
 			ls.buf = append(ls.buf, seg...)
 			drained := ls.drainOverLimit()
 			if len(ls.buf) > 0 || !drained {
-				ls.handle(string(ls.buf))
+				ls.emitBytes(ls.buf)
 			}
 			ls.buf = resetLineBuf(ls.buf)
 			continue
@@ -929,7 +1004,36 @@ func (ls *lineSplitter) WriteString(s string) {
 
 // Write is WriteString for a buffer the caller reuses. The lines after the
 // first newline share one copy; a piece of a longer line goes straight to buf.
+// When handleBytes is set, a complete buffered line or a line that may start a
+// JSON object is passed as a borrowed []byte before falling back to a string.
 func (ls *lineSplitter) Write(p []byte) {
+	if ls.handleBytes != nil {
+		for len(p) > 0 {
+			i := bytes.IndexByte(p, '\n')
+			if i < 0 {
+				ls.buf = append(ls.buf, p...)
+				ls.drainOverLimit()
+				return
+			}
+			if len(ls.buf) > 0 {
+				seg := p[:i]
+				p = p[i+1:]
+				ls.emitJoinedBytes(seg)
+				continue
+			}
+			seg := p[:i]
+			if len(seg) > 0 && seg[len(seg)-1] == '\r' {
+				seg = seg[:len(seg)-1]
+			}
+			if len(seg) < ls.limit && len(seg) > 0 && mayStartJSONObject(seg[0]) && ls.handleBytes(seg) {
+				p = p[i+1:]
+				continue
+			}
+			ls.WriteString(string(p))
+			return
+		}
+		return
+	}
 	i := bytes.IndexByte(p, '\n')
 	if i >= 0 && len(ls.buf) > 0 {
 		ls.buf = append(ls.buf, p[:i]...)
@@ -949,7 +1053,7 @@ func (ls *lineSplitter) drainOverLimit() bool {
 	drained := false
 	for len(ls.buf) >= ls.limit {
 		cut := cutUTF8Boundary(ls.buf[:ls.limit])
-		ls.handle(string(trimTrailingCR(ls.buf[:cut])))
+		ls.emitBytes(trimTrailingCR(ls.buf[:cut]))
 		ls.buf = append(ls.buf[:0], ls.buf[cut:]...)
 		drained = true
 	}
@@ -958,7 +1062,7 @@ func (ls *lineSplitter) drainOverLimit() bool {
 
 func (ls *lineSplitter) Flush() {
 	if len(ls.buf) > 0 {
-		ls.handle(string(trimTrailingCR(ls.buf)))
+		ls.emitBytes(trimTrailingCR(ls.buf))
 		ls.buf = resetLineBuf(ls.buf)
 	}
 }

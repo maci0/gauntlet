@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/maci0/gauntlet/internal/agent"
 	"github.com/maci0/gauntlet/internal/humanize"
@@ -542,12 +543,17 @@ func showTime(s string) string {
 	return showTimeBytes([]byte(s))
 }
 
-func showTimeBytes(b []byte) string {
+func appendShowTime(dst, b []byte) []byte {
 	var t time.Time
 	if err := t.UnmarshalText(b); err != nil || t.IsZero() {
-		return ""
+		return dst
 	}
-	return humanize.Clock(t)
+	return humanize.AppendClock(dst, t)
+}
+
+func showTimeBytes(b []byte) string {
+	var buf [16]byte
+	return string(appendShowTime(buf[:0], b))
 }
 
 // showRedact is how cmdShow redacts the strings in a member of a replayed event,
@@ -567,9 +573,10 @@ var showRedact = map[string]func(string) string{
 }
 
 // redactJSON applies redact to every string value in v.
-func redactJSON(v jsontext.Value, redact func(string) string) jsontext.Value {
+func redactJSON(v jsontext.Value, redact func(string) string, scratch *[]byte) jsontext.Value {
 	if v.Kind() == '"' {
-		s := jsonString(v)
+		b := jsonStringBytesInto(scratch, v)
+		s := unsafe.String(unsafe.SliceData(b), len(b))
 		if clean := redact(s); clean != s {
 			v, _ = json.Marshal(clean) // a string always marshals
 		}
@@ -588,19 +595,17 @@ func redactJSON(v jsontext.Value, redact func(string) string) jsontext.Value {
 	return bytes.TrimSpace(out.Bytes())
 }
 
-// jsonString decodes v, "" when it is not a string.
-func jsonString(v jsontext.Value) string {
-	return string(jsonStringBytes(v))
-}
-
-func jsonStringBytes(v jsontext.Value) []byte {
+// jsonStringBytesInto decodes v into *dst when v contains escapes, returning
+// a slice of v directly when it does not, or nil when v is not a string.
+func jsonStringBytesInto(dst *[]byte, v jsontext.Value) []byte {
 	if v.Kind() != '"' {
 		return nil
 	}
 	if bytes.IndexByte(v, '\\') < 0 {
 		return v[1 : len(v)-1]
 	}
-	s, _ := jsontext.AppendUnquote(nil, v)
+	s, _ := jsontext.AppendUnquote((*dst)[:0], v)
+	*dst = s
 	return s
 }
 
@@ -618,6 +623,9 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 	var src bytes.Reader
 	var dec jsontext.Decoder
 	var line []byte
+	var unescBuf []byte
+	var kindBuf []byte
+	var tsBuf [32]byte
 	err := journal.Events(runID, func(event jsontext.Value) {
 		if werr != nil {
 			return
@@ -627,7 +635,8 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		dec.Reset(&src, jsontext.AllowDuplicateNames(true))
 		_, _ = dec.ReadToken()
 		line = append(line[:0], '{')
-		var ts, kind string
+		ts := tsBuf[:0]
+		var kind string
 		for dec.PeekKind() == '"' {
 			start := len(line)
 			if start > len("{") {
@@ -638,15 +647,21 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 			switch {
 			case !asJSON && string(name) == `"ts"`:
 				value, _ := dec.ReadValue()
-				ts, line = showTimeBytes(jsonStringBytes(value)), line[:start]
+				ts = appendShowTime(ts[:0], jsonStringBytesInto(&unescBuf, value))
+				line = line[:start]
 			case !asJSON && string(name) == `"ev"`:
 				value, _ := dec.ReadValue()
-				kind, line = normalize.Sanitize(string(jsonStringBytes(value))), line[:start]
+				b := jsonStringBytesInto(&kindBuf, value)
+				if len(b) > 0 && (len(kindBuf) == 0 || &b[0] != &kindBuf[0]) {
+					kindBuf = append(kindBuf[:0], b...)
+					b = kindBuf
+				}
+				kind, line = normalize.Sanitize(unsafe.String(unsafe.SliceData(b), len(b))), line[:start]
 			default:
 				redact := showRedact[string(name)]
 				value, _ := dec.ReadValue()
 				if redact != nil {
-					value = redactJSON(value, redact)
+					value = redactJSON(value, redact, &unescBuf)
 				}
 				line = append(line, value...)
 			}
@@ -654,14 +669,14 @@ func cmdShow(out io.Writer, runID string, asJSON bool) int {
 		line = append(line, '}')
 		// Event text can quote a hostile repository, and JSON escapes control
 		// bytes but not bidi overrides or other formatting characters.
-		safe := normalize.Sanitize(string(line))
+		safe := normalize.Sanitize(unsafe.String(unsafe.SliceData(line), len(line)))
 		if asJSON {
 			_, werr = bw.WriteString(safe)
 			if werr == nil {
 				werr = bw.WriteByte('\n')
 			}
 		} else {
-			if _, werr = bw.WriteString(ts); werr == nil {
+			if _, werr = bw.Write(ts); werr == nil {
 				_, werr = bw.WriteString("  ")
 			}
 			if werr == nil {

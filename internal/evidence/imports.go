@@ -241,12 +241,374 @@ var (
 	impRequire      = []byte("require(")
 	impUse          = []byte("use")
 	impCrate        = []byte("crate")
+	impConst        = []byte("const")
+	impLet          = []byte("let")
+	impVar          = []byte("var")
+	impAwait        = []byte("await")
+	impExtern       = []byte("extern")
+	impAtImport     = []byte("@import")
+	impPackage      = []byte("package")
 	impPyVersion    = []byte("__version__")
 	impExport       = []byte("export")
-	impConst        = []byte("const")
 	impVersionUpper = []byte("VERSION")
 	impVersionLower = []byte("version")
 )
+
+func isImportClauseByte(c byte) bool {
+	return isWordByte(c) || isRegSpace(c) || c == '{' || c == '}' || c == ',' || c == '*' || c == '$'
+}
+
+// matchModuleImportAt matches moduleImport's grammar anchored at line start code[pos:].
+func matchModuleImportAt(code []byte, pos int) (end, modStart, modEnd int, isType, ok bool) {
+	i := skipRegSpace(code, pos)
+	if i >= len(code) {
+		return 0, 0, 0, false, false
+	}
+	rest := code[i:]
+	switch rest[0] {
+	case 'i':
+		if !bytes.HasPrefix(rest, impImport) {
+			return 0, 0, 0, false, false
+		}
+		j := skipRegSpace(code, i+len(impImport))
+		if j == i+len(impImport) || j >= len(code) {
+			return 0, 0, 0, false, false
+		}
+		isType = bytes.HasPrefix(rest, impImportType)
+		if code[j] == '"' || code[j] == '\'' {
+			start := j + 1
+			k := start
+			for k < len(code) && code[k] != '"' && code[k] != '\'' {
+				k++
+			}
+			if k > start && k < len(code) {
+				return k + 1, start, k, isType, true
+			}
+			return 0, 0, 0, false, false
+		}
+		if !isImportClauseByte(code[j]) {
+			return 0, 0, 0, false, false
+		}
+		runEnd := j
+		for runEnd < len(code) && isImportClauseByte(code[runEnd]) {
+			runEnd++
+		}
+		if runEnd >= len(code) || (code[runEnd] != '"' && code[runEnd] != '\'') {
+			return 0, 0, 0, false, false
+		}
+		fEnd := runEnd
+		for fEnd > j && isRegSpace(code[fEnd-1]) {
+			fEnd--
+		}
+		if fEnd == runEnd || fEnd-j < 6 || string(code[fEnd-4:fEnd]) != "from" || !isRegSpace(code[fEnd-5]) {
+			return 0, 0, 0, false, false
+		}
+		start := runEnd + 1
+		k := start
+		for k < len(code) && code[k] != '"' && code[k] != '\'' {
+			k++
+		}
+		if k > start && k < len(code) {
+			return k + 1, start, k, isType, true
+		}
+		return 0, 0, 0, false, false
+	case 'c', 'l', 'v':
+		var kw []byte
+		switch {
+		case bytes.HasPrefix(rest, impConst):
+			kw = impConst
+		case bytes.HasPrefix(rest, impLet):
+			kw = impLet
+		case bytes.HasPrefix(rest, impVar):
+			kw = impVar
+		default:
+			return 0, 0, 0, false, false
+		}
+		j := skipRegSpace(code, i+len(kw))
+		if j == i+len(kw) || j >= len(code) {
+			return 0, 0, 0, false, false
+		}
+		eq := -1
+		for p := j; p < len(code); p++ {
+			if code[p] == '=' {
+				eq = p
+				break
+			}
+			if code[p] == '\n' {
+				return 0, 0, 0, false, false
+			}
+		}
+		if eq <= j {
+			return 0, 0, 0, false, false
+		}
+		k := skipRegSpace(code, eq+1)
+		if bytes.HasPrefix(code[k:], impAwait) {
+			if m := skipRegSpace(code, k+len(impAwait)); m > k+len(impAwait) {
+				k = m
+			}
+		}
+		switch {
+		case bytes.HasPrefix(code[k:], impRequire):
+			k += len(impRequire)
+		case bytes.HasPrefix(code[k:], impImport) && k+len(impImport) < len(code) && code[k+len(impImport)] == '(':
+			k += len(impImport) + 1
+		case bytes.HasPrefix(code[k:], impAtImport) && k+len(impAtImport) < len(code) && code[k+len(impAtImport)] == '(':
+			k += len(impAtImport) + 1
+		default:
+			return 0, 0, 0, false, false
+		}
+		k = skipRegSpace(code, k)
+		if k >= len(code) || (code[k] != '"' && code[k] != '\'') {
+			return 0, 0, 0, false, false
+		}
+		start := k + 1
+		m := start
+		for m < len(code) && code[m] != '"' && code[m] != '\'' {
+			m++
+		}
+		if m <= start || m >= len(code) {
+			return 0, 0, 0, false, false
+		}
+		closeIdx := skipRegSpace(code, m+1)
+		if closeIdx >= len(code) || code[closeIdx] != ')' {
+			return 0, 0, 0, false, false
+		}
+		return closeIdx + 1, start, m, false, true
+	case 'u':
+		if !bytes.HasPrefix(rest, impUse) {
+			return 0, 0, 0, false, false
+		}
+		j := skipRegSpace(code, i+len(impUse))
+		if j == i+len(impUse) || j >= len(code) || !isWordStartByte(code[j]) {
+			return 0, 0, 0, false, false
+		}
+		k := j + 1
+		for k < len(code) && isWordByte(code[k]) {
+			k++
+		}
+		return k, j, k, false, true
+	case 'e':
+		if !bytes.HasPrefix(rest, impExtern) {
+			return 0, 0, 0, false, false
+		}
+		j := skipRegSpace(code, i+len(impExtern))
+		if j == i+len(impExtern) || !bytes.HasPrefix(code[j:], impCrate) {
+			return 0, 0, 0, false, false
+		}
+		j += len(impCrate)
+		k := skipRegSpace(code, j)
+		if k == j || k >= len(code) || !isWordStartByte(code[k]) {
+			return 0, 0, 0, false, false
+		}
+		m := k + 1
+		for m < len(code) && isWordByte(code[m]) {
+			m++
+		}
+		return m, k, m, false, true
+	default:
+		return 0, 0, 0, false, false
+	}
+}
+
+// scanModuleImports invokes fn for every module matched by moduleImport in code,
+// skipping matches whose trimmed text begins with "import type ".
+func scanModuleImports(code []byte, fn func(module []byte)) {
+	for pos := 0; pos < len(code); {
+		end, modStart, modEnd, isType, ok := matchModuleImportAt(code, pos)
+		if ok {
+			if !isType {
+				fn(code[modStart:modEnd])
+			}
+			pos = end
+			continue
+		}
+		nl := bytes.IndexByte(code[pos:], '\n')
+		if nl < 0 {
+			return
+		}
+		pos += nl + 1
+	}
+}
+
+// skipGoTrivia skips whitespace and comments in b starting at i.
+func skipGoTrivia(b []byte, i int, crossNL bool) (next int, sawNL, ok bool) {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r':
+			i++
+		case '\n':
+			if !crossNL {
+				return i, true, true
+			}
+			sawNL = true
+			i++
+		case '/':
+			if i+1 >= len(b) {
+				return i, sawNL, true
+			}
+			if b[i+1] == '/' {
+				nl := bytes.IndexByte(b[i+2:], '\n')
+				if nl < 0 {
+					return len(b), sawNL, true
+				}
+				if !crossNL {
+					return i + 2 + nl, true, true
+				}
+				sawNL = true
+				i += 2 + nl + 1
+				continue
+			}
+			if b[i+1] == '*' {
+				end := bytes.Index(b[i+2:], impBlockClose)
+				if end < 0 {
+					return len(b), sawNL, false
+				}
+				if bytes.IndexByte(b[i+2:i+2+end], '\n') >= 0 {
+					if !crossNL {
+						return i, true, true
+					}
+					sawNL = true
+				}
+				i += 2 + end + 2
+				continue
+			}
+			return i, sawNL, true
+		default:
+			return i, sawNL, true
+		}
+	}
+	return i, sawNL, true
+}
+
+// scanGoImportSpec scans one optional-alias + string-literal Go import spec
+// starting at b[i]. It returns ok=false on anything requiring full go/parser.
+func scanGoImportSpec(b []byte, i int, fn func(module []byte)) (next int, ok bool) {
+	if i >= len(b) {
+		return i, false
+	}
+	if b[i] == '.' {
+		i++
+	} else if isWordStartByte(b[i]) {
+		i++
+		for i < len(b) && isWordByte(b[i]) {
+			i++
+		}
+	} else if b[i] >= 0x80 {
+		return i, false
+	}
+	var tokOK bool
+	i, _, tokOK = skipGoTrivia(b, i, false)
+	if !tokOK || i >= len(b) {
+		return i, false
+	}
+	quote := b[i]
+	if quote != '"' && quote != '`' {
+		return i, false
+	}
+	start := i + 1
+	end := bytes.IndexByte(b[start:], quote)
+	if end < 0 {
+		return i, false
+	}
+	lit := b[start : start+end]
+	if quote == '"' && bytes.IndexAny(lit, "\\\n") >= 0 {
+		return i, false
+	}
+	fn(lit)
+	return start + end + 1, true
+}
+
+// scanGoImports reads the import block of a well-formed Go file head without
+// allocating a token.FileSet or AST. Returns false on syntax requiring go/parser.
+func scanGoImports(head []byte, fn func(module []byte)) bool {
+	i, _, ok := skipGoTrivia(head, 0, true)
+	if !ok || !bytes.HasPrefix(head[i:], impPackage) {
+		return false
+	}
+	i += len(impPackage)
+	if i >= len(head) || (head[i] != ' ' && head[i] != '\t' && head[i] != '\r' && head[i] != '/') {
+		return false
+	}
+	i, _, ok = skipGoTrivia(head, i, false)
+	if !ok || i >= len(head) || !isWordStartByte(head[i]) {
+		return false
+	}
+	i++
+	for i < len(head) && isWordByte(head[i]) {
+		i++
+	}
+	i, sawNL, ok := skipGoTrivia(head, i, true)
+	if !ok {
+		return false
+	}
+	if i < len(head) && head[i] == ';' {
+		i++
+	} else if !sawNL && i < len(head) {
+		return false
+	}
+	for {
+		i, _, ok = skipGoTrivia(head, i, true)
+		if !ok {
+			return false
+		}
+		if i >= len(head) || !bytes.HasPrefix(head[i:], impImport) {
+			return true
+		}
+		afterKw := i + len(impImport)
+		if afterKw < len(head) && isWordByte(head[afterKw]) {
+			return true
+		}
+		i, _, ok = skipGoTrivia(head, afterKw, false)
+		if !ok || i >= len(head) {
+			return false
+		}
+		if head[i] == '(' {
+			i++
+			for {
+				i, _, ok = skipGoTrivia(head, i, true)
+				if !ok || i >= len(head) {
+					return false
+				}
+				if head[i] == ';' {
+					i++
+					continue
+				}
+				if head[i] == ')' {
+					i++
+					break
+				}
+				i, ok = scanGoImportSpec(head, i, fn)
+				if !ok {
+					return false
+				}
+				var endNL bool
+				i, endNL, ok = skipGoTrivia(head, i, false)
+				if !ok || i >= len(head) {
+					return false
+				}
+				if head[i] == ';' {
+					i++
+				} else if head[i] != ')' && !endNL {
+					return false
+				}
+			}
+		} else {
+			i, ok = scanGoImportSpec(head, i, fn)
+			if !ok {
+				return false
+			}
+		}
+		i, sawNL, ok = skipGoTrivia(head, i, true)
+		if !ok {
+			return false
+		}
+		if i < len(head) && head[i] == ';' {
+			i++
+		} else if !sawNL && i < len(head) {
+			return false
+		}
+	}
+}
 
 // imported marks the subject module stands for. A fixture's import runs no test
 // of the project's own.
@@ -265,6 +627,20 @@ func imported(s *signals, module string, inFixture bool) {
 	}
 }
 
+// importedBytes is the zero-allocation byte-slice form of imported.
+func importedBytes(s *signals, module []byte, inFixture bool) {
+	for rest := module; ; {
+		if subject, ok := importSubjects[string(rest)]; ok && (subject != "test_runner" || !inFixture) {
+			s.setMark(subject)
+		}
+		i := max(bytes.LastIndexByte(rest, '.'), bytes.LastIndexByte(rest, '/'))
+		if i < 0 {
+			return
+		}
+		rest = rest[:i]
+	}
+}
+
 // sourceImports records what a source head's imports and top-level
 // declarations say about it. codeBuf is a reusable scratch buffer for the
 // languages the regexes read (nil allocates per call).
@@ -273,9 +649,12 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 	if ext == ".go" {
 		// AllErrors keeps the complete imports and top-level declarations before
 		// a cut-off body. When no declaration can set a mark still unset, the
-		// parse stops after the import block.
+		// fast import scanner skips go/parser entirely on well-formed heads.
 		needDecls := !isTest && (s.mark["library"] == 0 && atRoot || (s.mark["release"] == 0 && bytes.IndexByte(head, '=') >= 0 && mayContainVersion(head)))
-		mode := parser.ImportsOnly | parser.AllErrors
+		if !needDecls && scanGoImports(head, func(module []byte) { importedBytes(s, module, f.fixture) }) {
+			return
+		}
+		mode := parser.ImportsOnly | parser.AllErrors | parser.SkipObjectResolution
 		if needDecls {
 			mode = parser.AllErrors | parser.SkipObjectResolution
 		}
@@ -372,7 +751,7 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 					f1, r1 := nextField(r0)
 					f2, _ := nextField(r1)
 					if len(f1) > 0 && bytes.Equal(f2, impImport) {
-						imported(s, string(f1), f.fixture)
+						importedBytes(s, f1, f.fixture)
 					}
 				}
 			} else if bytes.HasPrefix(trim, impImport) {
@@ -380,7 +759,7 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 				if bytes.Equal(f0, impImport) && len(r0) > 0 {
 					for module := range bytes.SplitSeq(r0, impComma) {
 						if tok, _ := nextField(module); len(tok) > 0 {
-							imported(s, string(tok), f.fixture)
+							importedBytes(s, tok, f.fixture)
 						}
 					}
 				}
@@ -397,16 +776,9 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 	if !mayImport(code) {
 		return
 	}
-	for _, m := range moduleImport().FindAllSubmatchIndex(code, -1) {
-		if bytes.HasPrefix(bytes.TrimSpace(code[m[0]:m[1]]), impImportType) {
-			continue
-		}
-		for g := 2; g < len(m); g += 2 {
-			if m[g] >= 0 {
-				imported(s, string(code[m[g]:m[g+1]]), f.fixture)
-			}
-		}
-	}
+	scanModuleImports(code, func(module []byte) {
+		importedBytes(s, module, f.fixture)
+	})
 }
 
 func packageTarget(raw json.RawMessage) bool {

@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"unsafe"
 )
 
 type billingReport struct {
@@ -29,6 +30,17 @@ func (b *streamBilling) read(tool, line string) {
 	if !mightBeTerminalEnvelope(line) {
 		return
 	}
+	b.parse(tool, []byte(line))
+}
+
+func (b *streamBilling) readBytes(tool string, line []byte) {
+	if !mightBeTerminalEnvelopeBytes(line) {
+		return
+	}
+	b.parse(tool, line)
+}
+
+func (b *streamBilling) parse(tool string, line []byte) {
 	var event struct {
 		Type     string          `json:"type"`
 		USD      json.RawMessage `json:"total_cost_usd"`
@@ -38,7 +50,7 @@ func (b *streamBilling) read(tool, line string) {
 			Usage json.RawMessage `json:"usage"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal([]byte(line), &event) != nil {
+	if json.Unmarshal(line, &event) != nil {
 		return
 	}
 	raw := event.Usage
@@ -73,6 +85,13 @@ func mightBeTerminalEnvelope(line string) bool {
 		return false
 	}
 	return hasTypeValue(line[i:])
+}
+
+func mightBeTerminalEnvelopeBytes(line []byte) bool {
+	if len(line) == 0 {
+		return false
+	}
+	return mightBeTerminalEnvelope(unsafe.String(unsafe.SliceData(line), len(line)))
 }
 
 // hasTypeValue reports whether line holds "result" or "turn.completed" as the

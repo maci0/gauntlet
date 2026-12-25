@@ -38,6 +38,16 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.73.0
+
+### Changed
+
+- Repository scanning eliminates remaining import regexes, `strings.Fields` in test-runner detection, and full Go parsing for import-only files (5.9x faster than 1.71.0 on large trees with 95.8% fewer allocations; 12.0x faster on small trees).
+- Usage token scanning adds a SWAR gate and direct line-start slicing (`ParseUsage` reaches ~2.2 GB/s, 194x faster than 1.71.0 on token-bearing tails).
+- ANSI stripping and error detection use direct byte buffers, inlined CSI scanning, 16-byte ASCII unrolling, and a 3-bit Bitap mask (`DisplayWriter/color` is 7.0x faster than 1.71.0 with 1 allocation).
+- `gauntlet show` reuses unescape and timestamp scratch buffers across events, cutting 10k-event allocations from 70,045 to 37 (99.97% fewer than 1.71.0, 99.4% fewer bytes).
+- Agent stream handling passes JSON-like lines as borrowed byte slices without copying the full chunk and batches tail appends per read (48.8% fewer bytes and 1.48x faster on event streams; 1.62x faster on line streams vs 1.71.0).
+
 ## 1.72.0
 
 ### Changed

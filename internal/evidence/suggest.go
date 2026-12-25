@@ -1750,6 +1750,7 @@ func (h *headScan) scan(f file, head []byte) {
 	testCode, domain := wantsTestCode(s, f), wantsDomain(s, f)
 	if testCode || domain {
 		code := maskNonCode(h.scratch, head, f.ext == ".rs")
+		h.scratch = code
 		if testCode && len(bytes.TrimSpace(code)) > 0 {
 			markTestCode(s, f)
 		}

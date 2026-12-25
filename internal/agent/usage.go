@@ -5,7 +5,9 @@ package agent
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
+	"math/bits"
 	"regexp"
 	"sync"
 	"unicode/utf8"
@@ -112,13 +114,23 @@ var (
 
 func firstIndexAny(keys [][]byte) func([]byte) int {
 	return func(b []byte) int {
+		// Every JSON usage key begins with '"'; skip all key scans when absent,
+		// and start each search at the first quote when present.
+		q := bytes.IndexByte(b, '"')
+		if q < 0 {
+			return -1
+		}
+		sub := b[q:]
 		best := -1
 		for _, k := range keys {
-			if i := bytes.Index(b, k); i >= 0 && (best < 0 || i < best) {
+			if i := bytes.Index(sub, k); i >= 0 && (best < 0 || i < best) {
 				best = i
 			}
 		}
-		return best
+		if best < 0 {
+			return -1
+		}
+		return q + best
 	}
 }
 
@@ -177,8 +189,29 @@ func findLinePrefix(text []byte, lower string) int {
 }
 
 func findWordPhrase(text []byte, lower string) int {
+	const (
+		lo = 0x0101010101010101
+		hi = 0x8080808080808080
+	)
 	first := lower[0]
-	for i := range len(text) {
+	fpat := uint64(first) * lo
+	i := 0
+	for i+8 <= len(text) {
+		w := binary.LittleEndian.Uint64(text[i : i+8])
+		x := (w | (0x20 * lo)) ^ fpat
+		m := (x - lo) &^ x & hi
+		for m != 0 {
+			pos := i + (bits.TrailingZeros64(m) >> 3)
+			if text[pos]|0x20 == first && (pos == 0 || !isRegWordByte(text[pos-1])) {
+				if end, ok := matchFoldedAt(text, pos, lower); ok && (end == len(text) || !isRegWordByte(text[end])) {
+					return pos
+				}
+			}
+			m &= m - 1
+		}
+		i += 8
+	}
+	for ; i < len(text); i++ {
 		if text[i]|0x20 == first && (i == 0 || !isRegWordByte(text[i-1])) {
 			if end, ok := matchFoldedAt(text, i, lower); ok && (end == len(text) || !isRegWordByte(text[end])) {
 				return i
@@ -195,41 +228,109 @@ func findWordPhrase(text []byte, lower string) int {
 // a display-only stat, never the loop itself.
 //
 // The gate skips six regex scans over 64 KiB for the common agent that prints
-// no usage at all.
+// no usage at all, and slices from the line of the first "oken" candidate
+// because every pattern contains it on a single line.
 func ParseUsage(tail []byte) Usage {
-	if !mayCarryUsage(tail) {
+	first := firstUsageOffset(tail)
+	if first < 0 {
 		return Usage{Output: -1, Thinking: -1, Total: -1}
 	}
+	lineStart := bytes.LastIndexByte(tail[:first], '\n') + 1
+	sub := tail[lineStart:]
 	return Usage{
-		Output:   maxMatch(outputTokenRes, tail),
-		Thinking: maxMatch(thinkingTokenRes, tail),
-		Total:    maxMatch(totalTokenRes, tail),
+		Output:   maxMatch(outputTokenRes, sub),
+		Thinking: maxMatch(thinkingTokenRes, sub),
+		Total:    maxMatch(totalTokenRes, sub),
 	}
 }
 
 // MayCarryUsage is a fast pre-filter: agents print thousands of lines and only
 // a handful mention tokens, so the regexes should not see the rest.
-func MayCarryUsage(line string) bool { return mayCarryUsage(line) }
+func MayCarryUsage(line string) bool { return firstUsageOffset(line) >= 0 }
 
 // mayCarryUsage reports whether s holds "oken", which every usage pattern
 // carries, in any case the patterns' (?i) equates: the ASCII letters by case,
 // and the k as U+212A KELVIN SIGN too, which is all the four orbits hold.
-func mayCarryUsage[S ~string | ~[]byte](s S) bool {
-	for i := 0; i+3 < len(s); i++ {
-		if s[i]|0x20 != 'o' {
-			continue
+func mayCarryUsage[S ~string | ~[]byte](s S) bool { return firstUsageOffset(s) >= 0 }
+
+func matchOkenAt[S ~string | ~[]byte](s S, i int) bool {
+	if i+3 >= len(s) || s[i]|0x20 != 'o' {
+		return false
+	}
+	k := i + 1
+	if s[k] == 0xE2 && s[k+1] == 0x84 && s[k+2] == 0xAA {
+		k += 2
+	} else if s[k]|0x20 != 'k' {
+		return false
+	}
+	return k+2 < len(s) && s[k+1]|0x20 == 'e' && s[k+2]|0x20 == 'n'
+}
+
+func matchOkenMask[S ~string | ~[]byte](s S, base int, c uint64) int {
+	for c != 0 {
+		pos := base + (bits.TrailingZeros64(c) >> 3) - 1
+		if matchOkenAt(s, pos) {
+			return pos
 		}
-		k := i + 1
-		if s[k] == 0xE2 && s[k+1] == 0x84 && s[k+2] == 0xAA {
-			k += 2
-		} else if s[k]|0x20 != 'k' {
-			continue
+		c &= c - 1
+	}
+	return -1
+}
+
+// firstUsageOffset returns the byte index of the first case-folded "oken"
+// (including U+212A for k) in s, or -1 if absent.
+func firstUsageOffset[S ~string | ~[]byte](s S) int {
+	const (
+		lo = 0x0101010101010101
+		hi = 0x8080808080808080
+		oP = uint64('o') * lo
+		kP = uint64('k') * lo
+	)
+	i := 0
+	for i+15 <= len(s) {
+		w0 := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
+		w1 := binary.LittleEndian.Uint64([]byte(s[i+7 : i+15]))
+		// A candidate pair at (pos, pos+1) has 'o'/'O' followed by 'k'/'K' or
+		// any byte >= 0x80 (superset of 0xE2, the UTF-8 lead byte of U+212A).
+		// Overlapping w0/w1 by one byte keeps pair (i+7, i+8) covered.
+		lw0 := w0 | (0x20 * lo)
+		xo0 := lw0 ^ oP
+		xk0 := lw0 ^ kP
+		c0 := (((xo0 - lo) &^ xo0 & hi) << 8) & (((xk0 - lo) &^ xk0 & hi) | (w0 & hi))
+
+		lw1 := w1 | (0x20 * lo)
+		xo1 := lw1 ^ oP
+		xk1 := lw1 ^ kP
+		c1 := (((xo1 - lo) &^ xo1 & hi) << 8) & (((xk1 - lo) &^ xk1 & hi) | (w1 & hi))
+
+		if c0|c1 != 0 {
+			if pos := matchOkenMask(s, i, c0); pos >= 0 {
+				return pos
+			}
+			if pos := matchOkenMask(s, i+7, c1); pos >= 0 {
+				return pos
+			}
 		}
-		if k+2 < len(s) && s[k+1]|0x20 == 'e' && s[k+2]|0x20 == 'n' {
-			return true
+		i += 14
+	}
+	for i+8 <= len(s) {
+		w := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
+		lw := w | (0x20 * lo)
+		xo := lw ^ oP
+		xk := lw ^ kP
+		if c := (((xo - lo) &^ xo & hi) << 8) & (((xk - lo) &^ xk & hi) | (w & hi)); c != 0 {
+			if pos := matchOkenMask(s, i, c); pos >= 0 {
+				return pos
+			}
+		}
+		i += 7
+	}
+	for ; i+3 < len(s); i++ {
+		if matchOkenAt(s, i) {
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
 // maxPlausible bounds what a counter may claim. Agents print their own

@@ -507,18 +507,16 @@ func hasASCIILetter(s string) bool {
 	return false
 }
 
-// errorTrigTbl packs the 9 errorRe trigram position masks and a non-ASCII bit
-// per byte:
-//   - bits  0..8:  trigrams whose 1st byte is b
-//   - bits  9..17: trigrams whose 2nd byte is b
-//   - bits 18..26: trigrams whose 3rd byte is b
-//   - bit      27: b >= 0x80 (non-ASCII)
+// errorTrigTbl packs the 9 errorRe trigram position masks (3 consecutive bits
+// per trigram for Bitap state stepping) and a non-ASCII bit per byte:
+//   - bits  3k+0..3k+2: 1st, 2nd, 3rd byte of trigram k (k = 0..8)
+//   - bit           27: b >= 0x80 (non-ASCII)
 var errorTrigTbl = func() [256]uint32 {
 	var t [256]uint32
 	add := func(bit uint, c0, c1, c2 string) {
-		m0 := uint32(1) << bit
-		m1 := m0 << 9
-		m2 := m0 << 18
+		m0 := uint32(1) << (bit * 3)
+		m1 := m0 << 1
+		m2 := m0 << 2
 		for i := range len(c0) {
 			t[c0[i]] |= m0
 		}
@@ -562,32 +560,35 @@ func maybeError(s string) bool {
 	if len(s) < 3 {
 		return false
 	}
-	v0 := errorTrigTbl[s[0]]
-	v1 := errorTrigTbl[s[1]]
-	var hits uint32
-	nonASCII := v0 | v1
-	rest := s
-	for len(rest) >= 6 {
-		v2 := errorTrigTbl[rest[2]]
-		v3 := errorTrigTbl[rest[3]]
-		v4 := errorTrigTbl[rest[4]]
-		v5 := errorTrigTbl[rest[5]]
-		hits |= (v0 & (v1 >> 9) & (v2 >> 18)) |
-			(v1 & (v2 >> 9) & (v3 >> 18)) |
-			(v2 & (v3 >> 9) & (v4 >> 18)) |
-			(v3 & (v4 >> 9) & (v5 >> 18))
-		nonASCII |= v2 | v3 | v4 | v5
-		v0, v1 = v4, v5
-		rest = rest[4:]
+	const (
+		pos0Mask = uint32(0o111111111)
+		hitMask  = uint32(0o444444444)
+	)
+	var state, hits, nonASCII uint32
+	i := 0
+	for i+4 <= len(s) {
+		v0 := errorTrigTbl[s[i]]
+		v1 := errorTrigTbl[s[i+1]]
+		v2 := errorTrigTbl[s[i+2]]
+		v3 := errorTrigTbl[s[i+3]]
+		nonASCII |= v0 | v1 | v2 | v3
+		state = ((state << 1) | pos0Mask) & v0
+		hits |= state
+		state = ((state << 1) | pos0Mask) & v1
+		hits |= state
+		state = ((state << 1) | pos0Mask) & v2
+		hits |= state
+		state = ((state << 1) | pos0Mask) & v3
+		hits |= state
+		i += 4
 	}
-	for len(rest) >= 3 {
-		v2 := errorTrigTbl[rest[2]]
-		hits |= v0 & (v1 >> 9) & (v2 >> 18)
-		nonASCII |= v2
-		v0, v1 = v1, v2
-		rest = rest[1:]
+	for ; i < len(s); i++ {
+		v := errorTrigTbl[s[i]]
+		nonASCII |= v
+		state = ((state << 1) | pos0Mask) & v
+		hits |= state
 	}
-	if hits&0x1FF != 0 {
+	if hits&hitMask != 0 {
 		return true
 	}
 	if nonASCII&(1<<27) == 0 {

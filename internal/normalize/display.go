@@ -54,11 +54,17 @@ func ansiSeqEnd(s string, i int) int {
 		for j < n && s[j] >= '0' && s[j] <= '?' {
 			j++
 		}
-		for j < n && s[j] >= ' ' && s[j] <= '/' {
-			j++
-		}
-		if j < n && s[j] >= '@' && s[j] <= '~' {
-			return j + 1
+		if j < n {
+			b := s[j]
+			if b >= '@' && b <= '~' {
+				return j + 1
+			}
+			for j < n && s[j] >= ' ' && s[j] <= '/' {
+				j++
+			}
+			if j < n && s[j] >= '@' && s[j] <= '~' {
+				return j + 1
+			}
 		}
 		return i + 1
 	case ']', 'P', 'X', '^', '_':
@@ -90,25 +96,28 @@ func ansiSeqEnd(s string, i int) int {
 // repairs invalid bytes. With ansi set, a whole escape sequence goes, not only
 // its ESC. s[:i] is known to be printable ASCII.
 func strip(s string, i int, tab string, ansi bool) string {
-	var b strings.Builder
-	if _, changed := stripTo(&b, s, 0, 0, len(s), i, tab, ansi); !changed {
+	dst, _, changed := stripTo(nil, s, 0, 0, len(s), i, tab, ansi)
+	if !changed {
 		return s
 	}
-	return b.String()
+	return unsafe.String(unsafe.SliceData(dst), len(dst))
 }
 
 // stripTo appends doc[start:end] (with doc[start:start+i] known printable ASCII)
-// to b when it contains something to strip or rewrite, first writing doc[kept:start].
-// Returns the updated kept index and whether anything changed.
-func stripTo(b *strings.Builder, doc string, kept, start, end, i int, tab string, ansi bool) (int, bool) {
+// to dst when it contains something to strip or rewrite, first writing doc[kept:start].
+// Returns the updated buffer, kept index, and whether anything changed.
+func stripTo(dst []byte, doc string, kept, start, end, i int, tab string, ansi bool) ([]byte, int, bool) {
 	line := doc[start:end]
 	lineKept := 0
 	changed := false
 	for i < len(line) {
 		c := line[i]
 		if c >= ' ' && c <= '~' {
-			i++
-			continue
+			i += firstNonPrintableASCII(line[i:])
+			if i >= len(line) {
+				break
+			}
+			c = line[i]
 		}
 		r, size := rune(c), 1
 		if c >= utf8.RuneSelf {
@@ -128,29 +137,55 @@ func stripTo(b *strings.Builder, doc string, kept, start, end, i int, tab string
 		if !changed {
 			changed = true
 			if kept == 0 {
-				b.Grow(len(doc))
+				dst = make([]byte, 0, len(doc))
 			}
-			b.WriteString(doc[kept:start])
+			dst = append(dst, doc[kept:start]...)
 		}
 		if lineKept < i {
-			b.WriteString(line[lineKept:i])
+			dst = append(dst, line[lineKept:i]...)
 		}
-		i += size
-		switch {
-		case r == '\t':
-			b.WriteString(tab)
-		case r == 0x1b && ansi:
-			i = ansiSeqEnd(line, i-1)
-		case r == utf8.RuneError:
-			b.WriteString("\ufffd")
+		if c == 0x1b && ansi {
+			if i+1 < len(line) && line[i+1] == '[' {
+				j := i + 2
+				for j < len(line) && line[j] >= '0' && line[j] <= '?' {
+					j++
+				}
+				if j < len(line) {
+					t := line[j]
+					if t >= '@' && t <= '~' {
+						i = j + 1
+						lineKept = i
+						continue
+					}
+					for j < len(line) && line[j] >= ' ' && line[j] <= '/' {
+						j++
+					}
+					if j < len(line) && line[j] >= '@' && line[j] <= '~' {
+						i = j + 1
+						lineKept = i
+						continue
+					}
+				}
+				i++
+			} else {
+				i = ansiSeqEnd(line, i)
+			}
+		} else {
+			i += size
+			switch r {
+			case '\t':
+				dst = append(dst, tab...)
+			case utf8.RuneError:
+				dst = append(dst, "\ufffd"...)
+			}
 		}
 		lineKept = i
 	}
 	if !changed {
-		return kept, false
+		return dst, kept, false
 	}
-	b.WriteString(line[lineKept:])
-	return end, true
+	dst = append(dst, line[lineKept:]...)
+	return dst, end, true
 }
 
 // Display makes untrusted text safe to write to a terminal while leaving every
@@ -178,7 +213,7 @@ func Document(s string) string {
 	if i == len(s) {
 		return s
 	}
-	var b strings.Builder
+	var dst []byte
 	kept := 0 // s[:kept] is written
 	start := strings.LastIndexByte(s[:i], '\n') + 1
 	lineI := i - start
@@ -191,7 +226,7 @@ func Document(s string) string {
 			lineI = firstNonPrintableASCII(s[start:end])
 		}
 		if lineI < end-start {
-			kept, _ = stripTo(&b, s, kept, start, end, lineI, " ", true)
+			dst, kept, _ = stripTo(dst, s, kept, start, end, lineI, " ", true)
 		}
 		start = end + 1
 		lineI = -1
@@ -199,8 +234,8 @@ func Document(s string) string {
 	if kept == 0 {
 		return s
 	}
-	b.WriteString(s[kept:])
-	return b.String()
+	dst = append(dst, s[kept:]...)
+	return unsafe.String(unsafe.SliceData(dst), len(dst))
 }
 
 // Repair turns every byte that is not valid UTF-8 into U+FFFD, one per byte,
@@ -540,12 +575,25 @@ func firstNonPrintableASCII(s string) int {
 		hi = 0x8080808080808080
 	)
 	i := 0
-	for i+8 <= len(s) {
-		w := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
+	for i+16 <= len(s) {
+		w0 := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
+		w1 := binary.LittleEndian.Uint64([]byte(s[i+8 : i+16]))
 		// Non-printable iff b < 0x20 (w-0x20 borrows/sets bit 7), b >= 0x80
 		// (bit 7 already set in w), or b == 0x7f (w+1 sets bit 7). Borrows
 		// and carries only propagate upward, so the lowest set high bit is
 		// always the first non-printable byte.
+		m0 := (w0 | (w0 - lo*0x20) | (w0 + lo)) & hi
+		m1 := (w1 | (w1 - lo*0x20) | (w1 + lo)) & hi
+		if m0|m1 != 0 {
+			if m0 != 0 {
+				return i + bits.TrailingZeros64(m0)>>3
+			}
+			return i + 8 + bits.TrailingZeros64(m1)>>3
+		}
+		i += 16
+	}
+	for i+8 <= len(s) {
+		w := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
 		if mask := (w | (w - lo*0x20) | (w + lo)) & hi; mask != 0 {
 			return i + bits.TrailingZeros64(mask)>>3
 		}
@@ -568,6 +616,29 @@ func firstNonDisplayASCII(s string) int {
 		hi = 0x8080808080808080
 	)
 	i := 0
+	for i+16 <= len(s) {
+		w0 := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
+		w1 := binary.LittleEndian.Uint64([]byte(s[i+8 : i+16]))
+		m0 := (w0 | (w0 - lo*0x20) | (w0 + lo)) & hi
+		m1 := (w1 | (w1 - lo*0x20) | (w1 + lo)) & hi
+		if m0|m1 != 0 {
+			if m0 != 0 {
+				k := bits.TrailingZeros64(m0) >> 3
+				if s[i+k] != '\n' {
+					return i + k
+				}
+				i += k + 1
+				continue
+			}
+			k := 8 + bits.TrailingZeros64(m1)>>3
+			if s[i+k] != '\n' {
+				return i + k
+			}
+			i += k + 1
+			continue
+		}
+		i += 16
+	}
 	for i+8 <= len(s) {
 		w := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
 		if mask := (w | (w - lo*0x20) | (w + lo)) & hi; mask != 0 {

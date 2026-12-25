@@ -56,10 +56,78 @@ func testConfig(name string) bool {
 	return false
 }
 
+// testCommandBytes is the zero-allocation byte-slice form of testCommand.
+func testCommandBytes(command []byte) bool {
+	b := bytes.TrimLeft(command, " \t@-+")
+	var w0, w1 []byte
+	next := func() ([]byte, bool) {
+		if len(b) == 0 {
+			return nil, false
+		}
+		f, r := nextField(b)
+		b = r
+		return f, len(f) > 0
+	}
+	w0, ok := next()
+	if !ok {
+		return false
+	}
+	w1, hasW1 := next()
+	for {
+		if bytes.IndexByte(w0, '=') >= 0 || string(w0) == "env" || string(w0) == "npx" || string(w0) == "bunx" {
+			if !hasW1 {
+				return false
+			}
+			w0 = w1
+			w1, hasW1 = next()
+			continue
+		}
+		if hasW1 && (string(w0) == "uv" || string(w0) == "poetry" || string(w0) == "pnpm" || string(w0) == "npm") && (string(w1) == "run" || string(w1) == "exec") {
+			w0, ok = next()
+			if !ok {
+				return false
+			}
+			w1, hasW1 = next()
+			continue
+		}
+		break
+	}
+	base := w0
+	for len(base) > 1 && base[len(base)-1] == filepath.Separator {
+		base = base[:len(base)-1]
+	}
+	if i := bytes.LastIndexByte(base, filepath.Separator); i >= 0 {
+		base = base[i+1:]
+	}
+	switch string(base) {
+	case "pytest", "jest", "vitest", "mocha", "ava", "bats":
+		return true
+	case "go", "cargo", "bun", "deno":
+		return hasW1 && string(w1) == "test"
+	case "node":
+		for hasW1 {
+			if string(w1) == "--test" {
+				return true
+			}
+			if w1[0] != '-' {
+				return false
+			}
+			w1, hasW1 = next()
+		}
+	case "python", "python3":
+		if !hasW1 || string(w1) != "-m" {
+			return false
+		}
+		w2, hasW2 := next()
+		return hasW2 && (string(w2) == "pytest" || string(w2) == "unittest")
+	}
+	return false
+}
+
 // testRunner reads a test config's head for a runner. A fixture's config runs
 // nothing of the project's own.
 func testRunner(s *signals, f file, head []byte) {
-	if f.fixture {
+	if f.fixture || s.mark["test_runner"] != 0 {
 		return
 	}
 	if f.name == "deno.json" {
@@ -71,10 +139,14 @@ func testRunner(s *signals, f file, head []byte) {
 	}
 	ini := f.name == "pytest.ini" || f.name == "tox.ini"
 	for line := range bytes.SplitSeq(head, impNewline) {
-		trim := bytes.TrimSpace(line)
-		if ini && bytes.Equal(trim, impPytestSect) ||
-			!ini && len(line) > 0 && (line[0] == '\t' || line[0] == ' ') && testCommand(string(trim)) {
+		if ini {
+			if bytes.Equal(bytes.TrimSpace(line), impPytestSect) {
+				s.mark["test_runner"] = 1
+				return
+			}
+		} else if len(line) > 0 && (line[0] == '\t' || line[0] == ' ') && testCommandBytes(bytes.TrimSpace(line)) {
 			s.mark["test_runner"] = 1
+			return
 		}
 	}
 }
