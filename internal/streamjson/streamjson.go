@@ -913,6 +913,14 @@ func (d *Decoder) Parse(line []byte) (Event, bool) {
 	return d.parse(line, false)
 }
 
+// ParseBorrowed is Parse for a caller that consumes the returned Event's Text
+// and Thinking before mutating or reusing line. Unescaped values that qualify
+// may share line's backing storage; Decoder's internal held buffers copy any
+// fragment before returning.
+func (d *Decoder) ParseBorrowed(line []byte) (Event, bool) {
+	return d.parse(line, true)
+}
+
 func (d *Decoder) parse(line []byte, immutable bool) (Event, bool) {
 	ev, ok := parse(line, immutable)
 	if !ok {

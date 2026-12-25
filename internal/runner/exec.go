@@ -528,17 +528,27 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 		// flushes what that holds back. The text is untrusted and headed for a
 		// terminal or a log file, so escape sequences and controls go, and the
 		// cap bounds the frame a reader's terminal has to absorb.
-		verbatim := func(text string, kind normalize.Kind) {
-			emitSink(normalize.Line{Text: normalize.Truncate(normalize.Display(text), streamLineCols), Kind: kind, Repeat: 1})
+		verbatim := func(text string, kind normalize.Kind, borrowed bool) {
+			s := normalize.Truncate(normalize.Display(text), streamLineCols)
+			if borrowed {
+				s = strings.Clone(s)
+			}
+			emitSink(normalize.Line{Text: s, Kind: kind, Repeat: 1})
 		}
-		push := func(text string) {
-			for _, l := range norm.Push(text) {
+		push := func(text string, borrowed bool) {
+			var lines []normalize.Line
+			if borrowed {
+				lines = norm.PushBorrowed(text)
+			} else {
+				lines = norm.Push(text)
+			}
+			for _, l := range lines {
 				emitSink(l)
 			}
 		}
 		// show keeps and prints one event: reasoning first, then visible text,
 		// which folds duplicates and noise as plain output does.
-		show := func(ev streamjson.Event) {
+		show := func(ev streamjson.Event, borrowed bool) {
 			// The tail feeds the report-line parsers (SUBJECT:, PATH:), which
 			// anchor on line starts. What the tail keeps is the event's decoded
 			// visible text: inside the JSON envelope those lines sit in one
@@ -556,18 +566,18 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			}
 			for l := range strings.SplitSeq(ev.Thinking, "\n") {
 				if strings.TrimSpace(l) != "" {
-					verbatim(l, normalize.Thinking)
+					verbatim(l, normalize.Thinking, borrowed)
 				}
 			}
 			for l := range strings.SplitSeq(ev.Text, "\n") {
-				push(l)
+				push(l, borrowed)
 			}
 		}
 		handleBytes = func(line []byte) bool {
 			if !o.Stream || len(line) == 0 || !mayStartJSONObject(line[0]) {
 				return false
 			}
-			ev, ok := dec.Parse(line)
+			ev, ok := dec.ParseBorrowed(line)
 			if !ok {
 				return false
 			}
@@ -579,7 +589,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 				Thinking: pick(ev.Usage.Thinking),
 				Total:    pick(ev.Usage.Total),
 			})
-			show(ev)
+			show(ev, true)
 			return true
 		}
 		handle = func(line string) {
@@ -598,7 +608,7 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 						Thinking: pick(ev.Usage.Thinking),
 						Total:    pick(ev.Usage.Total),
 					})
-					show(ev)
+					show(ev, false)
 					return
 				}
 			}
@@ -609,15 +619,15 @@ func runProcOnce(ctx context.Context, o procOpts) procResult {
 			}
 			if o.Raw {
 				pipe.flush()
-				verbatim(line, normalize.Plain)
+				verbatim(line, normalize.Plain, false)
 			} else {
-				push(line)
+				push(line, false)
 			}
 		}
 		flush = func() {
 			flushTail()
 			// A fragmented stream can end on a piece with no line break after it.
-			show(dec.Flush())
+			show(dec.Flush(), false)
 			pipe.flush()
 		}
 		return handle, handleBytes, flushTail, flush

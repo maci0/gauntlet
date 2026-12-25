@@ -155,6 +155,17 @@ func New(cfg Config) *Normalizer {
 // the next non-matching line arrives, so callers must also call Flush, when the
 // stream pauses and at EOF.
 func (n *Normalizer) Push(raw string) []Line {
+	return n.push(raw, false)
+}
+
+// PushBorrowed is Push for a caller whose raw string is backed by a reusable
+// buffer. The text is cleaned and truncated before locking, and cloned only
+// when retained for duplicate collapsing.
+func (n *Normalizer) PushBorrowed(raw string) []Line {
+	return n.push(raw, true)
+}
+
+func (n *Normalizer) push(raw string, borrowed bool) []Line {
 	text, ok := clean(raw)
 	if !ok {
 		return nil
@@ -194,6 +205,9 @@ func (n *Normalizer) Push(raw string) []Line {
 			n.suppressed++
 		}
 		return out
+	}
+	if borrowed {
+		text = strings.Clone(text)
 	}
 	n.lastText, n.pendKind, n.pendCount = text, kind, 1
 	return out

@@ -38,6 +38,12 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.75.0
+
+### Changed
+
+- Streamed JSON events use borrowed decoding (`Decoder.ParseBorrowed`) and clone only the truncated line retained for duplicate collapsing (`Normalizer.PushBorrowed`), cutting `AgentOutput/events` from 42.0 MB / 504 allocs / 83.7 ms in 1.71.0 to 1.00 MB (-97.6%) / 299 allocs / 35.9–37.9 ms (2.2–2.3x faster).
+
 ## 1.74.0
 
 ### Changed
