@@ -326,6 +326,17 @@ func Truncate(s string, w int) string {
 	return kept
 }
 
+// isSimpleGraphemeRune reports whether r belongs to a range guaranteed to form
+// its own grapheme cluster adjacent to any other simple rune (no Control,
+// Format, Extend, SpacingMark, ZWJ, Prepend, RI, Hangul, or Indic conjunct
+// behavior; verified against uniseg and unicode categories).
+func isSimpleGraphemeRune(r rune) bool {
+	return (r >= 0x20 && r <= 0x7e) ||
+		(r >= 0x00a0 && r <= 0x024f && r != 0x00ad) ||
+		(r >= 0x0370 && r <= 0x0482) ||
+		(r >= 0x4e00 && r <= 0x9fff)
+}
+
 // clip returns the longest prefix of whole grapheme clusters within max code
 // points of s, repaired, and whether that leaves anything out. Only the code
 // points that decide the cut are read, so a line megabytes long costs what one
@@ -339,12 +350,31 @@ func clip(s string, max int) (string, bool) {
 		return s[:max], true
 	}
 	end := 0
-	for range max + 1 {
+	cutAt := 0
+	allSimple := true
+	for i := range max + 1 {
 		if end == len(s) {
 			return Repair(s), false
 		}
-		_, size := utf8.DecodeRuneInString(s[end:])
+		if i == max {
+			cutAt = end
+		}
+		c := s[end]
+		if c < utf8.RuneSelf {
+			if c < 0x20 || c == 0x7f {
+				allSimple = false
+			}
+			end++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[end:])
+		if allSimple && ((r == utf8.RuneError && size == 1) || !isSimpleGraphemeRune(r)) {
+			allSimple = false
+		}
 		end += size
+	}
+	if allSimple {
+		return s[:cutAt], true
 	}
 	s = Repair(s[:end])
 	n := 0

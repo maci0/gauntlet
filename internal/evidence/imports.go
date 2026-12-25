@@ -641,6 +641,38 @@ func importedBytes(s *signals, module []byte, inFixture bool) {
 	}
 }
 
+// findOddDocQuote returns the first delimiter in impDocQuotes with an odd
+// count of non-overlapping occurrences in b, or nil.
+func findOddDocQuote(b []byte) []byte {
+	var dq, sq, bt int
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '"':
+			if i+2 < len(b) && b[i+1] == '"' && b[i+2] == '"' {
+				dq++
+				i += 2
+			}
+		case '\'':
+			if i+2 < len(b) && b[i+1] == '\'' && b[i+2] == '\'' {
+				sq++
+				i += 2
+			}
+		case '`':
+			bt++
+		}
+	}
+	if dq&1 == 1 {
+		return impDocQuotes[0]
+	}
+	if sq&1 == 1 {
+		return impDocQuotes[1]
+	}
+	if bt&1 == 1 {
+		return impDocQuotes[2]
+	}
+	return nil
+}
+
 // sourceImports records what a source head's imports and top-level
 // declarations say about it. codeBuf is a reusable scratch buffer for the
 // languages the regexes read (nil allocates per call).
@@ -709,12 +741,13 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 	// never appends to code.
 	var code []byte
 	if ext != ".py" {
-		if cap(codeBuf) >= len(head) {
+		if cap(codeBuf) >= len(head)+1 {
 			code = codeBuf[:0]
 		} else {
-			code = make([]byte, 0, len(head))
+			code = make([]byte, 0, len(head)+1)
 		}
 	}
+	needRelease := !isTest && s.mark["release"] == 0
 	var quoted []byte
 	for line := range bytes.SplitSeq(head, impNewline) {
 		trim := bytes.TrimSpace(line)
@@ -724,26 +757,32 @@ func sourceImports(s *signals, f file, head, codeBuf []byte) {
 			}
 			continue
 		}
-		if bytes.HasPrefix(trim, impBlockOpen) {
-			if !bytes.Contains(trim, impBlockClose) {
-				quoted = impBlockClose
+		if len(trim) > 0 {
+			c0 := trim[0]
+			if c0 == '#' {
+				continue
 			}
-			continue
-		}
-		if bytes.HasPrefix(trim, impLineComment) || bytes.HasPrefix(trim, impHash) {
-			continue
-		}
-		for _, q := range impDocQuotes {
-			if bytes.Count(trim, q)%2 == 1 {
-				quoted = q
-				break
+			if c0 == '/' && len(trim) >= 2 {
+				if trim[1] == '/' {
+					continue
+				}
+				if trim[1] == '*' {
+					if !bytes.Contains(trim, impBlockClose) {
+						quoted = impBlockClose
+					}
+					continue
+				}
 			}
 		}
-		if quoted != nil {
+		if q := findOddDocQuote(trim); q != nil {
+			quoted = q
 			continue
 		}
 		if ext == ".py" {
-			markReleaseVersion(s, line, isTest)
+			if needRelease && hasModuleVersion(line) {
+				s.setMark("release")
+				needRelease = false
+			}
 			// The forms are `import x` and `from x import y`.
 			if bytes.HasPrefix(trim, impFrom) {
 				f0, r0 := nextField(trim)

@@ -266,13 +266,13 @@ func matchOkenAt[S ~string | ~[]byte](s S, i int) bool {
 	return k+2 < len(s) && s[k+1]|0x20 == 'e' && s[k+2]|0x20 == 'n'
 }
 
-func matchOkenMask[S ~string | ~[]byte](s S, base int, c uint64) int {
-	for c != 0 {
-		pos := base + (bits.TrailingZeros64(c) >> 3) - 1
-		if matchOkenAt(s, pos) {
-			return pos
+func matchOkenAtK[S ~string | ~[]byte](s S, base int, m uint64) int {
+	for m != 0 {
+		pos := base + (bits.TrailingZeros64(m) >> 3)
+		if s[pos-1]|0x20 == 'o' && matchOkenAt(s, pos-1) {
+			return pos - 1
 		}
-		c &= c - 1
+		m &= m - 1
 	}
 	return -1
 }
@@ -281,10 +281,10 @@ func matchOkenMask[S ~string | ~[]byte](s S, base int, c uint64) int {
 // (including U+212A for k) in s, or -1 if absent.
 func firstUsageOffset[S ~string | ~[]byte](s S) int {
 	const (
-		lo = 0x0101010101010101
-		hi = 0x8080808080808080
-		oP = uint64('o') * lo
-		kP = uint64('k') * lo
+		lo  = 0x0101010101010101
+		hi  = 0x8080808080808080
+		kP  = uint64('k') * lo
+		e2P = uint64(0xE2) * lo
 	)
 	if len(s) < 16 {
 		for i := 0; i+3 < len(s); i++ {
@@ -299,48 +299,68 @@ func firstUsageOffset[S ~string | ~[]byte](s S) int {
 		}
 		return -1
 	}
-	i := 0
-	for i+15 <= len(s) {
-		w0 := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
-		w1 := binary.LittleEndian.Uint64([]byte(s[i+7 : i+15]))
-		// A candidate pair at (pos, pos+1) has 'o'/'O' followed by 'k'/'K' or
-		// any byte >= 0x80 (superset of 0xE2, the UTF-8 lead byte of U+212A).
-		// Overlapping w0/w1 by one byte keeps pair (i+7, i+8) covered.
-		lw0 := w0 | (0x20 * lo)
-		xo0 := lw0 ^ oP
-		xk0 := lw0 ^ kP
-		c0 := (((xo0 - lo) &^ xo0 & hi) << 8) & (((xk0 - lo) &^ xk0 & hi) | (w0 & hi))
+	i := 1
+	for i+32 <= len(s) {
+		sub := s[i : i+32]
+		w0 := binary.LittleEndian.Uint64([]byte(sub[0:8]))
+		w1 := binary.LittleEndian.Uint64([]byte(sub[8:16]))
+		w2 := binary.LittleEndian.Uint64([]byte(sub[16:24]))
+		w3 := binary.LittleEndian.Uint64([]byte(sub[24:32]))
 
-		lw1 := w1 | (0x20 * lo)
-		xo1 := lw1 ^ oP
-		xk1 := lw1 ^ kP
-		c1 := (((xo1 - lo) &^ xo1 & hi) << 8) & (((xk1 - lo) &^ xk1 & hi) | (w1 & hi))
+		xk0 := (w0 | (0x20 * lo)) ^ kP
+		xe0 := w0 ^ e2P
+		m0 := ((xk0 - lo) &^ xk0) | ((xe0 - lo) &^ xe0)
 
-		if c0|c1 != 0 {
-			if pos := matchOkenMask(s, i, c0); pos >= 0 {
-				return pos
+		xk1 := (w1 | (0x20 * lo)) ^ kP
+		xe1 := w1 ^ e2P
+		m1 := ((xk1 - lo) &^ xk1) | ((xe1 - lo) &^ xe1)
+
+		xk2 := (w2 | (0x20 * lo)) ^ kP
+		xe2 := w2 ^ e2P
+		m2 := ((xk2 - lo) &^ xk2) | ((xe2 - lo) &^ xe2)
+
+		xk3 := (w3 | (0x20 * lo)) ^ kP
+		xe3 := w3 ^ e2P
+		m3 := ((xk3 - lo) &^ xk3) | ((xe3 - lo) &^ xe3)
+
+		if (m0|m1|m2|m3)&hi != 0 {
+			if m := m0 & hi; m != 0 {
+				if pos := matchOkenAtK(s, i, m); pos >= 0 {
+					return pos
+				}
 			}
-			if pos := matchOkenMask(s, i+7, c1); pos >= 0 {
-				return pos
+			if m := m1 & hi; m != 0 {
+				if pos := matchOkenAtK(s, i+8, m); pos >= 0 {
+					return pos
+				}
+			}
+			if m := m2 & hi; m != 0 {
+				if pos := matchOkenAtK(s, i+16, m); pos >= 0 {
+					return pos
+				}
+			}
+			if m := m3 & hi; m != 0 {
+				if pos := matchOkenAtK(s, i+24, m); pos >= 0 {
+					return pos
+				}
 			}
 		}
-		i += 14
+		i += 32
 	}
 	for i+8 <= len(s) {
 		w := binary.LittleEndian.Uint64([]byte(s[i : i+8]))
-		lw := w | (0x20 * lo)
-		xo := lw ^ oP
-		xk := lw ^ kP
-		if c := (((xo - lo) &^ xo & hi) << 8) & (((xk - lo) &^ xk & hi) | (w & hi)); c != 0 {
-			if pos := matchOkenMask(s, i, c); pos >= 0 {
+		xk := (w | (0x20 * lo)) ^ kP
+		xe := w ^ e2P
+		if m := (((xk - lo) &^ xk) | ((xe - lo) &^ xe)) & hi; m != 0 {
+			if pos := matchOkenAtK(s, i, m); pos >= 0 {
 				return pos
 			}
 		}
-		i += 7
+		i += 8
 	}
-	for ; i+3 < len(s); i++ {
-		if matchOkenAt(s, i) {
-			return i
+	for ; i+2 < len(s); i++ {
+		if s[i-1]|0x20 == 'o' && matchOkenAt(s, i-1) {
+			return i - 1
 		}
 	}
 	return -1

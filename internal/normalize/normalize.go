@@ -16,6 +16,7 @@
 package normalize
 
 import (
+	"encoding/binary"
 	"math"
 	"regexp"
 	"strconv"
@@ -166,12 +167,23 @@ func (n *Normalizer) PushBorrowed(raw string) []Line {
 }
 
 func (n *Normalizer) push(raw string, borrowed bool) []Line {
-	text, ok := clean(raw)
-	if !ok {
-		return nil
+	var text string
+	w := n.cfg.MaxWidth
+	if w > 1 && len(raw) > w {
+		if fast, ok := fastTruncatePrefix(raw, w); ok {
+			text = fast
+			borrowed = false // concatenation inside fastTruncatePrefix always allocates
+		}
 	}
-	if w := n.cfg.MaxWidth; w > 0 && len(text) > w {
-		text = Truncate(text, w)
+	if text == "" {
+		var ok bool
+		text, ok = clean(raw)
+		if !ok {
+			return nil
+		}
+		if w > 0 && len(text) > w {
+			text = Truncate(text, w)
+		}
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -211,6 +223,53 @@ func (n *Normalizer) push(raw string, borrowed bool) []Line {
 	}
 	n.lastText, n.pendKind, n.pendCount = text, kind, 1
 	return out
+}
+
+// fastTruncatePrefix returns clean(raw) truncated to w code points when raw
+// starts with w+1 simple runes that survive clean and Truncate verbatim and no
+// carriage return appears in the tail to reset the line.
+func fastTruncatePrefix(raw string, w int) (string, bool) {
+	if raw[0] <= ' ' || raw[0] == '|' || raw[0] >= utf8.RuneSelf {
+		return "", false
+	}
+	if raw[w] > ' ' && firstNonPrintableASCII(raw[:w+1]) > w {
+		if strings.IndexByte(raw[w+1:], '\r') < 0 && hasASCIILetter(raw[:w+1]) {
+			return raw[:w] + "…", true
+		}
+		return "", false
+	}
+	end, cutAt := 0, 0
+	var lastR rune
+	for i := range w + 1 {
+		if end == len(raw) {
+			return "", false
+		}
+		if i == w {
+			cutAt = end
+		}
+		c := raw[end]
+		if c < utf8.RuneSelf {
+			if c < 0x20 || c == 0x7f {
+				return "", false
+			}
+			lastR = rune(c)
+			end++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(raw[end:])
+		if (r == utf8.RuneError && size == 1) || !isSimpleGraphemeRune(r) {
+			return "", false
+		}
+		lastR = r
+		end += size
+	}
+	if lastR == ' ' || lastR == 0x00a0 || (lastR >= utf8.RuneSelf && unicode.IsSpace(lastR)) {
+		return "", false
+	}
+	if strings.IndexByte(raw[end:], '\r') < 0 && hasASCIILetter(raw[:cutAt]) {
+		return raw[:cutAt] + "…", true
+	}
+	return "", false
 }
 
 // Flush emits any line held back for duplicate collapsing, plus a note about
@@ -287,8 +346,10 @@ func clean(raw string) (string, bool) {
 	// before the emptiness checks is what turns opencode's "|" continuation
 	// lines into either real content or nothing.
 	lead := anchoredStart(s, "")
-	if rest := anchoredStart(lead, gutterRunes); rest != "" && len(rest) < len(lead) {
-		s = rest
+	if lead != "" && (lead[0] == '|' || lead[0] >= 0x80) {
+		if rest := anchoredStart(lead, gutterRunes); rest != "" && len(rest) < len(lead) {
+			s = rest
+		}
 	}
 	if len(s) > 0 && (s[len(s)-1] <= ' ' || s[len(s)-1] >= 0x80) {
 		s = strings.TrimRightFunc(s, unicode.IsSpace)
@@ -349,7 +410,7 @@ func (n *Normalizer) classify(s string) (Kind, string) {
 	if verb, ok := matchProgress(s, start); ok {
 		return Progress, verb
 	}
-	if maybeError(s) && (reportsError(s) || strings.ContainsAny(s, "\u017f\u212a") && errorRe().MatchString(s)) {
+	if maybeError(s) && (reportsError(s) || (strings.Contains(s, "\u017f") || strings.Contains(s, "\u212a")) && errorRe().MatchString(s)) {
 		return Error, ""
 	}
 	return Plain, ""
@@ -372,17 +433,39 @@ var (
 // are unicode.IsSpace, a superset of the regexes' [\s\p{Z}], so a match
 // the regex sees is never skipped.
 func anchoredStart(s, symbols string) string {
+	if symbols == "" {
+		if len(s) > 0 && s[0] > ' ' && s[0] < 0x80 {
+			return s
+		}
+		for len(s) > 0 {
+			c := s[0]
+			if c < 0x80 {
+				if c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' {
+					s = s[1:]
+					continue
+				}
+				return s
+			}
+			r, size := utf8.DecodeRuneInString(s)
+			if unicode.IsSpace(r) {
+				s = s[size:]
+				continue
+			}
+			return s
+		}
+		return s
+	}
 	for len(s) > 0 {
 		c := s[0]
 		if c < 0x80 {
-			if c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' || (symbols != "" && strings.IndexByte(symbols, c) >= 0) {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' || strings.IndexByte(symbols, c) >= 0 {
 				s = s[1:]
 				continue
 			}
 			break
 		}
 		r, size := utf8.DecodeRuneInString(s)
-		if unicode.IsSpace(r) || (symbols != "" && strings.ContainsRune(symbols, r)) {
+		if unicode.IsSpace(r) || strings.ContainsRune(symbols, r) {
 			s = s[size:]
 			continue
 		}
@@ -471,9 +554,24 @@ func maybeResult(start string) bool {
 }
 
 func hasNonASCIIPrefix(s string, n int) bool {
-	for i := 0; i < n && i < len(s); i++ {
-		if s[i] >= 0x80 {
+	if len(s) < n {
+		n = len(s)
+	}
+	const hi = 0x8080808080808080
+	i := 0
+	for ; i+8 <= n; i += 8 {
+		if binary.LittleEndian.Uint64([]byte(s[i:i+8]))&hi != 0 {
 			return true
+		}
+	}
+	if i < n {
+		if n >= 8 {
+			return binary.LittleEndian.Uint64([]byte(s[n-8:n]))&hi != 0
+		}
+		for ; i < n; i++ {
+			if s[i] >= 0x80 {
+				return true
+			}
 		}
 	}
 	return false
@@ -508,6 +606,13 @@ var maxProgressRunes = func() int {
 // maybeTool: an anchored tool word, optionally behind the decoration
 // symbols allowed before it. start is anchoredStart(s, "").
 func maybeTool(start string) bool {
+	if start == "" {
+		return false
+	}
+	if c := start[0]; c < 0x80 && c != '>' {
+		_, ok := matchAnchoredWord(start, &toolByFirst)
+		return ok
+	}
 	_, ok := matchAnchoredWord(anchoredStart(start, "✓✔✗✘⏺⎿·•>"), &toolByFirst)
 	return ok
 }
@@ -574,11 +679,8 @@ func maybeError(s string) bool {
 	if len(s) < 3 {
 		return false
 	}
-	const (
-		pos0Mask = uint32(0o111111111)
-		hitMask  = uint32(0o444444444)
-	)
-	var state, hits, nonASCII uint32
+	const hitMask = uint32(0o444444444)
+	var p1, p2, hits, nonASCII uint32
 	i := 0
 	for i+4 <= len(s) {
 		v0 := errorTrigTbl[s[i]]
@@ -586,21 +688,23 @@ func maybeError(s string) bool {
 		v2 := errorTrigTbl[s[i+2]]
 		v3 := errorTrigTbl[s[i+3]]
 		nonASCII |= v0 | v1 | v2 | v3
-		state = ((state << 1) | pos0Mask) & v0
-		hits |= state
-		state = ((state << 1) | pos0Mask) & v1
-		hits |= state
-		state = ((state << 1) | pos0Mask) & v2
-		hits |= state
-		state = ((state << 1) | pos0Mask) & v3
-		hits |= state
+		// A trigram ends at byte j iff ((v[j-2]<<2) & (v[j-1]<<1) & v[j]) hits bit 3k+2.
+		// Shifts of bits 3k+0..3k+2 never collide with another trigram's bit 3k'+2.
+		h0 := p2 & p1 & v0
+		h1 := (p1 << 1) & (v0 << 1) & v1
+		h2 := (v0 << 2) & (v1 << 1) & v2
+		h3 := (v1 << 2) & (v2 << 1) & v3
+		hits |= h0 | h1 | h2 | h3
+		p2 = v2 << 2
+		p1 = v3 << 1
 		i += 4
 	}
 	for ; i < len(s); i++ {
 		v := errorTrigTbl[s[i]]
 		nonASCII |= v
-		state = ((state << 1) | pos0Mask) & v
-		hits |= state
+		hits |= p2 & p1 & v
+		p2 = p1 << 1
+		p1 = v << 1
 	}
 	if hits&hitMask != 0 {
 		return true

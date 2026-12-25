@@ -143,3 +143,84 @@ func TestTestCommandBytesMatchesString(t *testing.T) {
 		}
 	}
 }
+
+func TestFindOddDocQuoteMatchesCount(t *testing.T) {
+	cases := []string{
+		"",
+		`plain code`,
+		`"""`,
+		`""""""`,
+		`"""""`,
+		`""""`,
+		`'''`,
+		`''''''`,
+		"`",
+		"``",
+		"```",
+		`''' """`,
+		"` '''",
+		`"""` + " `" + ` '''`,
+		`"""a""" + '''b''' + ` + "`c`",
+		`"" " '' '`,
+	}
+	for _, tc := range cases {
+		b := []byte(tc)
+		var want []byte
+		for _, q := range impDocQuotes {
+			if bytes.Count(b, q)%2 == 1 {
+				want = q
+				break
+			}
+		}
+		got := findOddDocQuote(b)
+		if !bytes.Equal(got, want) {
+			t.Errorf("%q: got %q, want %q", tc, got, want)
+		}
+	}
+}
+
+func TestASCIIFoldMatchesReference(t *testing.T) {
+	all := make([]byte, 256)
+	for i := range all {
+		all[i] = byte(i)
+	}
+	ref := func(b []byte) []byte {
+		out := make([]byte, len(b))
+		for i, c := range b {
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			out[i] = c
+		}
+		return out
+	}
+	// Check every start offset and length across 0x00..0xFF to cover all SWAR lanes and tails.
+	for off := range 9 {
+		for n := range 24 {
+			src := all[off : off+n]
+			want := ref(src)
+			if got := asciiFold([]byte("PRE"), src); !bytes.Equal(got[:3], []byte("PRE")) || !bytes.Equal(got[3:], want) {
+				t.Fatalf("off=%d n=%d: got %x, want %x", off, n, got[3:], want)
+			}
+			if got, w := hasASCIIUpper(src), !bytes.Equal(src, want); got != w {
+				t.Fatalf("hasASCIIUpper off=%d n=%d: got %v, want %v", off, n, got, w)
+			}
+		}
+	}
+	// Also test every single byte value alone and around lane boundaries.
+	var lane [8]byte
+	for i := range 256 {
+		b := byte(i)
+		wantUpper := 'A' <= b && b <= 'Z'
+		for pos := range 8 {
+			clear(lane[:])
+			lane[pos] = b
+			if got := hasASCIIUpper(lane[:]); got != wantUpper {
+				t.Fatalf("byte 0x%02x pos %d: hasASCIIUpper=%v, want %v", b, pos, got, wantUpper)
+			}
+			if got := asciiFold(nil, lane[:]); !bytes.Equal(got, ref(lane[:])) {
+				t.Fatalf("byte 0x%02x pos %d: asciiFold=%x, want %x", b, pos, got, ref(lane[:]))
+			}
+		}
+	}
+}

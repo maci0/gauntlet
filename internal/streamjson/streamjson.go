@@ -494,11 +494,40 @@ func (s *jsonScanner) str(pos int) span {
 					goto slow
 				}
 				pos += 8
+				for pos <= last-24 {
+					s := b[pos : pos+32]
+					w0 := binary.LittleEndian.Uint64(s)
+					w1 := binary.LittleEndian.Uint64(s[8:])
+					w2 := binary.LittleEndian.Uint64(s[16:])
+					w3 := binary.LittleEndian.Uint64(s[24:])
+					m0 := w0 | (w0 ^ qXor - qSub) | (w0 ^ bXor - lo)
+					m1 := w1 | (w1 ^ qXor - qSub) | (w1 ^ bXor - lo)
+					m2 := w2 | (w2 ^ qXor - qSub) | (w2 ^ bXor - lo)
+					m3 := w3 | (w3 ^ qXor - qSub) | (w3 ^ bXor - lo)
+					if (m0|m1|m2|m3)&hi != 0 {
+						switch {
+						case m0&hi != 0:
+							pos += bits.TrailingZeros64(m0&hi) >> 3
+						case m1&hi != 0:
+							pos += 8 + bits.TrailingZeros64(m1&hi)>>3
+						case m2&hi != 0:
+							pos += 16 + bits.TrailingZeros64(m2&hi)>>3
+						default:
+							pos += 24 + bits.TrailingZeros64(m3&hi)>>3
+						}
+						if b[pos] == '"' {
+							v.end = pos
+							return v
+						}
+						goto slow
+					}
+					pos += 32
+				}
 			}
 		} else {
 			for pos <= last {
 				w := binary.LittleEndian.Uint64(b[pos:])
-				if mask := (w | (w ^ qXor - qSub) | (w ^ bXor - lo)) &^ (w & wide) & hi; mask != 0 {
+				if mask := ((w ^ qXor - qSub) | (w ^ bXor - lo)) &^ w & hi; mask != 0 {
 					if pos += bits.TrailingZeros64(mask) >> 3; b[pos] == '"' {
 						v.end = pos
 						return v
@@ -506,6 +535,35 @@ func (s *jsonScanner) str(pos int) span {
 					break
 				}
 				pos += 8
+				for pos <= last-24 {
+					s := b[pos : pos+32]
+					w0 := binary.LittleEndian.Uint64(s)
+					w1 := binary.LittleEndian.Uint64(s[8:])
+					w2 := binary.LittleEndian.Uint64(s[16:])
+					w3 := binary.LittleEndian.Uint64(s[24:])
+					m0 := ((w0 ^ qXor - qSub) | (w0 ^ bXor - lo)) &^ w0
+					m1 := ((w1 ^ qXor - qSub) | (w1 ^ bXor - lo)) &^ w1
+					m2 := ((w2 ^ qXor - qSub) | (w2 ^ bXor - lo)) &^ w2
+					m3 := ((w3 ^ qXor - qSub) | (w3 ^ bXor - lo)) &^ w3
+					if (m0|m1|m2|m3)&hi != 0 {
+						switch {
+						case m0&hi != 0:
+							pos += bits.TrailingZeros64(m0&hi) >> 3
+						case m1&hi != 0:
+							pos += 8 + bits.TrailingZeros64(m1&hi)>>3
+						case m2&hi != 0:
+							pos += 16 + bits.TrailingZeros64(m2&hi)>>3
+						default:
+							pos += 24 + bits.TrailingZeros64(m3&hi)>>3
+						}
+						if b[pos] == '"' {
+							v.end = pos
+							return v
+						}
+						goto slow
+					}
+					pos += 32
+				}
 			}
 		}
 	slow:

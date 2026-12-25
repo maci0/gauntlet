@@ -38,6 +38,14 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.76.0
+
+### Changed
+
+- Line normalization fast-paths long printable ASCII and simple UTF-8 prefixes, parallelizes the `maybeError` Bitap check, scans non-ASCII prefixes 8 bytes at a time, and replaces `ContainsAny` with direct substring checks (`Push/long_utf8` is 33.9x faster than 1.71.0; `Push/long` is 2.3x faster; `AgentOutput/events` is 3.4x faster; `AgentOutput/lines` is 1.9x faster).
+- `jsonScanner.str` adds a 32-byte unrolled SWAR loop after the short-string check, and `firstUsageOffset` uses a non-overlapping 32-byte scan for candidate bytes (`ParseUsage` reaches 3.7–3.9 GB/s, 319x faster than 1.71.0 on token-bearing tails).
+- Repository scanning replaces the triple `bytes.Count` quote scan with a single-pass helper, pre-sizes scratch buffers for the trailing newline, and adds branchless 8-byte SWAR `asciiFold` (`ScanFiles/large` drops to 185 ms / 5.7 MB / 35.1k allocs, 6.3x faster than 1.71.0; `small` is 13.7x faster).
+
 ## 1.75.0
 
 ### Changed

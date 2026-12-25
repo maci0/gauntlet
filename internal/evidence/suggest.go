@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -1698,7 +1699,7 @@ func peekFiles(root string, files []file, s *signals, declared []string) error {
 	h := headScan{
 		s:        s,
 		declared: slices.Clone(declared[:min(len(declared), declaredMarkMax)]),
-		scratch:  make([]byte, peekBytes),
+		scratch:  make([]byte, peekBytes+1),
 	}
 	buf := make([]byte, peekBytes)
 	read := 0
@@ -1787,7 +1788,11 @@ func (h *headScan) scan(f file, head []byte) {
 // findDeclared records the declared literals head holds. Signals stores a
 // value folded by foldKey, so the head is folded before the search.
 func (h *headScan) findDeclared(head []byte) {
-	ascii, unicode := asciiFold(h.scratch[:0], head), ""
+	ascii := head
+	if hasASCIIUpper(head) {
+		ascii = asciiFold(h.scratch[:0], head)
+	}
+	unicode := ""
 	h.declared = slices.DeleteFunc(h.declared, func(text string) bool {
 		var found bool
 		if fuzzy.IsASCII(text) {
@@ -1805,13 +1810,49 @@ func (h *headScan) findDeclared(head []byte) {
 	})
 }
 
+const (
+	swarLo = 0x0101010101010101
+	swarHi = 0x8080808080808080
+)
+
+// asciiUpperMask sets bit 7 in each byte lane of w that holds 'A'..'Z'.
+// Clearing bit 7 before adding prevents carries across byte lanes.
+func asciiUpperMask(w uint64) uint64 {
+	x := w & 0x7f7f7f7f7f7f7f7f
+	return ((x + (0x80-'A')*swarLo) &^ (x + (0x80-'Z'-1)*swarLo) &^ w) & swarHi
+}
+
+// hasASCIIUpper reports whether b contains any byte in 'A'..'Z'.
+func hasASCIIUpper(b []byte) bool {
+	i := 0
+	for ; i+8 <= len(b); i += 8 {
+		if asciiUpperMask(binary.LittleEndian.Uint64(b[i:])) != 0 {
+			return true
+		}
+	}
+	for ; i < len(b); i++ {
+		if 'A' <= b[i] && b[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
 // asciiFold appends b to dst with its ASCII letters lowercased.
 func asciiFold(dst, b []byte) []byte {
 	off := len(dst)
 	dst = append(dst, b...)
-	for i, c := range dst[off:] {
-		if 'A' <= c && c <= 'Z' {
-			dst[off+i] = c + ('a' - 'A')
+	out := dst[off:]
+	i := 0
+	for ; i+8 <= len(out); i += 8 {
+		w := binary.LittleEndian.Uint64(out[i:])
+		if mask := asciiUpperMask(w); mask != 0 {
+			binary.LittleEndian.PutUint64(out[i:], w|(mask>>2))
+		}
+	}
+	for ; i < len(out); i++ {
+		if c := out[i]; 'A' <= c && c <= 'Z' {
+			out[i] = c + ('a' - 'A')
 		}
 	}
 	return dst
