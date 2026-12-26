@@ -57,7 +57,6 @@ func Cells(s string) int {
 		for i < len(s) && s[i] >= 0x20 && s[i] <= 0x7e {
 			i++
 		}
-		var nextR rune
 		var nextSz, nextW int
 		if i > 0 {
 			if i == len(s) {
@@ -71,7 +70,7 @@ func Cells(s string) int {
 				if ambig1 {
 					r, sz := utf8.DecodeRuneInString(s[i:])
 					if w := fastRuneWidth(r); w > 0 {
-						nextR, nextSz, nextW = r, sz, w
+						nextSz, nextW = sz, w
 					}
 				}
 				if nextW == 0 {
@@ -85,8 +84,9 @@ func Cells(s string) int {
 			}
 		}
 		if ambig1 && s[0] >= 0x80 {
-			r, sz, w := nextR, nextSz, nextW
+			sz, w := nextSz, nextW
 			if w == 0 {
+				var r rune
 				r, sz = utf8.DecodeRuneInString(s)
 				w = fastRuneWidth(r)
 			}
@@ -110,7 +110,7 @@ func Cells(s string) int {
 					width += w
 					s = s[sz:]
 					advanced = true
-					r, sz, w = nr, nsz, nw
+					sz, w = nsz, nw
 				}
 				if advanced {
 					state = -1

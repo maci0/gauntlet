@@ -223,13 +223,10 @@ func markReleaseVersion(s *signals, b []byte, isTest bool) {
 	}
 }
 
-// Line-scan needles for sourceImports, built once: []byte("/*") per
+// Line-scan needles for sourceImports, built once: []byte("*/") per
 // line would allocate per line over up to 2000 heads.
 var (
-	impBlockOpen    = []byte("/*")
 	impBlockClose   = []byte("*/")
-	impLineComment  = []byte("//")
-	impHash         = []byte("#")
 	impDocQuotes    = [][]byte{[]byte(`"""`), []byte(`'''`), []byte("`")}
 	impNewline      = []byte{'\n'}
 	impComma        = []byte(",")
@@ -511,7 +508,7 @@ func scanGoImportSpec(b []byte, i int, fn func(module []byte)) (next int, ok boo
 		return i, false
 	}
 	lit := b[start : start+end]
-	if quote == '"' && bytes.IndexAny(lit, "\\\n") >= 0 {
+	if quote == '"' && bytes.ContainsAny(lit, "\\\n") {
 		return i, false
 	}
 	fn(lit)
