@@ -38,6 +38,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+## 1.77.0
+
+Versions 1.72.0 to 1.76.0 were tagged but never published. This release carries
+their changes too; `CHANGELOG.md` lists them under those headings.
+
 ### Added
 
 - `gauntlet web` has a Windows 2000 theme. Choose it under **Theme** in the
