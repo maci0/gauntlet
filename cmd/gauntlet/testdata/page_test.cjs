@@ -1,5 +1,5 @@
 // Runs the web page's script outside a browser. TestWebPage starts it with a
-// directory holding index.html and app.js as the server sends them and
+// directory holding index.html, app.js and theme.js as the server sends them and
 // frames.json, the event frames of one scripted run by step; PAGE_BASE and
 // PAGE_TOKEN name the server that answers the page's requests.
 //
@@ -14,6 +14,7 @@ const vm = require("node:vm");
 const read = (name) => readFileSync(join(process.argv[2], name), "utf8");
 const html = read("index.html");
 const script = new vm.Script(`"use strict";${read("app.js")}`, { filename: "app.js" });
+const themeScript = new vm.Script(`"use strict";${read("theme.js")}`, { filename: "theme.js" });
 const frames = JSON.parse(read("frames.json"));
 
 const VOID = new Set(["br", "hr", "img", "input", "link", "meta"]);
@@ -531,6 +532,52 @@ test("the page loads the server's configuration and previews its command", async
   assert.match(version.replace(/\s+/g, " ").trim(), /^Version \S+, protocol 1$/);
   assert.match(page.text("argvPreview"), /^gauntlet -\S/);
   assert.notEqual(page.$("reviewGroups").children.length, 0);
+});
+
+test("a theme is applied at once, kept for the next page, and given up again", () => {
+  let cookie = "gauntlet-web-1=win2k";
+  const open = () => {
+    const page = new Page();
+    const [root, head] = ["html", "head"].map((tag) => page.root.querySelector(tag));
+    Object.defineProperties(page.document, {
+      documentElement: { value: root },
+      head: { value: head },
+      cookie: {
+        get: () => cookie,
+        set: (set) => {
+          cookie = set.split("; ")[0];
+        },
+      },
+    });
+    themeScript.runInNewContext({ document: page.document });
+    const sheets = () => head.children.filter((el) => el.href === "win2k.css");
+    return {
+      shown: () => [root.getAttribute("data-theme"), sheets().filter((el) => !el.disabled).length],
+      sheets,
+      ready: () => page.document.fire("DOMContentLoaded"),
+      picked: () => page.$("theme").value,
+      pick(theme) {
+        page.$("theme").value = theme;
+        page.$("theme").fire("change");
+      },
+    };
+  };
+  const first = open();
+  first.ready();
+  assert.deepEqual([first.sheets().length, first.picked()], [0, ""]);
+  first.pick("win2k");
+  assert.deepEqual(first.shown(), ["win2k", 1]);
+
+  const next = open();
+  assert.deepEqual(next.shown(), ["win2k", 1]);
+  next.ready();
+  assert.equal(next.picked(), "win2k");
+  next.pick("");
+  assert.deepEqual(next.shown(), [null, 0]);
+  next.pick("win2k");
+  assert.deepEqual([next.shown(), next.sheets().length], [["win2k", 1], 1]);
+  next.pick("");
+  assert.deepEqual(open().shown(), [null, 0]);
 });
 
 test("a server that is gone leaves no command to copy", async () => {

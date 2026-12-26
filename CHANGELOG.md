@@ -38,6 +38,11 @@ Contract snapshots live in `cmd/gauntlet/contract_test.go` (CLI),
 
 ## Unreleased
 
+### Added
+
+- `gauntlet web` has a Windows 2000 theme. Choose it under **Theme** in the
+  header; the browser remembers it.
+
 ## 1.76.0
 
 ### Changed

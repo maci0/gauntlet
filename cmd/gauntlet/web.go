@@ -67,19 +67,29 @@ const webCookiesKept = 8
 var webAssetContents = map[string]string{
 	"/app.js":     "app.js",
 	"/logos.js":   "logos.js",
+	"/theme.js":   "theme.js",
 	"/app.css":    "app.css",
+	"/win2k.css":  "win2k.css",
 	"/mark.svg":   "mark.svg",
 	"/":           "index.html",
 	"/index.html": "index.html",
+
+	"/win2kcss/tokens.css": "win2kcss/tokens.css",
+	"/win2kcss/core.css":   "win2kcss/core.css",
 }
 
 // webContentTypes is webAssetContents' Content-Type per asset name.
 var webContentTypes = map[string]string{
 	"app.js":     "text/javascript; charset=utf-8",
 	"logos.js":   "text/javascript; charset=utf-8",
+	"theme.js":   "text/javascript; charset=utf-8",
 	"app.css":    "text/css; charset=utf-8",
+	"win2k.css":  "text/css; charset=utf-8",
 	"mark.svg":   "image/svg+xml",
 	"index.html": "text/html; charset=utf-8",
+
+	"win2kcss/tokens.css": "text/css; charset=utf-8",
+	"win2kcss/core.css":   "text/css; charset=utf-8",
 }
 
 // webFiles holds each shell asset prepared once on first web access (see webFile).
@@ -727,12 +737,12 @@ func loadWebFile(sub fs.FS, name string) (webFile, error) {
 // compressed and served, which takes about a quarter off the gzipped shell. The
 // tree keeps the readable source.
 func webStripComments(name string, b []byte) []byte {
-	switch name {
-	case "app.js", "logos.js":
+	switch filepath.Ext(name) {
+	case ".js":
 		return stripJSComments(b)
-	case "app.css":
+	case ".css":
 		return stripCSSComments(b)
-	case "index.html":
+	case ".html":
 		return stripBlocks(b, "<!--", "-->", "")
 	}
 	return b

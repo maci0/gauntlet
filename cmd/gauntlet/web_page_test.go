@@ -165,6 +165,7 @@ func TestWebPage(t *testing.T) {
 	for name, body := range map[string][]byte{
 		"index.html":  webFiles()["index.html"].identity,
 		"app.js":      webFiles()["app.js"].identity,
+		"theme.js":    webFiles()["theme.js"].identity,
 		"frames.json": script,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {

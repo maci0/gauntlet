@@ -234,6 +234,10 @@ Supply-chain posture, and what any new dependency inherits as obligations:
   what `gauntlet doctor` prints, so there is one spelling of it; a `dsh:<model>`
   pin runs that argv as `--dump-config` before the review. What is not
   verified is the publisher, which is R5 in `docs/THREAT_MODEL.md`.
+- `webassets/win2kcss/` holds `tokens.css`, `core.css` and `LICENSE` (MIT) from
+  the win2kcss 0.11.0 release, unchanged and all embedded, so the binary carries
+  the grant. To update, copy the three files from a release and set their
+  digests in `TestWin2kcssIsTheReleasedCopy`.
 - Vendored third-party code not linked as a module: `webassets/logos.js`
   embeds SVG text from `@lobehub/icons-static-svg` 1.107.0 under MIT; the
   copyright and permission notice travels in that file's header, so a

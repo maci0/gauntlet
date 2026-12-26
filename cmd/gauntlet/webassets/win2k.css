@@ -1,0 +1,399 @@
+/* The Windows 2000 theme: win2kcss's colors and edges on the page's own
+   classes. theme.js loads this sheet only while the theme is chosen, after
+   app.css, whose layout it keeps. */
+@import url("win2kcss/tokens.css");
+@import url("win2kcss/core.css");
+
+:root[data-theme="win2k"] {
+  /* 12px where the browser's text size is the usual 16px. */
+  --win2k-font-size: 75%;
+  --bg: var(--sys-face);
+  --fg: var(--sys-text);
+  /* Not --sys-gray-text, which marks what is disabled. */
+  --muted: var(--sys-dk-shadow);
+  --accent: var(--sys-sel);
+  --panel: var(--sys-face);
+  --line: var(--sys-shadow);
+  --control-line: var(--sys-shadow);
+  --warn: var(--sys-error);
+  --warn-bg: var(--sys-info);
+  --mono: var(--win2k-font);
+  --sans: var(--win2k-font);
+  --radius: 0;
+  background: var(--sys-face);
+
+  body {
+    font: 1rem / 1.4 var(--sans);
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-frame), var(--sys-face);
+  }
+  /* One size of text, as in Windows. */
+  body * {
+    font-size: inherit;
+  }
+  :is(code, pre, textarea, .feed, .run-cmd) {
+    font-family: var(--win2k-font-mono);
+  }
+  :is(:focus-visible, h2:focus, .detail-name:focus) {
+    outline: 1px dotted currentColor;
+    outline-offset: 1px;
+  }
+
+  /* Buttons, then their states from the weakest selector to the strongest */
+  button {
+    min-height: max(23px, var(--win2k-target));
+    padding: 1px 10px;
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-raised), var(--sys-face);
+    color: var(--sys-text);
+    font-weight: 400;
+    cursor: default;
+  }
+  .stepper button {
+    width: 24px;
+    padding: 0;
+  }
+  .rail button {
+    align-items: center;
+    padding: 1px 6px;
+    border: 0;
+    background: none;
+  }
+  /* The default button of a window has a black ring. */
+  button.primary {
+    min-width: 75px;
+    padding: 2px 11px;
+    border: var(--win2k-px) solid var(--sys-frame);
+    background-clip: padding-box;
+    background-origin: padding-box;
+  }
+  button.warn {
+    color: var(--warn);
+  }
+  /* Flat until the pointer is on it, as in a toolbar. */
+  button.quiet {
+    padding: 1px 6px;
+    border: var(--win2k-px) solid transparent;
+    background: none;
+  }
+  button:focus-visible {
+    outline-offset: -4px;
+  }
+  button[aria-pressed="true"] {
+    background: var(--win2k-pressed), var(--win2k-dither);
+    color: var(--sys-text);
+  }
+  button:disabled {
+    color: var(--sys-gray-text);
+    text-shadow: 1px 1px var(--sys-hilight);
+  }
+  button:hover:not(:disabled) {
+    background: var(--win2k-raised), var(--sys-face);
+  }
+  button:active:not(:disabled) {
+    background: var(--win2k-pressed), var(--sys-face);
+  }
+  .rail button:focus-visible {
+    outline-offset: -2px;
+  }
+  .rail button[aria-pressed="true"] {
+    background: var(--sys-sel);
+    box-shadow: none;
+    color: var(--sys-sel-text);
+  }
+  button[aria-pressed="true"]:hover:not(:disabled) {
+    background: var(--win2k-pressed), var(--win2k-dither);
+  }
+  .rail button:is(:hover, :active):not(:disabled) {
+    background: none;
+  }
+  .rail button[aria-pressed="true"]:hover:not(:disabled) {
+    background: var(--sys-sel);
+  }
+  .rail button[aria-pressed="true"] .rail-count {
+    color: inherit;
+  }
+  button.primary:hover:not(:disabled) {
+    background-clip: padding-box;
+    background-origin: padding-box;
+  }
+  button.primary:active:not(:disabled) {
+    background: var(--sys-face);
+    box-shadow: inset 0 0 0 1px var(--sys-shadow);
+  }
+  button.warn.armed,
+  button.primary.unsafe {
+    &,
+    &:hover:not(:disabled) {
+      background: var(--win2k-raised), var(--warn);
+      color: var(--sys-sel-text);
+    }
+  }
+  button.quiet:hover:not(:disabled) {
+    background: var(--win2k-raised-thin);
+  }
+  button.quiet:active:not(:disabled) {
+    background: var(--win2k-sunken-thin);
+  }
+  button.quiet[aria-pressed="true"] {
+    &,
+    &:hover:not(:disabled) {
+      background: var(--win2k-sunken-thin), var(--win2k-dither);
+    }
+  }
+
+  /* Fields */
+  :where(input:is([type="text"], [type="search"], [type="number"]), select, textarea) {
+    min-height: max(23px, var(--win2k-target));
+    padding: 1px 3px;
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-sunken), var(--sys-window);
+    color: var(--sys-window-text);
+    &:focus-visible {
+      outline-offset: -3px;
+    }
+    &:disabled {
+      background: var(--win2k-sunken), var(--sys-face);
+      color: var(--sys-gray-text);
+    }
+  }
+  select {
+    appearance: none;
+    padding-inline-end: 21px;
+    background: var(--win2k-select), var(--sys-window);
+    &:focus-visible {
+      background: var(--win2k-select-focus), var(--sys-window);
+      color: var(--sys-sel-text);
+      outline: 0;
+    }
+    &:disabled {
+      background: var(--win2k-select-disabled), var(--sys-face);
+    }
+    option {
+      background: var(--sys-window);
+      color: var(--sys-window-text);
+    }
+  }
+  /* A switch is a check box too: Windows 2000 has no other kind. */
+  input[type="checkbox"] {
+    appearance: none;
+    position: relative;
+    width: 13px;
+    height: 13px;
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-sunken), var(--sys-window);
+    color: var(--sys-window-text);
+    cursor: default;
+    /* The area that takes a click is as large as any other target. */
+    &::before {
+      content: "";
+      position: absolute;
+      inset: calc((9px - var(--win2k-target)) / 2);
+    }
+    &::after {
+      content: none;
+    }
+    &:checked::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: auto;
+      height: auto;
+      transform: none;
+      background: currentColor;
+      mask: var(--win2k-tick) center no-repeat;
+    }
+    &:disabled {
+      background: var(--win2k-sunken), var(--sys-face);
+      color: var(--sys-gray-text);
+    }
+  }
+  .danger input[type="checkbox"] {
+    color: var(--warn);
+  }
+
+  /* Title bar, toolbar and address bar */
+  .top {
+    gap: 4px 12px;
+    padding: 0 0 4px;
+    border: 0;
+  }
+  .brand {
+    flex-basis: 100%;
+    gap: 4px;
+    padding: 1px 4px;
+    background: var(--win2k-titlebar);
+    color: var(--sys-title-text);
+    letter-spacing: normal;
+  }
+  .brand-mark {
+    width: 16px;
+    height: 16px;
+  }
+  .modes {
+    gap: 2px;
+    margin-inline-start: 4px;
+    border: 0;
+  }
+  .modes button .run-badge {
+    background: var(--accent);
+  }
+  .dir-form {
+    max-width: none;
+    margin-inline: 4px;
+  }
+  .meta-line {
+    padding: 4px 6px 0;
+    background: var(--win2k-etched-h);
+  }
+  :is(.config-warnings, .banner) {
+    margin-inline: 4px;
+  }
+
+  /* Panes */
+  .rail {
+    gap: 0;
+    margin: 0 4px 4px;
+    padding: 2px;
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-sunken), var(--sys-window);
+  }
+  .main {
+    padding: 8px 12px 16px;
+  }
+  .detail {
+    padding: 8px 12px;
+    border-inline-start: 1px solid var(--sys-shadow);
+    box-shadow: inset 1px 0 var(--sys-hilight);
+  }
+  .launch {
+    padding: 8px;
+    border: 0;
+    background: var(--win2k-etched-h), var(--sys-face);
+  }
+  .cmd code {
+    padding: 2px 4px;
+    border: var(--win2k-px) solid transparent;
+    background: var(--win2k-sunken-thin);
+    color: var(--sys-text);
+  }
+
+  /* Lists and tables */
+  :is(.review-list, .run-reviews, .feed, .block, .agents, .lanes) {
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-sunken), var(--sys-window);
+    color: var(--sys-window-text);
+  }
+  .run-reviews li {
+    border-bottom-color: var(--sys-face);
+  }
+  .review-list li {
+    padding: 0 6px;
+    border: 0;
+    cursor: default;
+    &:hover {
+      background: none;
+    }
+    &.selected {
+      background: var(--sys-sel);
+      box-shadow: none;
+      color: var(--sys-sel-text);
+    }
+  }
+  :is(.r-name, .r-sum) {
+    &,
+    &:hover:not(:disabled),
+    &:active:not(:disabled) {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: inherit;
+    }
+    &:focus-visible {
+      outline-offset: -1px;
+    }
+  }
+  :is(.agents, .lanes) {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  :is(.agents, .lanes) th {
+    padding: 1px 6px;
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-raised), var(--sys-face);
+    color: var(--sys-text);
+    font-weight: 400;
+  }
+  :is(.agents, .lanes) td {
+    padding: 2px 8px;
+    border: 0;
+  }
+  .agent-ic {
+    width: 16px;
+    height: 16px;
+    margin-inline-end: 6px;
+  }
+
+  /* Options and the run */
+  #panel-options h3 {
+    margin-top: 16px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid var(--sys-shadow);
+    box-shadow: 0 1px var(--sys-hilight);
+  }
+  #panel-options .danger h3 {
+    border: 0;
+    box-shadow: none;
+  }
+  .opt {
+    padding: 4px 0;
+    border: 0;
+  }
+  .suggest {
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-etched);
+  }
+  .suggest summary {
+    color: var(--sys-text);
+  }
+  .meter {
+    height: 16px;
+    padding: 1px;
+    border: var(--win2k-px) solid transparent;
+    background: var(--win2k-sunken-thin);
+  }
+  #meterOk {
+    background: repeating-linear-gradient(90deg, var(--accent) 0 8px, #0000 0 10px);
+  }
+  #meterBad {
+    background: repeating-linear-gradient(90deg, var(--warn) 0 8px, #0000 0 10px);
+  }
+
+  /* Dialogs */
+  dialog {
+    padding: 2px;
+    border: var(--win2k-edge) solid transparent;
+    background: var(--win2k-frame), var(--sys-face);
+    &::backdrop {
+      background: none;
+    }
+    h2 {
+      margin: 0 0 12px;
+      padding: 1px 4px;
+      background: var(--win2k-titlebar);
+      color: var(--sys-title-text);
+    }
+    > :not(h2) {
+      margin-inline: 12px;
+    }
+    > .row.end {
+      margin-block: 12px;
+    }
+  }
+}
+
+@media (min-width: 721px) {
+  :root[data-theme="win2k"] .lanes td {
+    height: 24px;
+  }
+}

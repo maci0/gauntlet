@@ -267,7 +267,7 @@ func TestWebShellAndUnknownAPIRequireAuth(t *testing.T) {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return resp.StatusCode
 	}
-	for _, path := range []string{"/", "/index.html", "/app.js", "/app.css", "/logos.js", "/mark.svg", "/api/v1/nope", "/api/v1", "/nope"} {
+	for _, path := range []string{"/", "/index.html", "/app.js", "/app.css", "/logos.js", "/mark.svg", "/theme.js", "/win2k.css", "/win2kcss/tokens.css", "/win2kcss/core.css", "/api/v1/nope", "/api/v1", "/nope"} {
 		if got := get(path, ""); got != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated GET %s = %d, want 401", path, got)
 		}
@@ -279,7 +279,7 @@ func TestWebShellAndUnknownAPIRequireAuth(t *testing.T) {
 	// valid ?token= on the document still mints the cookie (pinned by
 	// TestWebTokenExchange). With the cookie, known assets serve and
 	// unknown paths answer 404 behind the fence instead of through it.
-	for _, path := range []string{"/", "/app.js", "/app.css", "/logos.js", "/mark.svg"} {
+	for _, path := range []string{"/", "/app.js", "/app.css", "/logos.js", "/mark.svg", "/theme.js", "/win2k.css", "/win2kcss/tokens.css", "/win2kcss/core.css"} {
 		if got := get(path, token); got != http.StatusOK {
 			t.Fatalf("authenticated GET %s = %d, want 200", path, got)
 		}
@@ -966,7 +966,7 @@ func TestWebGzippedReusesOneCompressionPerAsset(t *testing.T) {
 // shipped bytes drop every comment like the script does. The HTML keeps
 // neither kind of comment.
 func TestWebShellShipsCommentFree(t *testing.T) {
-	for _, name := range []string{"app.js", "logos.js", "app.css", "index.html"} {
+	for _, name := range []string{"app.js", "logos.js", "theme.js", "app.css", "win2k.css", "win2kcss/tokens.css", "win2kcss/core.css", "index.html"} {
 		f, ok := webFiles()[name]
 		if !ok {
 			t.Fatalf("webassets/%s is not loaded, so the comment strip timed no work for it", name)
@@ -983,7 +983,7 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 	if nodeErr != nil {
 		t.Logf("node not on PATH: the stripped-script parse check did not run: %v", nodeErr)
 	}
-	for _, name := range []string{"app.js", "logos.js"} {
+	for _, name := range []string{"app.js", "logos.js", "theme.js"} {
 		if nodeErr == nil {
 			p := filepath.Join(t.TempDir(), name)
 			if err := os.WriteFile(p, webFiles()[name].identity, 0o644); err != nil {
@@ -997,7 +997,7 @@ func TestWebShellShipsCommentFree(t *testing.T) {
 	}
 	// The strip takes a line that starts with // for a comment, which holds only
 	// while no template literal spans lines.
-	for _, name := range []string{"app.js", "logos.js"} {
+	for _, name := range []string{"app.js", "logos.js", "theme.js"} {
 		for line := range strings.Lines(string(webFiles()[name].identity)) {
 			if strings.Count(line, "`")%2 != 0 {
 				t.Errorf("%s leaves a template literal open at the end of a line: %q", name, line)
@@ -1066,6 +1066,7 @@ func TestWebShellStaysWithinBudget(t *testing.T) {
 		{"app.css", 5632},
 		{"app.js", 23552},
 		{"logos.js", 4864},
+		{"theme.js", 640},
 		{"mark.svg", 512},
 	}
 	for _, tc := range caps {

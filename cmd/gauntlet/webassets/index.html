@@ -8,6 +8,7 @@
     <meta name="theme-color" content="#f6f9fa" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#11191e" media="(prefers-color-scheme: dark)">
     <link rel="stylesheet" href="app.css">
+    <script src="theme.js"></script>
   </head>
   <body data-mode="configure">
     <a class="skip-link" href="#main">Skip to main content</a>
@@ -41,6 +42,13 @@
       </form>
       <p class="meta-line">
         <span id="configInfo" aria-live="polite"></span>
+        <label class="theme"
+          >Theme
+          <select id="theme" autocomplete="off">
+            <option value="">Default</option>
+            <option value="win2k">Windows 2000</option>
+          </select></label
+        >
         <span class="version"
           >Version <span id="metaVersion">n/a</span><span id="protocolVersion" hidden></span></span
         >

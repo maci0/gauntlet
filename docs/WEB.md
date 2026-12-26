@@ -100,6 +100,14 @@ value at once.
 Two modes in the header, **Configure** and **Run**; Configure has a left
 rail (Reviews, Agents, Options) and a pinned launch bar.
 
+**Theme** in the header picks **Default**, which follows the system's light or
+dark setting, or **Windows 2000**. `theme.js` applies it before the first paint
+and keeps it in the `gauntlet-theme` cookie, which the server does not read:
+browser storage belongs to one port, and each start takes a new one.
+`win2k.css` puts the colors and edges of [win2kcss](https://github.com/maci0/win2kcss)
+on the page's own classes, with its 4.5:1 text and 24px targets. It is fetched
+only while chosen, and steps aside under forced colors.
+
 ### Configure
 
 - **Reviews** (the screen pick cannot give: what each review *does*): one
@@ -341,8 +349,8 @@ finish and stop so neither can hang behind it.
 - Stdlib only: `net/http`, `go:embed` for assets under
   `cmd/gauntlet/webassets/`. No direct-module additions, so the
   `go.mod`/DESIGN external-dependency tables do not change. The assets are
-  hand-written except `logos.js` (see Agents above); each served file is an
-  entry in `webAssetContents`. One bundled
+  hand-written except `logos.js` (see Agents above) and `win2kcss/`; each served
+  file is an entry in `webAssetContents`. One bundled
   app, served as static files. This is explicitly not dsh's serve-time plugin
   composition.
 - New subcommand goes through the contract process: `goldenCommands` +

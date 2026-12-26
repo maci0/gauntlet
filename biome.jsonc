@@ -7,7 +7,11 @@
   // `rules.recommended` field warns on every run).
   "linter": { "enabled": true, "rules": { "preset": "recommended" } },
   "files": {
-    "includes": ["**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,css,html,htm,json,jsonc,svg}"]
+    "includes": [
+      "**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,css,html,htm,json,jsonc,svg}",
+      // Release files, kept byte for byte (TestWin2kcssIsTheReleasedCopy).
+      "!cmd/gauntlet/webassets/win2kcss"
+    ]
   },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
   "html": { "formatter": { "enabled": true } },

@@ -206,13 +206,14 @@ runs shellcheck on `scripts/shots.sh`, on the
 (`make check-workflow-shell`), and on every fenced `sh` block in
 [README.md](README.md) and this file (`make check-readme-shell`), parses the JavaScript files,
 `examples/zcode/macos/zcode-keyring.cjs`, the web UI's
-`cmd/gauntlet/webassets/app.js` and `logos.js`, and its test's
+`cmd/gauntlet/webassets/app.js`, `logos.js` and `theme.js`, and its test's
 `cmd/gauntlet/testdata/page_test.cjs`, with `node --check`, and dry-runs
 the site config with the pinned wrangler (`make site-check`).
 `make check-web` runs pinned Biome through npx on JavaScript, TypeScript,
 CSS, HTML, SVG, JSON and JSONC across the repository. `make fmt-web`
 formats the same files, including the site's inline CSS. Both targets
-respect Git ignores and run under the corresponding scripts targets.
+respect Git ignores and run under the corresponding scripts targets. They skip
+`cmd/gauntlet/webassets/win2kcss`, unchanged files of a win2kcss release.
 Warnings fail the web check.
 `make check-scripts` runs the same steps at the versions CI pins. shellcheck
 and node come from the runner image rather than `uvx`, so a local version
