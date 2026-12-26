@@ -40,12 +40,33 @@ propose per-review defaults (p95 of past successful runs).
 
 ## Token throughput out of the network layer
 
-Transcript tailing and stream parsing have shipped for every agent with a
-readable store or a machine-readable mode; `docs/TOKEN_TELEMETRY.md` records
-the per-agent coverage. What was never built is reading the number out of the
-TLS stream itself, by proxy or eBPF uprobe. The design and its real costs
-(privileges, fragility, plaintext source code in kernel buffers) are written
-up at the end of `docs/TOKEN_TELEMETRY.md`.
+Every agent with a readable store or a machine-readable mode is covered
+(`docs/TOKEN_TELEMETRY.md`). Reading the count out of the provider's own
+responses would cover the rest. Both ways to do it were rejected:
+
+- **A local proxy** through `HTTPS_PROXY` with a private CA. It decrypts every
+  prompt and completion, so a review tool would hold the source code that leaves
+  the machine. Each agent needs the CA in its own trust store, and some pin
+  certificates.
+- **eBPF uprobes on the TLS library.** Packets are ciphertext, so the probe has to
+  sit inside the process. Only a shared `libssl` exports `SSL_read` and
+  `SSL_write`; the Node, Bun, and Rust agents link TLS statically, and the offsets
+  move with each release. It also needs `CAP_BPF` and `CAP_PERFMON`, an HTTP/2
+  parser, and Linux, and a bug in it leaks source code.
+
+If it were built anyway: a separate opt-in binary, never linked into this one,
+that emits counts only and reports nothing after a parse error.
+
+## Run history in the browser
+
+**Problem.** `gauntlet web` shows the current run only. Past runs, their replay,
+and resuming one need the terminal.
+
+**Shape of the fix.** Pages on the journal APIs that exist: a table from
+`journal.Recent` (the `runs --json` document), a detail page that replays
+`journal.Events` into the feed, and the checkpoint list. **Resume** starts a
+successor process with the checkpoint's argv; the server never continues a
+crashed run itself. A `doctor` summary reports secrets by presence only.
 
 ## Safety-critical review family (MISRA, CERT, Power of Ten)
 

@@ -1,28 +1,18 @@
 # Web UI: `gauntlet web`
 
-Status: Phases 1–2 implemented (configure, launch, live run with
-pause/resume/finish/stop); History is Phase 3. The Run screen
-is not yet at full TUI parity: lines/s, think share, the sparkline and
-activity chart, the per-lane timeout bar, the footer budget meter, and the
-conflicts list are still to come. Decisions locked:
-subcommand entry, Option B (launcher + live run), loopback only in v1.
+The browser surface for the two terminal surfaces: `--pick` (configure) and
+`--tui` (watch). It adds no run semantics: Configure emits argv exactly as pick
+does, Launch re-enters `run(argv)`, and the Run screen renders the same
+`runner.Event` stream the dashboard consumes.
 
-The web UI is the browser surface for the two terminal surfaces that already
-exist: `--pick` (configure) and `--tui` (watch). It adds no new run semantics:
-Configure emits argv exactly as pick does, Launch re-enters `run(argv)`, and
-the Run screen renders the same `runner.Event` stream the dashboard consumes.
-References checked while designing: `kimi web` (loopback bearer-token server,
-`/api/v1/meta` capability advertisement) and `dsh web` (token URL exchanged
-for a cookie, concrete-IP bind, browser-trust host fence); Mobbin Web
-*Dashboard*/*Settings & Preferences* patterns, Linear Web as exemplar
-(left section nav, dense table, detail pane); Fresha (checkbox list with
-search), Mintlify/Plane (described option rows, danger zone), Snowflake
-(pre-launch summary and red destructive confirm), n8n/Stripe (run status).
+The Run screen lacks some of the TUI: lines/s, think share, the sparkline and
+activity chart, the per-lane timeout bar, the footer budget meter, and the
+conflicts list. Run history stays in the terminal
+([Ideas](IDEAS.md#run-history-in-the-browser)).
 
 ## Entry and lifecycle
 
-- `gauntlet web [-C DIR] [--port N] [--host IP] [--json]`: new subcommand, pinned like
-  the others (`goldenCommands`, help table, `docs/CLI.md`, CHANGELOG).
+- `gauntlet web [-C DIR] [--port N] [--host IP] [--json]` starts it.
 - `--port 0` (default) lets the OS pick a free port. `--host` takes one
   concrete IP literal; wildcard binds are refused (dsh stance).
 - Startup prints the URL once:
@@ -259,23 +249,6 @@ The browser launches one directory. The toolbar and Settings share its
 dispatch pause. **Pause feed** freezes display only. See [Runtime
 controls](CLI.md#runtime-controls) for timing, values and export limits.
 
-### History
-
-Phase 3, on the journal APIs that already exist:
-
-- Runs table from `journal.Recent`/`Summary` (the `runs --json` document):
-  id, dirs, agents, ok/failed/timeouts/skipped/conflicts buckets, tokens,
-  elapsed, exit code; pruned and truncated notes as the CLI prints them.
-- Run detail: replay of `journal.Events` as the Feed plus per-review
-  outcomes. This is the `show` stream behind a page.
-- Resume list from the checkpoint listing (run id, updated, state
-  ready/busy, pending count, original argv). **Resume** launches a
-  successor process with the checkpoint's argv (re-exec semantics, as the
-  CLI does); the web server never continues a crashed run in-process.
-- Doctor summary (installed agents, state-root writability, history
-  counts, secret presence only) as a small page or Configure footer block,
-  reusing `doctor`'s probes.
-
 ## API
 
 All under `/api/v1/`, JSON, kimi-shaped envelope
@@ -290,8 +263,7 @@ as the sibling handlers do. List fields are `[]` in every state, never
 the snake_case spelling that shipped, and stream frames share the journal's;
 every other field is camelCase.
 `/meta` is the first call the UI makes and advertises
-capabilities so the UI feature-detects instead of version-sniffing;
-Phase 3 routes stay unadvertised until they exist.
+capabilities so the UI feature-detects instead of version-sniffing.
 
 | Route | Purpose |
 |---|---|
@@ -310,7 +282,6 @@ Phase 3 routes stay unadvertised until they exist.
 | `POST /runs/current/controls` | `{runId, dir, command: {action, target, value}}` applies a dashboard action. Missing `runId`, `dir`, or `command.action` is 400. A stale run or directory returns 409. A well-formed command the finished or starting run refuses is 409; a command the run itself rejects (unknown action, bad value) is 400. Copy returns the quoted command. Optional `Idempotency-Key` header: a retry with the same key and body replays the first `200` instead of applying the command twice (the ledger keeps the last 128 keys); the same key with a different body is `409`. The page mints one key per Apply click |
 | `POST /runs/current/finish` | graceful drain (the dashboard's `s` key path). Body is strict-decoded `{}` as pause/resume. Same optional `Idempotency-Key` replay as pause/resume; the page mints one key per click |
 | `POST /runs/current/stop` | cancel the run context (hard stop). Body is strict-decoded `{}` as pause/resume. Same optional `Idempotency-Key` replay as pause/resume; the page mints one key per click |
-| `GET /runs` · `GET /runs/{id}` · resume · `/doctor` | *(Phase 3)* history list/detail, checkpoint resume, doctor probes |
 
 A `web_state` frame replaces whatever a client has counted: `run_id` (empty
 while the run starts), `argv`, `exit_code` (`null` until the run ends),
@@ -341,44 +312,19 @@ finish and stop so neither can hang behind it.
 ## Placement and constraints
 
 - Server and handlers live in `cmd/gauntlet` (the composition root that may
-  import anything). No new `internal/` package and no new import edge. Nothing
-  in `internal/` learns HTTP types. `allowedInternalImports` is unchanged.
-  If the handlers outgrow one file set they still stay package `main`
-  files: `web.go`, `web_api.go`, `web_config.go`, `web_argv.go`,
-  `web_run.go`, with tests beside them.
-- Stdlib only: `net/http`, `go:embed` for assets under
-  `cmd/gauntlet/webassets/`. No direct-module additions, so the
-  `go.mod`/DESIGN external-dependency tables do not change. The assets are
-  hand-written except `logos.js` (see Agents above) and `win2kcss/`; each served
-  file is an entry in `webAssetContents`. One bundled
-  app, served as static files. This is explicitly not dsh's serve-time plugin
-  composition.
-- New subcommand goes through the contract process: `goldenCommands` +
-  help table + `docs/CLI.md` + CHANGELOG `Unreleased`, noting the surface
-  is loopback-only. Code must compile and pass under `sqlite`, bare, and
-  `notoktop` tags; the coverage floor is held, not lowered.
+  import anything), in `web*.go` with tests beside them. Nothing in `internal/`
+  learns HTTP types.
+- Stdlib only: `net/http`, and `go:embed` for the assets under
+  `cmd/gauntlet/webassets/`. The assets are hand-written except `logos.js` (see
+  Agents above) and `win2kcss/`; each served file is an entry in
+  `webAssetContents`.
 - Frontend is vanilla JS in the embedded assets (no build step, no npm):
   the whole UI is forms, tables, toggles, and an `EventSource` feed.
   That constraint is what keeps `make dist`/repro/SBOM unchanged.
 
-## Phasing and acceptance
+## Non-goals
 
-1. **Server skeleton + Configure + Reviews screen** *(implemented)*: meta/auth/host fence,
-   `/config` + prompt preview + suggest preview, argv builder with
-   pick-parity tests (emission rules, suppressions, all-on omission),
-   Launch and Dry-run. Acceptance: the emitted argv for a given form state
-   equals pick's for the equivalent state; `--show-prompt` text equality
-   for Preview; unauthenticated and bad-Host requests refused in tests.
-2. **Run screen** *(implemented)*: SSE live events from a bus tap in
-   `run()`, agents/reviews/feed panels (parity gaps under Run above), pause/resume via
-   the runner's `PauseGate`, finish/stop controls. Acceptance met by
-   runner pause tests, web control tests, and a fake-agent E2E timeline
-   (pause holds the next review, resume releases it, finish drains).
-3. **History**: runs table, replay detail, resume list + successor launch,
-   doctor summary. Acceptance: rows match `runs --json` for the same
-   journal on disk, including pruned/truncated cases.
-
-Non-goals for v1: non-loopback bind, TLS, token rotation, remote shutdown,
-multi-run daemon (Option C), plugin/custom UI composition, websockets,
-editing `agents.json` or prompt files from the browser (read-only display
-plus the argv fields flags already accept).
+Non-loopback bind, TLS, token rotation, remote shutdown, a daemon for several
+runs, plugin or custom UI composition, websockets, and editing `agents.json` or
+prompt files from the browser (read-only display plus the argv fields flags
+already accept).

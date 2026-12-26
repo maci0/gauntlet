@@ -42,7 +42,7 @@ import (
 // The web UI (docs/WEB.md): a loopback HTTP server in the composition
 // root. It launches runs by re-entering run(argv), the same path pick
 // takes, and serves the Configure screen that builds that argv and the
-// Run screen that follows it. History pages remain a later phase.
+// Run screen that follows it. Run history stays in the terminal.
 //
 // Security stance, in one paragraph: this server launches agent CLIs that
 // edit the tree, so it binds loopback (one concrete IP, never a wildcard)
@@ -896,7 +896,7 @@ func (s *webServer) handleWebMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	// Every implemented route family is advertised (docs/WEB.md, "API"):
 	// live_run is /runs/current and its event stream, run_control the
-	// pause/resume/finish/stop routes. Phase 3 stays unadvertised.
+	// pause/resume/finish/stop routes.
 	writeWebJSON(w, http.StatusOK, map[string]any{
 		"version":          version,
 		"protocol_version": webProtocolVersion,

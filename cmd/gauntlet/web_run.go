@@ -25,7 +25,7 @@ import (
 // the page sends when its sets checkbox is ticked.
 var webControlSections = []string{"Reviews", "Review sets", "Agents", "Workers", "Settings"}
 
-// Phase 2 live run surface (docs/WEB.md): the launching process's run
+// Live run surface (docs/WEB.md): the launching process's run
 // publishes its bus events to the web server through loadWebTap (set by
 // the launch handler, captured by run() at bus creation), which fans
 // them out to SSE subscribers. Control endpoints drive the same

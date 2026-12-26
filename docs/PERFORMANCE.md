@@ -1,7 +1,9 @@
 # Performance
 
 What the CLI costs, measured on the code of `b1cabb75` against v1.69.0
-(`226cf154`). A development reference: no number here is a promise.
+(`226cf154`). Later work is not in these numbers: 1.72.0 to 1.76.0 in
+[CHANGELOG.md](../CHANGELOG.md) give theirs. A development reference: no number
+here is a promise.
 
 ## How it is measured
 
@@ -229,17 +231,3 @@ Measured, slower, and not kept (medians, base to candidate):
 | `normalize` | one word table for every line class | `Push/plain` 199 to 470 ns |
 
 The rewrites that took their place are shorter and faster than v1.69.0.
-
-## What remains
-
-Shares of the processor time in the profile of the largest measured input:
-
-- **Agent output.** Cleaning and classifying the text of plain lines takes 54%,
-  splitting them most of the rest.
-- **`show`.** Rewriting each event's JSON with its keys in order takes 37%.
-- **`runs`, index whole.** Reading the last byte of every journal, which tells one
-  cut short from a whole one, takes 47%: one file is opened for each run.
-- **`runs`, index missing.** Reading each journal to rebuild its row takes 51%.
-- **`--list`.** Reading each prompt for its summary takes 40%.
-- **File signals.** Time grows with the number of files git lists; reading their
-  contents stops at a fixed amount.

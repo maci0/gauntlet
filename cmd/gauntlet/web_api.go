@@ -26,9 +26,9 @@ import (
 )
 
 // API for the Configure and Run screens (docs/WEB.md): configure, preview,
-// argv, dry-run, launch, and the live run. History is a later phase. Launch
-// returns acceptance without a run id; run() hands the id to the stream's
-// control frames (setWebRunControls).
+// argv, dry-run, launch, and the live run. Launch returns acceptance without
+// a run id; run() hands the id to the stream's control frames
+// (setWebRunControls).
 
 const webMaxBody = 4 << 20
 
